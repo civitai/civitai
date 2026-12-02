@@ -28,9 +28,11 @@ vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
   useFeatureFlags: () => ({}),
 }));
 
+// The animated background follows the viewer's Autoplay GIFs setting (#8857).
+const browsingSettings: { autoplayGifs?: boolean } = {};
 vi.mock('~/providers/BrowserSettingsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof BrowserSettings>()),
-  useBrowsingSettings: (selector: (s: object) => unknown) => selector({}),
+  useBrowsingSettings: (selector: (s: object) => unknown) => selector(browsingSettings),
 }));
 vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
 
@@ -38,6 +40,10 @@ const { IntersectionObserverProvider } = await import(
   '~/components/IntersectionObserver/IntersectionObserverProvider'
 );
 const { CreatorCardSimple } = await import('~/components/CreatorCard/CreatorCardSimple');
+
+// An absolute URL passes through getEdgeUrl untouched, so the real clip loads with no mock.
+const clip = new URL('../../utils/metadata/__tests__/fixtures/video/core.webm', import.meta.url)
+  .href;
 
 const CARD_WIDTH = 320;
 const NAME = 'AVeryLongCreatorNameThatFillsAnyRoom';
@@ -85,5 +91,162 @@ describe('CreatorCardSimple name row at a 320px card', () => {
     const { name, actions } = await renderCard([32, 32]);
     expect(name.width).toBeGreaterThanOrEqual(MIN_NAME_WIDTH);
     expect(actions.top).toBeLessThan(name.bottom);
+  });
+});
+
+async function renderVideoBackgroundCard() {
+  await renderAtViewport(
+    <IntersectionObserverProvider>
+      <div style={{ width: CARD_WIDTH }}>
+        <CreatorCardSimple
+          user={{ id: 7, username: NAME }}
+          cosmeticOverwrites={[
+            {
+              id: 1,
+              type: 'ProfileBackground',
+              name: 'video bg',
+              data: { url: clip, type: 'video' },
+            } as never,
+          ]}
+        />
+      </div>
+    </IntersectionObserverProvider>,
+    { width: 390, height: 844 }
+  );
+  await vi.waitFor(() => expect(document.querySelector('video')).toBeTruthy());
+  const name = page.getByText(NAME).element();
+  const { left, top, width, height } = name.getBoundingClientRect();
+  return { name, x: left + width / 2, y: top + height / 2 };
+}
+
+describe('CreatorCardSimple with a video profile background', () => {
+  test('the pointer lands on the username link, not the background video', async () => {
+    const { name, x, y } = await renderVideoBackgroundCard();
+    const hit = document.elementFromPoint(x, y);
+    expect(hit?.tagName).not.toBe('VIDEO');
+    expect(hit?.closest('a')).toBe(name.closest('a'));
+  });
+
+  // Firefox builds its context menu from more than the top hit (inferred, not reproduced in
+  // Playwright): a <video> anywhere in the stack at the point wins the menu over the link.
+  test('no video sits anywhere under the username', async () => {
+    const { x, y } = await renderVideoBackgroundCard();
+    const tags = document.elementsFromPoint(x, y).map((el) => el.tagName);
+    expect(tags).not.toContain('VIDEO');
+  });
+
+  test('with Autoplay GIFs on, the background video still plays and loops', async () => {
+    browsingSettings.autoplayGifs = true;
+    await renderVideoBackgroundCard();
+    const video = document.querySelector('video') as HTMLVideoElement;
+    // Playback is driven by EdgeVideo (play() once in view), not the autoplay attribute.
+    await vi.waitFor(() => expect(video.paused).toBe(false));
+    expect(video.loop).toBe(true);
+  });
+
+  test('with Autoplay GIFs off, the background video stays still', async () => {
+    browsingSettings.autoplayGifs = false;
+    await renderVideoBackgroundCard();
+    const video = document.querySelector('video') as HTMLVideoElement;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(video.paused).toBe(true);
+  });
+});
+
+// Policy from civitai/civitai#11062 (hq:creator_card_animated_kpj7): purchased animated cosmetics
+// animate whatever Autoplay GIFs says; only video backgrounds follow it.
+describe('CreatorCardSimple with an animated image profile background', () => {
+  // A GIF/WebP background has type 'image' and no video metadata, so EdgeMedia2 defaults it to
+  // still when Autoplay GIFs is off; the card passes anim explicitly to keep it animated.
+  async function renderImageBackgroundCard() {
+    await renderAtViewport(
+      <IntersectionObserverProvider>
+        <div style={{ width: CARD_WIDTH }}>
+          <CreatorCardSimple
+            user={{ id: 7, username: NAME }}
+            cosmeticOverwrites={[
+              {
+                id: 2,
+                type: 'ProfileBackground',
+                name: 'image bg',
+                data: {
+                  url: 'f24b5896-5c00-4401-afef-f34da573b46f',
+                  type: 'image',
+                  animated: true,
+                },
+              } as never,
+            ]}
+          />
+        </div>
+      </IntersectionObserverProvider>,
+      { width: 390, height: 844 }
+    );
+    await vi.waitFor(() =>
+      expect(
+        document.querySelector('img[src*="f24b5896-5c00-4401-afef-f34da573b46f"]')
+      ).toBeTruthy()
+    );
+    return (
+      document.querySelector('img[src*="f24b5896-5c00-4401-afef-f34da573b46f"]') as HTMLImageElement
+    ).getAttribute('src') as string;
+  }
+
+  test('with Autoplay GIFs on, the background is requested animated', async () => {
+    browsingSettings.autoplayGifs = true;
+    expect(await renderImageBackgroundCard()).not.toContain('anim=false');
+  });
+
+  test('with Autoplay GIFs off, the background is still requested animated', async () => {
+    browsingSettings.autoplayGifs = false;
+    expect(await renderImageBackgroundCard()).not.toContain('anim=false');
+  });
+});
+
+// Avatar cosmetics bought in the shop (frame, animated badge) play whatever the Autoplay GIFs
+// setting says (civitai/civitai#11062); only a caller's explicit autoplayAnimations={false} stills them.
+describe('UserAvatarSimple animated cosmetics', () => {
+  const FRAME = '11111111-1111-4111-8111-111111111111';
+  const BADGE = '22222222-2222-4222-8222-222222222222';
+
+  async function renderAvatar(autoplayGifs: boolean, autoplayAnimations?: boolean) {
+    browsingSettings.autoplayGifs = autoplayGifs;
+    const { UserAvatarSimple } = await import('~/components/UserAvatar/UserAvatarSimple');
+    const cosmetics = [
+      { cosmetic: { type: 'ProfileDecoration', name: 'frame', data: { url: FRAME } } },
+      { cosmetic: { type: 'Badge', name: 'badge', data: { url: BADGE, animated: true } } },
+    ];
+    await renderAtViewport(
+      <UserAvatarSimple
+        id={7}
+        username="tester"
+        cosmetics={cosmetics as never}
+        profilePicture={{ id: 1, url: 'x', nsfwLevel: 1, ingestion: 'Scanned' } as never}
+        autoplayAnimations={autoplayAnimations}
+        withHoverCard={false}
+      />,
+      { width: 390, height: 844 }
+    );
+    const src = (id: string) =>
+      document.querySelector(`img[src*="${id}"]`)?.getAttribute('src') ?? '';
+    await vi.waitFor(() => expect(src(FRAME) && src(BADGE)).toBeTruthy());
+    return { frame: src(FRAME), badge: src(BADGE) };
+  }
+
+  test('animate with Autoplay GIFs off', async () => {
+    const { frame, badge } = await renderAvatar(false);
+    expect(frame).not.toContain('anim=false');
+    expect(badge).not.toContain('anim=false');
+  });
+
+  test('animate with Autoplay GIFs on', async () => {
+    const { frame, badge } = await renderAvatar(true);
+    expect(frame).not.toContain('anim=false');
+    expect(badge).not.toContain('anim=false');
+  });
+
+  test('stay still when the caller passes autoplayAnimations={false}', async () => {
+    const { frame, badge } = await renderAvatar(true, false);
+    expect(frame).toContain('anim=false');
+    expect(badge).toContain('anim=false');
   });
 });

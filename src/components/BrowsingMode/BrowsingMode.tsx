@@ -3,35 +3,47 @@ import { Popover, Tooltip } from '~/components/MantineOverlays';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import type { IconProps } from '@tabler/icons-react';
 import { IconAlertTriangle, IconEye, IconSword } from '@tabler/icons-react';
-import dynamic from 'next/dynamic';
 import { BrowsingLevelsGrouped } from '~/components/BrowsingLevel/BrowsingLevelsGrouped';
 import { useBrowsingSettings } from '~/providers/BrowserSettingsProvider';
 // import { constants } from '~/server/common/constants';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { useIsRegionRestricted } from '~/hooks/useIsRegionRestricted';
-import { dialogStore } from '~/components/Dialog/dialogStore';
+import { openDialog } from '~/components/Dialog/openDialog';
+import { getKnightsLink } from '~/shared/constants/knights.constants';
 import { nsfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { Flags } from '~/shared/utils/flags';
 import { EventPointPopsSetting } from '~/components/HatTurf/EventPointPopsSetting';
-
-const HiddenTagsModal = dynamic(() => import('~/components/Tags/HiddenTagsModal'), { ssr: false });
 
 export function BrowsingModeIcon({ iconProps = {} }: BrowsingModeIconProps) {
   const { isRestricted } = useIsRegionRestricted();
 
   return (
-    <Popover zIndex={301 + 1} withArrow withinPortal>
-      <Popover.Target>
+    <BrowsingModePopover
+      target={
         <Indicator className="flex items-center" color="red" disabled={!isRestricted}>
           <LegacyActionIcon variant="subtle" color="gray" aria-label="Browsing mode">
             <IconEye {...iconProps} />
           </LegacyActionIcon>
         </Indicator>
-      </Popover.Target>
-      <Popover.Dropdown p="md" style={{ zIndex: 'calc(var(--dialog-z-index) + 2)' }}>
-        <BrowsingModeMenu />
-      </Popover.Dropdown>
+      }
+    >
+      <BrowsingModeMenu />
+    </BrowsingModePopover>
+  );
+}
+
+export function BrowsingModePopover({
+  target,
+  children,
+}: {
+  target: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <Popover zIndex={301 + 1} withArrow withinPortal>
+      <Popover.Target>{target}</Popover.Target>
+      <Popover.Dropdown p="md">{children}</Popover.Dropdown>
     </Popover>
   );
 }
@@ -55,6 +67,7 @@ export function BrowsingModeMenu({
   const setState = useBrowsingSettings((x) => x.setState);
   const userBrowsingLevel = useBrowsingSettings((x) => x.browsingLevel);
   const features = useFeatureFlags();
+  const knightsLink = getKnightsLink(features);
   const { isRestricted } = useIsRegionRestricted();
   const hasMatureLevelSelected = Flags.intersects(userBrowsingLevel, nsfwBrowsingLevelsFlag);
 
@@ -72,12 +85,12 @@ export function BrowsingModeMenu({
               <Stack gap={0}>
                 <Group align="flex-start">
                   <Text style={{ lineHeight: 1 }}>Browsing Level</Text>
-                  {features.newOrderGame && (
+                  {knightsLink.visible && (
                     <Tooltip label="Help us improve by playing!" withArrow>
                       <Button
                         onClick={closeMenu}
                         component={Link}
-                        href="/games/knights-of-new-order"
+                        href={knightsLink.href}
                         size="compact-xs"
                         ml="auto"
                         variant="outline"
@@ -142,7 +155,9 @@ export function BrowsingModeMenu({
                   onClick={(e: React.MouseEvent) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    dialogStore.trigger({ component: HiddenTagsModal, target: '#browsing-mode' });
+                    openDialog(() => import('~/components/Tags/HiddenTagsModal'), undefined, {
+                      target: '#browsing-mode',
+                    });
                   }}
                   span
                 >

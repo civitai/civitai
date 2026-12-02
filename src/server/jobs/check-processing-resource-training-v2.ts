@@ -1,5 +1,6 @@
+import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
+import { isSystemOrchestratorConfigured } from '~/server/services/orchestrator/system-token';
 import { TrainingStatus } from '~/shared/utils/prisma/enums';
-import { env } from 'process';
 import { updateTrainingWorkflowRecords } from '~/server/services/training.service';
 import { dbRead } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
@@ -20,14 +21,14 @@ const logWebhook = (data: MixedObject) => {
       ...data,
     },
     'webhooks'
-  ).catch();
+  );
 };
 
 export const checkProcessingResourceTrainingV2 = createJob(
   'check-processing-resource-training-v2',
   '3 * * * *',
   async () => {
-    if (!env.ORCHESTRATOR_ACCESS_TOKEN) return;
+    if (!isSystemOrchestratorConfigured()) return;
 
     const processingVersions = await dbRead.modelVersion.findMany({
       where: {
@@ -47,7 +48,7 @@ export const checkProcessingResourceTrainingV2 = createJob(
 
         try {
           const workflow = await getWorkflow({
-            token: env.ORCHESTRATOR_ACCESS_TOKEN as string,
+            client: internalOrchestratorClient,
             path: { workflowId },
           });
 

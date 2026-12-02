@@ -128,6 +128,7 @@ export const creatorCosmeticTypes = [
   CosmeticType.ProfileDecoration,
   CosmeticType.ContentDecoration,
   CosmeticType.ProfileBackground,
+  CosmeticType.SidebarBackground,
   CosmeticType.Sticker,
 ] as const;
 
@@ -413,6 +414,9 @@ export const cosmeticImageRequirements = (type: CosmeticType): CosmeticImageRequ
       return { kind: 'atLeast', width: 120, height: 120, requireTransparency: true };
     case CosmeticType.ProfileBackground:
       return { kind: 'atLeast', width: 450, height: 144, requireTransparency: false };
+    // Drawn across the 320px sidebar top at twice its size (SidebarBackgroundArt).
+    case CosmeticType.SidebarBackground:
+      return { kind: 'atLeast', width: 640, height: 480, requireTransparency: false };
     case CosmeticType.ContentDecoration:
       return { kind: 'atLeast', width: 256, height: 256, requireTransparency: true };
     case CosmeticType.Sticker:
@@ -524,6 +528,11 @@ const rightsAffirmedSchema = z
 // can't be charged a number the creator never saw.
 const quotedFeeSchema = z.number().int().min(0).max(CREATOR_SHOP_FEE_MAX);
 
+// Minted by the client once per submission and resent on its retries. The fee is charged under an
+// id derived from it, so a retry after an unanswered submit cannot charge again. Optional: without
+// one, every call is a new submission charged under a new id, with no dedup.
+const submissionIdempotencyKeySchema = z.string().uuid().optional();
+
 export type SubmitCreatorShopItemInput = z.infer<typeof submitCreatorShopItemSchema>;
 export const submitCreatorShopItemSchema = z
   .object({
@@ -559,6 +568,7 @@ export const submitCreatorShopItemSchema = z
     // Recorded on the item (see cosmeticShopItemMeta.rightsAffirmation).
     rightsAffirmed: rightsAffirmedSchema,
     quotedFee: quotedFeeSchema,
+    idempotencyKey: submissionIdempotencyKeySchema,
   })
   .superRefine((input, ctx) => {
     // `uses` drives the buyer's balance AND the creator's 10x grant. Absent, both
@@ -621,6 +631,7 @@ export const submitCreatorShopPackSchema = z.object({
   // without one supplies none. Its members were each affirmed at submission.
   rightsAffirmed: rightsAffirmedSchema.optional(),
   quotedFee: quotedFeeSchema,
+  idempotencyKey: submissionIdempotencyKeySchema,
 });
 
 export type UpdateCreatorShopPackInput = z.infer<typeof updateCreatorShopPackSchema>;
@@ -837,6 +848,7 @@ export const creatorShopSectionKeys = [
   'services',
   'merch',
   'models',
+  'mysteryPacks',
 ] as const;
 export type CreatorShopSectionKey = (typeof creatorShopSectionKeys)[number];
 export const creatorShopSectionSchema = z.object({
@@ -911,6 +923,7 @@ export const submitMysteryPackSchema = mysteryPackProposalSchema.extend({
   rightsAffirmed: rightsAffirmedSchema.optional(),
   buzzType: z.enum(['green', 'yellow', 'blue']).default('yellow'),
   quotedFee: quotedFeeSchema,
+  idempotencyKey: submissionIdempotencyKeySchema,
 });
 
 export type ReviseMysteryPackInput = z.infer<typeof reviseMysteryPackSchema>;

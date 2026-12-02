@@ -1,0 +1,110 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import type * as FliptClient from '~/server/flipt/client';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
+import {
+  TREE_FARM_2026_PREVIEW_FROM,
+  TREE_FARM_2026_STARTS_AT,
+} from '~/shared/constants/treefarm2026.constants';
+
+/**
+ * The event-access gates in front of the Tree Farm board procedures, through a tRPC caller. Flipt
+ * is the boundary: `testers` are the users the flag is on for, `isPublic` is its base.
+ */
+
+const flipt = vi.hoisted(() => ({ testers: new Set<string>(), isPublic: false }));
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  isFlipt: async (_flag: string, entityId: string) => flipt.isPublic || flipt.testers.has(entityId),
+  ensureFliptInitialized: async () => undefined,
+  getFliptClientSync: () => ({ evaluateBoolean: () => ({ enabled: flipt.isPublic }) }),
+}));
+
+const { createCallerFactory, router } = await import('~/server/trpc');
+const { treeFarmBoardProcedures } = await import('~/server/routers/tree-farm-board.procedures');
+const createCaller = createCallerFactory(router(treeFarmBoardProcedures));
+
+const TESTER = 7;
+const OUTSIDER = 8;
+const IN_PREVIEW = new Date(TREE_FARM_2026_PREVIEW_FROM.getTime() + 24 * 60 * 60 * 1000);
+const AFTER_START = new Date(TREE_FARM_2026_STARTS_AT.getTime() + 60 * 60 * 1000);
+
+const ctxFor = (userId?: number) => {
+  const cache: { skip?: boolean } = {};
+  const ctx = {
+    user: userId
+      ? { id: userId, onboarding: 15, emailVerified: new Date('2026-01-01T00:00:00Z'), meta: {} }
+      : undefined,
+    acceptableOrigin: true,
+    tokenScope: TokenScope.Full,
+    features: { trpcFlagGuardPerRequest: true },
+    track: {},
+    ip: '127.0.0.1',
+    cache,
+    req: undefined,
+    res: undefined,
+  };
+  return { caller: createCaller(ctx as never), cache };
+};
+
+beforeEach(() => {
+  flipt.testers = new Set([String(TESTER)]);
+  flipt.isPublic = false;
+  dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(IN_PREVIEW);
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+type Caller = ReturnType<typeof ctxFor>['caller'];
+const READS: [string, (caller: Caller) => Promise<unknown>][] = [
+  ['getLeaderboard', (c) => c.getLeaderboard({ board: 'ornaments' })],
+  ['getGoal', (c) => c.getGoal()],
+  ['getMyRanks', (c) => c.getMyRanks()],
+  ['getMyMilestones', (c) => c.getMyMilestones()],
+  ['getStarters', (c) => c.getStarters()],
+];
+
+describe('reads', () => {
+  it.each(READS)('%s is not found for a viewer the event is closed to', async (_name, read) => {
+    await expect(read(ctxFor(OUTSIDER).caller)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('is not found for a signed-out viewer before the event opens', async () => {
+    await expect(ctxFor().caller.getStarters()).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  // A tester's preview answer must not be served from the edge to signed-out viewers.
+  it('answers a tester in preview, and keeps that answer out of the edge cache', async () => {
+    const { caller, cache } = ctxFor(TESTER);
+    await expect(caller.getStarters()).resolves.toEqual([]);
+    expect(cache.skip).toBe(true);
+  });
+
+  it('edge-caches once the event is open to everyone', async () => {
+    flipt.isPublic = true;
+    vi.setSystemTime(AFTER_START);
+    const { caller, cache } = ctxFor(TESTER);
+    await expect(caller.getStarters()).resolves.toEqual([]);
+    expect(cache.skip).toBeUndefined();
+  });
+});
+
+describe('claimStarter', () => {
+  it('refuses a user who cannot play, before touching the database', async () => {
+    await expect(ctxFor(OUTSIDER).caller.claimStarter({ cosmeticId: 1 })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
+  });
+
+  // The control for the refusal above: the same call from a player reaches the claim's transaction.
+  it('lets a player through to the claim', async () => {
+    dbMock.dbWrite.$transaction.mockRejectedValueOnce(new Error('reached the claim') as never);
+    await expect(ctxFor(TESTER).caller.claimStarter({ cosmeticId: 1 })).rejects.toThrow(
+      'reached the claim'
+    );
+  });
+});

@@ -74,19 +74,23 @@ beforeAll(async () => {
   db = new PGlite();
   await db.exec(`
     CREATE TABLE "User" (
-      id int PRIMARY KEY, settings jsonb, "bannedAt" timestamptz, "deletedAt" timestamptz
+      id int PRIMARY KEY, settings jsonb, "bannedAt" timestamptz, "deletedAt" timestamptz,
+      "createdAt" timestamptz DEFAULT '2020-01-01', meta jsonb, flags int NOT NULL DEFAULT 0
     );
+    -- Read by getTurfStock's too-new check.
+    CREATE TABLE "CreatorMilestone" (key text PRIMARY KEY, threshold numeric);
     CREATE TABLE "Post" (id int PRIMARY KEY, "publishedAt" timestamptz, availability text);
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int, "postId" int, ingestion text DEFAULT 'Scanned',
-      "tosViolation" boolean DEFAULT false, "needsReview" text, "blockedFor" text
+      "tosViolation" boolean DEFAULT false, "acceptableMinor" boolean DEFAULT false, "needsReview" text, "blockedFor" text
     );
     CREATE TABLE "Collection" (id int PRIMARY KEY, mode text);
     CREATE TABLE "CollectionItem" (id serial PRIMARY KEY, "collectionId" int, "imageId" int);
-    -- contestEntry also reads running flag Crucibles.
+    -- contestEntry also reads running flag Crucibles and today's flags.
     CREATE TYPE "CrucibleStatus" AS ENUM ('Pending', 'Active', 'Completed', 'Cancelled');
     CREATE TABLE "Crucible" (id int PRIMARY KEY, status "CrucibleStatus", "eventTags" text[]);
     CREATE TABLE "CrucibleEntry" (id serial PRIMARY KEY, "crucibleId" int, "imageId" int);
+    CREATE TABLE "FlagDay" (id serial PRIMARY KEY, event text, "startsAt" timestamp(3), "closesAt" timestamp(3), "imageIds" int[]);
     -- Read by getTurfStock's count of the player's live hats; empty here.
     CREATE TABLE "EventTurfSticker" (
       id bigserial PRIMARY KEY, event text, "imageId" int, "userId" int, team text,

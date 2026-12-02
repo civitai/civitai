@@ -49,6 +49,22 @@ const presets = [
 ];
 
 /**
+ * The mask after ticking or unticking `level`, or null when that would leave none. Only offered
+ * levels survive: a mask saved before the level cap can carry Blocked.
+ */
+export function toggleLevel(value: number, level: number, checked: boolean): number | null {
+  let levels = parseBitwiseBrowsingLevel(value).filter((l) =>
+    (selectableLevels as readonly number[]).includes(l)
+  );
+  if (checked) {
+    if (!levels.includes(level)) levels.push(level);
+  } else {
+    levels = levels.filter((l) => l !== level);
+  }
+  return levels.length ? flagifyBrowsingLevel(levels) : null;
+}
+
+/**
  * Content rating selector for challenges.
  * Allows selecting which NSFW levels are allowed for entries.
  * Compatible with withController HOC for form integration.
@@ -72,20 +88,8 @@ export function ContentRatingSelect({
   const availablePresets = restrictToSfw ? presets.slice(0, 1) : presets;
 
   const handleLevelToggle = (level: (typeof selectableLevels)[number], checked: boolean) => {
-    let newLevels = [...selectedLevels];
-
-    if (checked) {
-      if (!newLevels.includes(level)) {
-        newLevels.push(level);
-      }
-    } else {
-      newLevels = newLevels.filter((l) => l !== level);
-    }
-
-    // Ensure at least one level remains selected
-    if (newLevels.length === 0) return;
-
-    onChange?.(flagifyBrowsingLevel(newLevels));
+    const next = toggleLevel(value, level, checked);
+    if (next !== null) onChange?.(next);
   };
 
   const handlePreset = (presetValue: number) => {

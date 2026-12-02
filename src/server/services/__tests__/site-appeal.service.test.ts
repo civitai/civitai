@@ -11,6 +11,7 @@ import {
   submitSiteAppeal,
 } from '~/server/services/site-appeal.service';
 import { submitSiteAppealSchema } from '~/server/schema/site-appeal.schema';
+import { APPEAL_REFUSED_WHILE_IMPERSONATING } from '~/shared/utils/appeal';
 import {
   AppealCategory,
   AppealStatus,
@@ -113,7 +114,6 @@ describe('submitSiteAppeal', () => {
       ['someone else’s', { ...removed, userId: 999 }],
       ['a deleted', { ...removed, deletedAt: new Date() }],
       ['an owner-unpublished', { ...removed, status: ModelStatus.Unpublished }],
-      ['a wipe-kept', { ...removed, meta: { removedWithOwner: true } }],
     ])('refuses %s model', async (_, model) => {
       dbWrite.model.findUnique.mockResolvedValue(model as never);
 
@@ -271,17 +271,6 @@ describe('submitSiteAppeal cooldown', () => {
 describe('getSiteAppealState', () => {
   const { dbRead } = dbMock;
 
-  it('lists no model a content wipe kept', async () => {
-    dbRead.model.findMany.mockResolvedValueOnce([
-      { id: 2, name: 'taken down', meta: {} },
-      { id: 1, name: 'kept by a wipe', meta: { removedWithOwner: true } },
-    ] as never);
-
-    const state = await getSiteAppealState({ user: USER });
-
-    expect(state.models).toEqual([{ id: 2, name: 'taken down' }]);
-  });
-
   beforeEach(() => {
     dbWrite.user.findUnique.mockResolvedValue({ bannedAt: null, muted: true } as never);
     dbRead.model.findMany.mockResolvedValue([]);
@@ -323,5 +312,21 @@ describe('getSiteAppealState', () => {
       'resolvedMessage',
       'status',
     ]);
+  });
+});
+
+// An appeal is the user's own act: a moderator impersonating a restricted user files none for them,
+// which would also block the user's own filing as already pending.
+describe('submitSiteAppeal while impersonating', () => {
+  it('refuses before reading or writing anything', async () => {
+    await expect(
+      submitSiteAppeal({
+        user: USER,
+        input: { category: AppealCategory.Account, message: MESSAGE },
+        impersonatedBy: 5,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: APPEAL_REFUSED_WHILE_IMPERSONATING });
+    expect(dbWrite.user.findUnique).not.toHaveBeenCalled();
+    expect(dbWrite.appeal.create).not.toHaveBeenCalled();
   });
 });

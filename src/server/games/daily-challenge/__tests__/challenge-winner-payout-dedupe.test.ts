@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { answerSendableImages } from '~/__tests__/mocks/sendable-images';
+import { winnersVia } from '~/server/games/daily-challenge/__tests__/persisted-winner.fixture';
 import type * as PrizeService from '~/server/services/prize.service';
 import client from 'prom-client';
 // Namespace type-imports (erased at compile time, so they are safe above the hoisted vi.mock calls)
@@ -49,6 +51,7 @@ const {
   mockUpdateChallengeStatus,
   mockRefundUserChallengeFunds,
   mockCreateChallengeWinner,
+  mockCreateChallengeWinners,
   mockGetChallengeById,
   mockCreatePrizes,
   mockCreateBuzzTransactionMany,
@@ -65,6 +68,7 @@ const {
   mockUpdateChallengeStatus: vi.fn().mockResolvedValue(undefined),
   mockRefundUserChallengeFunds: vi.fn().mockResolvedValue({ refundedEntries: 0 }),
   mockCreateChallengeWinner: vi.fn(),
+  mockCreateChallengeWinners: vi.fn(),
   mockGetChallengeById: vi.fn().mockResolvedValue(null),
   mockCreatePrizes: vi.fn().mockResolvedValue([]),
   mockCreateBuzzTransactionMany: vi.fn().mockResolvedValue(undefined),
@@ -107,12 +111,13 @@ vi.mock('~/server/games/daily-challenge/daily-challenge.utils', async () => {
 
 vi.mock('~/server/games/daily-challenge/challenge-helpers', () => ({
   challengeClaimStillHeld: vi.fn().mockResolvedValue(true),
+  claimChallengeSettlement: vi.fn().mockResolvedValue(true),
   completeChallengeIfClaimHeld: vi.fn().mockResolvedValue(true),
   claimChallengeForCompletion: mockClaimChallengeForCompletion,
   computeDynamicPool: vi.fn(),
   distributePrizes: vi.fn(),
   createChallengeRecord: vi.fn(),
-  createChallengeWinner: mockCreateChallengeWinner,
+  createChallengeWinners: mockCreateChallengeWinners,
   getChallengeById: mockGetChallengeById,
   getChallengeEntryCount: vi.fn().mockResolvedValue(0),
   getExistingWinnersForRetry: mockGetExistingWinnersForRetry,
@@ -331,6 +336,7 @@ function stubUniqueWinnerTable() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  answerSendableImages(mockDbWriteQueryRaw);
   __resetChallengeMetricsForTest();
   mockDbWriteExecuteRaw.mockResolvedValue(1);
   mockGetChallengeConfig.mockResolvedValue(BASE_CONFIG);
@@ -344,6 +350,7 @@ beforeEach(() => {
   mockDbWriteChallengeFindUnique.mockResolvedValue({ prizePool: 0, prizeDistribution: null });
   mockGetChallengeById.mockResolvedValue(null);
   mockCreatePrizes.mockResolvedValue([]);
+  mockCreateChallengeWinners.mockImplementation(winnersVia(mockCreateChallengeWinner));
   // Default: the happy path, one invocation — same as real `withRetries` when nothing throws.
   mockWithRetries.mockImplementation((fn: (remaining: number) => unknown) => fn(3));
 });
@@ -549,6 +556,61 @@ describe('winner payout keys on the PERSISTED placement (duplicate-payout guard)
     expect(paidAmountsById()).toEqual({
       [`challenge-winner-prize-${CHALLENGE_ID}-100-place-1`]: 500,
     });
+  });
+});
+
+describe('a run that could not write the podium pays nothing (#3842)', () => {
+  const twoEntrants = () => {
+    mockChallengeJudgeRow(ChallengeSource.System);
+    mockJudgedEntryRows([
+      { imageId: 1, userId: 100, username: 'alice' },
+      { imageId: 2, userId: 200, username: 'bob' },
+    ]);
+    mockDbWriteQueryRaw.mockResolvedValueOnce([]);
+    mockGenerateWinners.mockResolvedValue({
+      process: 'llm',
+      outcome: 'llm-picked',
+      model: 'test-model',
+      usage: {},
+      winners: [
+        { creator: 'bob', creatorId: 200, reason: 'best' },
+        { creator: 'alice', creatorId: 100, reason: 'second' },
+      ],
+    });
+  };
+  const claimLostLogged = async () => {
+    const { logToAxiom } = await import('~/server/logging/client');
+    return vi
+      .mocked(logToAxiom)
+      .mock.calls.some(
+        ([arg]) => (arg as { name?: string }).name === 'challenge-completion-claim-lost'
+      );
+  };
+
+  it.each(['claim-lost', 'winners-exist'] as const)(
+    'the fresh path stops before any payout when the write reports %s',
+    async (reason) => {
+      twoEntrants();
+      mockCreateChallengeWinners.mockResolvedValueOnce({ written: false, reason });
+
+      await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+      expect(mockCreatePrizes).not.toHaveBeenCalled();
+      expect(mockCreateBuzzTransactionMany).not.toHaveBeenCalled();
+      expect(await claimLostLogged()).toBe(true);
+    }
+  );
+
+  it('the sole-entrant path stops before any payout when the claim was lost', async () => {
+    mockChallengeJudgeRow(ChallengeSource.System);
+    mockJudgedEntryRows([{ imageId: 1, userId: 100, username: 'alice' }]);
+    mockDbWriteQueryRaw.mockResolvedValueOnce([]);
+    mockCreateChallengeWinners.mockResolvedValueOnce({ written: false, reason: 'claim-lost' });
+
+    await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+    expect(mockCreatePrizes).not.toHaveBeenCalled();
+    expect(await claimLostLogged()).toBe(true);
   });
 });
 

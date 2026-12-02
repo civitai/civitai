@@ -1,6 +1,7 @@
 import { recordGallerySourceRating } from '~/components/form-graph/generation/useFlux3MatureSource';
-import type { RemixKind } from '~/shared/constants/remix.constants';
-import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
+import { isImageShownBlocked } from '~/shared/utils/image-blocked';
+import type { RemixEngine, RemixKind } from '~/shared/constants/remix.constants';
+import { songAllowsRemix } from '~/shared/form-graph/generation/audio/song-metadata';
 import {
   getEngineRefusal,
   getRemixEngine,
@@ -32,7 +33,7 @@ export {
  * available while a scan is pending — only a blocked image loses it.
  */
 export function isReuseRefused(image: RemixSourceImage): boolean {
-  return image.ingestion === ImageIngestionStatus.Blocked || !!image.blockedFor;
+  return isImageShownBlocked(image);
 }
 
 /** Remix kinds that need only the image itself. */
@@ -70,8 +71,12 @@ export function getSoleRemixOption(image: RemixSourceImage): RemixOptionKey | un
   return options.length === 1 ? options[0] : undefined;
 }
 
-/** Whether the original prompt-and-resource path has anything to offer. */
-export function canReusePrompt(image: RemixSourceImage): boolean {
+/**
+ * Whether the original prompt-and-resource path has anything to offer. A song's owner can turn it
+ * off, which only a payload carrying the song's `metadata` can show.
+ */
+export function canReusePrompt(image: RemixSourceImage & { metadata?: unknown }): boolean {
+  if (image.type === 'audio' && !songAllowsRemix(image.metadata)) return false;
   return !!(image.hasPositivePrompt ?? image.hasMeta);
 }
 
@@ -97,8 +102,17 @@ async function resolveDimensions(image: RemixSourceImage, sourceUrl: string) {
  * slower engine fetch resolves last and overwrites whatever the user opened in
  * the meantime — including the form they are already typing in.
  */
-export async function startRemix({ kind, image }: { kind: RemixKind; image: RemixSourceImage }) {
-  const engine = getRemixEngine(kind, image);
+export async function startRemix({
+  kind,
+  image,
+  engine: engineOverride,
+}: {
+  kind: RemixKind;
+  image: RemixSourceImage;
+  /** Replaces the engine picked from the source's rating, e.g. a model the viewer must use. */
+  engine?: RemixEngine;
+}) {
+  const engine = engineOverride ?? getRemixEngine(kind, image);
   generationGraphPanel.open(undefined, { preserveEntryAction: true });
 
   const sourceUrl = getRemixSourceUrl(image);

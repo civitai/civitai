@@ -12,7 +12,7 @@ import {
 } from '@civitai/shared/post-scheduling';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { BackButton } from '~/components/BackButton/BackButton';
-import ConfirmDialog from '~/components/Dialog/Common/ConfirmDialog';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import {
   FileUploadProvider,
@@ -629,17 +629,14 @@ function ReviewScreen({
         : '',
       'You can move or unschedule any of them from your posts.',
     ].filter(Boolean);
-    dialogStore.trigger({
-      component: ConfirmDialog,
-      props: {
-        title: `Schedule ${toSubmit.length} ${toSubmit.length === 1 ? 'post' : 'posts'}?`,
-        message: notes.join(' '),
-        labels: { confirm: 'Schedule', cancel: 'Cancel' },
-        onConfirm: () => {
-          setHardFailure(null);
-          onSubmitted();
-          setSubmitting(toSubmit);
-        },
+    openConfirm({
+      title: `Schedule ${toSubmit.length} ${toSubmit.length === 1 ? 'post' : 'posts'}?`,
+      message: notes.join(' '),
+      labels: { confirm: 'Schedule', cancel: 'Cancel' },
+      onConfirm: () => {
+        setHardFailure(null);
+        onSubmitted();
+        setSubmitting(toSubmit);
       },
     });
   };

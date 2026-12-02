@@ -1,11 +1,12 @@
 /**
- * `/apps` "My apps" — the tile grid packs from the left at a fixed tile width.
+ * `/apps` "My apps" — the launcher grid's geometry and motion.
  *
- * What a viewer would notice: two apps stretched across the page, hundreds of pixels apart,
- * because each tile took an equal share of the row. This renders the real `AppsHomeBody` and
- * measures boxes, in the `geometry` project because the grid is a Tailwind utility and the
- * `component` tier does not load Tailwind (the harness asserts the cascade arrived first, so a
- * missing stylesheet fails the run instead of reproducing the defect's numbers).
+ * What a viewer would notice: on a phone, too few or too small icons per row, or a sideways
+ * scroll; two apps stretched across a desktop page; and motion that ignores
+ * `prefers-reduced-motion`. This renders the real `AppsHomeBody`
+ * and measures boxes in the `geometry` project, which loads the real app cascade (the harness
+ * asserts the cascade arrived first, so a missing stylesheet fails the run instead of
+ * reproducing the defect's numbers).
  *
  * The page gutter is modelled as 16px of padding on each side, as the apps container has.
  */
@@ -16,6 +17,7 @@ import {
   PHONE_VIEWPORT,
   cascadeEvidence,
   renderAtViewport,
+  withReducedMotion,
 } from '../../../test/geometry-setup';
 import { makeTrpcProxy } from '../../../test/trpcProxyStub';
 import type * as TrpcMod from '~/utils/trpc';
@@ -64,6 +66,9 @@ const app = (n: number): MyAppRow => ({
 
 const DESKTOP = { width: 1280, height: 900 } as const;
 
+/** Wait out every running CSS animation (the staggered mount), so boxes are at rest. */
+const settleAnimations = () => Promise.all(document.getAnimations().map((a) => a.finished));
+
 async function tilesAt(viewport: { width: number; height: number }, count: number) {
   mocks.apps = Array.from({ length: count }, (_, i) => app(i + 1));
   await renderAtViewport(
@@ -72,12 +77,26 @@ async function tilesAt(viewport: { width: number; height: number }, count: numbe
     </div>,
     viewport
   );
+  // The tiles scale in on mount, and a box measured mid-animation is the scaled one.
+  await settleAnimations();
   const grid = document.querySelector('[data-testid="apps-home-grid"]') as HTMLElement;
   const tiles = [...document.querySelectorAll('[data-testid="apps-home-tile"]')].map((t) =>
     t.getBoundingClientRect()
   );
-  return { grid: grid.getBoundingClientRect(), tiles, doc: document.documentElement };
+  const getApps = (
+    document.querySelector('[data-testid="apps-home-get-apps-tile"]') as HTMLElement
+  ).getBoundingClientRect();
+  return {
+    grid: grid.getBoundingClientRect(),
+    gridEl: grid,
+    tiles,
+    getApps,
+    doc: document.documentElement,
+  };
 }
+
+/** How many tiles share the first row. */
+const firstRow = (tiles: DOMRect[]) => tiles.filter((t) => t.top === tiles[0].top).length;
 
 describe('My apps grid', () => {
   test('the harness is measuring the real cascade', async () => {
@@ -88,40 +107,44 @@ describe('My apps grid', () => {
     cleanup();
   });
 
-  test('two apps on a desktop sit side by side at the left', async () => {
-    const { grid, tiles } = await tilesAt(DESKTOP, 2);
+  test('two apps on a desktop sit side by side at the left, then "Get apps"', async () => {
+    const { grid, tiles, getApps } = await tilesAt(DESKTOP, 2);
     expect(tiles).toHaveLength(2);
     expect(tiles[0].left).toBe(grid.left);
-    expect(tiles[0].width).toBe(104);
-    const gap = tiles[1].left - tiles[0].right;
-    expect(gap).toBe(20);
+    expect(tiles[0].width).toBe(80);
+    expect(tiles[1].left - tiles[0].right).toBe(28);
+    expect(getApps.left - tiles[1].right).toBe(28);
+    expect(getApps.top).toBe(tiles[0].top);
     cleanup();
   });
 
-  test('a phone gets 96px tiles, three per row at 360 wide, with no sideways scroll', async () => {
+  test('🔴 a phone (360 and 390 wide) gets FOUR big icons per row, square, with no sideways scroll', async () => {
     for (const vp of [NARROW_PHONE_VIEWPORT, PHONE_VIEWPORT]) {
-      const { tiles, doc } = await tilesAt(vp, 7);
-      expect(tiles[0].width).toBe(96);
-      expect(tiles[1].left - tiles[0].right).toBe(16);
-      expect(tiles[3].top - tiles[0].bottom).toBeGreaterThanOrEqual(24);
-      expect(tiles.filter((t) => t.top === tiles[0].top)).toHaveLength(3);
+      const { tiles, gridEl, doc } = await tilesAt(vp, 9);
+      expect(firstRow(tiles)).toBe(4);
+      // The tile is the icon: no name row under it.
+      expect(tiles[0].width).toBeGreaterThanOrEqual(64);
+      expect(Math.abs(tiles[0].height - tiles[0].width)).toBeLessThanOrEqual(1);
+      expect(tiles[1].left - tiles[0].right).toBeCloseTo(16, 0);
+      expect(tiles[4].top - tiles[0].bottom).toBeCloseTo(20, 0);
+      expect(gridEl.scrollWidth).toBeLessThanOrEqual(gridEl.clientWidth);
       expect(doc.scrollWidth).toBeLessThanOrEqual(vp.width);
       cleanup();
     }
   });
 
-  test('the tile width steps at the sm breakpoint, not before or after', async () => {
-    for (const [width, tile] of [
-      [700, 96],
-      [800, 104],
-    ] as const) {
-      const { tiles } = await tilesAt({ width, height: 900 }, 2);
-      expect(tiles[0].width).toBe(tile);
-      cleanup();
-    }
+  test('columns grow with the width below sm, and lock to 80px tracks from sm', async () => {
+    const below = await tilesAt({ width: 700, height: 900 }, 12);
+    expect(firstRow(below.tiles)).toBeGreaterThan(4);
+    expect(below.tiles[0].width).toBeGreaterThanOrEqual(64);
+    expect(below.tiles[0].width).not.toBe(80);
+    cleanup();
+    const above = await tilesAt({ width: 800, height: 900 }, 2);
+    expect(above.tiles[0].width).toBe(80);
+    cleanup();
   });
 
-  test('a long name stays on one ellipsised line inside its tile and the ⋮ stays reachable', async () => {
+  test('a long name changes nothing: the tile stays a square icon and its ⋮ stays in the tile', async () => {
     const LONG = 'Pixel Forge Ultra Deluxe Background Remover And Upscaler Studio';
     mocks.apps = [{ ...app(1), name: LONG }];
     await renderAtViewport(
@@ -130,16 +153,43 @@ describe('My apps grid', () => {
       </div>,
       NARROW_PHONE_VIEWPORT
     );
-    const name = document.querySelector('[data-testid="apps-home-tile-name"]') as HTMLElement;
-    const css = getComputedStyle(name);
-    expect(css.whiteSpace).toBe('nowrap');
-    expect(css.textOverflow).toBe('ellipsis');
-    expect(name.scrollWidth).toBeGreaterThan(name.clientWidth);
+    await settleAnimations();
     const tile = document.querySelector('[data-testid="apps-home-tile"]') as HTMLElement;
-    expect(name.getBoundingClientRect().right).toBeLessThanOrEqual(
-      tile.getBoundingClientRect().right + 0.5
-    );
+    const r = tile.getBoundingClientRect();
+    expect(Math.abs(r.height - r.width)).toBeLessThanOrEqual(1);
+    expect(tile.innerText.trim()).toBe('P');
     expect(document.querySelectorAll('[data-testid="apps-home-tile-menu"]')).toHaveLength(1);
     cleanup();
+  });
+});
+
+describe('My apps motion', () => {
+  /** The mount animation on a tile and the press/hover transition on its icon. */
+  async function motionAt() {
+    await tilesAt(PHONE_VIEWPORT, 2);
+    const tile = document.querySelector('[data-testid="apps-home-tile"]') as HTMLElement;
+    const icon = tile.querySelector('[data-testid="apps-home-tile-launch"] > span') as HTMLElement;
+    const t = getComputedStyle(tile);
+    const i = getComputedStyle(icon);
+    const out = {
+      animationName: t.animationName,
+      animationDuration: t.animationDuration,
+      transitionDurations: i.transitionDuration.split(',').map((d) => d.trim()),
+    };
+    cleanup();
+    return out;
+  }
+
+  test('🔴 tiles fade/scale in and icons transition; under prefers-reduced-motion, neither', async () => {
+    // Control: without the preference, the motion is there (so the reduced arm below is not
+    // passing on a grid that never animated).
+    const normal = await motionAt();
+    expect(normal.animationName).not.toBe('none');
+    expect(normal.animationDuration).not.toBe('0s');
+    expect(normal.transitionDurations.some((d) => d !== '0s')).toBe(true);
+
+    const reduced = await withReducedMotion(() => motionAt());
+    expect(reduced.animationName).toBe('none');
+    expect(reduced.transitionDurations.every((d) => d === '0s')).toBe(true);
   });
 });

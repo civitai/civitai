@@ -19,7 +19,7 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import clsx from 'clsx';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
-import { UserMenu } from '~/components/AppLayout/AppHeader/UserMenu';
+import { UserMenu } from '~/components/AppLayout/AppHeader/UserMenuSwitch';
 import { CreateMenu } from '~/components/AppLayout/AppHeader/CreateMenu';
 import { YellowBuzzMigrationNotice } from '~/components/Alerts/YellowBuzzMigrationNotice';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
@@ -64,15 +64,17 @@ export function AppHeader({ renderSearchComponent = defaultRenderSearchComponent
   const onSearchDone = () => setShowSearch(false);
 
   // Finds the input in the DOM because a ref passed to the `dynamic` search component lands on
-  // next/dynamic's own handle, not on the input. The category select inside the search is hidden at
-  // this width, so take the first input that is shown. iOS Safari may still ignore a focus() made
-  // outside the tap, which is why the close button below does not depend on it.
+  // next/dynamic's own handle, not on the input. The search box is the `type="search"` input, not
+  // the category select before it; a search without one gets its first input that is shown. iOS
+  // Safari may still ignore a focus() made outside the tap, which is why the close button below
+  // does not depend on it.
   useEffect(() => {
     if (!showSearch) return;
-    const inputs = searchWrapperRef.current?.querySelectorAll('input') ?? [];
-    Array.from(inputs)
-      .find((input) => input.offsetParent !== null)
-      ?.focus();
+    const wrapper = searchWrapperRef.current;
+    const inputs = Array.from(wrapper?.querySelectorAll('input') ?? []).filter(
+      (input) => input.offsetParent !== null
+    );
+    (inputs.find((input) => input.type === 'search') ?? inputs[0])?.focus();
   }, [showSearch]);
 
   return (

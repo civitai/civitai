@@ -5,8 +5,6 @@ import type * as PostController from '~/server/controllers/post.controller';
 import type * as PostService from '~/server/services/post.service';
 import type * as ImageService from '~/server/services/image.service';
 import type * as VisibilityService from '~/server/services/model-version-visibility.service';
-import type * as RemixProvenance from '~/server/services/orchestrator/remix-provenance';
-import type * as CacheHelpers from '~/server/utils/cache-helpers';
 import type * as DbLagHelpers from '~/server/db/db-lag-helpers';
 import type { ProtectedContext } from '~/server/createContext';
 import { scheduleBatchSchema, type ScheduleBatchInput } from '~/server/schema/post.schema';
@@ -24,7 +22,6 @@ const {
   recomputeNsfw,
   bustPostCaches,
   resolveToolTechnique,
-  resolveProvenance,
   attachResource,
   enqueueIngestion,
   prodFlag,
@@ -42,7 +39,6 @@ const {
   recomputeNsfw: vi.fn(),
   bustPostCaches: vi.fn(),
   resolveToolTechnique: vi.fn(),
-  resolveProvenance: vi.fn(),
   attachResource: vi.fn(),
   enqueueIngestion: vi.fn(),
   prodFlag: { isProd: null as boolean | null },
@@ -101,14 +97,6 @@ vi.mock('~/server/services/image.service', async (importOriginal) => ({
   createImageResources: createResources,
   deleteImages: deleteImageRows,
   enqueueImageIngestion: enqueueIngestion,
-}));
-vi.mock('~/server/services/orchestrator/remix-provenance', async (importOriginal) => ({
-  ...(await importOriginal<typeof RemixProvenance>()),
-  resolveVerifiedSourceImageIds: resolveProvenance,
-}));
-vi.mock('~/server/utils/cache-helpers', async (importOriginal) => ({
-  ...(await importOriginal<typeof CacheHelpers>()),
-  bustCacheTag: vi.fn(async () => undefined),
 }));
 vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => ({
   ...(await importOriginal<typeof DbLagHelpers>()),
@@ -188,6 +176,12 @@ const unadoptions = () =>
 
 const existingPosts = (dates: Date[]) =>
   dbMock.dbWrite.$queryRaw.mockResolvedValue(dates.map((publishedAt) => ({ publishedAt })));
+
+/** The ids each `deleteImageRows` / `deletePostRows` call on `table` was given. */
+const deletesFrom = (table: 'Image' | 'Post') =>
+  dbMock.dbWrite.$queryRaw.mock.calls
+    .filter(([strings]) => (strings as string[]).join('?').includes(`DELETE FROM "${table}"`))
+    .map(([, ids]) => ids);
 
 const nothingWritten = () => {
   expect(createPost).not.toHaveBeenCalled();
@@ -360,7 +354,7 @@ describe('scheduleBatch', () => {
     });
     expect(createResources).not.toHaveBeenCalled();
     expect(updatePost).not.toHaveBeenCalled();
-    expect(dbMock.dbWrite.post.delete).toHaveBeenCalledWith({ where: { id: 100 } });
+    expect(deletesFrom('Post')).toEqual([[100]]);
   });
 
   it('hands the images back to the draft when it rolls back, deleting no row', async () => {
@@ -375,8 +369,8 @@ describe('scheduleBatch', () => {
     );
     expect(literal(unadopt[1])).toBe("'batchDraft'");
     expect(unadopt[2]).toBe(100);
-    expect(dbMock.dbWrite.post.delete).toHaveBeenCalledWith({ where: { id: 100 } });
-    expect(dbMock.dbWrite.image.deleteMany).not.toHaveBeenCalled();
+    expect(deletesFrom('Post')).toEqual([[100]]);
+    expect(deletesFrom('Image')).toEqual([]);
     expect(deleteImageRows).not.toHaveBeenCalled();
     expect(removePost).not.toHaveBeenCalled();
   });
@@ -393,8 +387,10 @@ describe('scheduleBatch', () => {
     expect(announceReviewsInBackground).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ reviewIds: [77] })
     );
-    const capture = dbMock.dbWrite.$queryRaw.mock.invocationCallOrder.at(-1)!;
-    expect(capture).toBeLessThan(dbMock.dbWrite.post.delete.mock.invocationCallOrder[0]);
+    const { calls, invocationCallOrder } = dbMock.dbWrite.$queryRaw.mock;
+    const order = (match: string) =>
+      invocationCallOrder[calls.findIndex(([s]) => (s as string[]).join('?').includes(match))];
+    expect(order('"releasedAt" IS NULL')).toBeLessThan(order('DELETE FROM "Post"'));
   });
 
   it('masks a server-side failure message', async () => {
@@ -523,7 +519,7 @@ describe('scheduleBatch', () => {
     expect(createPost).toHaveBeenCalledTimes(2);
     expect(removePost).not.toHaveBeenCalled();
     expect(unadoptions()).toEqual([101]);
-    expect(dbMock.dbWrite.post.delete).toHaveBeenCalledWith({ where: { id: 101 } });
+    expect(deletesFrom('Post')).toEqual([[101]]);
     expect(updatePost).toHaveBeenCalledTimes(1);
     expect(updatePost.mock.calls[0][0].input.id).toBe(100);
   });
@@ -545,12 +541,15 @@ describe('scheduleBatch', () => {
 
   it('still reports the failure when the compensating delete throws', async () => {
     updatePost.mockRejectedValueOnce(new TRPCError({ code: 'BAD_REQUEST', message: 'nope' }));
-    dbMock.dbWrite.post.delete.mockRejectedValueOnce(new Error('delete failed'));
+    dbMock.dbWrite.$queryRaw.mockImplementation((async (strings: string[]) => {
+      if (strings.join('?').includes('DELETE FROM "Post"')) throw new Error('delete failed');
+      return [];
+    }) as never);
 
     const result = await scheduleBatch({ input: batchOf([at(2)]), ctx: ctxFor() });
 
     expect(result).toEqual({ created: [], failedAt: 0, message: 'nope' });
-    expect(dbMock.dbWrite.post.delete).toHaveBeenCalledWith({ where: { id: 100 } });
+    expect(deletesFrom('Post')).toEqual([[100]]);
   });
 });
 
@@ -593,17 +592,19 @@ function worldOf(posts: WorldPost[] = []) {
     byId(postId).imageIds.push(imageId);
     return 1;
   }) as never);
-  dbMock.dbWrite.post.delete.mockImplementation((async ({ where }: { where: { id: number } }) => {
-    posts.splice(posts.indexOf(byId(where.id)), 1);
-    return { id: where.id };
-  }) as never);
   updatePost.mockImplementation(async (arg: { input: { id: number; publishedAt: Date } }) => {
     byId(arg.input.id).publishedAt = arg.input.publishedAt;
   });
-  dbMock.dbWrite.$queryRaw.mockImplementation((async () =>
-    posts
+  dbMock.dbWrite.$queryRaw.mockImplementation((async (strings: string[], ...values: unknown[]) => {
+    if (strings.join('?').includes('DELETE FROM "Post"')) {
+      const ids = values[0] as number[];
+      for (const id of ids) posts.splice(posts.indexOf(byId(id)), 1);
+      return [];
+    }
+    return posts
       .filter((post) => post.publishedAt && post.publishedAt >= START_OF_TODAY_UTC)
-      .map((post) => ({ publishedAt: post.publishedAt }))) as never);
+      .map((post) => ({ publishedAt: post.publishedAt }));
+  }) as never);
   type Where = {
     id?: { in: number[] };
     userId: number;
@@ -829,10 +830,16 @@ describe('scheduleBatch: the step breakdown a slow call logs', () => {
       images: 4,
       failed: false,
     });
-    expect(line.adoptMs as number).toBeGreaterThanOrEqual(15);
-    expect(line.durationMs as number).toBeGreaterThanOrEqual(line.adoptMs as number);
-    for (const key of ['lockWaitMs', 'lookupMs', 'validateMs', 'createPostMs', 'toolsMs'])
+    for (const key of [
+      'durationMs',
+      'lockWaitMs',
+      'lookupMs',
+      'validateMs',
+      'createPostMs',
+      'toolsMs',
+    ])
       expect(typeof line[key]).toBe('number');
+    expect(line.payload).toEqual({ adoptMs: expect.any(Number), resourcesMs: expect.any(Number) });
     // Nothing the creator wrote.
     expect(JSON.stringify(line)).not.toMatch(/Post 1|Post 2/);
   });
@@ -874,7 +881,6 @@ describe('persistBatchMedia', () => {
     let nextImageId = 1000;
     createImageRow.mockImplementation(async () => ({ id: nextImageId++ }));
     resolveToolTechnique.mockResolvedValue({ toolId: 3, techniqueId: undefined });
-    resolveProvenance.mockResolvedValue(null);
   });
 
   it('creates one postless, marked row per upload, with its resources, and maps each key to its id', async () => {
@@ -903,24 +909,21 @@ describe('persistBatchMedia', () => {
     expect(arg.skipIngestion).toBeUndefined();
   });
 
-  it('stores the provenance the resolver verified, never the client claim', async () => {
-    resolveProvenance.mockResolvedValue([77]);
+  it('has createImage check that every upload key was issued to the caller', async () => {
+    await persistBatchMedia({ input: { images: [upload('a'), upload('b')] }, user: OWNER });
 
+    expect(createImageRow.mock.calls.map(([arg]) => arg.clientUrl)).toEqual([true, true]);
+  });
+
+  it('stores no source images from an unsigned provenance claim', async () => {
     await persistBatchMedia({
       input: {
-        images: [
-          { ...upload('a'), generationWorkflowId: 'wf-1', meta: { extra: { provenance: 'x' } } },
-        ],
+        images: [{ ...upload('a'), meta: { extra: { provenance: 'unsigned-claim' } } }],
       },
       user: OWNER,
     });
 
-    expect(resolveProvenance).toHaveBeenCalledWith({
-      userId: OWNER.id,
-      provenance: 'x',
-      workflowId: 'wf-1',
-    });
-    expect(createImageRow.mock.calls[0][0]).toMatchObject({ verifiedSourceImageIds: [77] });
+    expect(createImageRow.mock.calls[0][0]).toMatchObject({ verifiedSourceImageIds: null });
     expect(createImageRow.mock.calls[0][0].generationWorkflowId).toBeUndefined();
   });
 });
@@ -968,17 +971,20 @@ describe('removeBatchMedia', () => {
 
     expect(result).toEqual({ removed: [1, 3] });
     expect(deleteImageRows).toHaveBeenCalledTimes(1);
-    const [ids, updatePosts, options] = deleteImageRows.mock.calls[0];
+    const [ids, options] = deleteImageRows.mock.calls[0];
     expect(ids).toEqual([1, 2, 3]);
-    expect(updatePosts).toBe(false);
+    // An owner actor: the delete path itself limits the rows to the caller's own.
+    expect(options).toMatchObject({
+      actor: { id: OWNER.id },
+      updatePosts: false,
+      queueKept: false,
+    });
     const where = options.onlyWhere.sql.replace(/\s+/g, ' ');
     expect(where).toMatch(
-      /^"Image"."userId" = \? AND "Image"."postId" IS NULL AND \("Image".metadata->>'batchDraft'\) = 'true'/
+      /^ "Image"."postId" IS NULL AND \("Image".metadata->>'batchDraft'\) = 'true'/
     );
     expect(where).toMatch(/"needsReview" IS DISTINCT FROM 'appeal'/);
     expect(where).toMatch(/"needsReview" IS DISTINCT FROM 'csam'/);
-    expect(where).toMatch(/AND NOT \( "Image"."userId" = -?\d+ OR/);
-    expect(options.onlyWhere.values[0]).toBe(OWNER.id);
     expect(dbMock.dbWrite.image.deleteMany).not.toHaveBeenCalled();
   });
 });
@@ -1007,7 +1013,7 @@ describe('batch-draft-images-cleanup', () => {
     const holds = call[1] as { sql: string };
     // The first two conjuncts are the partial index's predicate, spelled the same.
     expect(holds.sql.replace(/\s+/g, ' ')).toMatch(
-      /^ "Image"."postId" IS NULL AND \("Image".metadata->>'batchDraft'\) = 'true' AND "Image"."needsReview" IS DISTINCT FROM 'appeal' AND "Image"."needsReview" IS DISTINCT FROM 'csam' AND NOT \( "Image"."userId" = -?\d+ OR/
+      /^ "Image"."postId" IS NULL AND \("Image".metadata->>'batchDraft'\) = 'true' AND "Image"."needsReview" IS DISTINCT FROM 'appeal' AND "Image"."needsReview" IS DISTINCT FROM 'csam' $/
     );
     expect(call.slice(-2)).toEqual([cutoff, 500]);
   });
@@ -1024,9 +1030,14 @@ describe('batch-draft-images-cleanup', () => {
     expect(result).toEqual({ deleted: 501 });
     expect(deleteImageRows).toHaveBeenCalledTimes(2);
     expect(deleteImageRows.mock.calls[1][0]).toEqual([501]);
-    const where = deleteImageRows.mock.calls[0][2].onlyWhere.sql.replace(/\s+/g, ' ');
+    expect(deleteImageRows.mock.calls[0][1]).toMatchObject({
+      actor: { system: 'batch-draft-images-cleanup' },
+      updatePosts: false,
+      queueKept: false,
+    });
+    const where = deleteImageRows.mock.calls[0][1].onlyWhere.sql.replace(/\s+/g, ' ');
     expect(where).toMatch(
-      /^ "Image"."postId" IS NULL AND \("Image".metadata->>'batchDraft'\) = 'true' AND "Image"."needsReview" IS DISTINCT FROM 'appeal' AND "Image"."needsReview" IS DISTINCT FROM 'csam' AND NOT \(/
+      /^ "Image"."postId" IS NULL AND \("Image".metadata->>'batchDraft'\) = 'true' AND "Image"."needsReview" IS DISTINCT FROM 'appeal' AND "Image"."needsReview" IS DISTINCT FROM 'csam' $/
     );
     const cutoffs = (dbMock.dbRead.$queryRaw.mock.calls as RawCall[]).map((call) => call.at(-2));
     expect(cutoffs).toEqual([at(-24 * 7, 0), at(-24 * 7, 0)]);
@@ -1170,7 +1181,7 @@ describe('scheduleBatch: the extra resources listed on every image', () => {
       message: 'Too many resources on this image.',
     });
     expect(unadoptions()).toEqual([100, 101]);
-    expect(dbMock.dbWrite.post.delete.mock.calls.map(([arg]) => arg.where.id)).toEqual([100, 101]);
+    expect(deletesFrom('Post')).toEqual([[100], [101]]);
     expect(enqueueIngestion).not.toHaveBeenCalled();
   });
 

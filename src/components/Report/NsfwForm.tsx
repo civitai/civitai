@@ -5,7 +5,7 @@ import { reportNsfwDetailsSchema } from '~/server/schema/report.schema';
 import type { InputWrapperProps } from '@mantine/core';
 import { Accordion, Badge, Chip, Group, Input, Text } from '@mantine/core';
 import { entityModerationCategories } from '~/libs/moderation';
-import { InputTextArea } from '~/libs/form';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
 import type { TagVotableEntityType } from '~/libs/tags';
 import * as z from 'zod';
 

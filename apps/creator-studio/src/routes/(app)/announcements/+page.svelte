@@ -66,6 +66,7 @@
         announcement={editing}
         allowance={data.allowance}
         isMember={data.canAddLinkButtons}
+        postingAs={data.user.username}
         error={form?.scope === 'save' && form.subject === editingId ? (form.error ?? null) : null}
         onDone={close}
       />

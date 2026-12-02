@@ -18,6 +18,7 @@ import {
 import { DatePickerInput } from '@mantine/dates';
 import { IconDownload } from '@tabler/icons-react';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
+import { BankableCutoverNote, BankableMarkBadge } from '~/components/Buzz/BankableMarkBadge';
 import dayjs from '~/shared/utils/dayjs';
 import { useMemo, useState } from 'react';
 import { useRouter } from 'next/router';
@@ -26,7 +27,8 @@ import { NoContent } from '~/components/NoContent/NoContent';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
-import { TransactionType, buzzSpendTypes } from '~/shared/constants/buzz.constants';
+import { buzzBankTypes, buzzSpendTypes } from '~/shared/constants/buzz.constants';
+import { BANKABLE_CUTOVER } from '~/shared/constants/creator-program.constants';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { formatDate } from '~/utils/date-helpers';
 import { trpc } from '~/utils/trpc';
@@ -34,13 +36,13 @@ import { parseBuzzTransactionDetails } from '~/utils/buzz';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { RoutedDialogLink } from '~/components/Dialog/RoutedDialogLink';
 import {
-  GENERATION_TIP_FILTER,
+  TRANSACTION_TYPE_FILTER_OPTIONS,
   filterTransactionsByDisplayType,
   formatSignedAmount,
   getServerTransactionType,
   getTransactionBadgeLabel,
   getTransactionDescription,
-  mergeWorkflowRefundsByPage,
+  mergeWorkflowRefundsAcrossPages,
 } from '~/utils/buzz-transaction-display';
 import { capitalize } from '~/utils/string-helpers';
 import { showErrorNotification } from '~/utils/notifications';
@@ -48,22 +50,6 @@ import type {
   BuzzTransactionDetails,
   GetUserBuzzTransactionsMultiSchema,
 } from '~/server/schema/buzz.schema';
-
-const transactionTypes = [
-  TransactionType[TransactionType.Tip],
-  TransactionType[TransactionType.Reward],
-  TransactionType[TransactionType.Generation],
-  TransactionType[TransactionType.Refund],
-  TransactionType[TransactionType.Training],
-  TransactionType[TransactionType.Purchase],
-  TransactionType[TransactionType.Bounty],
-  TransactionType[TransactionType.Sell],
-  TransactionType[TransactionType.Compensation],
-  GENERATION_TIP_FILTER,
-  TransactionType[TransactionType.Donation],
-  TransactionType[TransactionType.Bid],
-  TransactionType[TransactionType.Redeemable],
-];
 
 function safeJsonParse(body: string): { error?: string } {
   try {
@@ -119,12 +105,16 @@ export default function UserTransactions() {
   const transactions = useMemo(
     () =>
       filterTransactionsByDisplayType(
-        // Per page, so a charge and refund split across pages stay two rows and nothing refetches.
-        mergeWorkflowRefundsByPage(data?.pages.map((page) => page.transactions) ?? []),
+        // Over every loaded page, so a charge and refund that land on different pages still fold.
+        mergeWorkflowRefundsAcrossPages(data?.pages.map((page) => page.transactions) ?? []),
         typeChoice
       ),
     [data, typeChoice]
   );
+
+  const showsPreCutoverBankRows =
+    filters.start < BANKABLE_CUTOVER &&
+    filters.accountTypes.some((type) => buzzBankTypes.includes(type));
 
   const handleDateChange = (name: 'start' | 'end') => (value: Date | null) => {
     // Both bounds are required server-side, so a cleared date is a no-op.
@@ -258,7 +248,7 @@ export default function UserTransactions() {
             name="type"
             placeholder="Select a type"
             value={typeChoice}
-            data={transactionTypes}
+            data={TRANSACTION_TYPE_FILTER_OPTIONS}
             onChange={(value) => {
               setTypeChoice(value);
               setFilters((current) => ({ ...current, type: getServerTransactionType(value) }));
@@ -274,6 +264,7 @@ export default function UserTransactions() {
           <Alert color="red">{error.message}</Alert>
         ) : transactions.length ? (
           <Stack gap="md">
+            {showsPreCutoverBankRows && <BankableCutoverNote />}
             {transactions.map((transaction, index) => {
               const { amount, date, fromUser, toUser, details, type, workflowRefund } = transaction;
               const isDebit = amount < 0;
@@ -302,6 +293,7 @@ export default function UserTransactions() {
                             {capitalize(accountType)}
                           </Badge>
                         )}
+                        {transaction.bankable && <BankableMarkBadge mark={transaction.bankable} />}
                       </Group>
                       <Text c={isDebit ? 'red' : undefined}>
                         <Group gap={4}>

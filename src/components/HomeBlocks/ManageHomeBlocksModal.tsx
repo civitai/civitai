@@ -1,12 +1,7 @@
-import type { CSSProperties } from 'react';
 import { useEffect, useMemo, useState } from 'react';
 import { DndContext, PointerSensor, useSensor, useSensors, rectIntersection } from '@dnd-kit/core';
-import {
-  SortableContext,
-  arrayMove,
-  verticalListSortingStrategy,
-  useSortable,
-} from '@dnd-kit/sortable';
+import { SortableContext, arrayMove, verticalListSortingStrategy } from '@dnd-kit/sortable';
+import { SortableItem, SortableItemHandle } from '~/components/ImageUpload/SortableItem';
 import { trpc } from '~/utils/trpc';
 import type { HomeBlockGetAll } from '~/types/router';
 import type { HomeBlockMetaSchema } from '~/server/schema/home-block.schema';
@@ -26,7 +21,6 @@ import {
   useMantineTheme,
 } from '@mantine/core';
 import { IconGripVertical, IconInfoCircle, IconPlus, IconTrash } from '@tabler/icons-react';
-import { CSS } from '@dnd-kit/utilities';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
@@ -44,14 +38,17 @@ export default function ManageHomeBlocksModal() {
 }
 
 type Props = { onClose: VoidFunction };
-function ManageHomeBlocks({ onClose }: Props) {
+export function ManageHomeBlocks({ onClose }: Props) {
   const theme = useMantineTheme();
   const colorScheme = useComputedColorScheme('dark');
-  const { data: homeBlocks = [], isLoading: isLoadingOwnedHomeBlocks } =
+  const { data: homeBlocks, isLoading: isLoadingOwnedHomeBlocks } =
     trpc.homeBlock.getHomeBlocks.useQuery({
       withCoreData: true,
       ownedOnly: true,
     });
+  // Saving sets the whole list, so it needs the list: not after an error, and not while a first
+  // load made offline sits paused (no data, neither loading nor errored).
+  const ownedHomeBlocksMissing = homeBlocks === undefined;
   const { data: systemHomeBlocks = [], isLoading: isLoadingSystemHomeBlocks } =
     trpc.homeBlock.getSystemHomeBlocks.useQuery({
       permanent: false,
@@ -60,7 +57,7 @@ function ManageHomeBlocks({ onClose }: Props) {
   const utils = trpc.useUtils();
 
   const isLoading = isLoadingSystemHomeBlocks || isLoadingOwnedHomeBlocks;
-  const [items, setItems] = useState<HomeBlockGetAll>(homeBlocks);
+  const [items, setItems] = useState<HomeBlockGetAll>(homeBlocks ?? []);
   const [activeAccordion, setActionAccordion] = useState<string | null>('system-home-blocks');
   const { mutate: setHomeBlocksOrder, isPending: isUpdating } =
     trpc.homeBlock.setHomeBlockOrder.useMutation({
@@ -100,7 +97,8 @@ function ManageHomeBlocks({ onClose }: Props) {
 
   useEffect(() => {
     if (!isLoadingOwnedHomeBlocks) {
-      setItems(homeBlocks);
+      // Not a `= []` default on `data`: a fresh array each render would re-run this for ever.
+      setItems(homeBlocks ?? []);
     }
   }, [homeBlocks, isLoadingOwnedHomeBlocks]);
 
@@ -218,7 +216,20 @@ function ManageHomeBlocks({ onClose }: Props) {
           collisionDetection={rectIntersection}
         >
           <SortableContext items={items} strategy={verticalListSortingStrategy}>
-            {items.length === 0 && (
+            {ownedHomeBlocksMissing && (
+              <AlertWithIcon
+                py={5}
+                my="xs"
+                color="red"
+                title="Your home blocks could not be loaded"
+                icon={<IconInfoCircle />}
+                iconSize="lg"
+                radius="md"
+              >
+                <Text>Close this and try again. Saving is off until your blocks load.</Text>
+              </AlertWithIcon>
+            )}
+            {!ownedHomeBlocksMissing && items.length === 0 && (
               <AlertWithIcon
                 py={5}
                 my="xs"
@@ -242,7 +253,7 @@ function ManageHomeBlocks({ onClose }: Props) {
       </Stack>
 
       <Stack>
-        <Button mt="sm" disabled={isUpdating} onClick={handleSave}>
+        <Button mt="sm" disabled={isUpdating || ownedHomeBlocksMissing} onClick={handleSave}>
           {isUpdating ? 'Updating settings...' : 'Save'}
         </Button>
       </Stack>
@@ -257,33 +268,27 @@ function SortableHomeBlock({
   homeBlock: HomeBlockGetAll[number];
   onRemove?: (id: number) => void;
 }) {
-  const sortable = useSortable({ id: homeBlock.id });
-  const { attributes, listeners, isDragging, setNodeRef, transform, transition } = sortable;
-
-  const style: CSSProperties = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-    cursor: isDragging ? 'grabbing' : 'grab',
-    zIndex: isDragging ? 1 : undefined,
-    touchAction: 'none',
-  };
   const metadata = homeBlock.metadata as HomeBlockMetaSchema;
   const homeBlockName = metadata?.title || homeBlock.collection?.name;
 
   return (
-    <Card px="md" py={8} withBorder style={style} {...attributes} {...listeners} ref={setNodeRef}>
-      <Group wrap="nowrap" align="center">
-        <IconGripVertical />
-        <Text size="md" lineClamp={1}>
-          {homeBlockName}
-        </Text>
-        {onRemove && (
-          <LegacyActionIcon ml="auto" color="red" onClick={() => onRemove(homeBlock.id)}>
-            <IconTrash size={16} />
-          </LegacyActionIcon>
-        )}
-      </Group>
-    </Card>
+    <SortableItem id={homeBlock.id} withHandle>
+      <Card px="md" py={8} withBorder>
+        <Group wrap="nowrap" align="center">
+          <SortableItemHandle label={`Reorder ${homeBlockName}`} className="-m-1 p-1">
+            <IconGripVertical />
+          </SortableItemHandle>
+          <Text size="md" lineClamp={1}>
+            {homeBlockName}
+          </Text>
+          {onRemove && (
+            <LegacyActionIcon ml="auto" color="red" onClick={() => onRemove(homeBlock.id)}>
+              <IconTrash size={16} />
+            </LegacyActionIcon>
+          )}
+        </Group>
+      </Card>
+    </SortableItem>
   );
 }
 

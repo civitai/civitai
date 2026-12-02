@@ -1,3 +1,5 @@
+import { deletePostRows } from '@civitai/db-queries/content-deletion';
+import { kyselyOver } from '~/server/db/prisma-kysely';
 import { TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import {
@@ -45,7 +47,6 @@ import {
 } from '~/server/services/post.service';
 import { bustCacheTag } from '~/server/utils/cache-helpers';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
-import { userUnderLegalHoldSql } from '~/server/utils/legal-hold';
 import { refreshHasReceivedReviews } from '~/server/redis/caches';
 import {
   announceReviewsInBackground,
@@ -89,7 +90,6 @@ export function batchDraftDeletableSql() {
     AND ("Image".metadata->>${batchDraftKeyLiteral()}) = 'true'
     AND "Image"."needsReview" IS DISTINCT FROM 'appeal'
     AND "Image"."needsReview" IS DISTINCT FROM 'csam'
-    AND NOT ${userUnderLegalHoldSql(Prisma.raw('"Image"."userId"'))}
   `;
 }
 
@@ -139,6 +139,7 @@ export async function persistBatchMedia({
       userId: user.id,
       toolIds: toolId ? [toolId] : undefined,
       techniqueIds: techniqueId ? [techniqueId] : undefined,
+      clientUrl: true,
     });
     // Before the scan result lands: its review rules read the image's resources.
     await createImageResources({ imageId: created.id }).catch(handleLogError);
@@ -165,7 +166,7 @@ export async function getBatchMediaStatus({
   input: BatchMediaStatusInput;
   user: SessionUser;
 }): Promise<BatchMediaStatusResult> {
-  // dbWrite: a row persisted a moment ago that the replica has not seen would read as gone, and
+  // primary: a row persisted a moment ago that the replica has not seen would read as gone, and
   // the composer drops what is gone.
   const rows = await dbWrite.image.findMany({
     where: { id: { in: input.ids }, userId: user.id, ...batchDraftFilter },
@@ -194,8 +195,12 @@ export async function removeBatchMedia({
   input: RemoveBatchMediaInput;
   user: SessionUser;
 }): Promise<RemoveBatchMediaResult> {
-  const deleted = await deleteImages(input.ids, false, {
-    onlyWhere: Prisma.sql`"Image"."userId" = ${user.id} AND ${batchDraftDeletableSql()}`,
+  const deleted = await deleteImages(input.ids, {
+    actor: { id: user.id },
+    onlyWhere: batchDraftDeletableSql(),
+    updatePosts: false,
+    // The draft condition must still hold when the row goes; a queued delete would run without it.
+    queueKept: false,
   });
   return { removed: deleted.map((image) => image.id) };
 }
@@ -233,6 +238,7 @@ export async function validateBatchSchedule({
 }
 
 async function assertCanViewModelVersion(modelVersionId: number, user: SessionUser) {
+  // primary: a check guarding the chunk's writes, as in assertCanUseModelVersion.
   const version = await dbWrite.modelVersion.findUnique({
     where: { id: modelVersionId },
     select: modelVersionVisibilitySelect,
@@ -266,7 +272,10 @@ async function discardFailedPost(postId: number) {
         metadata = metadata || jsonb_build_object(${batchDraftKeyLiteral()}, true)
     WHERE "postId" = ${postId}
   `;
-  await dbWrite.post.delete({ where: { id: postId } });
+  await deletePostRows(kyselyOver(dbWrite), {
+    ids: [postId],
+    actor: { system: 'post-batch-rollback' },
+  });
   announceReviewsInBackground({
     reviewIds: unreleasedReviewIds,
     onReviews: (reviews) => refreshHasReceivedReviews(reviews),
@@ -276,6 +285,7 @@ async function discardFailedPost(postId: number) {
 /** `modelVersionId`s per image, to tell what adoption added. */
 async function listImageResources(imageIds: number[]) {
   if (!imageIds.length) return new Map<number, Set<number>>();
+  // primary: the after read must see the resources this request just attached.
   const rows = await dbWrite.imageResourceNew.findMany({
     where: { imageId: { in: imageIds } },
     select: { imageId: true, modelVersionId: true },
@@ -420,6 +430,7 @@ async function finishChunk({
   user: SessionUser;
 }) {
   const imageIds = adopted.flatMap((post) => post.imageIds);
+  // primary: rows this request just adopted.
   const rows = await dbWrite.image.findMany({
     where: { id: { in: imageIds } },
     select: {
@@ -658,12 +669,11 @@ function logSlowBatchSteps(steps: BatchSteps, durationMs: number, userId: number
     lookupMs: round(steps.lookupMs),
     validateMs: round(steps.validateMs),
     createPostMs: round(steps.createPostMs),
-    adoptMs: round(steps.adoptMs),
-    resourcesMs: round(steps.resourcesMs),
     toolsMs: round(steps.toolsMs),
     techniquesMs: round(steps.techniquesMs),
     publishMs: round(steps.publishMs),
-  }).catch(() => undefined);
+    payload: { adoptMs: round(steps.adoptMs), resourcesMs: round(steps.resourcesMs) },
+  });
 }
 
 export async function scheduleBatch(args: {

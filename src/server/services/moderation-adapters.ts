@@ -1,3 +1,5 @@
+import { setTextScanVerdictApplier } from '~/server/services/text-scan/verdict-applier';
+import { setSongReRater } from '~/server/services/audio-scan/song-rating';
 import '~/server/services/text-scan/profiles/index';
 import { articleModerationAdapter } from '~/server/services/article-moderation.adapter';
 import { bountyModerationAdapter } from '~/server/services/bounty-moderation.adapter';
@@ -6,18 +8,27 @@ import { crucibleModerationAdapter } from '~/server/services/crucible-moderation
 import type { ModerationAdapter } from '~/server/services/entity-moderation.service';
 import { modelModerationAdapter } from '~/server/services/model-moderation.adapter';
 import {
+  serviceDealReviewModerationAdapter,
+  serviceDealReviewReplyModerationAdapter,
+} from '~/server/services/service-deal-review-moderation.adapter';
+import { serviceOfferingModerationAdapter } from '~/server/services/service-offering-moderation.adapter';
+import {
   textScanShadowAdapters,
   textScanWebSearchAdapters,
 } from '~/server/services/text-scan/adapter';
 import {
+  appDocTextScanAdapter,
   bountyEntryTextScanAdapter,
   collectionTextScanAdapter,
   imageCaptionTextScanAdapter,
+  postTextTextScanAdapter,
   postTextScanAdapter,
   retiredModelRulesAdapter,
   storylineTextScanAdapter,
 } from '~/server/services/text-scan/adapters';
 import { scamModerationAdapters } from '~/server/services/text-scan/scam.adapter';
+import { trackLyricsLanguageModerationAdapter } from '~/server/services/track-lyrics-language-moderation.adapter';
+import { trackLyricsModerationAdapter } from '~/server/services/track-lyrics-moderation.adapter';
 import { wildcardCategoryModerationAdapter } from '~/server/services/wildcard-category-audit.service';
 
 // Central registry of `ModerationAdapter`s keyed by entityType. Adding a new
@@ -40,6 +51,13 @@ const moderationAdapters: Record<string, ModerationAdapter> = {
   Post: postTextScanAdapter,
   Storyline: storylineTextScanAdapter,
   ImageCaption: imageCaptionTextScanAdapter,
+  TrackLyrics: trackLyricsModerationAdapter,
+  TrackLyricsLanguage: trackLyricsLanguageModerationAdapter,
+  ServiceOffering: serviceOfferingModerationAdapter,
+  ServiceDealReview: serviceDealReviewModerationAdapter,
+  ServiceDealReviewReply: serviceDealReviewReplyModerationAdapter,
+  PostText: postTextTextScanAdapter,
+  AppDoc: appDocTextScanAdapter,
   ...textScanShadowAdapters(),
   ...textScanWebSearchAdapters(),
   ...scamModerationAdapters,
@@ -54,3 +72,15 @@ export function getModerationAdapter(entityType: string): ModerationAdapter | un
 export function getSupportedModerationEntityTypes(): string[] {
   return Object.keys(moderationAdapters);
 }
+
+// Text scan applies verdicts through this without importing the registry (verdict-applier.ts).
+setTextScanVerdictApplier(async (entityType, args) => {
+  await getModerationAdapter(entityType)?.applyTextScan?.(args);
+});
+
+// The image service re-rates a song through this when its cover is rated (`rerateSongOfRatedCover`),
+// without importing the scan pipeline, which would join the image service's import cycle.
+setSongReRater(async (songId) => {
+  const { rerateSong } = await import('~/server/services/image-scan-pipeline');
+  await rerateSong(songId);
+});

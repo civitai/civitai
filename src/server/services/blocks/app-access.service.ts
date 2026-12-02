@@ -1,11 +1,8 @@
 import { TRPCError } from '@trpc/server';
+import { isMissingTableError } from '~/server/services/blocks/missing-table-error';
 
 import { dbRead } from '~/server/db/client';
-// Static, not a lazy `import()`: `listing-problems` (imported below) already pulls this
-// module into the graph, so naming it here adds no weight — and the batched scan read is
-// on the hot path of every `/apps/mine` render, where a dynamic import would cost a
-// microtask hop per call for nothing.
-import { loadListingAssetScansBatch } from '~/server/services/blocks/app-listing-assets.service';
+import { loadListingAssetScansBatch } from '~/server/services/blocks/listing-asset-scans';
 import {
   isOwnerUnpublishAction,
   LISTING_STATUS_CHANGING_MODERATION_ACTIONS,
@@ -347,42 +344,9 @@ export function canonicalOwnerWhereBranches(userId: number): Array<Record<string
 // wrong on every invite, and would drift from what the kind can physically do.
 // ---------------------------------------------------------------------------
 
-/**
- * Postgres/Prisma "the table isn't there yet" signals.
- *
- * P2021 is Prisma's typed code; 42P01 is the raw PG SQLSTATE that surfaces through
- * `$queryRaw` and through some driver paths where Prisma has not classified the error.
- * Matching BOTH matters: a check on P2021 alone let a raw-path failure through in
- * local testing.
- *
- * 🔴 THE MESSAGE BRANCH IS DELIBERATELY NARROWER THAN "does not exist". That substring
- * also appears in `column "displayed" does not exist` and in
- * `column "x" of relation "y" does not exist` (SQLSTATE 42703) — which is EXACTLY what a
- * HALF-APPLIED manual migration produces, and this repo applies migrations by hand
- * (datapacket-talos DB rule #8). Swallowing a column error would degrade a genuinely
- * broken schema to a permanent silent "no collaborators" instead of surfacing it. So the
- * message branch requires the missing object to be named as a RELATION or TABLE, and
- * refuses anything that mentions a column at all. `app-access.service.test.ts` pins both
- * directions, including the "broadened back to `does not exist` / `not found`" mutants.
- *
- * 🔴 EXPORTED BECAUSE IT IS THE MEASURED SPELLING, AND A SECOND COPY WAS NARROWER.
- * The digital-goods rail (`isMissingGoodsTableError` in `buzz-attribution.service.ts`)
- * open-coded a code-only version of this check. On a path where Prisma leaves the
- * SQLSTATE in the MESSAGE — the very case the sentence above records as measured — that
- * copy returned false, the goods `.catch` rethrew, and `Promise.all` took BOTH owner
- * revenue pages down, including the card figures that were readable. One spelling, one
- * place: new callers delegate here rather than re-deriving the condition.
- */
-export function isMissingTableError(err: unknown): boolean {
-  const code = (err as { code?: unknown })?.code;
-  if (code === 'P2021' || code === '42P01') return true;
-  // Prisma wraps the driver error; the SQLSTATE is only in the message on some paths.
-  const message = (err as { message?: unknown })?.message;
-  if (typeof message !== 'string') return false;
-  // A column/attribute error is a HALF-APPLIED migration, not an absent table.
-  if (/\bcolumns?\b/i.test(message)) return false;
-  return /\b42P01\b/.test(message) || /\b(?:relation|table)\s+\S+\s+does not exist/i.test(message);
-}
+// Moved to a leaf module (no imports) so a light module can use it without joining this one's
+// import graph; re-exported here, where every existing caller imports it.
+export { isMissingTableError } from '~/server/services/blocks/missing-table-error';
 
 /**
  * Run a collaborator-table READ, degrading to `fallback` when the manual-apply
@@ -721,9 +685,8 @@ export type AccessibleAppBlocks = {
  * Enumerate every AppBlock the caller may act on, split by how.
  *
  * 🔴 THIS IS THE ONLY SAFE INPUT TO AN EARNINGS OR ANALYTICS QUERY FOR A NON-OWNER.
- * The pre-existing earnings reads (`getRevenueForOwner`,
- * `getRecentAttributionsForOwner`, `getMyApps`' lifetime groupBy) key on
- * `BlockBuzzAttribution.appOwnerUserId` — a USER-WIDE filter. "Widening" one of those
+ * The owner earnings reads (`getAuthorFeeEarningsForOwner`, `getGoodsSalesForOwner`) key on
+ * the snapshotted `appOwnerUserId` — a USER-WIDE filter. "Widening" one of those
  * for an editor by passing the OWNER's id would hand the editor the owner's ENTIRE
  * PORTFOLIO, including apps they were never invited to. Every collaborator-reachable
  * money/analytics read must instead filter `appBlockId IN allIds`. See
@@ -738,11 +701,11 @@ export type AccessibleAppBlocks = {
  * `backfillAppListings`), and `schema.full.prisma` says in as many words to discriminate
  * on `kind` and never on `appBlockId` nullness. Filtering on nullness alone would let
  * such a row's seat contribute a REAL block id to this set — and this set is the input to
- * `getMyAppsEarnings`, which has no kind gate of its own, so a seat-only holder would be
- * handed real `lifetimeShareCents` on a listing whose kind declares `earnings: false`.
+ * `getMyAppRoles` (the `getMyApps` list), which has no kind gate of its own, so a seat-only
+ * holder would be shown a block on a listing whose kind declares `earnings: false`.
  * The count of such rows is 0 in production today (measured 2026-08-11: offsite 5 rows,
- * 0 with a block), so this gate is PREVENTION — but it guards a money read, which is not
- * where a latent hazard is worth leaving open.
+ * 0 with a block), so this gate is PREVENTION, inherited by any block-scoped read built on
+ * this set.
  *
  * The `earnings: false` cell of {@link CAPABILITIES_BY_KIND} is the declared form of the
  * same rule; this is it expressed as a query predicate.
@@ -873,9 +836,9 @@ export type AccessibleListings = {
  * (`INVALID_REVISION`).
  *
  * 🔴 NO KIND FILTER, and the asymmetry with `resolveAccessibleAppBlockIds` is deliberate.
- * That function filters `kind: 'onsite'` because its result feeds a BLOCK-scoped MONEY
- * read (`getMyAppsEarnings`) where an offsite row's block id would be attributed real
- * cents. This set feeds authoring/navigation surfaces whose capabilities are derived
+ * That function filters `kind: 'onsite'` because its result feeds BLOCK-scoped reads
+ * (`getMyAppRoles`) where an offsite row's block id would surface a block the listing's kind
+ * says it does not have. This set feeds authoring/navigation surfaces whose capabilities are derived
  * per-listing from {@link capabilitiesForKind} at the point of use, so narrowing here
  * would drop exactly the off-site listings the re-key exists to serve.
  */
@@ -1157,7 +1120,7 @@ async function hydrateMyAppListings(
       appBlockId: true,
       updatedAt: true,
       icon: { select: { url: true } },
-      cover: { select: { url: true } },
+      cover: { select: { url: true, type: true } },
       iconId: true,
       coverId: true,
       description: true,
@@ -1258,7 +1221,7 @@ async function hydrateMyAppListings(
       appBlockId: string | null;
       updatedAt?: Date | null;
       icon?: { url: string | null } | null;
-      cover?: { url: string | null } | null;
+      cover?: { url: string | null; type: string } | null;
       iconId?: number | null;
       coverId?: number | null;
       description?: string | null;
@@ -1297,8 +1260,9 @@ async function hydrateMyAppListings(
             appRating: r.appBlock?.contentRating,
             assetScans: scansByListingId.get(r.id) ?? [],
             // 🔴 A PRE-APPROVAL ON-SITE DRAFT (no backing block yet) reports NO link nudge: its
-            // links are manifest-governed and reach this row only at approve, so its empty
-            // columns say nothing about the submitted manifest — and this surface has no manifest
+            // links are manifest-governed: a newly minted draft carries the first submit's, but a
+            // reused draft keeps an earlier submit's until approve, so its columns do not reliably
+            // describe the submitted manifest — and this surface has no manifest
             // for it. The submit's own readiness reads the submitted manifest instead.
             links:
               kind === 'onsite' && !r.appBlockId ? {} : listingProblemLinksFrom(r.id, linkMaps),
@@ -1634,16 +1598,35 @@ export async function getAppListingAuthoringContext(opts: {
  * pinned separately in `app-collaborator.public-projection.test.ts`.
  */
 export async function listDisplayedCollaboratorUserIds(appListingId: string): Promise<number[]> {
+  // The batched read for one listing: the store page and the listing stream share its predicate.
+  return (await listDisplayedCollaboratorUserIdsMany([appListingId])).get(appListingId) ?? [];
+}
+
+/**
+ * {@link listDisplayedCollaboratorUserIds} for many listings in one query, by the same two
+ * predicates: listing id → its displayed collaborators' user ids, in seat order (`createdAt asc`). A
+ * listing with none is absent.
+ */
+export async function listDisplayedCollaboratorUserIdsMany(
+  appListingIds: readonly string[]
+): Promise<Map<string, number[]>> {
+  const out = new Map<string, number[]>();
+  if (appListingIds.length === 0) return out;
   const rows = await safeCollaboratorQuery(
     () =>
       dbRead.appCollaborator.findMany({
-        where: { appListingId, status: ACCEPTED, displayed: true },
-        select: { userId: true },
+        where: { appListingId: { in: [...appListingIds] }, status: ACCEPTED, displayed: true },
+        select: { appListingId: true, userId: true },
         orderBy: { createdAt: 'asc' },
       }),
-    [] as { userId: number }[]
+    [] as { appListingId: string; userId: number }[]
   );
-  return rows.map((r: { userId: number }) => r.userId);
+  for (const r of rows as { appListingId: string; userId: number }[]) {
+    const ids = out.get(r.appListingId) ?? [];
+    ids.push(r.userId);
+    out.set(r.appListingId, ids);
+  }
+  return out;
 }
 
 /**

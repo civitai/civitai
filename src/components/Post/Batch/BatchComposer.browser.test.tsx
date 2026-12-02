@@ -4,7 +4,6 @@ import { page, userEvent } from 'vitest/browser';
 import { makeTrpcProxy } from '../../../../test/trpcProxyStub';
 import { LOADABLE_IMAGE_DATA_URI, renderWithProviders } from '../../../../test/component-setup';
 import type * as TrpcModule from '~/utils/trpc';
-import type * as BrowsingLevelModule from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import type * as DialogStoreModule from '~/components/Dialog/dialogStore';
 import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
 import type { MediaUploadOnCompleteProps, UseMediaUploadProps } from '~/hooks/useMediaUpload';
@@ -88,13 +87,6 @@ vi.mock('~/components/ImageGeneration/GenerationForm/ResourceSelectMultiple', ()
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof FeatureFlagsModule>()),
   useFeatureFlags: () => ({ batchPostScheduling: true, postPlanner: false }),
-}));
-vi.mock('~/hooks/useCurrentUser', () => ({
-  useCurrentUser: () => ({ id: 7, username: 'tester', muted: false, isModerator: false }),
-}));
-vi.mock('~/components/BrowsingLevel/BrowsingLevelProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof BrowsingLevelModule>()),
-  useBrowsingLevelDebounced: () => 1,
 }));
 // The confirm step is a registry dialog; the harness mounts no DialogProvider, so confirm inline.
 vi.mock('~/components/Dialog/dialogStore', async (importOriginal) => ({
@@ -253,7 +245,8 @@ async function uploadPosts(count: number, opts: { strict?: boolean; expectedPost
       </StrictMode>
     ) : (
       <BatchComposer />
-    )
+    ),
+    { user: { id: 7, username: 'tester', muted: false, isModerator: false } }
   );
   const files = Array.from(
     { length: count },

@@ -54,6 +54,59 @@ describe('getEntitiesCoverImageHandler', () => {
     });
     expect(covers).toHaveBeenCalledWith(expect.objectContaining({ viewer: user }));
   });
+
+  const fullKey = { ...scopedKey, tokenScope: TokenScope.Full };
+  const oauthToken = {
+    apiKeyId: 9,
+    subject: { type: 'oauth', id: 'app' },
+    tokenScope: TokenScope.Full,
+  };
+  it.each([
+    ['a moderator on a session', moderator, {}, moderator],
+    ['a moderator on a full-access key', moderator, fullKey, moderator],
+    ['a moderator on a scoped key', moderator, scopedKey, undefined],
+    ['a moderator on an app token', moderator, oauthToken, undefined],
+    ['an owner on a scoped key', { id: 6, isModerator: false }, scopedKey, undefined],
+  ])('resolves covers for %s as the right viewer', async (_label, user, credential, viewer) => {
+    await getEntitiesCoverImageHandler({
+      input: { entities: [{ entityType: 'Image', entityId: 1 }] },
+      ctx: { user, ...credential } as never,
+    });
+    expect(covers).toHaveBeenLastCalledWith(expect.objectContaining({ viewer }));
+  });
+
+  it.each([
+    ['a moderator with the grant on a session', moderator, { csamReports: true }, {}, true],
+    [
+      'a moderator with the grant on a full-access key',
+      moderator,
+      { csamReports: true },
+      fullKey,
+      true,
+    ],
+    [
+      'a moderator with the grant on a scoped key',
+      moderator,
+      { csamReports: true },
+      scopedKey,
+      false,
+    ],
+    [
+      'a moderator with the grant on an app token',
+      moderator,
+      { csamReports: true },
+      oauthToken,
+      false,
+    ],
+    ['a moderator without the grant', moderator, { csamReports: false }, {}, false],
+    ['a non-moderator with the grant', { id: 6 }, { csamReports: true }, {}, false],
+  ])('decides report-listed covers for %s', async (_label, user, features, credential, sees) => {
+    await getEntitiesCoverImageHandler({
+      input: { entities: [{ entityType: 'Bounty', entityId: 1 }] },
+      ctx: { user, features, ...credential } as never,
+    });
+    expect(covers).toHaveBeenLastCalledWith(expect.objectContaining({ seesReportListed: sees }));
+  });
 });
 
 describe('getEntitiesCoverImageHandler on a capped site', () => {
@@ -75,25 +128,58 @@ describe('getEntitiesCoverImageHandler on a capped site', () => {
   };
 
   it('sends a capped viewer only covers whose every rating bit is inside the cap', async () => {
-    expect(await run({ user: { id: 6 }, features: { canViewNsfw: false } })).toEqual([1, 5]);
-    expect(await run({ features: { canViewNsfw: true } })).toEqual([1]);
+    expect(
+      await run({
+        user: { id: 6 },
+        features: { canViewNsfw: false },
+        req: { headers: { host: 'example.test' } },
+      })
+    ).toEqual([1, 5]);
+    expect(
+      await run({ features: { canViewNsfw: true }, req: { headers: { host: 'example.test' } } })
+    ).toEqual([1]);
   });
 
   it("keeps a verified crawler's answer out of the edge cache, since humans get a capped one", async () => {
     const cache = { edgeTTL: 60, browserTTL: 60, staleWhileRevalidate: 30 };
-    const req = { headers: { 'x-civitai-verified-bot': 'googlebot' } };
+    const req = { headers: { host: 'example.test', 'x-civitai-verified-bot': 'googlebot' } };
     await run({ features: { canViewNsfw: true }, req, cache });
     expect(cache).toEqual({ edgeTTL: 0, browserTTL: 0, staleWhileRevalidate: 0 });
 
     const human = { edgeTTL: 60, browserTTL: 60, staleWhileRevalidate: 30 };
-    await run({ features: { canViewNsfw: true }, req: { headers: {} }, cache: human });
+    await run({
+      features: { canViewNsfw: true },
+      req: { headers: { host: 'example.test' } },
+      cache: human,
+    });
     expect(human.edgeTTL).toBe(60);
   });
 
   it.each([
-    ['the owner', { user: { id: OWNER }, features: { canViewNsfw: false } }],
-    ['a moderator', { user: { id: 7, isModerator: true }, features: { canViewNsfw: false } }],
-    ['an uncapped viewer', { user: { id: 6 }, features: { canViewNsfw: true } }],
+    [
+      'the owner',
+      {
+        user: { id: OWNER },
+        features: { canViewNsfw: false },
+        req: { headers: { host: 'example.test' } },
+      },
+    ],
+    [
+      'a moderator',
+      {
+        user: { id: 7, isModerator: true },
+        features: { canViewNsfw: false },
+        req: { headers: { host: 'example.test' } },
+      },
+    ],
+    [
+      'an uncapped viewer',
+      {
+        user: { id: 6 },
+        features: { canViewNsfw: true },
+        req: { headers: { host: 'example.test' } },
+      },
+    ],
   ])('keeps every cover for %s', async (_label, ctx) => {
     expect(await run(ctx)).toEqual([1, 2, 3, 4, 5]);
   });

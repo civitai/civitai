@@ -37,11 +37,14 @@ export function GeneratedOutputWrapper({
   image,
   isLightbox,
   isActiveSlide,
+  onOpen,
   children,
 }: {
   image: ImageBlob | VideoBlob | AudioBlob;
   isLightbox?: boolean;
   isActiveSlide?: boolean;
+  /** Opens the output full size; the lightbox, which renders these too, passes none. */
+  onOpen?: () => void;
   children: (props: { onClick: () => void; onLoaded: () => void; loaded: boolean }) => ReactNode;
 }) {
   const step = image.step;
@@ -65,14 +68,7 @@ export function GeneratedOutputWrapper({
     if (isSelecting) {
       handleToggleSelect(!selected, e?.shiftKey ?? false);
     } else {
-      // Lazy import to avoid circular dependency
-      import('./GeneratedOutputLightbox').then(({ default: GeneratedOutputLightbox }) => {
-        dialogStore.trigger({
-          id: 'generated-image',
-          component: GeneratedOutputLightbox,
-          props: { imageId: image.id, workflowId: request.id },
-        });
-      });
+      onOpen?.();
     }
   };
 

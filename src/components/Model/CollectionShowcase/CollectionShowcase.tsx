@@ -31,9 +31,16 @@ import { AnimatedCount, Metrics } from '~/components/Metrics';
 import { getModelUrl } from '~/utils/string-helpers';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 
-export function CollectionShowcase({ modelId, loading }: Props) {
-  const { items = [], collection, isLoading, isError, hasNextPage, isRefetching, refetch } =
-    useModelShowcaseCollection({ modelId });
+export function CollectionShowcase({ modelId, loading, open = true }: Props) {
+  const {
+    items = [],
+    collection,
+    isLoading,
+    isError,
+    hasNextPage,
+    isRefetching,
+    refetch,
+  } = useModelShowcaseCollection({ modelId, withModels: open });
 
   return (
     <div className="relative">
@@ -53,7 +60,9 @@ export function CollectionShowcase({ modelId, loading }: Props) {
                 href={`/collections/${collection.id}`}
                 className="flex items-center justify-center gap-1 px-4 py-3 text-sm font-medium text-blue-6 no-underline hover:bg-gray-1 dark:text-blue-4 dark:hover:bg-dark-5"
               >
-                View all {collection.itemCount.toLocaleString()} models
+                View all{' '}
+                {collection.itemCount != null && `${collection.itemCount.toLocaleString()} `}
+                models
                 <IconArrowRight size={14} strokeWidth={2.5} />
               </Link>
             )}
@@ -75,7 +84,12 @@ export function CollectionShowcase({ modelId, loading }: Props) {
   );
 }
 
-type Props = { modelId: number; loading?: boolean };
+type Props = {
+  modelId: number;
+  loading?: boolean;
+  /** Its models are fetched, and counted as a feed load, only while it is shown. */
+  open?: boolean;
+};
 
 function ShowcaseItem({ id, name, images, rank, type, version }: ShowcaseItemProps) {
   const router = useRouter();
@@ -87,6 +101,7 @@ function ShowcaseItem({ id, name, images, rank, type, version }: ShowcaseItemPro
   return (
     <ElementInView
       component={Link}
+      impressions={[{ entityType: 'Model', entityId: id }]}
       className={clsx(
         'flex items-center gap-4 px-3 py-2 no-underline',
         'hover:bg-gray-1 dark:hover:bg-dark-5',

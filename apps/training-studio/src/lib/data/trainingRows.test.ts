@@ -8,6 +8,7 @@ import {
   epochArchiveParts,
   estimateArchiveTokenLength,
   namedDownloadUrl,
+  queueLines,
   runFileStem,
   workflowToDetail,
   workflowToRow,
@@ -261,6 +262,16 @@ describe('workflowToDetail settings export', () => {
     expect(text).not.toContain('trace');
   });
 
+  it("leaves a continuation's source checkpoint out", () => {
+    const source = 'urn:air:sdxl:lora:orchestrator:blob@parent-weights-key';
+    const base = workflow();
+    const step = (base.steps as unknown as { input: Record<string, unknown> }[])[0]!;
+    step.input = { ...step.input, continueFrom: source };
+    const detail = workflowToDetail(base);
+    expect(detail?.settings.training).toMatchObject({ ecosystem: 'sdxl' });
+    expect(JSON.stringify(detail)).not.toContain('parent-weights-key');
+  });
+
   it("keeps a legacy kohya run's engine-specific params", () => {
     const detail = workflowToDetail(
       workflow({
@@ -497,5 +508,171 @@ describe('a run held for review', () => {
     expect(canDeleteRun({ state: 'review', hasModel: false })).toBe(false);
     expect(canDeleteRun({ state: 'rejected', hasModel: false })).toBe(true);
     expect(canDeleteRun({ state: 'unreviewed', hasModel: false })).toBe(true);
+  });
+});
+
+it('reads checkpoint count, ecosystem and effective settings from Kohya runs', () => {
+  const detail = workflowToDetail(
+    workflow({
+      steps: [
+        {
+          $type: 'training',
+          input: {
+            engine: 'kohya',
+            model: 'urn:air:sdxl:checkpoint:civitai:123@456',
+            maxTrainEpochs: 5,
+            steps: 1000,
+            trainBatchSize: 2,
+            unetLR: 0.0005,
+            textEncoderLR: 0,
+            numRepeats: 20,
+            clipSkip: 1,
+            lrSchedulerNumCycles: 3,
+            vParameterization: true,
+            samples: { prompts: ['ohwx, portrait'], negativePrompt: 'blurry' },
+            trainingData: { type: 'blobs', items: [{ air: 'image-1', caption: 'ohwx, portrait' }] },
+          },
+          output: { epochs: [{ epochNumber: 1, model: { id: 'weights-1', available: true } }] },
+        },
+      ],
+    })
+  );
+  expect(detail).toMatchObject({ ecosystem: 'sdxl', plannedEpochs: 5 });
+  expect(detail!.settings.training).toMatchObject({
+    engine: 'kohya',
+    epochs: 5,
+    batchSize: 2,
+    lr: 0.0005,
+    textEncoderLr: 0,
+    numRepeats: 20,
+    vParameterization: true,
+  });
+  expect(detail!.dataset).toEqual([{ air: 'image-1', caption: 'ohwx, portrait' }]);
+  expect(detail!.settings.negativePrompt).toBe('blurry');
+});
+
+describe('a run waiting in the queue', () => {
+  const run = (status: string, stepStatus?: string) =>
+    workflow({
+      status,
+      steps: [
+        {
+          $type: 'training',
+          ...(stepStatus && { status: stepStatus }),
+          input: { engine: 'ai-toolkit', ecosystem: 'sdxl', epochs: 10 },
+          output: { epochs: [] },
+        },
+      ],
+    });
+
+  it('is flagged waiting on the list until training starts', () => {
+    expect(workflowToRow(run('unassigned'))).toMatchObject({
+      state: 'training',
+      waiting: 'queued',
+    });
+    expect(workflowToRow(run('scheduled'))?.waiting).toBe('queued');
+    expect(workflowToRow(run('processing', 'scheduled'))?.waiting).toBe('queued');
+    expect(workflowToRow(run('processing', 'processing'))?.waiting).toBeUndefined();
+    // A trainer has the job but is still fetching the base model: not queued, not training yet.
+    expect(workflowToRow(run('preparing'))?.waiting).toBe('preparing');
+  });
+
+  it('reads as waiting rather than at checkpoint 0, on the list and the detail', () => {
+    expect(workflowToRow(run('scheduled'))?.progress).toBe('waiting for a trainer');
+    expect(workflowToRow(run('preparing'))?.progress).toBe('preparing the base model');
+    expect(workflowToRow(run('processing', 'processing'))?.progress).toBe('checkpoint 0 / 10');
+    expect(workflowToDetail({ ...run('unassigned'), id: 'wf' })?.waiting).toBe('queued');
+    expect(workflowToDetail({ ...run('preparing'), id: 'wf' })?.waiting).toBe('preparing');
+    expect(
+      workflowToDetail({ ...run('processing', 'processing'), id: 'wf' })?.waiting
+    ).toBeUndefined();
+  });
+
+  it('is not flagged once the run is no longer training', () => {
+    expect(workflowToRow(run('succeeded', 'unassigned'))?.waiting).toBeUndefined();
+  });
+});
+
+describe('a run waiting for a trainer', () => {
+  const queued = (stepStatus: string, queuePosition?: Record<string, unknown>) =>
+    workflow({
+      status: 'scheduled',
+      steps: [
+        {
+          $type: 'training',
+          status: stepStatus,
+          queuePosition,
+          input: { engine: 'ai-toolkit', ecosystem: 'sdxl', epochs: 10 },
+          output: {
+            epochs: [{ epochNumber: 1, traceUrl: 'https://x/trace/1?sig=1', samples: [] }],
+          },
+        },
+      ],
+    });
+
+  it('carries its queue placement instead of reading as a starting trainer', () => {
+    const detail = workflowToDetail(
+      queued('unassigned', {
+        support: 'available',
+        precedingJobs: 4,
+        estimatedStartAt: '2026-12-01T15:30:00Z',
+      })
+    )!;
+    expect(detail.state).toBe('training');
+    expect(detail.queue).toEqual({
+      preparing: false,
+      precedingJobs: 4,
+      estimatedStartAt: '2026-12-01T15:30:00Z',
+      noWorker: false,
+    });
+  });
+
+  it('has no queue once the step is processing', () => {
+    expect(workflowToDetail(queued('processing'))!.queue).toBeUndefined();
+  });
+
+  it('has no queue while held for review', () => {
+    const held = workflow({
+      status: 'processing',
+      steps: [
+        {
+          $type: 'training',
+          status: 'unassigned',
+          input: { engine: 'ai-toolkit', ecosystem: 'sdxl' },
+          output: { moderationStatus: 'underReview', epochs: [] },
+        },
+      ],
+    });
+    expect(workflowToDetail(held)!.queue).toBeUndefined();
+  });
+
+  it('says no trainer is free, how many are ahead, and a future start only', () => {
+    const now = new Date('2026-12-01T12:00:00Z');
+    const lines = queueLines(
+      {
+        preparing: false,
+        noWorker: true,
+        precedingJobs: 1,
+        estimatedStartAt: '2026-12-01T11:00:00Z',
+      },
+      now
+    );
+    expect(lines.title).toBe('Queued — waiting for a free trainer');
+    expect(lines.details).toEqual([
+      'Every trainer that can run this model is busy right now.',
+      '1 training ahead of yours.',
+    ]);
+    const future = queueLines(
+      {
+        preparing: true,
+        noWorker: true,
+        precedingJobs: 2,
+        estimatedStartAt: '2026-12-01T13:00:00Z',
+      },
+      now
+    );
+    expect(future.title).toBe('Getting the base model ready');
+    expect(future.details).toHaveLength(1);
+    expect(future.details[0]).toMatch(/^Estimated start: /);
   });
 });

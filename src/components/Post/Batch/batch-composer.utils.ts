@@ -314,8 +314,7 @@ const SCAN_POLL_FAST_MS = 5_000;
 const SCAN_POLL_SLOW_MS = 15_000;
 const SCAN_POLL_SLOW_AFTER_MS = 3 * MINUTE_MS;
 
-/** How often to ask for scan results: every 5 s at first, 15 s once a scan has been pending for
- *  three minutes, and not at all when nothing is pending. */
+/** Poll interval for pending scans: fast, then slow after a wait; false when nothing is pending. */
 export function scanPollInterval(input: {
   pending: boolean;
   pendingSince: number | null;

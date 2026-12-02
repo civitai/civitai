@@ -5,8 +5,13 @@ import type { ComponentProps } from 'react';
 import { useQueryWishlistedShopItems } from '~/components/CosmeticShop/cosmetic-shop.util';
 import { useQueryCreatorShop } from '~/components/CreatorShop/creator-shop.util';
 import { useQueryShopServices } from '~/components/CreatorShop/Services/creator-service.util';
+import { ServiceHappyLine } from '~/components/CreatorShop/Services/ServiceHappyLine';
 import { ServiceOfferingCard } from '~/components/CreatorShop/Services/ServiceOfferingCard';
-import { storefrontSectionId, storefrontSectionKeys } from '~/components/CreatorShop/section-meta';
+import {
+  serviceHref,
+  storefrontServicesSectionShown,
+  storefrontShowsServices,
+} from '~/components/CreatorShop/section-meta';
 import { useOwnedCosmeticIds } from '~/components/CreatorShop/Storefront/storefront.util';
 import { useInViewDynamic } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
@@ -19,6 +24,7 @@ import { useResizeObserver } from '~/hooks/useResizeObserver';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { CreatorShopItem } from '~/components/CreatorShop/creator-shop.util';
 import type { CosmeticShopItemGetById } from '~/types/router';
+import { shopItemCredit } from '~/shared/utils/cosmetic-shop-rotation';
 
 // Mounted only once the grid exists: useResizeObserver attaches on mount, so the grid
 // can't live in the parent, which renders before it is in view.
@@ -55,7 +61,7 @@ export const ShopRow = ({
             sectionItemCreatedAt={item.createdAt}
             alreadyOwned={item.cosmeticId != null && ownedCosmeticIds.has(item.cosmeticId)}
             wishlisted={wishlistedIds.has(item.id)}
-            creator={item.cosmetic?.creator ?? item.addedBy}
+            creator={shopItemCredit(item)}
           />
         </div>
       ))}
@@ -64,14 +70,20 @@ export const ShopRow = ({
 };
 
 // Same grid and column math as ShopRow, one row, so a service card sits level with the
-// cosmetic cards. The button goes to the storefront Services section, where Request lives.
+// cosmetic cards.
 export const ServicesRow = ({
   offerings,
-  href,
+  sellerId,
+  sellerUsername,
 }: {
-  offerings: (ComponentProps<typeof ServiceOfferingCard>['offering'] & { id: number })[];
-  href: string;
+  offerings: (ComponentProps<typeof ServiceOfferingCard>['offering'] & {
+    id: number;
+    slotsOpen?: number | null;
+  })[];
+  sellerId: number;
+  sellerUsername: string;
 }) => {
+  const features = useFeatureFlags();
   const [columns, setColumns] = useState(1);
   const gridRef = useResizeObserver<HTMLDivElement>((entry) => {
     setColumns(getShopRowColumns(entry.contentRect.width));
@@ -90,11 +102,14 @@ export const ServicesRow = ({
         <div key={offering.id} style={{ margin: 8 }}>
           <ServiceOfferingCard
             offering={offering}
-            footer={
-              <Button component={Link} href={href} color="yellow" size="xs" mt="sm" fullWidth>
-                View service
-              </Button>
-            }
+            sellerId={sellerId}
+            sellerUsername={sellerUsername}
+            slotsOpen={offering.slotsOpen}
+            href={serviceHref({
+              username: sellerUsername,
+              offering,
+              next: features.creatorServicesNext,
+            })}
           />
         </div>
       ))}
@@ -121,8 +136,7 @@ export const ShopSection = ({ user }: ProfileSectionProps) => {
 
   if (!features.creatorShop) return null;
 
-  const servicesShown =
-    !!shop && storefrontSectionKeys(shop.settings.sections, features).includes('services');
+  const servicesShown = storefrontServicesSectionShown(shop, features);
   const hasItems = shopSectionHasItems({
     enabled: shop?.settings.enabled === true,
     cosmeticCount: (shop?.featured.length ?? 0) + (shop?.cosmetics.length ?? 0),
@@ -132,7 +146,7 @@ export const ShopSection = ({ user }: ProfileSectionProps) => {
   const loading = isLoading || (!!features.creatorServices && servicesLoading);
   if (!loading && !hasItems) return null;
   const hasCosmetics = !!shop && shop.featured.length + shop.cosmetics.length > 0;
-  const showServices = servicesShown && offerings.length > 0;
+  const showServices = storefrontShowsServices(shop, offerings.length, features);
 
   return (
     <div ref={ref} className={classes.profileSection}>
@@ -160,10 +174,12 @@ export const ShopSection = ({ user }: ProfileSectionProps) => {
               {shop && hasCosmetics && (
                 <ShopRow featured={shop.featured} cosmetics={shop.cosmetics} />
               )}
+              {showServices && <ServiceHappyLine counts={offerings} />}
               {showServices && (
                 <ServicesRow
                   offerings={offerings}
-                  href={`/user/${user.username}/shop#${storefrontSectionId('services')}`}
+                  sellerId={user.id}
+                  sellerUsername={user.username ?? ''}
                 />
               )}
             </Stack>

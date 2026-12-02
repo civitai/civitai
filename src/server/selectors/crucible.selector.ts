@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { imageRestrictionSelect } from '~/server/common/image-visibility';
 import { simpleUserSelect, userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 
 export const crucibleListSelect = Prisma.validator<Prisma.CrucibleSelect>()({
@@ -45,6 +46,7 @@ export const crucibleDetailSelect = Prisma.validator<Prisma.CrucibleSelect>()({
   name: true,
   description: true,
   imageId: true,
+  bannerAbove: true,
   nsfwLevel: true,
   contentType: true,
   seededPrizePool: true,
@@ -59,6 +61,7 @@ export const crucibleDetailSelect = Prisma.validator<Prisma.CrucibleSelect>()({
   prizePositions: true,
   allowedResources: true,
   allowedBaseModels: true,
+  startingImageMode: true,
   duration: true,
   status: true,
   startAt: true,
@@ -77,10 +80,13 @@ export const crucibleDetailSelect = Prisma.validator<Prisma.CrucibleSelect>()({
       url: true,
       type: true,
       metadata: true,
-      nsfwLevel: true,
       width: true,
       height: true,
       ingestion: true,
+      // Read by isCrucibleHiddenByScan; the crucible page handler drops them before responding.
+      needsReview: true,
+      tosViolation: true,
+      ...imageRestrictionSelect,
     },
   },
   heroImage: {
@@ -90,10 +96,12 @@ export const crucibleDetailSelect = Prisma.validator<Prisma.CrucibleSelect>()({
       url: true,
       type: true,
       metadata: true,
-      nsfwLevel: true,
       width: true,
       height: true,
       ingestion: true,
+      // Read by the crucible page handler, which drops it before responding.
+      needsReview: true,
+      ...imageRestrictionSelect,
     },
   },
   _count: {

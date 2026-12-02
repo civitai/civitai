@@ -62,8 +62,11 @@ const DELETED = 6;
 beforeAll(async () => {
   await pg.exec(`
     CREATE TABLE "User" (
-      id int PRIMARY KEY, settings jsonb, "bannedAt" timestamptz, "deletedAt" timestamptz
+      id int PRIMARY KEY, settings jsonb, "bannedAt" timestamptz, "deletedAt" timestamptz,
+      "createdAt" timestamptz DEFAULT '2020-01-01', meta jsonb, flags int NOT NULL DEFAULT 0
     );
+    -- Read by getTurfStock's too-new check.
+    CREATE TABLE "CreatorMilestone" (key text PRIMARY KEY, threshold numeric);
     CREATE TABLE "EventCosmeticPlacement" (
       id serial PRIMARY KEY, event text NOT NULL, "userId" int NOT NULL, "endedAt" timestamp
     );
@@ -71,7 +74,8 @@ beforeAll(async () => {
     CREATE TABLE "Post" (id int PRIMARY KEY, "publishedAt" timestamp, availability text);
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int NOT NULL, "postId" int, ingestion text,
-      "tosViolation" boolean, "needsReview" text, "blockedFor" text
+      "tosViolation" boolean, "needsReview" text, "blockedFor" text,
+      "acceptableMinor" boolean DEFAULT false
     );
     -- Read by getTurfStock's count of the player's live hats; empty here.
     CREATE TABLE "EventTurfSticker" (
@@ -83,10 +87,11 @@ beforeAll(async () => {
     -- Read by the contest-entry rule; empty, so no image here is a contest entry.
     CREATE TABLE "Collection" (id int PRIMARY KEY, mode text);
     CREATE TABLE "CollectionItem" (id serial PRIMARY KEY, "collectionId" int, "imageId" int);
-    -- contestEntry also reads running flag Crucibles.
+    -- contestEntry also reads running flag Crucibles and today's flags.
     CREATE TYPE "CrucibleStatus" AS ENUM ('Pending', 'Active', 'Completed', 'Cancelled');
     CREATE TABLE "Crucible" (id int PRIMARY KEY, status "CrucibleStatus", "eventTags" text[]);
     CREATE TABLE "CrucibleEntry" (id serial PRIMARY KEY, "crucibleId" int, "imageId" int);
+    CREATE TABLE "FlagDay" (id serial PRIMARY KEY, event text, "startsAt" timestamp(3), "closesAt" timestamp(3), "imageIds" int[]);
     INSERT INTO "Cosmetic" VALUES (11, 'ContentDecoration', '{"event":"e","team":"Blue"}');
   `);
 });

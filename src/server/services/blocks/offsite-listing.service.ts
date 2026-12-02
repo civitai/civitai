@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import type { VideoDimensions } from '~/server/services/video-dimensions';
 // Value import (not `import type`) — `Prisma.sql`/`Prisma.join` are runtime helpers
 // used by the raw `DISTINCT ON` in `listMySubmissions`. The namespace still supplies
 // every `Prisma.*` TYPE this module references.
@@ -18,6 +19,7 @@ import {
 } from '~/server/services/blocks/app-listing.service';
 import {
   listingAssetTooLargeReason,
+  LISTING_ANIMATED_IMAGE_REASON,
   MAX_LISTING_ASSET_SIZE_BYTES,
 } from '~/server/schema/blocks/app-listing.schema';
 import {
@@ -47,7 +49,6 @@ import {
   BETA_NOT_SET,
   assertBetaWritable,
   readListingBeta,
-  type ListingBetaRead,
 } from '~/server/services/blocks/app-listing-beta.service';
 import {
   FORKABLE_MODERATOR_MESSAGE,
@@ -71,8 +72,11 @@ import { isAppBlockOauthClientId } from '~/shared/constants/block-scope.constant
 import {
   connectScopesSubsetOfCeiling,
   consentableScopes,
+  LEGACY_TOKEN_SCOPE_MASK,
   validateConnectScopeJustifications,
   SENSITIVE_TOKEN_SCOPES,
+  OFFLINE_ACCESS_JUSTIFICATION_KEY,
+  offlineAccessJustification,
   tokenScopeMaskToList,
 } from '~/shared/constants/token-scope.constants';
 import {
@@ -86,7 +90,6 @@ import { restoreLiveAppSoon } from '~/server/services/blocks/live-unpublish.serv
 import {
   applyListingMediaSplitDecision,
   applyRevisionRedSlots,
-  cloneListingRedSlots,
   readListingRedMediaManyForRender,
   readListingRedSlotAssets,
   readListingRedSlots,
@@ -102,9 +105,20 @@ import {
   isOwnerUnpublishAction,
   LISTING_STATUS_CHANGING_MODERATION_ACTIONS,
 } from '~/server/services/blocks/app-listing-owner-unpublish';
-// TYPE-ONLY (erased at compile time) — the runtime reach into `app-access.service` stays
-// a dynamic import, so this adds nothing to the module graph. See `resolveListingRole`.
+import {
+  OffsiteRequestError,
+  beginListingRevision,
+  loadOwnedEditableListing,
+  resolveListingRole,
+} from '~/server/services/blocks/listing-revision.service';
 import type { ListingEditorRole } from '~/server/services/blocks/app-access.service';
+
+export {
+  OffsiteRequestError,
+  beginListingRevision,
+  type BeginListingRevisionResult,
+  type OffsiteRequestErrorCode,
+} from '~/server/services/blocks/listing-revision.service';
 import {
   assertModeratorMayUseShadow,
   recordModeratorListingEdit,
@@ -119,7 +133,6 @@ import {
   type ListingProblemKind,
 } from '~/server/services/blocks/listing-problems';
 import { measureUploadedImage } from '~/server/services/blocks/measure-uploaded-image';
-import { storedObjectEtagMetadata } from '~/server/services/blocks/stored-object-integrity';
 import { notifyAppListingOwner } from '~/server/services/blocks/app-listing-notify';
 import {
   deriveContentRatingFromAssets,
@@ -130,10 +143,11 @@ import {
   newAppListingId,
   newAppListingModerationEventId,
   newAppListingPublishRequestId,
-  newAppListingScreenshotId,
-  newUlid,
 } from '~/server/utils/app-block-ids';
 import type { UpdateListingPatch } from '~/server/schema/blocks/offsite-listing.schema';
+import { STANDING_LIMIT_RETRY_SECONDS, throwAppRateLimited } from '~/server/utils/app-rate-limit';
+import { resolveUserAppLimit } from '~/server/services/blocks/user-app-caps.service';
+import { getUsageLimitDef } from '~/shared/constants/usage-limits';
 
 /**
  * App Store Listings (W13) — P3a OFF-SITE submission service (Design B1).
@@ -160,36 +174,6 @@ import type { UpdateListingPatch } from '~/server/schema/blocks/offsite-listing.
  * Nothing renders any UI in PR-a.
  */
 
-// ---------------------------------------------------------------------------
-// Typed failure modes for withdrawExternalRequest (mirror WithdrawRequestError).
-// ---------------------------------------------------------------------------
-
-export type OffsiteRequestErrorCode =
-  | 'NOT_FOUND'
-  | 'NOT_OWNED'
-  | 'NOT_PENDING'
-  // Author tried to edit a `removed` (mod-taken-down) listing — mod-only.
-  | 'FORBIDDEN'
-  // Author tried to edit a `rejected` listing (no row exists) — resubmit instead.
-  | 'MUST_RESUBMIT'
-  // A shadow-draft revision precondition failed (not a shadow / not a draft /
-  // a concurrent revision is already pending / the parent isn't approved).
-  | 'INVALID_REVISION'
-  // The author tried to change a MATERIAL field (externalUrl / name / contentRating /
-  // sourceRepoUrl / the disclosed scope mask) on a listing the OWNER has unpublished.
-  // Trivial copy edits on that listing are fine; a material one has to go back through
-  // review, which means republishing first and editing through the shadow path.
-  | 'MATERIAL_CHANGE_BLOCKED';
-
-export class OffsiteRequestError extends Error {
-  readonly code: OffsiteRequestErrorCode;
-  constructor(code: OffsiteRequestErrorCode, message: string) {
-    super(message);
-    this.name = 'OffsiteRequestError';
-    this.code = code;
-  }
-}
-
 /** Friendly, deterministic slug-collision error (pre-check + P2002-race branch). */
 function slugTakenError(slug: string): TRPCError {
   return new TRPCError({ code: 'BAD_REQUEST', message: `slug "${slug}" already taken` });
@@ -202,7 +186,8 @@ function slugTakenError(slug: string): TRPCError {
  * `rateLimit` bounds the submit RATE). Mods bypass the router rate-limit but are
  * still subject to this cap.
  */
-export const MAX_PENDING_OFFSITE_SUBMISSIONS = 10;
+/** The code default; the enforced cap is the user's resolved `apps.offsite-pending`. */
+export const MAX_PENDING_OFFSITE_SUBMISSIONS = getUsageLimitDef('apps.offsite-pending').base;
 
 /**
  * The author-written text a submission or patch carries. Tagline and description edits on a
@@ -360,6 +345,7 @@ export async function submitExternalListing(opts: {
   // justifications are validated against the derived set.
   const client = await loadConnectClientForListing(input.connectClientId, userId, isModerator);
   const requestedScopes = client.allowedScopes;
+  const requestedScopesColumn = connectRequestedScopesColumn(requestedScopes);
   assertConnectScopesValid({
     requestedScopes,
     scopeJustifications: input.scopeJustifications,
@@ -368,14 +354,20 @@ export async function submitExternalListing(opts: {
 
   // Per-user pending-submission cap: bound the standing orphan-draft count (drafts
   // only clear on withdraw/reject, no TTL). At/over the cap → TOO_MANY_REQUESTS.
-  const pendingCount = await dbRead.appListingPublishRequest.count({
-    where: { submittedByUserId: userId, kind: 'offsite', status: 'pending' },
-  });
-  if (pendingCount >= MAX_PENDING_OFFSITE_SUBMISSIONS) {
-    throw new TRPCError({
-      code: 'TOO_MANY_REQUESTS',
-      message: `You have ${pendingCount} pending submissions (max ${MAX_PENDING_OFFSITE_SUBMISSIONS}). Withdraw one or wait for review before submitting another.`,
-    });
+  const [pendingCount, maxPending] = await Promise.all([
+    dbRead.appListingPublishRequest.count({
+      where: { submittedByUserId: userId, kind: 'offsite', status: 'pending' },
+    }),
+    resolveUserAppLimit('apps.offsite-pending', userId),
+  ]);
+  if (pendingCount >= maxPending) {
+    // A standing allowance: it frees when a submission is withdrawn or reviewed, at no set time.
+    throwAppRateLimited(
+      'apps.offsite-pending',
+      STANDING_LIMIT_RETRY_SECONDS,
+      `You have ${pendingCount} pending submissions (max ${maxPending}). Withdraw one or wait for review before submitting another.`,
+      { limit: maxPending, used: pendingCount }
+    );
   }
 
   const slug = input.slug;
@@ -442,7 +434,7 @@ export async function submitExternalListing(opts: {
           // REQUIRED OAuth client link + the disclosed (review-only) scope set
           // (SERVER-DERIVED from the client's allowedScopes) + per-scope justifications.
           connectClientId: input.connectClientId,
-          connectRequestedScopes: requestedScopes,
+          connectRequestedScopes: requestedScopesColumn,
           connectScopeJustifications: input.scopeJustifications,
           // A natively-created off-site listing has no backing AppBlock.
           appBlockId: null,
@@ -500,7 +492,7 @@ export async function loadConnectClientForListing(
   connectClientId: string,
   userId: number,
   isModerator = false
-): Promise<{ id: string; allowedScopes: number }> {
+): Promise<{ id: string; allowedScopes: bigint }> {
   // App-block clients are excluded up-front (cheap, no DB) — they are never a
   // hand-authored connect target. This exclusion holds for EVERYONE, mods included.
   if (isAppBlockOauthClientId(connectClientId)) {
@@ -529,6 +521,22 @@ export async function loadConnectClientForListing(
 }
 
 /**
+ * A listing's requested-scope mask as the `connect_requested_scopes` column stores it. The column
+ * is a 32-bit integer, so it holds bits 0..30 only: a mask carrying a higher bit (`AppsRead`,
+ * `AppDataRead`) is refused with a BAD_REQUEST rather than stored without the bits the moderator
+ * would be reviewing, or failing the write with a 500.
+ */
+function connectRequestedScopesColumn(scope: bigint): number {
+  if ((scope & ~LEGACY_TOKEN_SCOPE_MASK) !== 0n) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'App Store listings cannot yet request the Apps scopes this OAuth client allows',
+    });
+  }
+  return Number(scope);
+}
+
+/**
  * Assert a requested-scope mask + its per-scope justifications are valid against the
  * client's `allowedScopes` ceiling: the mask must be a SUBSET of the ceiling
  * ((requested & ~allowed) === 0) and the justifications must satisfy the shared
@@ -538,9 +546,9 @@ export async function loadConnectClientForListing(
  * in depth — these fns are exported + unit-tested directly).
  */
 function assertConnectScopesValid(opts: {
-  requestedScopes: number;
+  requestedScopes: bigint;
   scopeJustifications: Record<string, string>;
-  allowedScopes: number;
+  allowedScopes: bigint;
 }): void {
   const { requestedScopes, scopeJustifications, allowedScopes } = opts;
   if (!connectScopesSubsetOfCeiling(requestedScopes, allowedScopes)) {
@@ -580,7 +588,7 @@ export async function deriveScopePatch(opts: {
   patch: UpdateListingPatch;
   userId: number;
   isModerator?: boolean;
-}): Promise<{ effectivePatch: UpdateListingPatch; connectAllowedScopes: number | null }> {
+}): Promise<{ effectivePatch: UpdateListingPatch; connectAllowedScopes: bigint | null }> {
   const { connectClientId, patch, userId, isModerator = false } = opts;
   const editsScopes =
     patch.requestedScopes !== undefined || patch.scopeJustifications !== undefined;
@@ -840,7 +848,7 @@ async function closeTerminalListing(
 }
 
 // ---------------------------------------------------------------------------
-// updateListing / beginListingRevision / submitListingRevision (author) —
+// updateListing / submitListingRevision (author; beginListingRevision is in listing-revision.service) —
 // edit an off-site listing WITHOUT withdrawing it (shadow-draft revision).
 //
 // State machine (on the LIVE listing's status):
@@ -973,7 +981,7 @@ export function buildListingPatchData(
      * passes it in. `null` means the listing has no connect client, so a scope edit
      * is rejected.
      */
-    connectAllowedScopes?: number | null;
+    connectAllowedScopes?: bigint | null;
     /**
      * Whether the MANUAL-APPLY `app_listings.source_repo_url` column actually exists,
      * from the caller's guarded read (`EditableListing.sourceRepoAvailable`).
@@ -1154,7 +1162,7 @@ export function buildListingPatchData(
       scopeJustifications: patch.scopeJustifications ?? {},
       allowedScopes: opts.connectAllowedScopes,
     });
-    data.connectRequestedScopes = patch.requestedScopes;
+    data.connectRequestedScopes = connectRequestedScopesColumn(patch.requestedScopes);
     data.connectScopeJustifications = patch.scopeJustifications ?? {};
   }
   return data;
@@ -1183,6 +1191,7 @@ function materialPatchChanges(
     sourceRepoUrl: string | null;
     issueTrackerUrl: string | null;
     connectRequestedScopes: number | null;
+    connectScopeJustifications: Prisma.JsonValue | null;
   }
 ): string[] {
   const changed: string[] = [];
@@ -1234,11 +1243,30 @@ function materialPatchChanges(
   // updated mask + justifications, re-validated in buildListingPatchData).
   if (
     patch.requestedScopes !== undefined &&
-    patch.requestedScopes !== (live.connectRequestedScopes ?? 0)
+    patch.requestedScopes !== BigInt(live.connectRequestedScopes ?? 0)
   ) {
     changed.push('requestedScopes');
   }
+  // The whole justification map is material: the moderator approved these reasons and
+  // offline_access decides hub offline access.
+  if (
+    patch.scopeJustifications !== undefined &&
+    canonicalJustifications(patch.scopeJustifications) !==
+      canonicalJustifications(live.connectScopeJustifications)
+  ) {
+    changed.push('scopeJustifications');
+  }
   return changed;
+}
+
+/** A justification map as a stable string: trimmed non-blank string values, keys sorted. */
+function canonicalJustifications(raw: unknown): string {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return '[]';
+  const entries = Object.entries(raw as Record<string, unknown>)
+    .map(([k, v]) => [k, typeof v === 'string' ? v.trim() : ''] as const)
+    .filter(([, v]) => v.length > 0)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return JSON.stringify(entries);
 }
 
 /**
@@ -1264,219 +1292,67 @@ export type UpdateListingResult = {
   shadowId: string | null;
 };
 
-/**
- * A minimal listing projection used by the author edit paths (owner-check + state).
- */
-type EditableListing = {
-  id: string;
-  kind: string;
-  slug: string;
-  status: string;
-  /**
-   * The CALLER's role on this listing, as resolved by the access gate in
-   * {@link loadOwnedEditableListing} — never `null`, because a null role throws there.
-   *
-   * 🔴 NOT THE SAME THING AS `userId` BELOW, and conflating them is the bug this exists to
-   * prevent. `userId` is the listing's denormalized OWNER column; `callerRole` is who the
-   * CALLER is relative to this row. They differ for every accepted editor seat.
-   */
-  callerRole: ListingEditorRole;
-  userId: number;
-  revisionOfId: string | null;
-  name: string;
-  tagline: string | null;
-  description: string | null;
-  category: string | null;
-  contentRating: string | null;
-  externalUrl: string | null;
-  connectClientId: string | null;
-  connectRequestedScopes: number | null;
-  connectScopeJustifications: Prisma.JsonValue | null;
-  iconId: number | null;
-  coverId: number | null;
-  /**
-   * The public source-repository link, resolved SEPARATELY from the select below.
-   *
-   * 🔴 IT IS DELIBERATELY NOT IN `editableListingSelect`. `source_repo_url` is a
-   * MANUAL-APPLY column, so naming it in that select would make every author edit and
-   * every `beginListingRevision` throw P2022 until a human runs the migration —
-   * breaking two pre-existing flows for an additive field. `loadOwnedEditableListing`
-   * fills it via the guarded `readListingSourceRepoUrl` instead.
-   */
-  sourceRepoUrl: string | null;
-  /** See {@link ListingSourceRepoRead.available} — `false` ⇒ never write the column. */
-  sourceRepoAvailable: boolean;
-  /**
-   * The issue-tracker / support link, read SEPARATELY by raw SQL — the column is no-type and
-   * cannot be in `editableListingSelect`. `issueTrackerAvailable: false` ⇒ never write it.
-   */
-  issueTrackerUrl: string | null;
-  issueTrackerAvailable: boolean;
-  /**
-   * The author's beta declaration, resolved SEPARATELY from the select below.
-   *
-   * 🔴 DELIBERATELY NOT IN `editableListingSelect`, for the same reason `sourceRepoUrl` is
-   * not: `is_beta` / `beta_message` are MANUAL-APPLY columns, so naming them in that select
-   * would make every author edit and every `beginListingRevision` throw P2022 until a human
-   * runs the migration — breaking two pre-existing flows for an additive field.
-   * `loadOwnedEditableListing` fills these via the guarded `readListingBeta` instead.
-   */
-  isBeta: boolean;
-  betaMessage: string | null;
-  /** See {@link ListingBetaRead.available} — `false` ⇒ never write the columns. */
-  betaAvailable: boolean;
-};
+/** The refusal for an edit of an on-site listing's manifest-governed links. */
+export const ONSITE_MANIFEST_LINK_MESSAGE =
+  "An on-site app's source repository and issue tracker links come from the `repository` and " +
+  '`bugs` keys in block.manifest.json. Set them there and submit a new version; the listing ' +
+  'takes them when that version is approved.';
 
-const editableListingSelect = {
-  id: true,
-  kind: true,
-  slug: true,
-  status: true,
-  userId: true,
-  revisionOfId: true,
-  name: true,
-  tagline: true,
-  description: true,
-  category: true,
-  contentRating: true,
-  externalUrl: true,
-  connectClientId: true,
-  connectRequestedScopes: true,
-  connectScopeJustifications: true,
-  iconId: true,
-  coverId: true,
-} as const;
+/** The refusal for an edit of an on-site listing's manifest-governed name / tagline / description. */
+export const ONSITE_MANIFEST_COPY_MESSAGE =
+  "An on-site app's name, tagline and description come from the `name`, `tagline` and " +
+  '`description` keys in block.manifest.json. Set them there and submit a new version; the ' +
+  'listing takes them when that version is approved.';
 
 /**
- * The caller's role on this listing — `'owner'`, `'editor'`, `'moderator'` (only when
- * `isModerator` and no seat), or `null` for no access.
- *
- * 🔴 THE WHOLE GATE, not just its collaborator half. Every author gate in this file
- * asks THIS, never `listing.userId !== userId`, because that column is a DENORMALIZED
- * copy of the owner for an ON-SITE listing — the canonical owner is the backing
- * `AppBlock.app.userId`. Comparing against the copy inverts the gate in BOTH directions
- * on a drifted row: it refuses the real owner and admits whoever the stale row names.
- * `resolveListingAccess` resolves the owner KIND-AWARE (the block's `OauthClient.userId`
- * for an onsite listing; the PARENT listing's own column for an offsite one, even when it
- * carries a block — issue #3844), hops a shadow revision to its parent, and answers the
- * seat question in the same call.
- *
- * 🔴 WHERE THE DRIFT ACTUALLY COMES FROM — a SHADOW REVISION, and this is worth stating
- * precisely because an earlier version of this comment named the wrong mechanism and
- * would have sent the next maintainer to the wrong file. {@link beginListingRevision}
- * clones the parent with `userId: parent.userId`; `acceptTransfer` step 3 updates ONLY
- * `{ id: <the transferred listing> }` and never that listing's shadows, and
- * {@link applyApprovedRevision} never copies `userId` back onto the parent. So a shadow
- * that outlives a transfer keeps the OLD owner FROZEN while its parent and the
- * `OauthClient` both name the new one. That is reachable on every path in this file that
- * can be handed a shadow id — `updateRevisionDraft` → {@link loadOwnedEditableListing},
- * and {@link submitListingRevision}, which takes nothing else.
- *
- * 🔴 NOT via `acceptTransfer`'s onsite listing write, which is what that earlier comment
- * claimed. That write is `where: { id }` — UNCONDITIONAL, in the same transaction as the
- * `OauthClient` move and after an in-tx read of the row through its own FK — so it HEALS
- * the parent's copy rather than drifting it, and a 0-count there would require the row to
- * be absent, which the pre-read precludes. There is no other in-app writer of
- * `OauthClient.userId`. The top-level row's copy therefore has no drift mechanism at all;
- * only clones of it do. (`getMyListingForApp` resolves its row by `appBlockId`/`slug`, so
- * it only ever sees a parent — it goes through this helper for uniformity, not because a
- * stale copy can reach it.)
- *
- * 🔴 IT COSTS ONE EXTRA READ ON THE OWNER PATH, deliberately. The bare comparison was
- * free for the owner because the row was already in hand — but "already in hand" is
- * exactly the stale copy. These are author EDIT paths (a handful of calls per editing
- * session), not a hot read, so correctness wins. The non-owner path costs the same as
- * before: it already resolved through here.
- *
- * Dynamic import: `app-access.service` is small and IO-only, but keeping the import
- * inside the body matches this file's existing discipline for cross-service reach
- * (`beginListingRevision`'s import of the asset service) and keeps the module graph of
- * a plain listing read unchanged.
+ * The refusal for an edit of an on-site listing's category. Not "set it in the manifest": the
+ * listing takes the APP's category (`AppBlock.category`), which an approve fills from the
+ * manifest only while it is unset, so a moderator's curation survives version bumps.
  */
-async function resolveListingRole(
-  listingId: string,
-  userId: number,
-  isModerator = false
-): Promise<ListingEditorRole | null> {
-  const { resolveListingAccess, listingEditorRole } = await import(
-    '~/server/services/blocks/app-access.service'
-  );
-  const access = await resolveListingAccess(listingId, userId);
-  if (!access) return null;
-  return listingEditorRole(access.role, isModerator);
-}
+export const ONSITE_MANIFEST_CATEGORY_MESSAGE =
+  "An on-site app's category comes from the `category` key in block.manifest.json while the " +
+  'app has no category yet; once one is set, a moderator changes it. The listing takes it when ' +
+  'a version is approved.';
 
 /**
- * Load a listing and assert the caller may edit it: its OWNER, an ACCEPTED
- * collaborator ON THE LISTING (seats are listing-keyed since the re-key; the backing
- * AppBlock is not the seat key, and an off-site listing has none), or — when
- * `isModerator` — a moderator, as role `moderator`. Writers record a moderator edit
- * with `withModeratorEditAudit`, in the write transaction.
+ * 🔴 An ON-SITE listing's `name` / `tagline` / `description` / `category` and `sourceRepoUrl` /
+ * `issueTrackerUrl` are MANIFEST-GOVERNED: the draft is minted with them at submit and every
+ * block-version approve re-syncs all six (`buildListingScalarSync` — `category` from the app's
+ * own column — and the issue-tracker sync in `publish-request.service`), and an on-site revision
+ * apply copies assets only. A listing write of any of them would therefore be overwritten at the next approve
+ * (draft / pending / owner-unpublished) or dropped by the revision apply (approved) while
+ * reporting success, so it is refused up front instead. The key being PRESENT is the trigger —
+ * an explicit `null` clear is refused too. Off-site listings, whose copy and links the author
+ * owns, are untouched. One message per group the patch names, all of them in one refusal, so
+ * the caller learns every refused key at once.
  *
- * 🔴 THE OWNER HALF IS `resolveListingRole`, NOT `listing.userId` — the row loaded here
- * carries the DENORMALIZED copy, which is stale-able for onsite. See
- * {@link resolveListingRole}.
+ * ONE EXCEPTION, `moderatorMaySetCategory`: the operator made category read-only for on-site
+ * OWNERS. A moderator writing the LIVE listing (`updateListing`, never a revision draft, whose
+ * on-site apply would drop it) may still set it — that is how a curated category reaches the
+ * listing before the app's next approved version, since curation writes only the app.
  */
-async function loadOwnedEditableListing(
-  listingId: string,
-  userId: number,
-  isModerator = false
-): Promise<EditableListing> {
-  const listing = (await dbRead.appListing.findUnique({
-    where: { id: listingId },
-    select: editableListingSelect,
-  })) as Omit<
-    EditableListing,
-    | 'sourceRepoUrl'
-    | 'sourceRepoAvailable'
-    | 'issueTrackerUrl'
-    | 'issueTrackerAvailable'
-    | 'isBeta'
-    | 'betaMessage'
-    | 'betaAvailable'
-  > | null;
-  if (!listing) {
-    throw new OffsiteRequestError('NOT_FOUND', `listing ${listingId} not found`);
+export function assertNoOnsiteManifestPatch(
+  kind: string | null,
+  patch: Pick<
+    UpdateListingPatch,
+    'name' | 'tagline' | 'description' | 'category' | 'sourceRepoUrl' | 'issueTrackerUrl'
+  >,
+  opts: { moderatorMaySetCategory?: boolean } = {}
+): void {
+  if (kind !== 'onsite') return;
+  const refused: string[] = [];
+  if (patch.name !== undefined || patch.tagline !== undefined || patch.description !== undefined) {
+    refused.push(ONSITE_MANIFEST_COPY_MESSAGE);
   }
-  // 🔴 THE RESOLVED ROLE IS KEPT AND RETURNED, not merely null-checked — and note that
-  // this function's NAME oversells its gate. It admits the OWNER *or* an accepted editor
-  // seat (that is what `resolveListingRole` returns non-null for); "Owned" here means "you
-  // hold a role on it", not "you own it". Callers that need to distinguish the two — the
-  // repair-state copy does, because Republish is owner-only — read `callerRole` rather
-  // than re-deriving it from a second read or from the session.
-  const callerRole = await resolveListingRole(listingId, userId, isModerator);
-  if (callerRole === null) {
-    throw new OffsiteRequestError('NOT_OWNED', 'you can only edit your own listings');
+  if (patch.category !== undefined && !opts.moderatorMaySetCategory) {
+    refused.push(ONSITE_MANIFEST_CATEGORY_MESSAGE);
   }
-  // Guarded second read for the MANUAL-APPLY `source_repo_url` column — see the
-  // `sourceRepoUrl` field note on `EditableListing`. Costs one extra round trip on an
-  // author edit path (a handful of calls per editing session, not a hot read); the
-  // alternative is a select that 500s the whole edit flow until a human runs SQL.
-  // Both guarded reads issue TOGETHER, so the author edit path costs ONE extra round trip
-  // for the two manual-apply migrations rather than one each. Each degrades independently —
-  // an environment can genuinely have one migration and not the other.
-  const [sourceRepo, beta, issueTracker]: [
-    ListingSourceRepoRead,
-    ListingBetaRead,
-    ListingIssueTrackerRead
-  ] = await Promise.all([
-    readListingSourceRepoUrl(listingId, dbRead),
-    readListingBeta(listingId, dbRead),
-    // Degrades to "unavailable" on ANY error: an author write of the link is then refused, and
-    // every other edit proceeds exactly as before.
-    readListingIssueTrackerUrlForRender(listingId, dbRead),
-  ]);
-  return {
-    ...listing,
-    callerRole,
-    sourceRepoUrl: sourceRepo.value,
-    sourceRepoAvailable: sourceRepo.available,
-    issueTrackerUrl: issueTracker.value,
-    issueTrackerAvailable: issueTracker.available,
-    isBeta: beta.isBeta,
-    betaMessage: beta.betaMessage,
-    betaAvailable: beta.available,
-  };
+  if (patch.sourceRepoUrl !== undefined || patch.issueTrackerUrl !== undefined) {
+    refused.push(ONSITE_MANIFEST_LINK_MESSAGE);
+  }
+  if (refused.length > 0) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: refused.join(' ') });
+  }
 }
 
 /**
@@ -1507,6 +1383,10 @@ export async function updateListing(opts: {
       'this listing is an internal revision draft and cannot be edited directly'
     );
   }
+  // Before anything is written, and before any branch can open a shadow revision.
+  assertNoOnsiteManifestPatch(listing.kind, patch, {
+    moderatorMaySetCategory: listing.callerRole === 'moderator',
+  });
   // Before any branch below can open a shadow revision, for the reason the hoists below give.
   await throwOnBlockedUserContent(listingAuthorText(patch), {
     isModerator,
@@ -1584,6 +1464,16 @@ export async function updateListing(opts: {
   // is a SHADOW rather than the live listing); every other branch writes to the parent
   // anyway, so it applies the whole patch in one update exactly as before.
   const { betaPatch, restPatch } = splitBetaPatch(effectivePatch);
+  // 🔴 ON-SITE CATEGORY RIDES WITH THE BETA HALF, onto the LIVE listing. The only on-site category
+  // write `assertNoOnsiteManifestPatch` lets through is a moderator's, and it is allowed because it
+  // lands on the live row. Staged on a shadow it would be dropped by the on-site revision apply
+  // (assets only) while the save reported success, so the material branch below must never stage
+  // it. Category is trivial, so applying it in place matches every other branch.
+  const liveParentPatch: UpdateListingPatch = { ...betaPatch };
+  if (listing.kind === 'onsite' && restPatch.category !== undefined) {
+    liveParentPatch.category = restPatch.category;
+    delete restPatch.category;
+  }
 
   const audit = {
     moderator: listing.callerRole === 'moderator',
@@ -1658,6 +1548,8 @@ export async function updateListing(opts: {
       //
       // The feature this branch exists for is untouched: `tagline`, `description` and
       // `category` are not material, so "unpublish → fix your copy → republish" still works.
+      // (Off-site only: an on-site listing's copy and category come from its app and
+      // `assertNoOnsiteManifestPatch` refused them above.)
       const material = materialPatchChanges(effectivePatch, {
         externalUrl: listing.externalUrl,
         name: listing.name,
@@ -1665,6 +1557,7 @@ export async function updateListing(opts: {
         sourceRepoUrl: listing.sourceRepoUrl,
         issueTrackerUrl: listing.issueTrackerUrl,
         connectRequestedScopes: listing.connectRequestedScopes,
+        connectScopeJustifications: listing.connectScopeJustifications,
       });
       if (material.length > 0) {
         throw new OffsiteRequestError(
@@ -1673,7 +1566,11 @@ export async function updateListing(opts: {
             `because that change needs moderator review and an unpublished listing has no ` +
             `way to reach it. Republish the listing first, then edit ` +
             `${material.length > 1 ? 'those fields' : 'that field'} — the edit will be ` +
-            `staged for review. Tagline, description and category can be edited now.`
+            `staged for review.` +
+            // On-site tagline/description/category are manifest-governed and refused above.
+            (listing.kind === 'onsite'
+              ? ``
+              : ` Tagline, description and category can be edited now.`)
         );
       }
       // Everything left is trivial, so edit IN PLACE exactly like draft/pending: the
@@ -1735,6 +1632,7 @@ export async function updateListing(opts: {
         sourceRepoUrl: listing.sourceRepoUrl,
         issueTrackerUrl: listing.issueTrackerUrl,
         connectRequestedScopes: listing.connectRequestedScopes,
+        connectScopeJustifications: listing.connectScopeJustifications,
       });
       if (!material) {
         // TRIVIAL-only edit → apply to the LIVE row in place (no re-review). Any
@@ -1777,8 +1675,8 @@ export async function updateListing(opts: {
       // invalid URL as material precisely so it routes here, so that path was reachable
       // through the ordinary edit form. Build both payloads, mint the shadow, THEN write.
       const shadowData = buildListingPatchData(restPatch, patchOpts);
-      const betaData = patchHasAnyField(betaPatch)
-        ? buildListingPatchData(betaPatch, patchOpts)
+      const betaData = patchHasAnyField(liveParentPatch)
+        ? buildListingPatchData(liveParentPatch, patchOpts)
         : null;
       const { shadowId } = await beginListingRevision({
         listingId,
@@ -1805,6 +1703,7 @@ export async function updateListing(opts: {
         if (issueTrackerWrite.write) {
           await writeListingIssueTrackerUrl(tx, shadowId, issueTrackerWrite.value);
         }
+        // The beta half — plus an on-site moderator's category — goes to the LIVE parent.
         if (betaData) await tx.appListing.update({ where: { id: listingId }, data: betaData });
         if (audit.moderator) {
           await recordModeratorListingEdit({ ...audit, db: tx, appListingId: shadowId });
@@ -1840,193 +1739,6 @@ export async function updateListing(opts: {
     await writeListingForkable(dbWrite, listingId, forkable);
   }
   return result;
-}
-
-export type BeginListingRevisionResult = { shadowId: string; created: boolean };
-
-/**
- * AUTHOR: create (or re-open) a shadow-draft revision of an APPROVED listing.
- *
- * Idempotent: if a shadow (an AppListing with revisionOfId === parentId) already
- * exists it is returned as-is (so re-entering the edit flow doesn't clone a second
- * shadow). Otherwise the approved parent is cloned into a hidden DRAFT AppListing
- * — scalars copied, appBlockId NULL, a synthetic unique slug (`rev-<ulid>`, never
- * public), revisionOfId = parentId, owned by the parent's owner — and each of the
- * parent's screenshots is copied (imageId/order/caption), as are its civitai.red icon /
- * cover overrides (`cloneListingRedSlots`). The author then edits
- * the shadow's ASSETS via the EXISTING setIcon/setCover/addScreenshot procs by
- * passing the shadow id (no new asset procs).
- */
-export async function beginListingRevision(opts: {
-  listingId: string;
-  userId: number;
-  isModerator?: boolean;
-  /** A moderator's revision is opened only by the write that needs it. */
-  allowModeratorMint?: boolean;
-}): Promise<BeginListingRevisionResult> {
-  const { listingId, userId, isModerator = false, allowModeratorMint = false } = opts;
-  const parent = await loadOwnedEditableListing(listingId, userId, isModerator);
-
-  if (parent.revisionOfId != null) {
-    throw new OffsiteRequestError('INVALID_REVISION', 'cannot open a revision of a revision draft');
-  }
-  if (parent.status !== 'approved') {
-    throw new OffsiteRequestError(
-      'INVALID_REVISION',
-      `only an approved listing can be revised (status is ${parent.status})`
-    );
-  }
-
-  // Idempotent reuse: a parent has at most one in-flight shadow.
-  const existing = await dbRead.appListing.findFirst({
-    where: { revisionOfId: listingId },
-    select: { id: true },
-  });
-  if (existing) {
-    if (parent.callerRole === 'moderator') {
-      await assertModeratorMayUseShadow(dbWrite, { shadowId: existing.id, actorUserId: userId });
-    }
-    return { shadowId: existing.id, created: false };
-  }
-  if (parent.callerRole === 'moderator' && !allowModeratorMint) {
-    throw new OffsiteRequestError(
-      'FORBIDDEN',
-      'a moderator’s revision is opened by saving an edit, not on its own'
-    );
-  }
-
-  // 🔴 RE-READ THE SOURCE REPO ON THE **PRIMARY**, not from `parent` (which came off the
-  // REPLICA via `loadOwnedEditableListing`). The two clients can disagree about this
-  // column for a few seconds after the manual `ALTER TABLE`, and the disagreement DELETES
-  // DATA in exactly one direction: clone-time reads the replica and sees "unavailable",
-  // so the shadow is created WITHOUT the column; apply-time reads the primary
-  // (`applyApprovedRevision`, inside its own tx) and sees "available", so the fragment
-  // emits `{sourceRepoUrl: null}` and the approve wipes the parent's live public link —
-  // no error, no moderator-visible diff, the link simply gone.
-  //
-  // Reading on the primary makes both ends of the round trip ask the SAME database, so
-  // the pair is consistent by construction rather than by luck of replication timing.
-  // It costs one query on a path that already runs a transaction, and only when a shadow
-  // is actually being minted (the idempotent-reuse return above is ahead of it).
-  const parentSourceRepo = await readListingSourceRepoUrl(listingId, dbWrite);
-  // The issue-tracker link, on the same terms and for the same reason (the apply copies the
-  // shadow's value unconditionally, so an uncopied link would be CLEARED at approve). Probed and
-  // read on the PRIMARY, OUTSIDE the transaction, so the in-transaction write below can only run
-  // against a column that exists.
-  const parentIssueTracker: ListingIssueTrackerRead = (await isIssueTrackerColumnAvailable(dbWrite))
-    ? await readListingIssueTrackerUrl(listingId, dbWrite)
-    : { available: false, value: null };
-
-  const shadowId = newAppListingId();
-  // Synthetic, globally-unique slug: the shadow is never public, but slug is
-  // @unique, so it must not collide with the parent or any other listing.
-  const shadowSlug = `rev-${newUlid()}`;
-
-  try {
-    await dbWrite.$transaction(async (tx) => {
-      // Re-check inside the tx (primary) that no shadow was created concurrently.
-      const race = await tx.appListing.findFirst({
-        where: { revisionOfId: listingId },
-        select: { id: true },
-      });
-      if (race) return; // lost the race — the other caller's shadow stands.
-      await tx.appListing.create({
-        data: {
-          id: shadowId,
-          kind: parent.kind,
-          status: 'draft',
-          slug: shadowSlug,
-          revisionOfId: listingId,
-          name: parent.name,
-          tagline: parent.tagline,
-          description: parent.description,
-          category: parent.category,
-          contentRating: parent.contentRating,
-          externalUrl: parent.externalUrl,
-          // 🔴 CARRIED ONTO THE SHADOW, or a revision that does NOT touch the source
-          // link would silently CLEAR it on approve — `applyApprovedRevision` copies the
-          // shadow's value onto the parent unconditionally, so an uncopied column here
-          // becomes a deletion there. Same reasoning as `connectRequestedScopes` below.
-          // Omitted entirely (not null) when the manual-apply column is unreadable, so
-          // opening a revision keeps working before the migration lands.
-          //
-          // 🔴 FROM THE PRIMARY READ ABOVE, NOT FROM `parent` — see that comment. A
-          // replica-sourced `available: false` paired with a primary-sourced
-          // `available: true` at apply time is what silently clears a live link.
-          ...sourceRepoWriteFragment(parentSourceRepo),
-          // 🔴 NO BETA COLUMNS ON THE CLONE, DELIBERATELY, and this used to carry them.
-          // Beta is never staged — every write targets the live listing — so a shadow's beta
-          // columns are not a source of truth for anything. They were cloned for ONE reason:
-          // the moderator review preview renders the shadow row and had to show the beta
-          // framing. `getListingPreviewForReview` now reads beta from the PARENT for a
-          // shadow, so the clone bought nothing and cost an ordering constraint on
-          // `updateListing` that hoisted a write above the patch validation.
-          connectClientId: parent.connectClientId,
-          // Carry the disclosed OAuth scope subset + justifications onto the shadow so
-          // a revision that DOESN'T touch scopes preserves them (and one that does
-          // overwrites them via buildListingPatchData).
-          connectRequestedScopes: parent.connectRequestedScopes,
-          connectScopeJustifications:
-            parent.connectScopeJustifications === null
-              ? Prisma.DbNull
-              : (parent.connectScopeJustifications as Prisma.InputJsonValue),
-          iconId: parent.iconId,
-          coverId: parent.coverId,
-          // A shadow has NO backing AppBlock (appBlockId is @unique — it stays on
-          // the parent) and no publish request yet (submitListingRevision adds it).
-          appBlockId: null,
-          userId: parent.userId,
-        },
-      });
-      const shots = await tx.appListingScreenshot.findMany({
-        where: { appListingId: listingId },
-        select: { imageId: true, order: true, caption: true },
-        orderBy: { order: 'asc' },
-      });
-      if (shots.length > 0) {
-        await tx.appListingScreenshot.createMany({
-          data: shots.map(
-            (s: { imageId: number | null; order: number; caption: string | null }) => ({
-              id: newAppListingScreenshotId(),
-              appListingId: shadowId,
-              imageId: s.imageId,
-              order: s.order,
-              caption: s.caption,
-            })
-          ),
-        });
-      }
-      // 🔴 The civitai.red icon / cover overrides are carried onto the shadow too, for the same
-      // reason as the source link above: `applyApprovedRevision` applies the shadow's overrides
-      // to the parent, so a revision that does not touch them must hold them already.
-      await cloneListingRedSlots(tx, { fromListingId: listingId, toListingId: shadowId });
-      if (parentIssueTracker.available && parentIssueTracker.value !== null) {
-        await writeListingIssueTrackerUrl(tx, shadowId, parentIssueTracker.value);
-      }
-    });
-  } catch (err) {
-    // A concurrent creator committed its shadow between our in-tx read-check and
-    // our INSERT → the partial-UNIQUE index on revision_of_id (WHERE NOT NULL)
-    // rejects the duplicate with P2002. Collapse to the idempotent-reuse path
-    // (the winner re-read below returns the standing shadow) instead of
-    // surfacing the race as an error. Duck-type on `code` (the Prisma error
-    // class isn't reliably constructible with a stale client). Re-throw anything
-    // else.
-    const code = (err as { code?: unknown })?.code;
-    if (code !== 'P2002') throw err;
-  }
-
-  // If we lost the concurrent-create race (in-tx read-check OR a P2002 on
-  // insert) the row we minted was never written; re-read the winning shadow so
-  // the caller always gets a live shadow id.
-  const winner = await dbWrite.appListing.findFirst({
-    where: { revisionOfId: listingId },
-    select: { id: true },
-  });
-  if (!winner) {
-    throw new OffsiteRequestError('INVALID_REVISION', 'failed to open a revision draft');
-  }
-  return { shadowId: winner.id, created: winner.id === shadowId };
 }
 
 export type SubmitListingRevisionResult = {
@@ -2247,7 +1959,12 @@ export type ListingEditScalars = {
   betaMessage: string | null;
 };
 
-export type ListingEditAsset = { imageId: number | null; url: string | null };
+export type ListingEditAsset = {
+  imageId: number | null;
+  url: string | null;
+  /** Cover only: a video cover's playable rendition (`url` is then its still). */
+  videoUrl?: string | null;
+};
 
 /**
  * The edit target's civitai.red icon / cover overrides, for the author's editor. `available:
@@ -2289,18 +2006,26 @@ async function readListingEditRedMedia(listingId: string): Promise<ListingEditRe
   const red = await readListingRedSlots(dbWrite, listingId);
   const ids = [red.redIconId, red.redCoverId].filter((v): v is number => v != null);
   const images = ids.length
-    ? await dbWrite.image.findMany({ where: { id: { in: ids } }, select: { id: true, url: true } })
+    ? await dbWrite.image.findMany({
+        where: { id: { in: ids } },
+        select: { id: true, url: true, type: true },
+      })
     : [];
-  const { getEdgeUrl } = await import('~/client-utils/edge-url');
-  const urlOf = (id: number | null, width: number) => {
-    const url = id == null ? null : images.find((i) => i.id === id)?.url;
-    return url ? getEdgeUrl(url, { width }) : null;
-  };
+  const { listingCoverUrl, listingCoverVideoUrl, listingMediaEdgeUrl } = await import(
+    '~/server/services/blocks/listing-media-url'
+  );
+  const imageOf = (id: number | null) => (id == null ? null : images.find((i) => i.id === id));
+  const iconUrl = imageOf(red.redIconId)?.url;
+  const cover = imageOf(red.redCoverId) ?? null;
   return {
     available: red.available,
     // The same preview widths as the regular icon / cover in `loadListingEditView`.
-    icon: { imageId: red.redIconId, url: urlOf(red.redIconId, 256) },
-    cover: { imageId: red.redCoverId, url: urlOf(red.redCoverId, 1200) },
+    icon: { imageId: red.redIconId, url: iconUrl ? listingMediaEdgeUrl(iconUrl, 256) : null },
+    cover: {
+      imageId: red.redCoverId,
+      url: listingCoverUrl(cover, null),
+      videoUrl: listingCoverVideoUrl(cover),
+    },
   };
 }
 
@@ -2420,7 +2145,13 @@ async function loadListingEditView(
   connectRequestedScopes: number | null;
   connectScopeJustifications: Record<string, string> | null;
 }> {
-  const { getEdgeUrl } = await import('~/client-utils/edge-url');
+  const {
+    LISTING_ICON_WIDTH,
+    LISTING_SCREENSHOT_WIDTH,
+    listingCoverUrl,
+    listingCoverVideoUrl,
+    listingMediaEdgeUrl,
+  } = await import('~/server/services/blocks/listing-media-url');
   // Guarded, SEPARATE read of the manual-apply `source_repo_url` column — never added
   // to the select below, which would 500 the whole author edit-prefill page until a
   // human runs the migration. Degrades to null; see app-listing-source-repo.service.
@@ -2450,7 +2181,7 @@ async function loadListingEditView(
       iconId: true,
       coverId: true,
       icon: { select: { url: true } },
-      cover: { select: { url: true } },
+      cover: { select: { url: true, type: true } },
       screenshots: {
         select: {
           id: true,
@@ -2474,7 +2205,7 @@ async function loadListingEditView(
     iconId: number | null;
     coverId: number | null;
     icon: { url: string | null } | null;
-    cover: { url: string | null } | null;
+    cover: { url: string | null; type: string } | null;
     screenshots: {
       id: string;
       imageId: number | null;
@@ -2507,16 +2238,18 @@ async function loadListingEditView(
     assets: {
       icon: {
         imageId: row.iconId,
-        url: row.icon?.url ? getEdgeUrl(row.icon.url, { width: 256 }) : null,
+        url: row.icon?.url ? listingMediaEdgeUrl(row.icon.url, LISTING_ICON_WIDTH) : null,
       },
       cover: {
         imageId: row.coverId,
-        url: row.cover?.url ? getEdgeUrl(row.cover.url, { width: 1200 }) : null,
+        // A video cover: `url` is its still, `videoUrl` the playable rendition the editor shows.
+        url: listingCoverUrl(row.cover, null),
+        videoUrl: listingCoverVideoUrl(row.cover),
       },
       screenshots: row.screenshots.map((s) => ({
         id: s.id,
         imageId: s.imageId,
-        url: s.image?.url ? getEdgeUrl(s.image.url, { width: 1200 }) : null,
+        url: s.image?.url ? listingMediaEdgeUrl(s.image.url, LISTING_SCREENSHOT_WIDTH) : null,
         caption: s.caption,
         order: s.order,
       })),
@@ -2535,6 +2268,15 @@ async function loadListingEditView(
  * the listing itself. `slug` + `status` + `parentId` always describe the live
  * parent; `shadowId` hints whether the prefill came from a shadow.
  */
+async function findExistingShadow(listingId: string): Promise<{ shadowId: string } | null> {
+  // primary: a shadow minted moments ago by a set-/add- command must not read as absent.
+  const existing = await dbWrite.appListing.findFirst({
+    where: { revisionOfId: listingId },
+    select: { id: true },
+  });
+  return existing ? { shadowId: existing.id } : null;
+}
+
 async function findModeratorUsableShadow(
   listingId: string,
   userId: number
@@ -2552,8 +2294,10 @@ export async function getMyListingForEdit(opts: {
   listingId: string;
   userId: number;
   isModerator?: boolean;
+  /** Never open a shadow: report an existing one, else the live listing (CLI `listing status`). */
+  readOnly?: boolean;
 }): Promise<GetMyListingForEditResult> {
-  const { listingId, userId, isModerator = false } = opts;
+  const { listingId, userId, isModerator = false, readOnly = false } = opts;
   const listing = await loadOwnedEditableListing(listingId, userId, isModerator);
 
   if (listing.revisionOfId != null) {
@@ -2613,6 +2357,8 @@ export async function getMyListingForEdit(opts: {
     const begun =
       listing.callerRole === 'moderator'
         ? await findModeratorUsableShadow(listingId, userId)
+        : readOnly
+        ? await findExistingShadow(listingId)
         : await beginListingRevision({ listingId, userId, isModerator });
     shadowId = begun?.shadowId ?? null;
     effectiveId = shadowId ?? listingId;
@@ -2652,7 +2398,7 @@ export async function getMyListingForEdit(opts: {
       where: { id: listing.connectClientId },
       select: { allowedScopes: true },
     });
-    connectAllowedScopes = client ? consentableScopes(client.allowedScopes) : null;
+    connectAllowedScopes = client ? Number(consentableScopes(client.allowedScopes)) : null;
   }
 
   return {
@@ -3085,6 +2831,9 @@ export async function updateRevisionDraft(opts: {
   if (patch.forkable !== undefined) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: FORKABLE_ON_REVISION_MESSAGE });
   }
+  // A shadow carries its parent's kind, so an on-site revision is refused the same way — with no
+  // moderator category exception: the on-site revision apply would drop it.
+  assertNoOnsiteManifestPatch(shadow.kind, patch);
   await throwOnBlockedUserContent(listingAuthorText(patch), {
     isModerator,
     surface: 'offsite-listing',
@@ -3332,11 +3081,13 @@ async function resolveApprovalContentRating(
  * its store art happens to be tame — an under-rating of the runtime, produced by looking at
  * a picture. So the app's declaration is a FLOOR that is raised by mature media and never
  * lowered by tame media: exactly {@link resolveListingRatingFloorInTx}, the same helper
- * `approveRequest`'s draft→approved transition and `republishOwnListing` use, so all three
- * on-site rating sites have ONE spelling.
+ * `approveRequest`'s draft→approved transition, reset restore and subsequent-version
+ * re-sync and `republishOwnListing` use, so the on-site rating sites have ONE spelling.
  *
  * A moderator override may still RAISE above the floor (a mod may always rate up) and is
- * ignored when it would lower.
+ * ignored when it would lower. It is stored only as the listing's `contentRating`; the next
+ * approved version's re-sync (`resolveVersionListingRating`) keeps it by recognising a rating
+ * above what the previous version's declaration gives.
  *
  * 🔴 NOT quite "the same discipline as the off-site clamp above" — that sentence used to
  * live here and it is inaccurate AT EQUAL LEVEL, which is a reachable case rather than a
@@ -3377,7 +3128,8 @@ async function resolveOnsiteApprovalContentRating(
 
 /**
  * Approval gate for OAuth-CONNECT listings (PR3): every SENSITIVE requested scope
- * MUST carry a non-empty per-scope justification before the listing can go live.
+ * MUST carry a non-empty per-scope justification before the listing can go live, and so
+ * must a declared `offline_access` (checked first, whatever the scope set).
  * `SENSITIVE_TOKEN_SCOPES` (money / private / cross-user writes) is the flagged set;
  * a non-sensitive requested scope need not be justified. No-op for an external-link
  * listing (`connectClientId == null`) or a connect listing requesting no sensitive
@@ -3397,14 +3149,23 @@ function assertConnectSensitiveScopesJustified(listing: {
   connectScopeJustifications: Prisma.JsonValue | null;
 }): void {
   if (listing.connectClientId == null) return; // external-link listing — no scopes.
-  const sensitiveRequested = (listing.connectRequestedScopes ?? 0) & SENSITIVE_TOKEN_SCOPES;
-  if (sensitiveRequested === 0) return; // nothing sensitive requested.
   const justifications =
     listing.connectScopeJustifications &&
     typeof listing.connectScopeJustifications === 'object' &&
     !Array.isArray(listing.connectScopeJustifications)
       ? (listing.connectScopeJustifications as Record<string, unknown>)
       : {};
+  // Key present with no accepted reason is a declaration with no reason: refused.
+  if (Object.hasOwn(justifications, OFFLINE_ACCESS_JUSTIFICATION_KEY)) {
+    if (offlineAccessJustification(justifications) == null) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'offline access is declared but has no justification; add one before approval',
+      });
+    }
+  }
+  const sensitiveRequested = BigInt(listing.connectRequestedScopes ?? 0) & SENSITIVE_TOKEN_SCOPES;
+  if (sensitiveRequested === 0n) return; // nothing sensitive requested.
   // Each sensitive requested bit is keyed by its TokenScope enum-key (same mapping
   // the author-side justification map uses).
   const missing = tokenScopeMaskToList(sensitiveRequested)
@@ -3459,6 +3220,10 @@ export async function approveExternalRequest(opts: {
   contentRating?: OffsiteContentRating | null;
   /** The moderator's media-split decision; omitted means `rate-mature`. */
   mediaSplit?: ListingMediaSplitDecision | null;
+  /** Required to approve while the app has open review holds; recorded on each hold. */
+  holdOverrideReason?: string | null;
+  /** The open holds the moderator was shown; an open hold not in this list refuses. */
+  holdOverrideIds?: number[] | null;
 }): Promise<ApproveExternalRequestResult> {
   const { publishRequestId, reviewerUserId } = opts;
   const approvalNotes = opts.approvalNotes ?? null;
@@ -3490,6 +3255,17 @@ export async function approveExternalRequest(opts: {
       `publish request ${publishRequestId} has no draft listing`
     );
   }
+  const { checkHoldsBeforeApprove, resolveHoldsAtApprove } = await import(
+    './publish-request-holds.service'
+  );
+  const holdDecision = {
+    slug: request.slug,
+    overrideReason: opts.holdOverrideReason,
+    shownHoldIds: opts.holdOverrideIds,
+  };
+  await checkHoldsBeforeApprove(dbWrite, holdDecision);
+  const resolveHolds = (tx: Prisma.TransactionClient) =>
+    resolveHoldsAtApprove(tx, { ...holdDecision, actorUserId: reviewerUserId });
   // Narrow once for the tx closures below (findUnique needs a non-null id).
   const appListingId = request.appListingId;
 
@@ -3543,6 +3319,7 @@ export async function approveExternalRequest(opts: {
       approvalNotes,
       contentRating: opts.contentRating,
       mediaSplit: opts.mediaSplit,
+      resolveHolds,
     });
   }
 
@@ -3731,9 +3508,12 @@ export async function approveExternalRequest(opts: {
       // `allowedScopes` SHRANK after submit (the pre-tx subset check happened at
       // submit/edit time). A connect listing always has a `connectClient` row here
       // (FK-backed by the non-null `connectClientId`); treat a null ceiling as 0.
-      const allowedScopes = primaryListing.connectClient?.allowedScopes ?? 0;
+      const allowedScopes = primaryListing.connectClient?.allowedScopes ?? 0n;
       if (
-        !connectScopesSubsetOfCeiling(primaryListing.connectRequestedScopes ?? 0, allowedScopes)
+        !connectScopesSubsetOfCeiling(
+          BigInt(primaryListing.connectRequestedScopes ?? 0),
+          allowedScopes
+        )
       ) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
@@ -3742,6 +3522,7 @@ export async function approveExternalRequest(opts: {
       }
     }
 
+    await resolveHolds(tx);
     const req = await tx.appListingPublishRequest.updateMany({
       where: { id: publishRequestId, status: 'pending' },
       data: {
@@ -3858,6 +3639,9 @@ export async function approveExternalRequest(opts: {
     });
     return { before: primaryListing.contentRating, after: finalRating };
   });
+  // Superseded siblings are decisions too: tear down any agent review still running for them.
+  // After commit and fire-and-forget, so the transaction is unchanged; teardown is idempotent.
+  void teardownWithdrawnSiblingAgentReviews(appListingId, request.kind, publishRequestId);
   await recordListingRatingChangeAfterCommit({
     appListingId,
     slug: listing.slug,
@@ -3875,7 +3659,14 @@ export async function approveExternalRequest(opts: {
     type: 'app-listing-approved',
     userId: listing.userId,
     key: `app-listing-approved:${publishRequestId}`,
-    details: { slug: listing.slug, name: listing.name, listingId: appListingId, reason: null },
+    attribution: { kind: 'moderator', requestId: publishRequestId },
+    details: {
+      slug: listing.slug,
+      name: listing.name,
+      listingId: appListingId,
+      reason: null,
+      approvalNote: approvalNotes?.trim() || null,
+    },
   });
 
   // Catalog bust: approve puts the listing INTO the store catalog.
@@ -3922,6 +3713,8 @@ async function applyApprovedRevision(opts: {
   /** Optional mod override of the final content rating (floored at the derived value). */
   contentRating?: OffsiteContentRating | null;
   mediaSplit?: ListingMediaSplitDecision | null;
+  /** The review-hold check that must pass in the same transaction as the request flip. */
+  resolveHolds: (tx: Prisma.TransactionClient) => Promise<unknown>;
 }): Promise<ApproveExternalRequestResult> {
   const { request, shadowId, parentId, reviewerUserId, approvalNotes } = opts;
 
@@ -4080,8 +3873,10 @@ async function applyApprovedRevision(opts: {
     // was edited. Only for OAuth-linked listings (`connectClientId` non-null; a legacy
     // URL-only revision carries no scopes). A null ceiling is treated as 0.
     if (shadow.connectClientId != null) {
-      const allowedScopes = shadow.connectClient?.allowedScopes ?? 0;
-      if (!connectScopesSubsetOfCeiling(shadow.connectRequestedScopes ?? 0, allowedScopes)) {
+      const allowedScopes = shadow.connectClient?.allowedScopes ?? 0n;
+      if (
+        !connectScopesSubsetOfCeiling(BigInt(shadow.connectRequestedScopes ?? 0), allowedScopes)
+      ) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'requested scopes exceed the OAuth client’s allowed scopes',
@@ -4090,6 +3885,7 @@ async function applyApprovedRevision(opts: {
     }
 
     // (2) Flip the request pending→approved AND re-point it at the PARENT.
+    await opts.resolveHolds(tx);
     const req = await tx.appListingPublishRequest.updateMany({
       where: { id: request.id, status: 'pending' },
       data: {
@@ -4330,6 +4126,30 @@ async function applyApprovedRevision(opts: {
  * listing is instead transitioned to `removed` + a `delist` audit event (a rejected
  * re-review = a MOD takedown the owner cannot self-restore); see `closeTerminalListing`.
  */
+/**
+ * Tear down the agent review of every withdrawn request on this listing other than the approved
+ * one: the siblings an approve just superseded, plus any withdrawn earlier (a no-op for those).
+ * Never rejects.
+ */
+async function teardownWithdrawnSiblingAgentReviews(
+  appListingId: string,
+  kind: string,
+  approvedId: string
+): Promise<void> {
+  try {
+    // primary: the supersede that withdrew them committed a moment ago.
+    const siblings = await dbWrite.appListingPublishRequest.findMany({
+      where: { appListingId, kind, status: 'withdrawn', NOT: { id: approvedId } },
+      select: { id: true },
+    });
+    if (siblings.length === 0) return;
+    const { teardownConnectAgentReview } = await import('./connect-agent-review.service');
+    for (const s of siblings) await teardownConnectAgentReview(s.id);
+  } catch {
+    // Best-effort, like every decision-path teardown.
+  }
+}
+
 export async function rejectExternalRequest(opts: {
   publishRequestId: string;
   reviewerUserId: number;
@@ -4437,6 +4257,7 @@ export async function rejectExternalRequest(opts: {
       type: 'app-listing-rejected',
       userId: rejectedListing.userId,
       key: `app-listing-rejected:${publishRequestId}`,
+      attribution: { kind: 'moderator', requestId: publishRequestId },
       details: {
         slug: rejectedListing.slug,
         name: rejectedListing.name,
@@ -4481,6 +4302,12 @@ const measureListingAssetUpload = async (key: string) => {
   });
   const tooLarge = listingAssetTooLargeReason('That image', measured.width, measured.height);
   if (tooLarge) throw new TRPCError({ code: 'BAD_REQUEST', message: `${tooLarge}.` });
+  // Refused here, on the stored bytes, whatever the client checked: the browser
+  // preprocessor's animated-WebP refusal is skipped for moderators and never runs for
+  // the CLI, and an APNG decodes as a plain PNG to every format check.
+  if (measured.animated) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: LISTING_ANIMATED_IMAGE_REASON });
+  }
   return measured;
 };
 
@@ -4501,8 +4328,16 @@ const measureListingAssetUpload = async (key: string) => {
 export async function persistListingAssetImage(opts: {
   input: PersistListingAssetImageInput;
   userId: number;
+  /** Passed to the cover-video path (`persistListingCoverVideo`); callers pass nothing. */
+  probeVideo?: (key: string) => Promise<VideoDimensions | null>;
 }): Promise<{ imageId: number }> {
-  const { input, userId } = opts;
+  const { input, userId, probeVideo } = opts;
+  // A declared video takes the cover-video path, which re-identifies the container from the
+  // stored bytes; anything else is decoded as an image below. The declaration only routes.
+  const { declaresVideo, persistListingCoverVideo } = await import(
+    '~/server/services/blocks/listing-cover-video.service'
+  );
+  if (declaresVideo(input)) return persistListingCoverVideo({ input, userId, probeVideo });
   const measured = await measureListingAssetUpload(input.url);
   const { createImage } = await import('~/server/services/image.service');
   const image = await createImage({
@@ -4517,7 +4352,10 @@ export async function persistListingAssetImage(opts: {
     // entity tag alongside it records WHICH stored object those measurements came
     // from, so the attach gate can re-check that the object still is that one
     // instead of trusting a reading taken before the upload grant expired.
-    metadata: { size: measured.sizeBytes, ...storedObjectEtagMetadata(measured.etag) },
+    metadata: { size: measured.sizeBytes },
+    // The reading taken above (`animated` is false: an animated upload was refused), so the
+    // attach gate need not measure these bytes again. Server-owned: only this argument writes it.
+    storedObjectReading: { etag: measured.etag, animated: measured.animated },
     userId,
   });
   return { imageId: image.id };
@@ -4655,8 +4493,8 @@ const modQueueSubmissionSelect = {
       kind: true,
       // `id` + `nsfwLevel` beside the url: the review holds an above-SFW image behind a
       // click-to-reveal on civitai.com (moderator-only, like the rest of this select).
-      icon: { select: { id: true, url: true, nsfwLevel: true } },
-      cover: { select: { id: true, url: true, nsfwLevel: true } },
+      icon: { select: { id: true, url: true, nsfwLevel: true, type: true } },
+      cover: { select: { id: true, url: true, nsfwLevel: true, type: true } },
       metric: { select: { openCount: true } },
     },
   },
@@ -4676,8 +4514,8 @@ function withModQueueListingFacts<
     appListingId?: string | null;
     appListing: {
       kind?: string | null;
-      icon?: { id: number; url: string | null; nsfwLevel: number } | null;
-      cover?: { id: number; url: string | null; nsfwLevel: number } | null;
+      icon?: { id: number; url: string | null; nsfwLevel: number; type: string } | null;
+      cover?: { id: number; url: string | null; nsfwLevel: number; type: string } | null;
       metric?: { openCount: number } | null;
     } | null;
   }
@@ -4708,8 +4546,33 @@ async function withModQueueListingFactsPage<
 >(rows: T[]) {
   const ids = rows.flatMap((r) => (r.appListingId ? [r.appListingId] : []));
   const red = await readListingRedMediaManyForRender(dbRead, ids);
-  return rows.map((r) => withModQueueListingFacts(r, red));
+  return rows.map((r) => withNumberClientScopes(withModQueueListingFacts(r, red)));
 }
+
+/**
+ * A submission row with `appListing.connectClient.allowedScopes` as a number: the queues are tRPC
+ * responses, whose scope fields stay JSON numbers (every bit is below 2^53).
+ */
+function withNumberClientScopes<R extends { appListing: unknown }>(row: R) {
+  type Listing = { connectClient: { allowedScopes: bigint } | null } | null;
+  const listing = row.appListing as Listing;
+  const client = listing?.connectClient;
+  return {
+    ...row,
+    appListing: (listing && {
+      ...listing,
+      connectClient: client && { ...client, allowedScopes: Number(client.allowedScopes) },
+    }) as unknown as NumberClientScopes<R['appListing']>,
+  };
+}
+
+type NumberClientScopes<L> = L extends { connectClient: infer C }
+  ? Omit<L, 'connectClient'> & {
+      connectClient: C extends { allowedScopes: bigint }
+        ? Omit<C, 'allowedScopes'> & { allowedScopes: number }
+        : C;
+    }
+  : L;
 
 export type ListOffsiteRequestsOptions = { limit?: number; cursor?: string };
 
@@ -4878,7 +4741,7 @@ export async function listMySubmissions(opts: { userId: number } & ListOffsiteRe
     dbRead
   );
   const items = page.map((r) => ({
-    ...r,
+    ...withNumberClientScopes(r),
     hasPendingRevision: r.appListingId != null && parentsWithRevision.has(r.appListingId),
     // Null for a non-removed listing (or one with no events) — the UI only reads it
     // when `appListing.status === 'removed'` to gate the Republish affordance.
@@ -4933,8 +4796,20 @@ export async function listPendingOffsiteRequests(opts: ListOffsiteRequestsOption
   // changes the name, icon or cover (a missing result then reads `missing`, never "unchecked").
   // FAIL-SOFT on a failed READ, so the queue itself stays up; that one case shows no badge.
   const { listingEditQueueChecks } = await import('./app-listing-edit-impersonation.service');
-  const checks = await listingEditQueueChecks(page).catch(() => null);
-  const items = page.map((r) => ({ ...r, listingEditCheck: checks?.get(r.id) ?? null }));
+  const { getOpenHoldCountsBySlug } = await import('./publish-request-holds.service');
+  const [checks, holdCounts] = await Promise.all([
+    listingEditQueueChecks(page).catch(() => null),
+    getOpenHoldCountsBySlug(
+      dbRead,
+      page.map((r) => r.slug)
+    ),
+  ]);
+  const items = page.map((r) => ({
+    ...r,
+    listingEditCheck: checks?.get(r.id) ?? null,
+    // null: the holds could not be read (shown as unknown, never as clean).
+    openHoldCount: holdCounts ? holdCounts.get(r.slug) ?? 0 : null,
+  }));
   return { items, nextCursor: hasNext ? items[items.length - 1].id : null };
 }
 

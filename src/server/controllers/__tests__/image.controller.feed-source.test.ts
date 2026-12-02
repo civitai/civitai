@@ -19,6 +19,9 @@ const { getAllImagesMock, getAllImagesIndexMock } = vi.hoisted(() => ({
 vi.mock('~/server/services/model.service', () => ({
   getHeldGalleryLevel: async () => undefined,
   isModelGalleryWithheld: async () => false,
+  getGalleryPostIds: async (selector: { postIds?: number[] | null }) => ({
+    postIds: selector.postIds,
+  }),
 }));
 vi.mock('~/server/services/image.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageService>()),
@@ -201,6 +204,23 @@ describe('getInfiniteImagesHandler names the backend that served the page', () =
       input: { limit: 10, browsingLevel: 1, include: [], publishedOnly: true } as never,
       ctx,
     });
+
+    expect(getAllImagesIndexMock).toHaveBeenCalledTimes(1);
+    expect(getAllImagesMock).not.toHaveBeenCalled();
+  });
+
+  it("serves a creator's Requiring Metadata filter from the database", async () => {
+    const input = { limit: 10, browsingLevel: 1, include: [], userId: 7, requiringMeta: true };
+    const result = await getInfiniteImagesHandler({ input: input as never, ctx });
+
+    expect(getAllImagesMock).toHaveBeenCalledTimes(1);
+    expect(getAllImagesIndexMock).not.toHaveBeenCalled();
+    expect(result.source).toBe('db');
+  });
+
+  it('leaves a broad feed on the index when only requiringMeta is set', async () => {
+    const input = { limit: 10, browsingLevel: 1, include: [], requiringMeta: true };
+    await getInfiniteImagesHandler({ input: input as never, ctx });
 
     expect(getAllImagesIndexMock).toHaveBeenCalledTimes(1);
     expect(getAllImagesMock).not.toHaveBeenCalled();

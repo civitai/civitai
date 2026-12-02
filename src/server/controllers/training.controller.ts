@@ -1,6 +1,9 @@
+import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
+import { systemOrchestratorFetch } from '~/server/services/orchestrator/system-token';
+import { outboundFetch } from '~/server/utils/fetch-timeout';
+import { env } from '~/env/server';
 import type { WorkflowStatus } from '@civitai/orchestration-client';
 import { TRPCError } from '@trpc/server';
-import { env } from '~/env/server';
 import type { Context } from '~/server/createContext';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
@@ -30,7 +33,7 @@ const logWebhook = (data: MixedObject) => {
       ...data,
     },
     'webhooks'
-  ).catch();
+  );
 };
 
 export const getModelData = async ({ input, ctx }: { input: GetByIdInput; ctx: Context }) => {
@@ -163,7 +166,7 @@ const getWorkflowFromVersion = async (modelVersionId: number) => {
   }
 
   const workflow = await getWorkflow({
-    token: env.ORCHESTRATOR_ACCESS_TOKEN,
+    client: internalOrchestratorClient,
     path: { workflowId },
   });
 
@@ -203,17 +206,12 @@ const moderateTrainingData = async ({
   if (!env.ORCHESTRATOR_ENDPOINT) throw throwInternalServerError('No orchestrator endpoint');
 
   try {
-    const response = await fetch(
-      `${env.ORCHESTRATOR_ENDPOINT}/v1/manager/workflows/${encodeURIComponent(
-        workflowId
-      )}/moderation-gate`,
+    const response = await systemOrchestratorFetch(
+      `/v1/manager/workflows/${encodeURIComponent(workflowId)}/moderation-gate`,
       {
         method: 'POST',
         body: JSON.stringify({ approved: approve }),
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${env.ORCHESTRATOR_ACCESS_TOKEN}`,
-        },
+        headers: { 'Content-Type': 'application/json' },
       }
     );
 
@@ -246,9 +244,11 @@ const moderateTrainingData = async ({
       } else {
         // The orchestrator does not reliably fire this itself, and without it an approved or denied
         // run stays Paused in our database. A thrown fetch is the same half-done state as a refusal.
-        const hook = await fetch(
+        const hook = await outboundFetch(
           `https://api.civitai.com/webhooks/resource-training-v2/${modelVersionId}?token=${env.WEBHOOK_TOKEN}`,
           {
+            // Our own webhook handler; generous so a slow but successful run is not reported failed.
+            timeoutMs: 120_000,
             method: 'POST',
             body: JSON.stringify({ workflowId, status }),
             headers: {

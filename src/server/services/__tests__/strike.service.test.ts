@@ -108,6 +108,7 @@ import {
   processTimedUnmutes,
 } from '~/server/services/strike.service';
 import { StrikeReason, StrikeStatus } from '~/shared/utils/prisma/enums';
+import { MUTE_POINTS, REVIEW_MUTE_POINTS } from '~/shared/constants/strike.constants';
 
 // Helper: mock evaluateStrikeEscalation's transaction. The returned mocks are the transaction
 // client's, so a test asserting on `userUpdate` is asserting the write happened INSIDE the
@@ -131,6 +132,7 @@ function txClient(
   const answers = [...rawAnswers];
   const queryRaw = vi.fn(async (strings: string[]) => {
     const text = strings.join(' ');
+    if (text.includes('FOR NO KEY UPDATE') && text.includes('FROM "User"')) return [];
     if (text.includes('FOR UPDATE') && text.includes('FROM "User"'))
       return [{ meta: user.meta, muteExpiresAt: user.muteExpiresAt ?? null }];
     return answers.shift() ?? [];
@@ -138,6 +140,8 @@ function txClient(
   const userUpdate = vi.fn().mockResolvedValue(user);
   const tx = {
     $queryRaw: queryRaw,
+    // Through the same spy, so a test reads one call order across both.
+    $queryRawUnsafe: vi.fn(async (sql: string, ..._values: unknown[]) => queryRaw([sql])),
     $executeRaw: vi.fn().mockResolvedValue(1),
     user: { findUnique: vi.fn().mockResolvedValue(user), update: userUpdate },
     userRestriction: {
@@ -222,7 +226,12 @@ describe('strike.service', () => {
       await shouldRateLimitStrike(1);
       const [strings, ...values] = mockDbRead.$queryRaw.mock.calls[0];
       expect((strings as string[]).join('?')).toContain('"status" != ?::"StrikeStatus"');
-      expect(values).toEqual([1, [StrikeReason.ManualModAction, StrikeReason.Scam], 'Voided']);
+      expect((strings as string[]).join('?')).toContain('"reason"::text != ALL(?::text[])');
+      expect(values).toEqual([
+        1,
+        [StrikeReason.ManualModAction, StrikeReason.Copyright, StrikeReason.Scam],
+        'Voided',
+      ]);
     });
   });
 
@@ -579,6 +588,68 @@ describe('strike.service', () => {
   // evaluateStrikeEscalation
   // ==========================================================================
   describe('evaluateStrikeEscalation', () => {
+    // A participation ban that commits while escalation waits for the account row: a read before
+    // the row lock sees the meta as it was, a read after it sees the ban.
+    describe.each([
+      ['mute', MUTE_POINTS],
+      ['mute and review flag', REVIEW_MUTE_POINTS],
+    ])('%s keeps meta written while it waited for the row', (_tier, points) => {
+      const CONTEST_BAN = { bannedAt: '2026-11-01T00:00:00.000Z', detailsInternal: 'reason' };
+
+      function rowChangesUnderLock(before: object, after: object) {
+        const user = { muted: false, mutedAt: null, muteExpiresAt: null, meta: before };
+        const { tx, queryRaw, userUpdate } = txClient(user, [
+          [{ sum: points }],
+          [{ last: new Date('2026-06-01') }],
+        ]);
+        let locked = false;
+        const answer = queryRaw.getMockImplementation()!;
+        queryRaw.mockImplementation(async (strings: string[], ...values: unknown[]) => {
+          if (/FROM "User" WHERE id = .* FOR NO KEY UPDATE/.test(strings.join(' '))) locked = true;
+          return (answer as (...a: unknown[]) => Promise<unknown[]>)(strings, ...values);
+        });
+        tx.user.findUnique.mockImplementation(async () =>
+          locked ? { ...user, meta: after } : user
+        );
+        mockDbWrite.$transaction.mockImplementation(async (fn: (t: typeof tx) => unknown) =>
+          fn(tx)
+        );
+        const written = () => (userUpdate.mock.calls[0][0] as { data: { meta: object } }).data.meta;
+        return { written, queryRaw };
+      }
+
+      it('keeps a participation ban set meanwhile', async () => {
+        const { written } = rowChangesUnderLock({}, { contestBanDetails: CONTEST_BAN });
+        await evaluateStrikeEscalation(1, { allowMute: true });
+        expect(written()).toMatchObject({
+          contestBanDetails: CONTEST_BAN,
+          muteReason: expect.any(String),
+        });
+      });
+
+      it('does not bring back a participation ban lifted meanwhile', async () => {
+        const { written } = rowChangesUnderLock({ contestBanDetails: CONTEST_BAN }, {});
+        await evaluateStrikeEscalation(1, { allowMute: true });
+        expect(written()).not.toHaveProperty('contestBanDetails');
+      });
+    });
+
+    it('locks the account row before the strike rows', async () => {
+      // The restriction overturn and the unmute take User then UserStrike; the reverse deadlocks.
+      const { queryRaw } = mockTransactionForEscalation(MUTE_POINTS, {
+        muted: false,
+        mutedAt: null,
+        muteExpiresAt: null,
+        meta: {},
+      });
+      await evaluateStrikeEscalation(1, { allowMute: true });
+      const order = queryRaw.mock.calls
+        .map((c) => sqlOf(c))
+        .filter((sql) => /FOR (NO KEY )?UPDATE/.test(sql))
+        .map((sql) => (sql.includes('"UserStrike"') ? 'UserStrike' : 'User'));
+      expect(order.slice(0, 2)).toEqual(['User', 'UserStrike']);
+    });
+
     it('3+ points: mutes, flags for review, invalidates session', async () => {
       const { userUpdate } = mockTransactionForEscalation(3, {
         muted: false,
@@ -840,7 +911,9 @@ describe('strike.service', () => {
         totalPoints: 0,
         action: 'none',
       });
-      const [strings, ...values] = queryRaw.mock.calls[0];
+      const [strings, ...values] = queryRaw.mock.calls.find((c) =>
+        sqlOf(c).includes(`"UserStrike"`)
+      )!;
       expect((strings as string[]).join('?')).toContain('"status" = ?::"StrikeStatus"');
       expect((strings as string[]).join('?')).toContain('"expiresAt" > NOW()');
       expect(values).toContain(StrikeStatus.Active);
@@ -1000,7 +1073,7 @@ describe('strike.service', () => {
       // functions"), so the lock has to stay one query level below the SUM — which it only does
       // while the CTE is materialized. Collapsing the levels throws on every call, and that is what
       // left the whole strike system dead in production for five months.
-      const [sql] = queryRaw.mock.calls.map(sqlOf);
+      const sql = queryRaw.mock.calls.map(sqlOf).find((s) => s.includes(`"UserStrike"`))!;
       expect(sql).toMatch(/FOR UPDATE/);
       expect(sql).toMatch(/AS MATERIALIZED/);
       expect(
@@ -1085,21 +1158,6 @@ describe('strike.service', () => {
       expect(mockDbWrite.userStrike.create).not.toHaveBeenCalled();
     });
 
-    it('logs to Axiom when rate limited', async () => {
-      mockDbRead.$queryRaw.mockReset();
-      mockDbRead.$queryRaw.mockResolvedValueOnce([{ count: 1 }]); // rate limited
-
-      await createStrike(baseInput);
-
-      expect(mockLogToAxiom).toHaveBeenCalledWith(
-        expect.objectContaining({
-          type: 'info',
-          name: 'strike-rate-limited',
-          userId: 100,
-        })
-      );
-    });
-
     it('bypasses rate limit for ManualModAction', async () => {
       const manualInput = { ...baseInput, reason: StrikeReason.ManualModAction };
 
@@ -1149,6 +1207,71 @@ describe('strike.service', () => {
       await expect(createStrike({ ...baseInput, onCreated })).rejects.toThrow('deadlock');
       expect(onCreated).toHaveBeenCalledExactlyOnceWith(mockCreatedStrike);
     });
+
+    it('never rate-limits a Copyright strike: a moderator issues it on a takedown', async () => {
+      mockDbRead.$queryRaw.mockReset();
+      mockDbRead.$queryRaw.mockResolvedValue([{ count: 1 }]);
+
+      expect(
+        await createStrike({ ...baseInput, reason: StrikeReason.Copyright, notifyUser: false })
+      ).toEqual(mockCreatedStrike);
+      expect(mockDbWrite.userStrike.create).toHaveBeenCalled();
+      expect(mockDbWrite.$transaction).toHaveBeenCalled(); // escalation still runs
+    });
+
+    // A Copyright strike on top of one already issued today escalates exactly as a moderator's own strike does.
+    describe.each([StrikeReason.Copyright, StrikeReason.ManualModAction])(
+      'a same-day %s strike that crosses a threshold',
+      (reason) => {
+        beforeEach(() => {
+          mockDbRead.$queryRaw.mockReset();
+          mockDbRead.$queryRaw.mockResolvedValue([{ count: 1 }]); // a strike already today
+        });
+
+        it(`at MUTE_POINTS (${MUTE_POINTS}) from one below: notifies and mutes`, async () => {
+          const { userUpdate } = mockTransactionForEscalation(MUTE_POINTS, {
+            muted: false,
+            muteExpiresAt: null,
+            meta: {},
+          });
+
+          expect(await createStrike({ ...baseInput, reason })).toEqual(mockCreatedStrike);
+
+          expect(userUpdate).toHaveBeenCalledWith(
+            expect.objectContaining({ data: expect.objectContaining({ muted: true }) })
+          );
+          expect(userUpdate.mock.calls[0][0].data.meta?.strikeFlaggedForReview).toBeFalsy();
+          expect(mockCreateNotification).toHaveBeenCalledWith(
+            expect.objectContaining({ type: 'strike-issued' })
+          );
+          expect(mockCreateNotification).toHaveBeenCalledWith(
+            expect.objectContaining({ type: 'strike-escalation-muted' })
+          );
+        });
+
+        it(`at REVIEW_MUTE_POINTS (${REVIEW_MUTE_POINTS}) from one below: notifies, mutes and flags for review`, async () => {
+          const { userUpdate } = mockTransactionForEscalation(REVIEW_MUTE_POINTS, {
+            muted: true,
+            muteExpiresAt: null,
+            meta: { muteReason: 'strike-escalation' },
+          });
+
+          expect(await createStrike({ ...baseInput, reason })).toEqual(mockCreatedStrike);
+
+          expect(userUpdate).toHaveBeenCalledWith(
+            expect.objectContaining({
+              data: expect.objectContaining({
+                muted: true,
+                meta: expect.objectContaining({ strikeFlaggedForReview: true }),
+              }),
+            })
+          );
+          expect(mockCreateNotification).toHaveBeenCalledWith(
+            expect.objectContaining({ type: 'strike-issued' })
+          );
+        });
+      }
+    );
 
     it('never rate-limits a Scam strike: a case issues at most one', async () => {
       mockDbRead.$queryRaw.mockReset();

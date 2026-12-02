@@ -16,7 +16,7 @@ outside Prisma (the drift guard reads `public` only), so there is no Prisma mode
 | Table | One row per | Notes |
 |---|---|---|
 | `subject` | distinct input judged | `subjectType` + `subjectId` (site id as text) + `contentHash`. No FK to site tables, so judgements outlive the content. Holds a snapshot of the input, a pointer to retained bytes, and a keyed owner hash for erasure. |
-| `label` | human judgement | Never updated; deleted only with its subject. `labellerRef` is a keyed hash of the person, never a raw user id. |
+| `label` | human judgement | Never updated; deleted only with its subject, or by the Knights verdict batch undo below (which logs a `label` change whose label is gone). `labellerRef` is a keyed hash of the person, never a raw user id. |
 | `prediction` | model output | Kept apart from labels. `modelRef` (model@version), per-class `scores`, `versions` (policy, threshold, preprocessing), `inputHash` of exactly what the model saw. |
 | `consensus` | (subject, question) with human labels | Each person counted once, latest answer. Only moderator and knight labels count; appeal outcomes do not. A tie for the top answer gives no outcome. `trainable` when the question's `rule` is met and the subject is not excluded. `modelAgrees` compares the latest prediction. |
 | `rule` | question version | Minimum human labels and whether they must be unanimous. A question with no rule never becomes trainable. |
@@ -85,10 +85,30 @@ snapshot; filter them out by ref prefix. Mystery packs were not backfilled: thei
 the live path. A deleted listing is excluded as `removed`; a takedown is
 not excluded. No `rule` rows yet.
 
+Also wired from site code: Knights of New Order rating votes (`apps/knights/src/lib/server/conversion/labels.ts`), written
+by the tick once graded, never for a held player. One `knight` label per vote: subject `image`
+(`contentHash` = hash of the image url), family `knights`, the Knights question key and version (`knights.image.nsfwLevel`),
+the chosen option as the value, ref `KnightsVote:<itemId>:<labeller hash>`. Each choice question gets a `rule` row
+(`minHuman` = its `votesToResolve`, not unanimous). Yes/no answers are written by the same pass, as given rather than when
+graded, one `knight` label per answer: subject `image`, question `knights.yesno.<producer question id>`, value `yes` or `no`, ref
+`KnightsYesNoVote:<producer question id>:<labeller hash>`. Each answered question gets its own `rule` row (`minHuman` = the axis
+question's `votesToResolve`, not unanimous), so the store's `consensus` computes its majority.
+
+Knights verdicts (`apps/knights/src/lib/server/conversion/verdict-labels.ts`), behind `KNIGHTS_VERDICT_LABELS`: one `knight`
+label per settled rating verdict once it is written back, question `image.rating` v1, value the settled level, labeller ref
+`knights:verdict`, ref `KnightsVerdict:<itemId>:<value>`. Only images the Knights image gate calls servable are labelled,
+and a verdict re-rated because no stage agreed gets none. The writer checks that the `image.rating` rule has the expected
+settings and writes nothing while it is missing or different: the rule is created by hand, since adding or changing it
+moves the consensus of every label on that question. The backlog's first batch runs by hand with
+`pnpm --filter @civitai/knights-app run verdict-label-batch` (dry run, `--apply`, `--rerun-check`, and `--print-undo`, the SQL
+that deletes the labels an apply wrote, by their ids; turn the switch off before running it). The undo is one transaction,
+so one role needs all of it: delete on the store's labels and consensus, insert on its changes, `refresh_consensus`, and
+update on `"KnightsQueueItem"`.
+
 Pipelines submit predictions to `POST /api/mod/label-store/predictions` as a moderator holding the
 moderator-app permission `labelStore.submitPrediction`. Images only, up to 500 per call; each comes back
 recorded, a duplicate, or rejected with a reason. The ref is stored as `pipeline:<sourceRef>` under family
-`pipeline`, so it never collides with a site producer's. The endpoint's reference is on `/moderator/api`.
+`pipeline`, so it never collides with a site producer's.
 
 ```sql
 SELECT label_store.record_label(
@@ -105,9 +125,20 @@ SELECT label_store.record_label(
 Readers get a role that can select five views and nothing else: `labels_feed`, `predictions_feed`,
 `changes_feed`, `training_examples` (trainable subjects with outcome and bytes pointer) and
 `pipeline_failures` (trainable subjects the model got wrong). Pull `changes_feed` by
-`("txid", "id") > (cursor)` in that order, and apply each row to keep a copy of the labels, predictions and
-trainable examples. The view holds back rows of transactions still running, so a cursor never skips one;
+`("txid", "id") > (cursor)` in that order, and apply each row to keep a copy of the labels and predictions.
+A `label` change whose `refId` is no longer in `labels_feed` means that label was taken back: delete it. The
+view holds back rows of transactions still running, so a cursor never skips one;
 a long transaction on the primary delays the feed until it ends.
+
+`training_examples` reads each image subject's `Image` row when queried. It leaves out a subject whose
+row is gone, carries a minor or real-person flag (the gate's `imageNotPersonFlagged`), or is held for
+minor or real-person review (`needsReview` of `minor` or `poi`), or is held by the gate's CSAM and minor
+legs (`labelStoreHeldSql`), and brings it back when that is lifted. Both rules are generated from the gate's own
+definitions (`apps/knights` `image-gate.ts`) into the migration. Three legs are stricter than the gate on purpose:
+the CSAM-report owner hold whatever block the image carries (`ownerHeldImageSql`), the level half of the skill check's
+minor signal (`minorSignalLevel`), which the gate leaves to its callers, and an image with the pHash of a held image
+(`heldPHashTwinSql`). Each only keeps an image out of training. A flag or hold change writes no `changes_feed` row, so read
+trainable examples from `training_examples` itself rather than from a copy kept off the feed.
 
 The reader role is created outside this repo; the migration's grant block is re-run once it exists.
 There is no writer role: predictions come in through an authenticated site endpoint.

@@ -1,0 +1,315 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { startPglitePrisma } from '~/__tests__/pglite-prisma';
+import { NsfwLevel } from '~/server/common/enums';
+import {
+  getMyTreeFarmRanks,
+  getTreeFarmLeaderboard,
+  refreshTreeFarmBoards,
+  TREE_FARM_CLAIM_END,
+  TREE_FARM_MILESTONES,
+} from '~/server/events/tree-farm/boards.service';
+import { CosmeticFlag } from '~/shared/constants/cosmetic-flags.constants';
+import {
+  TREE_FARM_2026_EVENT as EVENT,
+  TREE_FARM_2026_MILESTONE_KEY,
+  TREE_FARM_2026_STARTS_AT as START,
+} from '~/shared/constants/treefarm2026.constants';
+
+/**
+ * The tree-farm-boards job end to end: Postgres on PGlite, and an in-memory sorted-set Redis at the
+ * process boundary. The gates decide whether a milestone rung opens, and an opened rung grants for
+ * good, so a rung that opens while the event is only on for testers is the costly failure. Ids are
+ * invented.
+ */
+
+vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
+
+const SCHEMA = `
+  CREATE TABLE "User" (
+    id int PRIMARY KEY, "createdAt" timestamp(3) NOT NULL DEFAULT '2020-01-01', "bannedAt" timestamp(3),
+    "deletedAt" timestamp(3), flags int NOT NULL DEFAULT 0, meta jsonb NOT NULL DEFAULT '{}',
+    muted boolean NOT NULL DEFAULT false, "excludeFromLeaderboards" boolean NOT NULL DEFAULT false,
+    "isModerator" boolean
+  );
+  CREATE TABLE "EventTree" (
+    id int PRIMARY KEY, event text NOT NULL, status text NOT NULL, "imageId" int, "shippedAt" timestamp(3)
+  );
+  CREATE TABLE "Placement" (
+    id serial PRIMARY KEY, surface text NOT NULL, "targetType" text NOT NULL, "targetId" int NOT NULL,
+    "placerId" int NOT NULL, status text NOT NULL, data jsonb NOT NULL, "createdAt" timestamp(3) NOT NULL
+  );
+  CREATE TABLE "Cosmetic" (
+    id int PRIMARY KEY, name text NOT NULL, source text NOT NULL, data jsonb NOT NULL DEFAULT '{}',
+    "availableStart" timestamp(3), "availableEnd" timestamp(3), "availableQuery" text
+  );
+  CREATE TABLE "UserCosmetic" (
+    "userId" int NOT NULL, "cosmeticId" int NOT NULL, "claimKey" text NOT NULL DEFAULT 'claimed',
+    PRIMARY KEY ("userId", "cosmeticId", "claimKey")
+  );
+  CREATE TABLE "KeyValue" (key text PRIMARY KEY, value jsonb NOT NULL);
+`;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const AFTER_START = new Date(START.getTime() + 60 * 60 * 1000);
+const [FIRST] = TREE_FARM_MILESTONES;
+// The first rung's built-in target; no KeyValue row is written here.
+const FIRST_AT = 50;
+const FIRST_RUNG_ID = 1000;
+const TREE_IMAGE = 501;
+// Ornament counts 3, 3, 1: competition ranks 1, 1, 3.
+const ORNAMENTS = { 1: 3, 2: 3, 3: 1 } as const;
+
+let h: Awaited<ReturnType<typeof startPglitePrisma>>;
+
+beforeAll(async () => {
+  h = await startPglitePrisma(SCHEMA);
+});
+afterAll(async () => {
+  await h?.stop();
+});
+
+/** Sorted sets and strings, the commands the boards use; RENAME of a missing key throws, as Redis does. */
+function installFakeBoardRedis() {
+  const zsets = new Map<string, Map<string, number>>();
+  const strings = new Map<string, string>();
+  const r = redisMock.redis;
+  const del = (keys: string | string[]) => {
+    for (const key of [keys].flat()) {
+      zsets.delete(key);
+      strings.delete(key);
+    }
+    return 1;
+  };
+  const rename = (from: string, to: string) => {
+    const zset = zsets.get(from);
+    if (!zset) throw new Error('ERR no such key');
+    zsets.delete(from);
+    zsets.set(to, zset);
+  };
+  const sorted = (key: string) =>
+    [...(zsets.get(key) ?? new Map<string, number>())]
+      .map(([value, score]) => ({ value, score }))
+      .sort((a, b) => b.score - a.score || b.value.localeCompare(a.value));
+
+  r.del.mockImplementation(async (keys: string | string[]) => del(keys));
+  r.expire.mockImplementation(async () => 1);
+  r.set.mockImplementation(async (key: string, value: string) => {
+    strings.set(key, value);
+    return 'OK';
+  });
+  r.get.mockImplementation(async (key: string) => strings.get(key) ?? null);
+  r.zAdd.mockImplementation(async (key: string, members: { score: number; value: string }[]) => {
+    const zset = zsets.get(key) ?? new Map<string, number>();
+    for (const { score, value } of members) zset.set(value, score);
+    zsets.set(key, zset);
+    return members.length;
+  });
+  r.multi.mockImplementation(() => {
+    const queued: Array<() => unknown> = [];
+    const chain = {
+      rename: (from: string, to: string) => (queued.push(() => rename(from, to)), chain),
+      expire: () => chain,
+      del: (key: string) => (queued.push(() => del(key)), chain),
+      exec: async () => queued.map((op) => op()),
+    };
+    return chain;
+  });
+  r.zRangeWithScores.mockImplementation(async (key: string, start: number, stop: number) =>
+    sorted(key).slice(start, stop + 1)
+  );
+  r.zScore.mockImplementation(
+    async (key: string, value: string) => zsets.get(key)?.get(value) ?? null
+  );
+  // A min to `+inf`; `(` makes the min exclusive, as in Redis.
+  r.zCount.mockImplementation(async (key: string, min: string) => {
+    const exclusive = min.startsWith('(');
+    const bound = Number(exclusive ? min.slice(1) : min);
+    return sorted(key).filter((entry) => (exclusive ? entry.score > bound : entry.score >= bound))
+      .length;
+  });
+  return { zsets };
+}
+
+let fake: ReturnType<typeof installFakeBoardRedis>;
+
+const gates = (launched: boolean, machineryOn = true) => ({
+  machineryOn: vi.fn(async () => machineryOn),
+  launched: vi.fn(async () => launched),
+});
+
+const firstRungStart = async () =>
+  (
+    await h.pg.query<{ availableStart: Date | null }>(
+      `SELECT "availableStart" FROM "Cosmetic" WHERE id = $1`,
+      [FIRST_RUNG_ID]
+    )
+  ).rows[0].availableStart;
+
+beforeEach(async () => {
+  // The board read's user lookup is not served by this schema; its failure (which the read
+  // survives) drops the harness connection.
+  await h.recover();
+  for (const root of [dbMock.dbRead, dbMock.dbWrite]) {
+    root.$queryRaw.mockImplementation(((...args: never[]) =>
+      (h.prisma.$queryRaw as (...a: never[]) => unknown)(...args)) as never);
+    root.$executeRaw.mockImplementation(((...args: never[]) =>
+      (h.prisma.$executeRaw as (...a: never[]) => unknown)(...args)) as never);
+    root.$transaction.mockImplementation(((fn: (tx: unknown) => unknown) =>
+      h.prisma.$transaction((tx) => fn(tx) as never)) as never);
+  }
+  fake = installFakeBoardRedis();
+
+  await h.pg.exec(`TRUNCATE "User", "EventTree", "Placement", "Cosmetic", "UserCosmetic"`);
+  await h.pg.exec(`INSERT INTO "User" (id) VALUES (1), (2), (3)`);
+  // One decorated tree, plus enough other shipped trees to reach the first rung.
+  await h.pg.query(
+    `INSERT INTO "EventTree" (id, event, status, "imageId", "shippedAt")
+     SELECT g, $1, 'shipped', CASE WHEN g = 1 THEN ${TREE_IMAGE} END, $2 FROM generate_series(1, $3) g`,
+    [EVENT, AFTER_START, FIRST_AT]
+  );
+  for (const [userId, count] of Object.entries(ORNAMENTS))
+    for (let i = 0; i < count; i++)
+      await h.pg.query(
+        `INSERT INTO "Placement" (surface, "targetType", "targetId", "placerId", status, data, "createdAt")
+         VALUES ('sticker', 'image', ${TREE_IMAGE}, $1, 'approved', $2, $3)`,
+        [Number(userId), JSON.stringify({ event: EVENT, treeId: 1 }), AFTER_START]
+      );
+  await h.pg.query(`INSERT INTO "Cosmetic" (id, name, source, data) VALUES ($1, $2, 'Claim', $3)`, [
+    FIRST_RUNG_ID,
+    FIRST.cosmeticName,
+    JSON.stringify({ [TREE_FARM_2026_MILESTONE_KEY]: EVENT }),
+  ]);
+});
+
+/** Both boards as read by the leaderboard procedure: [rank, count] per row. */
+const boardCounts = async () => ({
+  ornaments: (await getTreeFarmLeaderboard({ board: 'ornaments' })).rows.map((r) => [
+    r.rank,
+    r.count,
+  ]),
+  trees: (await getTreeFarmLeaderboard({ board: 'trees' })).rows.map((r) => [r.rank, r.count]),
+});
+// Everyone's ornaments hang on the one shipped tree.
+const WRITTEN = {
+  ornaments: [
+    [1, 3],
+    [1, 3],
+    [3, 1],
+  ],
+  trees: [
+    [1, 1],
+    [1, 1],
+    [1, 1],
+  ],
+};
+
+describe('refreshTreeFarmBoards gates', () => {
+  it('does nothing outside the window, without asking the flags', async () => {
+    for (const now of [new Date(START.getTime() - DAY_MS - 1), TREE_FARM_CLAIM_END]) {
+      const g = gates(true);
+      expect(await refreshTreeFarmBoards(now, g)).toEqual({ skipped: 'outside window' });
+      expect(g.machineryOn).not.toHaveBeenCalled();
+    }
+    expect(fake.zsets.size).toBe(0);
+  });
+
+  it('writes the boards during the day before the start', async () => {
+    const result = await refreshTreeFarmBoards(
+      new Date(START.getTime() - DAY_MS + 60 * 60 * 1000),
+      gates(false)
+    );
+    expect(result).toMatchObject({ players: 3 });
+    expect(await boardCounts()).toEqual(WRITTEN);
+  });
+
+  it('writes nothing while the machinery flag is off', async () => {
+    const g = gates(true, false);
+    expect(await refreshTreeFarmBoards(AFTER_START, g)).toEqual({ skipped: 'machinery off' });
+    expect(fake.zsets.size).toBe(0);
+    expect(await firstRungStart()).toBeNull();
+  });
+
+  // The flag on for testers only: boards fill, but a reached rung must stay closed.
+  it('writes the boards but opens no rung until the event flag is public', async () => {
+    const result = await refreshTreeFarmBoards(AFTER_START, gates(false));
+    expect(result).toMatchObject({ treesShipped: FIRST_AT, players: 3, opened: [] });
+    expect(await firstRungStart()).toBeNull();
+    expect(await boardCounts()).toEqual(WRITTEN);
+  });
+
+  it('opens a reached rung once the flag is public, and only once', async () => {
+    expect(await refreshTreeFarmBoards(AFTER_START, gates(true))).toMatchObject({
+      opened: [FIRST_RUNG_ID],
+    });
+    expect(await firstRungStart()).not.toBeNull();
+    expect(await refreshTreeFarmBoards(AFTER_START, gates(true))).toMatchObject({ opened: [] });
+  });
+});
+
+describe('board reads', () => {
+  it('gives equal counts the same rank and skips past them', async () => {
+    await refreshTreeFarmBoards(AFTER_START, gates(false));
+    expect(await getMyTreeFarmRanks(3)).toEqual({
+      ornaments: { rank: 3, count: 1 },
+      trees: { rank: 1, count: 1 },
+    });
+    expect((await getMyTreeFarmRanks(1)).ornaments).toEqual({ rank: 1, count: 3 });
+  });
+
+  // A moderator's sticker rating that keeps an ornament off its tree keeps it off the board too.
+  it('leaves a kept-off ornament off the board', async () => {
+    const [RATED, UNRATED] = [77, 78];
+    await h.pg.query(
+      `UPDATE "Placement" SET data = data || jsonb_build_object('cosmeticId', $1::int) WHERE "placerId" = 3`,
+      [RATED]
+    );
+    await h.pg.query(
+      `UPDATE "Placement" SET data = data || jsonb_build_object('cosmeticId', $1::int) WHERE "placerId" = 1`,
+      [UNRATED]
+    );
+    const cosmetic = (id: number, flags: number) => ({
+      id,
+      name: `c${id}`,
+      type: 'ProfileDecoration',
+      data: {},
+      source: 'Event',
+      flags,
+    });
+    dbMock.dbRead.cosmetic.findMany.mockResolvedValue([
+      cosmetic(RATED, CosmeticFlag.SfwPlacementsOnly),
+      cosmetic(UNRATED, 0),
+    ] as never);
+    dbMock.dbRead.image.findMany.mockResolvedValue([
+      { id: TREE_IMAGE, nsfwLevel: NsfwLevel.R },
+    ] as never);
+
+    await refreshTreeFarmBoards(AFTER_START, gates(false));
+    expect(await boardCounts()).toEqual({
+      ornaments: [
+        [1, 3],
+        [1, 3],
+      ],
+      trees: [
+        [1, 1],
+        [1, 1],
+      ],
+    });
+  });
+
+  it('empties the live board when nobody counts any more', async () => {
+    await refreshTreeFarmBoards(AFTER_START, gates(false));
+    await h.pg.exec(`DELETE FROM "Placement"`);
+    await refreshTreeFarmBoards(AFTER_START, gates(false));
+    expect((await getTreeFarmLeaderboard({ board: 'ornaments' })).rows).toEqual([]);
+    expect((await getMyTreeFarmRanks(1)).ornaments).toEqual({ rank: null, count: 0 });
+  });
+
+  it('reports degraded and returns an empty board when Redis fails', async () => {
+    redisMock.redis.zRangeWithScores.mockRejectedValue(new Error('redis down'));
+    const onDegraded = vi.fn();
+    expect((await getTreeFarmLeaderboard({ board: 'ornaments', onDegraded })).rows).toEqual([]);
+    expect(onDegraded).toHaveBeenCalled();
+  });
+});

@@ -1,5 +1,4 @@
 import { useEffect, useRef } from 'react';
-import { readIntentValue } from 'form-graph';
 
 import {
   openCompatibilityConfirmModal,
@@ -37,7 +36,7 @@ import {
 } from '~/store/generation-graph.store';
 import { workflowPreferences } from '~/store/workflow-preferences.store';
 
-import type { GenerationStore } from './store';
+import { getStoreImages, type GenerationStore } from './store';
 import { REMIX_RESET } from './remix-reset';
 import { migrateModel3dParams } from '~/shared/form-graph/generation/model3d/model3d-params';
 import { AVATAR_WORKFLOW } from '~/shared/constants/avatar-styles.constants';
@@ -374,19 +373,8 @@ export function applyGenerationData(store: GenerationStore, data: GenerationData
     }
   } else if (data.runType === 'append') {
     // Append: merge incoming images with existing, dedup by URL.
-    const snap = state();
     const targetWorkflow = data.params.workflow as string;
-    let existingImages: Array<{ url: string }> = [];
-    if (snap.workflow === targetWorkflow) {
-      existingImages = ((snap.images ?? []) as Array<{ url: string }>) || [];
-    } else {
-      // Switching workflows — read the TARGET workflow's stored images
-      // from the store's own intent record (images are workflow-scoped).
-      existingImages =
-        (readIntentValue(store.getIntent(), 'images', targetWorkflow) as Array<{
-          url: string;
-        }>) ?? [];
-    }
+    const existingImages = getStoreImages(store, targetWorkflow);
     const incomingImages =
       ((data.params.images ?? []) as Array<{ url: string; width: number; height: number }>) || [];
 

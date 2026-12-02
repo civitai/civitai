@@ -1,3 +1,4 @@
+import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import type { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -34,6 +35,9 @@ import { orchestratorRouter } from '~/server/routers/orchestrator.router';
 import { OnboardingSteps } from '~/server/common/enums';
 import { verifyProvenance } from '~/server/services/orchestrator/remix-provenance';
 import { amIBlockedByUser } from '~/server/services/user.service';
+import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
+import { getImage } from '~/server/services/image.service';
+import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 // assertImageVisibleToViewer reads through Kysely, not Prisma's `$queryRaw`. Its statements get the
@@ -50,7 +54,7 @@ vi.mock('~/server/db/kyselyDb.lazy', async () => {
 const OWNER = 10;
 const VIEWER = 20;
 
-const caller = (userId = VIEWER) =>
+const caller = (userId = VIEWER, credential: object = {}) =>
   orchestratorRouter.createCaller({
     user: {
       id: userId,
@@ -66,10 +70,11 @@ const caller = (userId = VIEWER) =>
     acceptableOrigin: true,
     tokenScope: TokenScope.Full,
     apiKeyId: null,
+    ...credential,
   } as never);
 
-const mint = (userId = VIEWER, imageId = 1) =>
-  caller(userId)
+const mint = (userId = VIEWER, imageId = 1, credential: object = {}) =>
+  caller(userId, credential)
     .mintPromptProvenance({ imageId })
     .then(
       (result) => ({ ok: true as const, token: result.provenance }),
@@ -84,11 +89,14 @@ beforeAll(async () => {
     CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
     CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');
     CREATE TYPE "CollectionContributorPermission" AS ENUM ('VIEW', 'ADD', 'ADD_REVIEW', 'MANAGE');
+    CREATE TABLE "ServiceDealReviewImage" ("reviewId" int NOT NULL, "imageId" int NOT NULL);
     CREATE TABLE "Image" (
-      id int PRIMARY KEY, "userId" int NOT NULL, "postId" int, "nsfwLevel" int DEFAULT 1,
+      minor boolean DEFAULT false,
+      id int PRIMARY KEY, type text NOT NULL DEFAULT \'image\', "userId" int NOT NULL, "postId" int, "nsfwLevel" int DEFAULT 1,
       "needsReview" text, "blockedFor" text, ingestion "ImageIngestionStatus" DEFAULT 'Scanned',
       "nsfwLevelLocked" boolean DEFAULT false, metadata jsonb NOT NULL DEFAULT '{}',
-      "scanJobs" jsonb, "acceptableMinor" boolean NOT NULL DEFAULT false
+      "scanJobs" jsonb, "acceptableMinor" boolean NOT NULL DEFAULT false,
+      "modelRestricted" boolean NOT NULL DEFAULT false
     );
     CREATE TABLE "Post" (
       id int PRIMARY KEY, "userId" int NOT NULL, "publishedAt" timestamp,
@@ -96,7 +104,7 @@ beforeAll(async () => {
     );
     CREATE TABLE "Article" (
       id int PRIMARY KEY, "coverId" int, status text, "publishedAt" timestamp, ingestion text,
-      "bannerId" int
+      "bannerId" int, availability "Availability" DEFAULT 'Public', "userId" int
     );
     CREATE TABLE "CollectionContributor" (
       "collectionId" int, "userId" int, permissions "CollectionContributorPermission"[]
@@ -111,6 +119,9 @@ beforeAll(async () => {
       id serial PRIMARY KEY, "collectionId" int NOT NULL, "imageId" int, "addedById" int,
       status text NOT NULL
     );
+    ${serverCopyTablesSql};
+    ${postModelTablesSql};
+    ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
   const raw = pgliteRaw(db);
   (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(
@@ -123,7 +134,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await db.exec(
-    `TRUNCATE "Image", "Post", "CollectionContributor", "Article", "Bounty", "BountyEntry", "ImageConnection";`
+    `TRUNCATE "Image", "Post", "CollectionContributor", "Article", "Bounty", "BountyEntry", "ImageConnection", "CsamReport";`
   );
   vi.mocked(amIBlockedByUser).mockReset().mockResolvedValue(false);
 });
@@ -177,6 +188,24 @@ describe('orchestrator.mintPromptProvenance', () => {
     expect((await mint(OWNER)).ok).toBe(true);
   });
 
+  it("refuses the owner's image listed on a report, and mints for their unlisted one", async () => {
+    await seed();
+    expect((await mint(OWNER)).ok).toBe(true);
+    await db.exec(`INSERT INTO "CsamReport" (images) VALUES ('[1]')`);
+    expect(await mint(OWNER)).toEqual({ ok: false, code: 'NOT_FOUND' });
+  });
+
+  it("refuses the owner's unpublished image on a scoped AI-services key", async () => {
+    await seed({ post: { '"publishedAt"': 'NULL' } });
+    const key = { apiKeyId: 7, apiKeyType: 'User', subject: { type: 'apiKey', id: 7 } };
+
+    expect(await mint(OWNER, 1, { ...key, tokenScope: TokenScope.AIServicesRead })).toEqual({
+      ok: false,
+      code: 'NOT_FOUND',
+    });
+    expect((await mint(OWNER, 1, { ...key, tokenScope: TokenScope.Full })).ok).toBe(true);
+  });
+
   const refusals: [string, Parameters<typeof seed>[0]][] = [
     ['an image awaiting review', { image: { '"needsReview"': `'minor'` } }],
     ['an image not yet scanned', { image: { ingestion: `'Pending'` } }],
@@ -211,5 +240,37 @@ describe('orchestrator.mintPromptProvenance', () => {
 
   it('refuses an image that does not exist', async () => {
     expect(await mint(VIEWER, 999)).toEqual({ ok: false, code: 'NOT_FOUND' });
+  });
+});
+
+describe("orchestrator.mintRemixProvenance on the owner's unpublished image", () => {
+  // The full image read stands in as its visibility check, run for real against this database,
+  // so the viewer the procedure passes decides the answer.
+  const mintRemix = (credential: object) => {
+    vi.mocked(getOrchestratorToken).mockResolvedValueOnce('token');
+    vi.mocked(getImage).mockImplementationOnce((async (args: { id: number; userId?: number }) =>
+      assertImageVisibleToViewer({ id: args.id, userId: args.userId })) as never);
+    return caller(OWNER, credential)
+      .mintRemixProvenance({ imageId: 1 })
+      .then(
+        (result) => ({ ok: true as const, token: result.provenance }),
+        (error: { code?: string }) => ({ ok: false as const, code: error.code })
+      );
+  };
+  const key = { apiKeyId: 7, apiKeyType: 'User', subject: { type: 'apiKey', id: 7 } };
+
+  it('mints for the owner on a full-access key', async () => {
+    await seed({ post: { '"publishedAt"': 'NULL' } });
+    const result = await mintRemix({ ...key, tokenScope: TokenScope.Full });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(verifyProvenance(result.token, OWNER, 'mint')).toEqual([1]);
+  });
+
+  it('refuses the owner on a scoped AI-services key', async () => {
+    await seed({ post: { '"publishedAt"': 'NULL' } });
+    expect(await mintRemix({ ...key, tokenScope: TokenScope.AIServicesRead })).toEqual({
+      ok: false,
+      code: 'NOT_FOUND',
+    });
   });
 });

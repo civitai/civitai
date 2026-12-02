@@ -263,7 +263,7 @@ describe('toPersistImage', () => {
     expect(
       toPersistImage({ ...media, meta: undefined } as unknown as UploadedMedia).meta
     ).toBeUndefined();
-    expect(toPersistImage({ ...media, meta: {} }).meta).toBeUndefined();
+    expect(toPersistImage({ ...media, meta: {} } as UploadedMedia).meta).toBeUndefined();
   });
 });
 

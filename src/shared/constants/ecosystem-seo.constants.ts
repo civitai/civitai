@@ -1606,7 +1606,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
       "Krea 2 is Krea AI's first foundation image model, trained from scratch to prioritize how an image feels — its mood, lighting, and texture — rather than just what it contains. It's served on Civitai through the official fal.ai API partnership, so you can generate with the closed-weights hosted build directly on-site with no GPU or install. The hosted build is designed around aesthetic control: style references with per-reference strength and a tunable creativity dial (raw, low, medium, high) that governs how far the model may drift from your inputs, making the prompt only one input among several.",
       "The hosted model ships in two sizes. Large is the bigger build, with softer post-training that leaves more of the raw base character intact; it's the pick for photorealism of humans and animals, motion blur, film grain, low dynamic range, and imperfect lighting that reads as a real photograph. Medium is smaller, faster, and cheaper, with heavier post-training that pushes it toward illustration, anime, painting, and other stylized aesthetics with clean line work. Alongside these, Krea released two open-weight checkpoints on Hugging Face: Raw, the undistilled full-guidance build (Krea recommends ~52 steps at CFG 3.5) that carries the highest quality ceiling and is the intended target for fine-tuning and LoRA training; and Turbo, an 8-step distilled build of Raw that runs without classifier-free guidance for fast inference at 1K–2K resolution (up to 2048×2048).",
       'Choose Krea 2 when you want photoreal grit or a defined illustration style with minimal fuss — it has a noticeable edge on the hard cases other models fight you on: lens flares, chrome and metallic surfaces, motion blur, glitter and iridescent textures, film grain, and starburst highlights. Reach for Large for chrome, lens flares, and photographic realism; Medium for clean stylized art; Raw when you want the maximum quality ceiling or a predictable base for training; and Turbo when you want Krea 2 aesthetics at a fraction of the compute. LoRAs trained on Raw carry over to Turbo, so you can train once on the full model and run inference fast on the distilled build.',
-      "Krea 2 also edits images. Pick the image edit workflow in the generator, add up to four source images, and describe the change; editing runs on Turbo (the default) or Raw together with Krea 2's identity-edit LoRA, so the hosted Large and Medium tiers aren't offered there.",
+      "Krea 2 also edits images. Pick the image edit workflow in the generator, add up to two source images, and describe the change; editing runs on Turbo (the default) or Raw together with Krea 2's identity-edit LoRA, so the hosted Large and Medium tiers aren't offered there.",
     ],
     promptTips: [
       'Write in natural, descriptive language — Krea 2 was trained to interpret how an image should feel, so adjectives about mood, lighting, material, and texture carry real weight. A useful order is subject and action, setting and composition, lighting and atmosphere, material and texture, then aesthetic or film-stock reference.',
@@ -1735,7 +1735,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
       },
       {
         q: 'Can I edit images with Krea 2?',
-        a: "Yes. Choose the image edit workflow in the generator, add up to four source images, and describe the change you want. Editing runs on the Turbo or Raw build with Krea 2's identity-edit LoRA.",
+        a: "Yes. Choose the image edit workflow in the generator, add up to two source images, and describe the change you want. Editing runs on the Turbo or Raw build with Krea 2's identity-edit LoRA.",
       },
       {
         q: 'Can I run Krea 2 locally or train a LoRA?',
@@ -3482,7 +3482,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
     },
     overview: [
       "Seedream is ByteDance's text-to-image model, developed by the company's Seed research team. It is designed around high-resolution output, strong prompt adherence, and fine-grained typography — rendering legible text inside the image, including Chinese characters, rather than overlaying it. According to ByteDance's technical write-ups, Seedream 3.0 introduced native 2K output, and Seedream 4.0 raised that to native 4K resolution. It is a distinct model from Seedance, ByteDance's video generator.",
-      'The family has iterated quickly. Compared with Seedream 2.0, later releases roughly doubled the training data and improved image resolution, complex-attribute adherence, fine-grained text rendering, and overall aesthetics and fidelity. On Civitai you can run several generations — v3.0, v4.0, v4.5, and the v5.0 Lite and v5.0 Pro tiers — with v5.0 Pro as the current flagship. A 2K/4K switch appears on v4.5 and v5.0 Lite; the remaining versions, v5.0 Pro included, render at 2K, so pick v4.5 or v5.0 Lite when you specifically need 4K. Because Seedream is API-only, there are no open weights to download and no LoRAs to stack; every version is hosted and ready to generate directly in the browser.',
+      'The family has iterated quickly. Compared with Seedream 2.0, later releases roughly doubled the training data and improved image resolution, complex-attribute adherence, fine-grained text rendering, and overall aesthetics and fidelity. On Civitai you can run several generations — v3.0, v4.0, v4.5, and the v5.0 Lite and v5.0 Pro tiers. A 2K/4K switch appears on v4.5 and v5.0 Lite; the remaining versions, v5.0 Pro included, render at 2K, so pick v4.5 or v5.0 Lite when you specifically need 4K. Because Seedream is API-only, there are no open weights to download and no LoRAs to stack; every version is hosted and ready to generate directly in the browser.',
       'Choose Seedream when legible in-image text and typography, high-resolution output, or careful adherence to complex prompts matter — it is a strong fit for posters, signage, packaging, and text-heavy design work, and ByteDance publishes an official prompting guide for it. For the deepest library of community styles and characters via LoRAs, the SDXL-based Pony and Illustrious ecosystems still lead; Qwen-Image is the closest open-weight alternative for text-in-image work. As a premium hosted model, Seedream costs more Buzz per image than lighter open checkpoints — a fair trade when resolution and prompt precision are the priority.',
     ],
     promptTips: [
@@ -3499,7 +3499,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
         versionId: 3110984,
         imageId: 136836725,
         displayName: 'Seedream v5.0 Pro',
-        note: 'Civitai-hosted · default',
+        note: 'Civitai-hosted',
       },
       {
         modelId: 1951069,
@@ -3617,7 +3617,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
       },
       {
         q: 'Which Seedream version should I use?',
-        a: 'v5.0 Pro is the current flagship and the default, and it renders at 2K. If you need 4K, choose v4.5 or v5.0 Lite — they are the two versions with a 2K/4K switch. Remix an example above to compare versions on the same prompt.',
+        a: 'If you need 4K, choose v4.5 or v5.0 Lite — they are the two versions with a 2K/4K switch; the others render at 2K. Remix an example above to compare versions on the same prompt.',
       },
     ],
     attribution: 'a hosted text-to-image model by ByteDance (Seedream)',

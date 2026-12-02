@@ -48,6 +48,28 @@ export function getTagDisplayName(name: string) {
   return tagNameOverrides[name] || name;
 }
 
+/**
+ * A hidden-tag picker's label. A tag named after a moderation category shows the label the site
+ * draws on images, marked so it is not mistaken for a user tag of that label; any other tag keeps
+ * its own name.
+ */
+export function hiddenTagLabel(name: string) {
+  const moderationLabel = moderationDisplayNames[name];
+  if (!moderationLabel) return name;
+  // A label two moderation tags share ("offensive gestures") also names the tag.
+  return sharedModerationLabels.has(moderationLabel)
+    ? `${moderationLabel} (${name}) · moderation`
+    : `${moderationLabel} · moderation`;
+}
+const sharedModerationLabels = new Set(
+  Object.values(moderationDisplayNames).filter((label, i, labels) => labels.indexOf(label) !== i)
+);
+
+/** A hidden tag's chip: the picker label for a moderation tag, the display name for any other. */
+export function hiddenTagChipLabel(name: string) {
+  return moderationDisplayNames[name] ? hiddenTagLabel(name) : getTagDisplayName(name);
+}
+
 export const tagsNeedingReview = [
   'child',
   'teen',

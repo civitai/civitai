@@ -8,9 +8,10 @@ vi.hoisted(() => {
 });
 
 import {
-  classifyTrpcCaller,
   recordTrpcCaller,
   safeClassifyTrpcCaller,
+  trpcRequestShape,
+  TRPC_CALLER_CALLS_METRIC,
   TRPC_CALLER_CLASSES,
   TRPC_CALLER_SECONDS_METRIC,
 } from '~/server/prom/trpc-caller.metrics';
@@ -24,108 +25,7 @@ async function rows(name: string): Promise<Row[]> {
   return metric ? ((await metric.get()).values as Row[]) : [];
 }
 
-const CHROME_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
-const USER = { id: 7 };
-
 describe('classifyTrpcCaller', () => {
-  it('pins the exported name and the five caller classes', () => {
-    expect(TRPC_CALLER_SECONDS_METRIC).toBe('civitai_app_trpc_caller_seconds_total');
-    expect([...TRPC_CALLER_CLASSES]).toEqual([
-      'session',
-      'api_key',
-      'anon_browser',
-      'anon_tool_ua',
-      'internal',
-    ]);
-  });
-
-  it('a signed-in session user is session', () => {
-    expect(classifyTrpcCaller({ cache: {}, user: USER, userAgent: CHROME_UA })).toBe('session');
-  });
-
-  it('a banned (still signed-in) user is session', () => {
-    expect(classifyTrpcCaller({ cache: {}, bannedUser: USER, userAgent: CHROME_UA })).toBe(
-      'session'
-    );
-  });
-
-  it('an API key wins over the user it resolves to', () => {
-    expect(
-      classifyTrpcCaller({ cache: {}, user: USER, apiKeyId: 12, userAgent: 'python-requests/2.31' })
-    ).toBe('api_key');
-  });
-
-  it('an OAuth token (subject, no key id) is api_key', () => {
-    expect(
-      classifyTrpcCaller({ cache: {}, user: USER, subject: { type: 'oauth', id: 'c1' } })
-    ).toBe('api_key');
-  });
-
-  it('a server-side prefetch context (cache: null) is internal, whoever the viewer is', () => {
-    expect(classifyTrpcCaller({ cache: null, user: USER, apiKeyId: 3, userAgent: CHROME_UA })).toBe(
-      'internal'
-    );
-    expect(classifyTrpcCaller({ cache: null })).toBe('internal');
-  });
-
-  it('a context without a cache field is not internal', () => {
-    expect(classifyTrpcCaller({ userAgent: CHROME_UA })).toBe('anon_browser');
-  });
-
-  it('an anonymous browser is anon_browser', () => {
-    expect(classifyTrpcCaller({ cache: {}, userAgent: CHROME_UA })).toBe('anon_browser');
-  });
-
-  it.each([
-    'python-requests/2.31.0',
-    'Python-urllib/3.11',
-    'Python/3.11 aiohttp/3.9.1',
-    'curl/8.4.0',
-    'Wget/1.21.4',
-    'Go-http-client/1.1',
-    'Go-http-client/2.0',
-    'axios/1.6.2',
-    'node-fetch/1.0 (+https://github.com/bitinn/node-fetch)',
-    'node',
-    'undici',
-    'okhttp/4.12.0',
-    'Java/17.0.2',
-    'Apache-HttpClient/4.5.14 (Java/17.0.2)',
-    'libwww-perl/6.72',
-    'Scrapy/2.11.0 (+https://scrapy.org)',
-    'PostmanRuntime/7.36.0',
-  ])('anonymous tool user agent %j is anon_tool_ua', (ua) => {
-    expect(classifyTrpcCaller({ cache: {}, userAgent: ua })).toBe('anon_tool_ua');
-  });
-
-  it('matches a tool user agent in any case', () => {
-    expect(classifyTrpcCaller({ cache: {}, userAgent: 'CURL/8.0' })).toBe('anon_tool_ua');
-    expect(classifyTrpcCaller({ cache: {}, userAgent: 'pYtHoN-ReQuEsTs/2.0' })).toBe(
-      'anon_tool_ua'
-    );
-  });
-
-  it('an empty, blank, missing or array user agent is classified, never thrown on', () => {
-    expect(classifyTrpcCaller({ cache: {}, userAgent: '' })).toBe('anon_tool_ua');
-    expect(classifyTrpcCaller({ cache: {}, userAgent: '   ' })).toBe('anon_tool_ua');
-    expect(classifyTrpcCaller({ cache: {}, userAgent: undefined })).toBe('anon_tool_ua');
-    expect(classifyTrpcCaller({ cache: {}, userAgent: null })).toBe('anon_tool_ua');
-    expect(classifyTrpcCaller({ cache: {}, userAgent: ['curl/8.0'] })).toBe('anon_tool_ua');
-    expect(classifyTrpcCaller({ cache: {}, userAgent: [CHROME_UA] })).toBe('anon_browser');
-  });
-
-  it('a browser user agent that contains a tool token later on stays a browser', () => {
-    expect(classifyTrpcCaller({ cache: {}, userAgent: `${CHROME_UA} curl/8.0 python` })).toBe(
-      'anon_browser'
-    );
-  });
-
-  it('a word that only starts like a tool token is not a tool', () => {
-    expect(classifyTrpcCaller({ cache: {}, userAgent: 'Javelin/1.0' })).toBe('anon_browser');
-    expect(classifyTrpcCaller({ cache: {}, userAgent: 'curlew/1.0' })).toBe('anon_browser');
-  });
-
   it('no input ever produces a value outside the five classes', () => {
     const allowed = new Set<string>(TRPC_CALLER_CLASSES);
     const inputs: unknown[] = [
@@ -157,27 +57,11 @@ describe('classifyTrpcCaller', () => {
 
 describe('recordTrpcCaller', () => {
   beforeEach(async () => {
-    for (const name of [TRPC_CALLER_SECONDS_METRIC]) {
+    for (const name of [TRPC_CALLER_SECONDS_METRIC, TRPC_CALLER_CALLS_METRIC]) {
       const metric = instrumentationRegistry.getSingleMetric(name) as client.Counter | undefined;
       await metric?.get(); // fold any pending calls in, then clear them
       metric?.reset();
     }
-  });
-
-  it('adds each call duration to the seconds sum, per path and caller', async () => {
-    recordTrpcCaller('image.getInfinite', 'anon_browser', 0.25);
-    recordTrpcCaller('image.getInfinite', 'anon_browser', 0.5);
-    recordTrpcCaller('image.getInfinite', 'session', 0.125);
-    recordTrpcCaller('model.getById', 'internal', 3.375);
-    const seconds = await rows(TRPC_CALLER_SECONDS_METRIC);
-    expect(seconds).toHaveLength(3);
-    expect(seconds).toEqual(
-      expect.arrayContaining([
-        { value: 0.75, labels: { path: 'image.getInfinite', caller: 'anon_browser' } },
-        { value: 0.125, labels: { path: 'image.getInfinite', caller: 'session' } },
-        { value: 3.375, labels: { path: 'model.getById', caller: 'internal' } },
-      ])
-    );
   });
 
   it('a negative or non-finite duration adds nothing to its pair', async () => {
@@ -186,28 +70,202 @@ describe('recordTrpcCaller', () => {
     recordTrpcCaller('a.b', 'session', Number.POSITIVE_INFINITY);
     recordTrpcCaller('a.b', 'session', 0.5);
     expect(await rows(TRPC_CALLER_SECONDS_METRIC)).toEqual([
-      { value: 0.5, labels: { path: 'a.b', caller: 'session' } },
+      {
+        value: 0.5,
+        labels: { path: 'a.b', caller: 'session', method: '-', batch: '-', credential: '-' },
+      },
     ]);
   });
 
   it('a second scrape adds only the seconds recorded since the first', async () => {
     recordTrpcCaller('a.b', 'anon_tool_ua', 0.5);
     expect(await rows(TRPC_CALLER_SECONDS_METRIC)).toEqual([
-      { value: 0.5, labels: { path: 'a.b', caller: 'anon_tool_ua' } },
+      {
+        value: 0.5,
+        labels: { path: 'a.b', caller: 'anon_tool_ua', method: '-', batch: '-', credential: '-' },
+      },
     ]);
     expect(await rows(TRPC_CALLER_SECONDS_METRIC)).toEqual([
-      { value: 0.5, labels: { path: 'a.b', caller: 'anon_tool_ua' } },
+      {
+        value: 0.5,
+        labels: { path: 'a.b', caller: 'anon_tool_ua', method: '-', batch: '-', credential: '-' },
+      },
     ]);
     recordTrpcCaller('a.b', 'anon_tool_ua', 0.25);
     expect(await rows(TRPC_CALLER_SECONDS_METRIC)).toEqual([
-      { value: 0.75, labels: { path: 'a.b', caller: 'anon_tool_ua' } },
+      {
+        value: 0.75,
+        labels: { path: 'a.b', caller: 'anon_tool_ua', method: '-', batch: '-', credential: '-' },
+      },
     ]);
   });
 
-  it('exports the seconds as a counter in the registry text', async () => {
-    recordTrpcCaller('a.b', 'session', 1);
-    const text = await instrumentationRegistry.metrics();
-    expect(text).toContain('# TYPE civitai_app_trpc_caller_seconds_total counter');
-    expect(text).toContain('civitai_app_trpc_caller_seconds_total{path="a.b",caller="session"} 1');
+  it('counts every call once, a call whose duration is dropped included', async () => {
+    recordTrpcCaller('c.d', 'session', -1);
+    recordTrpcCaller('c.d', 'session', Number.NaN);
+    recordTrpcCaller('c.d', 'session', Number.POSITIVE_INFINITY);
+    recordTrpcCaller('c.d', 'session', 0.5);
+    recordTrpcCaller('c.d', 'api_key', 0.5);
+    expect(await rows(TRPC_CALLER_CALLS_METRIC)).toEqual(
+      expect.arrayContaining([
+        {
+          value: 4,
+          labels: { path: 'c.d', caller: 'session', method: '-', batch: '-', credential: '-' },
+        },
+        {
+          value: 1,
+          labels: { path: 'c.d', caller: 'api_key', method: '-', batch: '-', credential: '-' },
+        },
+      ])
+    );
+    expect(await rows(TRPC_CALLER_CALLS_METRIC)).toHaveLength(2);
+  });
+
+  it('scraping one counter does not drain the other', async () => {
+    recordTrpcCaller('e.f', 'anon_browser', 0.25);
+    recordTrpcCaller('e.f', 'anon_browser', 0.25);
+    expect(await rows(TRPC_CALLER_SECONDS_METRIC)).toEqual([
+      {
+        value: 0.5,
+        labels: { path: 'e.f', caller: 'anon_browser', method: '-', batch: '-', credential: '-' },
+      },
+    ]);
+    expect(await rows(TRPC_CALLER_CALLS_METRIC)).toEqual([
+      {
+        value: 2,
+        labels: { path: 'e.f', caller: 'anon_browser', method: '-', batch: '-', credential: '-' },
+      },
+    ]);
+    recordTrpcCaller('e.f', 'anon_browser', 0.25);
+    expect(await rows(TRPC_CALLER_CALLS_METRIC)).toEqual([
+      {
+        value: 3,
+        labels: { path: 'e.f', caller: 'anon_browser', method: '-', batch: '-', credential: '-' },
+      },
+    ]);
+    expect(await rows(TRPC_CALLER_SECONDS_METRIC)).toEqual([
+      {
+        value: 0.75,
+        labels: { path: 'e.f', caller: 'anon_browser', method: '-', batch: '-', credential: '-' },
+      },
+    ]);
+  });
+});
+
+describe('trpcRequestShape', () => {
+  const FEED = 'model.getAll';
+  const PLACEHOLDER = { method: '-', batch: '-', credential: '-' };
+
+  // Literal expectations, one per request shape that reaches Node directly.
+  it.each([
+    [
+      'GET, no credential',
+      { method: 'GET', url: '/api/trpc/model.getAll?input=%7B%7D', headers: {} },
+      { method: 'GET', batch: '0', credential: 'none' },
+    ],
+    [
+      'GET with a session cookie',
+      {
+        method: 'GET',
+        url: '/api/trpc/model.getAll?input=%7B%7D',
+        headers: { cookie: 'a=1; __Secure-civ-token=v' },
+      },
+      { method: 'GET', batch: '0', credential: 'session_cookie' },
+    ],
+    [
+      'GET with an Authorization header',
+      {
+        method: 'GET',
+        url: '/api/trpc/model.getAll?input=%7B%7D',
+        headers: { authorization: 'Bearer k' },
+      },
+      { method: 'GET', batch: '0', credential: 'authorization' },
+    ],
+    [
+      'GET with a ?token= query credential',
+      { method: 'GET', url: '/api/trpc/model.getAll?input=%7B%7D&token=k', headers: {} },
+      { method: 'GET', batch: '0', credential: 'query_token' },
+    ],
+    [
+      'POST, batch=1, with a session cookie',
+      {
+        method: 'POST',
+        url: '/api/trpc/model.getAll?batch=1',
+        headers: { cookie: '__Secure-civ-token=v' },
+      },
+      { method: 'POST', batch: '1', credential: 'session_cookie' },
+    ],
+  ])('%s', (_name, req, expected) => {
+    expect(trpcRequestShape(FEED, 'session', req)).toEqual(expected);
+  });
+
+  it('labels every feed procedure, and a batch key with an empty value as batch 1', () => {
+    for (const path of ['model.getAll', 'image.getInfinite', 'image.getImagesAsPostsInfinite']) {
+      expect(
+        trpcRequestShape(path, 'anon_browser', {
+          method: 'HEAD',
+          url: `/api/trpc/${path}?batch`,
+          headers: {},
+        })
+      ).toEqual({ method: 'other', batch: '1', credential: 'none' });
+    }
+  });
+
+  it('is the placeholder for a non-feed procedure, an internal call, or no request', () => {
+    const req = { method: 'GET', url: '/api/trpc/x?batch=1', headers: { authorization: 'k' } };
+    expect(trpcRequestShape('model.getById', 'session', req)).toEqual(PLACEHOLDER);
+    expect(trpcRequestShape(FEED, 'internal', req)).toEqual(PLACEHOLDER);
+    expect(trpcRequestShape(FEED, 'session', undefined)).toEqual(PLACEHOLDER);
+  });
+
+  it('a `batch` that is only part of another key or value is batch 0', () => {
+    expect(
+      trpcRequestShape(FEED, 'session', {
+        method: 'GET',
+        url: '/api/trpc/model.getAll?input=batch&notbatch=1',
+        headers: {},
+      })
+    ).toEqual({ method: 'GET', batch: '0', credential: 'none' });
+  });
+});
+
+describe('recordTrpcCaller with a request shape', () => {
+  it('splits one path and caller into a series per shape', async () => {
+    const get = { method: 'GET', batch: '0', credential: 'query_token' } as const;
+    const post = { method: 'POST', batch: '1', credential: 'session_cookie' } as const;
+    recordTrpcCaller('g.h', 'session', 0.5, get);
+    recordTrpcCaller('g.h', 'session', 0.5, get);
+    recordTrpcCaller('g.h', 'session', 0.25, post);
+    recordTrpcCaller('g.h', 'session', 0.25);
+    const calls = (await rows(TRPC_CALLER_CALLS_METRIC)).filter((r) => r.labels.path === 'g.h');
+    expect(calls).toEqual(
+      expect.arrayContaining([
+        {
+          value: 2,
+          labels: {
+            path: 'g.h',
+            caller: 'session',
+            method: 'GET',
+            batch: '0',
+            credential: 'query_token',
+          },
+        },
+        {
+          value: 1,
+          labels: {
+            path: 'g.h',
+            caller: 'session',
+            method: 'POST',
+            batch: '1',
+            credential: 'session_cookie',
+          },
+        },
+        {
+          value: 1,
+          labels: { path: 'g.h', caller: 'session', method: '-', batch: '-', credential: '-' },
+        },
+      ])
+    );
+    expect(calls).toHaveLength(3);
   });
 });

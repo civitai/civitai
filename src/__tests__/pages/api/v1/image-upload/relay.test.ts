@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Readable } from 'stream';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { setEnv } from '~/__tests__/mocks/env.mock';
 import type * as EnvOther from '~/env/other';
 import type * as AuthSession from '~/server/auth/get-server-auth-session';
 import type * as S3Utils from '~/utils/s3-utils';
@@ -105,6 +106,7 @@ import {
 // asserted — the producer rides both signals, and a field that exists on the counter but
 // not in the event stream cannot be used to go and look at an individual rescue.
 import { logToAxiom } from '~/server/logging/client';
+import { UPLOAD_KEY_UNRECORDED_MESSAGE } from '~/server/services/image-url-ownership';
 
 /** Records the order in which the handler wrote a status vs destroyed the request. */
 type Trace = string[];
@@ -227,6 +229,7 @@ beforeEach(() => {
   // The counter is module-scoped and process-wide; without this every case inherits
   // the previous one's counts and the "and only that outcome" assertions go vacuous.
   __resetImageUploadRelayMetricsForTest();
+  setEnv({ UPLOAD_KEY_REFUSE_UNRECORDED: false });
   prodFlag.value = false;
   mockGetServerAuthSession.mockResolvedValue(authed);
   mockUploadImageBufferToStore.mockResolvedValue({
@@ -252,14 +255,48 @@ describe('image-upload relay', () => {
     expect(mockUploadImageBufferToStore).toHaveBeenCalledTimes(1);
     const [buf, opts] = mockUploadImageBufferToStore.mock.calls[0];
     expect(Buffer.from(buf).toString()).toBe('image-bytes');
-    expect(opts).toEqual({ contentType: 'image/png' });
+    // Stored under what the bytes are (here: no media format), not the header's image/png.
+    expect(opts).toEqual({ contentType: 'application/octet-stream' });
     // The upload-request IP is recorded against the key the store minted.
-    expect(mockTrackImageUpload).toHaveBeenCalledExactlyOnceWith(req, res, 'server-minted-uuid');
-    expect(redisMock.sysRedis.set).toHaveBeenCalledExactlyOnceWith(
+    expect(mockTrackImageUpload).toHaveBeenCalledExactlyOnceWith(req, res, 'server-minted-uuid', 7);
+    expect(redisMock.redis.set).toHaveBeenCalledExactlyOnceWith(
       'system:upload-key-owner:server-minted-uuid',
       '7',
       { EX: 30 * 24 * 60 * 60 }
     );
+  });
+
+  it('still returns a key whose issue record could not be written, by default', async () => {
+    redisMock.redis.set
+      .mockRejectedValueOnce(new Error('down'))
+      .mockRejectedValueOnce(new Error('down'))
+      .mockRejectedValueOnce(new Error('down'));
+    const req = makeReq([Buffer.from('image-bytes')]);
+    const res = makeRes();
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toEqual({ id: 'server-minted-uuid' });
+    expect(redisMock.redis.set).toHaveBeenCalledTimes(3);
+    expect(mockTrackImageUpload).toHaveBeenCalledExactlyOnceWith(req, res, 'server-minted-uuid', 7);
+  });
+
+  it('returns no key whose issue record could not be written when refusing is on, and says to retry', async () => {
+    setEnv({ UPLOAD_KEY_REFUSE_UNRECORDED: true });
+    redisMock.redis.set
+      .mockRejectedValueOnce(new Error('down'))
+      .mockRejectedValueOnce(new Error('down'))
+      .mockRejectedValueOnce(new Error('down'));
+    const res = makeRes();
+
+    await handler(makeReq([Buffer.from('image-bytes')]), res);
+
+    expect(res.statusCode).toBe(503);
+    expect(res.headers['Retry-After']).toBe('2');
+    expect(res.body).toEqual({ error: UPLOAD_KEY_UNRECORDED_MESSAGE });
+    expect(redisMock.redis.set).toHaveBeenCalledTimes(3);
+    expect(mockTrackImageUpload).not.toHaveBeenCalled();
   });
 
   it('reassembles a MULTI-CHUNK body in order', async () => {
@@ -843,5 +880,59 @@ describe('image-upload relay', () => {
         IMAGE_UPLOAD_RELAY_OUTCOMES.length * IMAGE_UPLOAD_RELAY_PRODUCERS.length
       );
     });
+  });
+});
+
+describe('stored content type comes from the bytes, not the header', () => {
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]);
+  const contentTypeEvents = () =>
+    vi
+      .mocked(logToAxiom)
+      .mock.calls.map(([e]) => e as Record<string, unknown>)
+      .filter((e) => e.name === 'upload-content-type');
+
+  it('PNG bytes sent as image/png are stored as image/png, with no log', async () => {
+    const res = makeRes();
+    await handler(makeReq([PNG], { contentType: 'image/png' }), res);
+    expect(res.statusCode).toBe(200);
+    expect(mockUploadImageBufferToStore.mock.calls[0][1]).toEqual({ contentType: 'image/png' });
+    expect(contentTypeEvents()).toEqual([]);
+  });
+
+  it('PNG bytes sent as text/html are stored as image/png, and the mismatch logged', async () => {
+    const res = makeRes();
+    await handler(makeReq([PNG], { contentType: 'text/html' }), res);
+    expect(res.statusCode).toBe(200);
+    expect(mockUploadImageBufferToStore.mock.calls[0][1]).toEqual({ contentType: 'image/png' });
+    expect(contentTypeEvents().map((e) => e.payload)).toEqual([
+      {
+        route: 'relay',
+        reason: 'mismatch',
+        declared: 'text/html',
+        derived: 'image/png',
+        stored: 'image/png',
+      },
+    ]);
+  });
+
+  it('bytes of no media format are stored as application/octet-stream and logged', async () => {
+    const res = makeRes();
+    await handler(makeReq([Buffer.from('<html></html>')], { contentType: 'image/png' }), res);
+    expect(res.statusCode).toBe(200);
+    expect(mockUploadImageBufferToStore.mock.calls[0][1]).toEqual({
+      contentType: 'application/octet-stream',
+    });
+    expect(contentTypeEvents()).toEqual([
+      expect.objectContaining({
+        key: 'server-minted-uuid',
+        payload: {
+          route: 'relay',
+          reason: 'unrecognised-bytes',
+          declared: 'image/png',
+          derived: undefined,
+          stored: 'application/octet-stream',
+        },
+      }),
+    ]);
   });
 });

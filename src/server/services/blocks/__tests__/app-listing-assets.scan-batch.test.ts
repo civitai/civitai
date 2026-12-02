@@ -226,10 +226,8 @@ describe('loadListingAssetScansBatch', () => {
  * ------------------------------------------------------------------------ */
 
 /**
- * 🔴 `ListingAssetScanEntry` (assets service) and `ListingAssetScan` (listing-problems)
- * are two declarations of one shape, kept separate ONLY to avoid closing an import cycle
- * — `listing-problems` already imports `checkListingAssetsComplete` from the assets
- * service, so the assets service must not import back.
+ * 🔴 `ListingAssetScanEntry` (listing-asset-scans) and `ListingAssetScan` (listing-problems)
+ * are two declarations of one shape.
  *
  * A structural match is exactly the kind of agreement that decays silently: widen
  * `ListingAssetKind` on one side and the compiler says nothing until the batch's output

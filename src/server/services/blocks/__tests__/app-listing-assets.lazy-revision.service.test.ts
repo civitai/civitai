@@ -69,7 +69,7 @@ type ImageRow = {
   width: number;
   height: number;
   mimeType: string;
-  metadata: { size: number };
+  metadata: { size: number; storedAnimated?: boolean };
   ingestion: string;
   nsfwLevel: number;
 };
@@ -417,7 +417,7 @@ function seedImage(id: number, opts: { userId?: number; landscape?: boolean } = 
     width: opts.landscape ? 1920 : 1024,
     height: opts.landscape ? 1080 : 1024,
     mimeType: 'image/png',
-    metadata: { size: 50_000 },
+    metadata: { size: 50_000, storedAnimated: false },
     ingestion: 'Scanned',
     nsfwLevel: 1,
   });

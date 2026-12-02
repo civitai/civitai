@@ -1,3 +1,4 @@
+import { fallbackUserImageColumn } from '~/server/services/profile-picture-fallback.sql';
 import { sql } from 'kysely';
 import type { RawBuilder } from 'kysely';
 import { constants } from '~/server/common/constants';
@@ -5,6 +6,7 @@ import { ThreadSort } from '~/server/common/enums';
 import type { kyselyV3Read } from '~/server/db/kyselyDb';
 import { emptyReactionCounts } from '~/shared/utils/comment-reactions';
 import type { ReviewReactions } from '~/shared/utils/prisma/enums';
+import { maskProfanityInHtml, type MaskedText } from '~/server/services/profanity-mask.service';
 
 /**
  * Comment reads on CommentV3 for the v3 comment suite (`docs/plans/comments-v3-article-flip.md`).
@@ -42,6 +44,11 @@ export type CommentV3Item = {
   replyToId: number | null;
   depth: number;
   content: string;
+  /**
+   * `content` with profanity masked, or null when it is clean. See `MaskedText`. Absent only when
+   * masking failed after a write was saved.
+   */
+  maskedContent?: MaskedText;
   createdAt: Date;
   updatedAt: Date;
   pinnedAt: Date | null;
@@ -56,6 +63,8 @@ export type CommentV3Item = {
   /** This viewer's reactions; empty when signed out. */
   myReactions: ReviewReactions[];
   replyCount: number;
+  /** Where in the song a timed comment sits; null on any other comment. */
+  timestampSec: number | null;
 };
 
 /** A parent's opened replies: their ids in order, and where the next page starts, if any. */
@@ -87,6 +96,7 @@ type Row = {
   username: string | null;
   userDeletedAt: Date | null;
   userImage: string | null;
+  timestampSec: number | null;
 };
 
 // Arrays travel as one comma-joined string: pg and PGlite send array parameters differently.
@@ -95,9 +105,13 @@ const intArray = (ids: number[]) => sql`string_to_array(${ids.join(',')}, ',')::
 // A tombstone is never pinned, whatever pinnedAt it kept from before the delete cleared it.
 const PINNED_AT = sql`(CASE WHEN c."deletedAt" IS NULL THEN c."pinnedAt" END)`;
 
+const TIMESTAMP_SEC = sql`(c.metadata->>'timestampSec')::float8`;
+
 const COLUMNS = sql`c.id, c."parentId", c."replyToId", c.depth, c.content, c."createdAt", c."updatedAt",
   ${PINNED_AT} AS "pinnedAt", c.hidden, c."tosViolation", c.locked, c."reactionCount", c."deletedAt", c."userId",
-  u.username, u."deletedAt" AS "userDeletedAt", u.image AS "userImage"`;
+  u.username, u."deletedAt" AS "userDeletedAt", ${sql.raw(
+    fallbackUserImageColumn
+  )} AS "userImage", ${TIMESTAMP_SEC} AS "timestampSec"`;
 
 /** Whether a row's ToS state and author let this viewer see it. `alias` names the CommentV3 row. */
 const allowedTo = (v: CommentV3Viewer, alias: string) => {
@@ -230,14 +244,18 @@ async function decorate(
   const myReactions = new Map<number, ReviewReactions[]>();
   for (const r of mine.rows)
     myReactions.set(r.commentId, [...(myReactions.get(r.commentId) ?? []), r.reaction]);
+  const masked = await maskProfanityInHtml(
+    rows.map((r) => (r.deletedAt === null ? r.content : ''))
+  );
 
-  return rows.map((r) => ({
+  return rows.map((r, i) => ({
     id: r.id,
     deleted: r.deletedAt !== null,
     parentId: r.parentId,
     replyToId: r.replyToId,
     depth: r.depth,
     content: r.deletedAt === null ? r.content : '',
+    maskedContent: masked[i],
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
     pinnedAt: r.pinnedAt,
@@ -252,6 +270,7 @@ async function decorate(
     reactions: (r.deletedAt === null && reactions.get(r.id)) || emptyReactionCounts(),
     myReactions: (r.deletedAt === null && myReactions.get(r.id)) || [],
     replyCount: replies.get(r.id) ?? 0,
+    timestampSec: r.deletedAt === null ? r.timestampSec : null,
   }));
 }
 
@@ -553,4 +572,49 @@ export async function getCommentLock(
                : sql`false`
            } AS comment`.execute(db);
   return { locked: !!rows[0]?.topic || !!rows[0]?.comment };
+}
+
+export type TimedComment = {
+  id: number;
+  timestampSec: number;
+  /** The comment's HTML; the caller turns it into the label's text. */
+  content: string;
+  user: { id: number; username: string | null; image: string | null };
+};
+
+export const TIMED_COMMENTS_LIMIT = 200;
+
+/**
+ * A song's timed comments for the player's waveform, by time: live top-level comments this viewer
+ * may see, hidden ones left out, at most `limit`.
+ */
+export async function getTimedComments(
+  db: CommentV3Db,
+  entity: { entityType: string; entityId: number },
+  viewer: CommentV3Viewer,
+  { limit = TIMED_COMMENTS_LIMIT }: { limit?: number } = {}
+): Promise<TimedComment[]> {
+  const { rows } = await sql<{
+    id: number;
+    timestampSec: number;
+    content: string;
+    userId: number;
+    username: string | null;
+    userImage: string | null;
+  }>`
+    SELECT c.id, ${TIMESTAMP_SEC} AS "timestampSec", c.content, c."userId", u.username,
+           ${sql.raw(fallbackUserImageColumn)} AS "userImage"
+      FROM "CommentV3" c JOIN "User" u ON u.id = c."userId"
+     WHERE c."entityType" = ${entity.entityType}::"CommentEntityType" AND c."entityId" = ${
+    entity.entityId
+  }
+       AND c."parentId" IS NULL AND NOT c.hidden AND ${liveTo(viewer, 'c')}
+       AND c.metadata ? 'timestampSec'
+     ORDER BY 2, c.id LIMIT ${limit}`.execute(db);
+  return rows.map((r) => ({
+    id: r.id,
+    timestampSec: r.timestampSec,
+    content: r.content,
+    user: { id: r.userId, username: r.username, image: r.userImage },
+  }));
 }

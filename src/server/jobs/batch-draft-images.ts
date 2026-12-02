@@ -47,7 +47,13 @@ export const batchDraftImagesCleanup = createJob(
       checkIfCanceled();
       // Re-checked on the primary: a draft the replica still shows as postless may have been
       // scheduled, or held, since.
-      const removed = await deleteImages(ids, false, { onlyWhere: batchDraftDeletableSql() });
+      const removed = await deleteImages(ids, {
+        actor: { system: 'batch-draft-images-cleanup' },
+        onlyWhere: batchDraftDeletableSql(),
+        updatePosts: false,
+        // The draft condition must still hold when the row goes; a queued delete would run without it.
+        queueKept: false,
+      });
       deleted += removed.length;
       if (ids.length < BATCH_SIZE || deleted >= MAX_PER_RUN) break;
       ids = await selectExpiredBatchDraftImageIds(
@@ -60,9 +66,9 @@ export const batchDraftImagesCleanup = createJob(
       type: 'info',
       message: 'finished',
       deleted,
-    }).catch(() => undefined);
+    });
     return { deleted };
   },
-  // Up to 5000 S3 deletes; a second pod taking the default 5-minute lock mid-run would double up.
+  // Sized above the default lock so a second pod cannot start mid-run and double up the deletes.
   { lockExpiration: 20 * 60 }
 );

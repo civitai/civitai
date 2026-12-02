@@ -44,13 +44,16 @@ import {
   ImplicitHiddenImages,
 } from '~/server/services/user-preferences.service';
 import { getPagination, getPagingData } from '~/server/utils/pagination-helpers';
+import { tagNameQuerySql } from '~/server/utils/tag-name-query';
 import { Flags } from '~/shared/utils/flags';
 import { TagSource, TagTarget, TagType } from '~/shared/utils/prisma/enums';
+import { notSongGenreTagVote } from '~/shared/constants/song-genres';
 import { bustCacheTag, fetchThroughCache, queryCache } from '~/server/utils/cache-helpers';
 import { removeEmpty } from '~/utils/object-helpers';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { canViewerOpenModel } from '~/server/services/model-visibility.service';
+import { assertMayLoosenImages } from '~/server/services/moderator-withheld.service';
 
 const alwaysIncludeTags = [...styleTags, ...subjectTags];
 
@@ -377,6 +380,7 @@ export const getTags = async ({
   nsfwLevel,
   include,
   moderation,
+  includeModerationAliases,
 }: Omit<GetTagsInput, 'limit' | 'page'> & {
   take?: number;
   skip?: number;
@@ -391,7 +395,7 @@ export const getTags = async ({
     AND.push(Prisma.sql`t.id NOT IN (${Prisma.join(replacedTagIds)})`);
   }
 
-  if (query) AND.push(Prisma.sql`t."name" LIKE ${query + '%'}`);
+  if (query) AND.push(tagNameQuerySql(query, { includeModerationAliases }));
   else {
     // When getting top tags,
     nsfwLevel = NsfwLevel.PG; // only get PG tags
@@ -562,9 +566,13 @@ export const getVotableTags = async ({
   id,
   take = 100,
   isModerator = false,
+  ownerSeesHeld = false,
+  music = false,
 }: GetVotableTagsSchema & {
   userId?: number;
   isModerator?: boolean;
+  ownerSeesHeld?: boolean;
+  music?: boolean;
 }) => {
   let results: VotableTagModel[] = [];
   if (type === 'model') {
@@ -596,7 +604,7 @@ export const getVotableTags = async ({
     results = await stripUnlistedTags(results, isModerator);
   } else if (type === 'image') {
     // imageTagsCache is keyed by image id alone, so the viewer check runs first.
-    await assertImageVisibleToViewer({ id, userId, isModerator });
+    await assertImageVisibleToViewer({ id, userId, isModerator, ownerSeesHeld, music });
     const voteCutoff = new Date(Date.now() + constants.tagVoting.voteDuration);
 
     // Fetch from cache
@@ -735,7 +743,22 @@ const clearCache = async (userId: number, entityType: TagVotableEntityType) => {
   }
 };
 
-export const removeTagVotes = async ({ userId, type, id, tags }: TagVotingInput) => {
+/**
+ * Whether a moderator's image-tag vote can lower the tag's score: anything below a full upvote can
+ * replace a higher weighted vote, and a removal is a vote of 0. On a withheld image it needs the grant.
+ */
+const mayLowerTagScore = (vote: number) => vote < 1;
+
+export const removeTagVotes = async ({
+  userId,
+  type,
+  id,
+  tags,
+  isModerator,
+  csamReview = false,
+}: TagVotingInput & { csamReview?: boolean }) => {
+  if (isModerator && type === 'image' && mayLowerTagScore(0))
+    await assertMayLoosenImages([id], { csamReview });
   const voteTable = type === 'model' ? 'TagsOnModelsVote' : 'TagsOnImageVote';
   const isTagIds = typeof tags[0] === 'number';
   const tagCondition = isTagIds
@@ -768,7 +791,10 @@ export const addTagVotes = async ({
   tags,
   isModerator,
   vote,
-}: TagVotingInput & { vote: number }) => {
+  csamReview = false,
+}: TagVotingInput & { vote: number; csamReview?: boolean }) => {
+  if (isModerator && type === 'image' && mayLowerTagScore(vote))
+    await assertMayLoosenImages([id], { csamReview });
   // Determine vote weight
   let isCreator = false;
   if (type === 'model') {
@@ -784,9 +810,17 @@ export const addTagVotes = async ({
 
   vote *= voteWeight;
   const isTagIds = typeof tags[0] === 'number';
-  const tagMatch = isTagIds
+  const named = isTagIds
     ? Prisma.sql`"id" = ANY(${tags as number[]}::int[])`
     : Prisma.sql`"name" = ANY(${tags as string[]}::text[])`;
+  const tagMatch =
+    type === 'image'
+      ? Prisma.sql`${named} AND ${notSongGenreTagVote(
+          Prisma.sql,
+          Prisma.sql`${id}`,
+          Prisma.raw('"Tag".id')
+        )}`
+      : named;
   const voteTable = type === 'model' ? 'TagsOnModelsVote' : 'TagsOnImageVote';
   await dbWrite.$executeRaw(Prisma.sql`
     INSERT INTO "${Prisma.raw(voteTable)}" ("userId", "tagId", "${Prisma.raw(type)}Id", "vote")
@@ -819,6 +853,54 @@ export const addTagVotes = async ({
     await modelVotableTagsCache.bust(id);
   }
 };
+/** A moderator's weighted votes on image tags, applied whole or not at all on what is withheld. */
+export async function voteImageTagsAsModerator({
+  votes,
+  userId,
+  csamReview,
+}: {
+  votes: { imageId: number; tagId: number; vote: number }[];
+  userId: number;
+  csamReview: boolean;
+}) {
+  // Grouped by (imageId, vote) so each group is one service call with an array of tag ids.
+  const removals = new Map<number, number[]>();
+  const additions = new Map<string, { imageId: number; vote: number; tagIds: number[] }>();
+  for (const v of votes) {
+    if (v.vote === 0) {
+      const arr = removals.get(v.imageId) ?? [];
+      arr.push(v.tagId);
+      removals.set(v.imageId, arr);
+    } else {
+      const key = `${v.imageId}:${v.vote}`;
+      const cur = additions.get(key) ?? { imageId: v.imageId, vote: v.vote, tagIds: [] };
+      cur.tagIds.push(v.tagId);
+      additions.set(key, cur);
+    }
+  }
+
+  await assertMayLoosenImages(
+    votes.filter((v) => mayLowerTagScore(v.vote)).map((v) => v.imageId),
+    { csamReview }
+  );
+
+  await Promise.all([
+    ...Array.from(removals.entries()).map(([id, tagIds]) =>
+      removeTagVotes({ userId, type: 'image', id, tags: tagIds })
+    ),
+    ...Array.from(additions.values()).map((group) =>
+      addTagVotes({
+        userId,
+        type: 'image',
+        id: group.imageId,
+        tags: group.tagIds,
+        vote: group.vote,
+        isModerator: true,
+        csamReview,
+      })
+    ),
+  ]);
+}
 // #endregion
 
 export const addTags = async ({ tags, entityIds, entityType, relationship }: AdjustTagsSchema) => {
@@ -952,7 +1034,12 @@ export const findOrCreateTagsByName = async (tags: string[]) => {
   return tagCache;
 };
 
-export const disableTags = async ({ tags, entityIds, entityType }: AdjustTagsSchema) => {
+export const disableTags = async ({
+  tags,
+  entityIds,
+  entityType,
+  csamReview,
+}: AdjustTagsSchema & { csamReview: boolean }) => {
   const isTagIds = typeof tags[0] === 'number';
   // Explicit cast to number[] or string[] to avoid type errors
   const castedTags = isTagIds ? (tags as number[]) : (tags as string[]);
@@ -976,6 +1063,7 @@ export const disableTags = async ({ tags, entityIds, entityType }: AdjustTagsSch
     // view ever starts honoring `disabled`, and to keep model mutations uniformly busting.
     await modelVotableTagsCache.bust(entityIds);
   } else if (entityType === 'image') {
+    await assertMayLoosenImages(entityIds, { csamReview });
     const toUpdate = await dbWrite.$queryRaw<{ imageId: number; tagId: number }[]>(Prisma.sql`
       SELECT "imageId", "tagId"
       FROM "TagsOnImageDetails"

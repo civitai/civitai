@@ -21,16 +21,24 @@ import {
   createSandboxClient,
   openApp,
   GENERATE_APP_COVER,
+  LIST_APPS,
   READ_DOCS,
+  WAKE_APP,
+  sleepingNotLive,
+  startOrWakeApp,
+  wakeSleepingApp,
   type CoverEstimator,
   unconfiguredFeedbackSource,
   type AppFeedbackSource,
   type Sandbox,
+  type SleepingApp,
   type ToolResult,
 } from '@civitai/app-assistant';
 import {
+  ASK_CHOICE,
   DISPATCH_AGENT,
   SubagentTracker,
+  askChoiceTool,
   dispatchAgentTool,
   gateToolSet,
   hostToolSet,
@@ -55,10 +63,20 @@ import {
 import { runnerCoverTools, unconfiguredCoverTools, type CoverListings } from './cover';
 import { DevTunnelError, type DevTunnels } from './dev-tunnel';
 import { toolResultsOf } from './history';
+import { openAppNativeDialogs } from './native-dialogs';
 import { RunnerPreview, type AutoPreview } from './preview';
 import { AppSandbox } from './sandbox';
 import { unjustifiedManifestScopes } from './scope-justifications';
+import { openAppThemeEvidence } from './theme-evidence';
+import {
+  NO_PLATFORM_UPDATES,
+  PLATFORM_UPDATE_MERGED,
+  PlatformUpdates,
+  mergeUpdatesBeforeSubmit,
+  type PlatformUpdateSource,
+} from './platform-updates';
 import { SdkUpgrades, upgradeBeforeSubmit } from './sdk-pin';
+import type { RunSleepingApps } from './sleeping-apps';
 
 /**
  * What App Assistant's page says about itself as a reply starts (`remoteRunner.pageState`): the key
@@ -68,12 +86,18 @@ import { SdkUpgrades, upgradeBeforeSubmit } from './sdk-pin';
  */
 export interface AppAssistantPageState {
   app: string | null;
+  /**
+   * App hibernate: the user woke the open app from sleep on the page, so its dependencies need
+   * installing again. A hint for the instructions only; the page sends it only with the flag on.
+   */
+  woken?: true;
 }
 
 /** The page's state as the runner reads it; anything but a string is no app open. */
 export function readPageState(page: RunPageState | undefined): AppAssistantPageState {
   const app = page?.app;
-  return { app: typeof app === 'string' && app.length > 0 && app.length <= 200 ? app : null };
+  const open = typeof app === 'string' && app.length > 0 && app.length <= 200 ? app : null;
+  return open && page?.woken === true ? { app: open, woken: true } : { app: open };
 }
 
 /**
@@ -133,6 +157,9 @@ const RUNNER_PAGE_TOOLS = [
   GENERATE_APP_COVER,
   // What the open app did while it ran (`app_activity`), read by civitai as the run's user.
   ...RUNNER_ACTIVITY_TOOLS,
+  // App hibernate: offered only while civitai lists the user's sleeping apps (the flag on).
+  LIST_APPS,
+  WAKE_APP,
 ] as const;
 
 export interface AppAssistantToolsOptions {
@@ -167,6 +194,19 @@ export interface AppAssistantToolsOptions {
    * nothing is saved.
    */
   sourceSaves?(runId: string): (app: string) => Promise<void>;
+  /**
+   * civitai's staff platform updates with one run's grant (`CivitaiPlatformUpdates.forRun`): the
+   * open app's open updates, brought into its sandbox as a reply opens and before a submit, and
+   * `platform_update_merged`. Unset: neither. civitai answering none (the flag off, an older
+   * civitai): nothing happens.
+   */
+  platformUpdates?(runId: string): PlatformUpdateSource;
+  /**
+   * App hibernate: civitai's sleeping-app reads with one run's grant (`CivitaiSleepingApps.forRun`).
+   * Unset, or listing `null` (the `app-hibernate` flag off for the user), the reply has no
+   * `list_apps` or `wake_app` and `create_app` is as before.
+   */
+  sleepingApps?(runId: string, signal: AbortSignal): RunSleepingApps;
   log: Logger;
   fetch?: typeof fetch;
   wakeTimeoutMs?: number;
@@ -188,8 +228,12 @@ const unconfiguredTunnels: DevTunnels = {
   start: async () => {
     throw new DevTunnelError('The live preview is not set up here.', 503, 'not_configured');
   },
+  open: async () => {
+    throw new DevTunnelError('The live preview is not set up here.', 503, 'not_configured');
+  },
   keepalive: async () => undefined,
   stop: async () => undefined,
+  stopBlock: async () => false,
 };
 
 /**
@@ -205,6 +249,8 @@ export class AppAssistantTools implements ToolProvider {
   readonly #options: AppAssistantToolsOptions;
   /** Which conversations' apps had their `@civitai/sdk` upgrade tried: shared by every run. */
   readonly #sdkUpgrades: SdkUpgrades;
+  /** Staff platform updates: the notices each conversation was given, shared by every run. */
+  readonly #platformUpdates = new PlatformUpdates();
 
   constructor(options: AppAssistantToolsOptions) {
     this.#options = options;
@@ -228,8 +274,34 @@ export class AppAssistantTools implements ToolProvider {
       getToken: ({ refresh } = {}) => sandboxToken(refresh),
       ...(this.#options.fetch ? { fetch: this.#options.fetch } : {}),
     });
+    // App hibernate: read beside the kept apps; `null` means the feature is off for this reply.
+    const sleepingSource = this.#options.sleepingApps?.(runId, signal) ?? null;
+    const sleepingRead = sleepingSource?.list().catch(() => null) ?? Promise.resolve(null);
+    let sleeping: SleepingApp[] | null = null;
+    /**
+     * Every start of an app on the runner (a reply's start, create_app's resume): the one rule
+     * (`startOrWakeApp`). A listed app is resumed with a plain open, its record or not; an app put to
+     * sleep since is woken, never made new and empty. Records come from the reply's ONE read above:
+     * a start never reads them again, so it never counts against civitai's list rate limit, and an
+     * unread list (`null`) is "no record".
+     */
+    const openOrWake = (app: string): Promise<{ sandbox: Sandbox; created: boolean }> => {
+      const records = sleepingSource ? sleeping : null;
+      if (!sleepingSource || !records) return openApp(client, app);
+      return startOrWakeApp(
+        app,
+        (apps ?? []).some((s) => s.app === app),
+        {
+          open: (key) => openApp(client, key),
+          remove: (name) => client.remove(name),
+          wake: (key) => wakeSleepingApp(client, key, (k) => sleepingSource.wakeSeed(k)),
+          hasRecord: (key) => records.some((s) => s.app === key),
+        }
+      );
+    };
     const newSandbox = (endReply?: (message: string) => void) =>
       new AppSandbox({
+        open: openOrWake,
         client,
         baseUrl: sandboxUrl,
         // Not ended by a Stop (the mint has its own bound): a Stop does not cut short an upgrade of
@@ -256,13 +328,15 @@ export class AppAssistantTools implements ToolProvider {
       if (error instanceof MintRefusedError && error.code !== 'unavailable') throw error;
       log.warn({ err: (error as Error)?.name, runId }, 'listing the user’s apps failed');
     }
+    sleeping = await sleepingRead;
     try {
       // Built again mid-reply (`reopenTools`, `rebuild`): the app this reply made or chose, which the
       // page may not have opened yet. Otherwise, a reply's start, Retry and Continue included, the app
       // open in the page: what the user has open wins.
+      const pageState = readPageState(context.page);
       const pageApp =
         (context.rebuild ? appChosenIn(toolResultsOf(context.history?.current ?? [])) : null) ??
-        readPageState(context.page).app;
+        pageState.app;
       await sandbox.open(pageApp, apps ?? []);
       const sandboxTools = await sandbox.tools();
 
@@ -275,7 +349,7 @@ export class AppAssistantTools implements ToolProvider {
         toolsReady: (app) => sandboxReady(newSandbox(), client, app, log, runId),
         open: async (app) => {
           const before = sandbox.active?.name ?? null;
-          const opened = await openApp(client, app);
+          const opened = await openOrWake(app);
           sandbox.opened(opened.sandbox);
           apps = [...(apps ?? []).filter((s) => s.name !== opened.sandbox.name), opened.sandbox];
           // What was verified belongs to the sandbox it was verified in, and so does a checklist,
@@ -283,6 +357,25 @@ export class AppAssistantTools implements ToolProvider {
           if (opened.sandbox.name !== before) core.reset();
           return opened;
         },
+        ...(sleepingSource && sleeping
+          ? {
+              sleeping: () => sleeping ?? undefined,
+              wake: async (app: string) => {
+                const before = sandbox.active?.name ?? null;
+                const woken = await wakeSleepingApp(client, app, (key) =>
+                  sleepingSource.wakeSeed(key)
+                );
+                sandbox.opened(woken.sandbox);
+                apps = [
+                  ...(apps ?? []).filter((s) => s.name !== woken.sandbox.name),
+                  woken.sandbox,
+                ];
+                sleeping = (sleeping ?? []).filter((s) => s.app !== app);
+                if (woken.sandbox.name !== before) core.reset();
+                return woken;
+              },
+            }
+          : {}),
       });
       // The app's source repo commits each spell of changes (one per pause, and one at the end).
       const saveSource = this.#options.sourceSaves?.(runId);
@@ -298,6 +391,10 @@ export class AppAssistantTools implements ToolProvider {
         openApp: () => sandbox.active?.app ?? null,
         // civitai refuses a submission whose sensitive scopes have no justification.
         unjustifiedScopes: () => unjustifiedManifestScopes(sandbox, signal),
+        // report_ready notes (never refuses) an app with Civitai's stock look.
+        themeEvidence: () => openAppThemeEvidence(sandbox, signal),
+        // report_ready is refused while the app calls window.confirm/alert/prompt/print.
+        nativeDialogs: () => openAppNativeDialogs(sandbox, signal),
         // A sandbox with run_checks is told to run it; the others, npm test and tsc.
         sandboxFeatures: () => sandbox.features,
         ...(sourceSaves ? { onAppChanged: (app: string) => sourceSaves.changed(app) } : {}),
@@ -327,6 +424,27 @@ export class AppAssistantTools implements ToolProvider {
       // An app on an older @civitai/sdk than the host's is upgraded by the runner itself, before the
       // assistant's first step, so none of its calls runs meanwhile (never throws; rolls back on failure).
       const livePreview = preview;
+      // Staff platform updates to the open app, before the SDK check: an update may change
+      // `package.json`. Not again when the reply's tools are built again mid-reply.
+      const updateSource = this.#options.platformUpdates?.(runId);
+      const applyUpdates = () =>
+        updateSource
+          ? this.#platformUpdates.apply({
+              sandbox,
+              source: updateSource,
+              hasTool: (name) => `sandbox__${name}` in sandboxTools,
+              // Each write changed the app: both gates hear of it, so checks run again.
+              report: (result) => {
+                core.onToolResult(result);
+                context.report?.(reportOf(result));
+              },
+              conversationId,
+              runId,
+              log,
+              signal,
+            })
+          : Promise.resolve(NO_PLATFORM_UPDATES);
+      const platformUpdate = context.rebuild ? NO_PLATFORM_UPDATES : await applyUpdates();
       const upgradeSdk = () =>
         this.#sdkUpgrades.upgrade({
           sandbox,
@@ -363,7 +481,10 @@ export class AppAssistantTools implements ToolProvider {
         ...appTools.tools,
         ...feedback.tools,
         ...core.tools,
-        [SUBMIT_FOR_REVIEW]: upgradeBeforeSubmit(core.tools[SUBMIT_FOR_REVIEW], upgradeSdk),
+        [SUBMIT_FOR_REVIEW]: upgradeBeforeSubmit(
+          mergeUpdatesBeforeSubmit(core.tools[SUBMIT_FOR_REVIEW], applyUpdates),
+          upgradeSdk
+        ),
         ...preview.tools(),
         ...coverTools,
         ...runnerActivityTools({
@@ -374,15 +495,11 @@ export class AppAssistantTools implements ToolProvider {
       };
       // As `<civitai-chat>` offers a page's own tools (the chat's `hostToolSet`): the same
       // descriptions and the same failure note. No chat files reach them on the runner.
-      const page = hostToolSet(
-        Object.fromEntries(RUNNER_PAGE_TOOLS.map((name) => [name, pageTools[name]!])),
-        sandboxTools,
-        {
-          conversationId,
-          findAttachment: () => undefined,
-          resolveArgs: async (args) => args,
-        }
-      );
+      const page = hostToolSet(runnerPageTools(pageTools), sandboxTools, {
+        conversationId,
+        findAttachment: () => undefined,
+        resolveArgs: async (args) => args,
+      });
       // Civitai's developer docs, which the sandbox cannot reach: the runner reads them itself. Not a
       // page tool (`hostTools`): the page has its own fetch_page. One per reply, so its cache is too.
       const docs = hostToolSet(
@@ -397,7 +514,31 @@ export class AppAssistantTools implements ToolProvider {
         sandboxTools,
         { conversationId, findAttachment: () => undefined, resolveArgs: async (args) => args }
       );
-      const tools: ToolSet = { ...sandboxTools, ...page, ...docs };
+      // A conflicted platform update the assistant was told to merge by hand: its report back.
+      // Offered whenever civitai's platform updates are configured, not only when this reply's
+      // start handed one over: a submit's late apply can hand one over too, and the tool checks
+      // the id against civitai's open list at the call.
+      const merged = updateSource
+        ? hostToolSet(
+            {
+              [PLATFORM_UPDATE_MERGED]: this.#platformUpdates.mergedTool({
+                currentApp: () => sandbox.active?.app ?? null,
+                source: updateSource,
+              }),
+            },
+            sandboxTools,
+            { conversationId, findAttachment: () => undefined, resolveArgs: async (args) => args }
+          )
+        : {};
+      // The chat's own ask_choice, as the page offers it: its result ends the reply, the page shows
+      // the options as buttons, and the pick (or what the user types instead) starts the next run.
+      const tools: ToolSet = {
+        ...sandboxTools,
+        ...page,
+        ...docs,
+        ...merged,
+        [ASK_CHOICE]: askChoiceTool(),
+      };
       // Aborts when the gate ends the reply on one of its own calls: its subagents stop with it.
       const replyEnded = new AbortController();
       const gate: GateDeps = {
@@ -453,7 +594,14 @@ export class AppAssistantTools implements ToolProvider {
             canPreview: true,
             previewHost: null,
             runner: 'remote',
+            ...(sleeping
+              ? {
+                  sleeping: sleepingNotLive(apps ?? [], sleeping).map((s) => s.app),
+                  woken: pageState.woken === true && pageState.app === sandbox.active?.app,
+                }
+              : {}),
           }),
+          ...(platformUpdate.instructions ? [platformUpdate.instructions] : []),
           ...(sdkUpgrade.kind === 'upgraded' ? [sdkUpgrade.instructions] : []),
         ].join('\n\n'),
         hostTools: Object.keys(page),
@@ -599,4 +747,21 @@ export async function sandboxReady(
   } finally {
     await probe.close().catch(() => undefined);
   }
+}
+
+/** The page tools offered only with app hibernate on (civitai lists the user's sleeping apps). */
+const OPTIONAL_PAGE_TOOLS: ReadonlySet<string> = new Set([LIST_APPS, WAKE_APP]);
+
+/**
+ * `RUNNER_PAGE_TOOLS` out of the reply's page tools. Only the hibernate tools may be absent; any
+ * other one missing is a wiring bug, and it throws rather than offer a reply without it.
+ */
+export function runnerPageTools<T>(pageTools: Record<string, T>): Record<string, T> {
+  const out: Record<string, T> = {};
+  for (const name of RUNNER_PAGE_TOOLS) {
+    const tool = pageTools[name];
+    if (tool) out[name] = tool;
+    else if (!OPTIONAL_PAGE_TOOLS.has(name)) throw new Error(`page tool ${name} is missing`);
+  }
+  return out;
 }
