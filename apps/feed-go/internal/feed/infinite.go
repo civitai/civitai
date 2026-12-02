@@ -1337,6 +1337,12 @@ type InfiniteRequest struct {
 	Viewer *Viewer
 	// ViewerUsername is the session user's name (the own-scope check reads it); "" when signed out.
 	ViewerUsername string
+	// KeyUser is the user of an API key with neither the owner's nor the moderator's view
+	// (credentialViews: any key but a full-scope personal key), with Viewer nil: Node's `ctx.user`, read
+	// only where getInfiniteImagesHandler and getAllImages read `user?.id` (`currentUserId`, `userId`)
+	// rather than feedViewer's owner id. Its IsModerator is always false (moderator keys are handed back
+	// before this), and CanSeeSongs is canSeeSongs for that user. nil for every other request.
+	KeyUser *Viewer
 	// Cap is the domain cap (browsing.DomainCap); 0 = uncapped.
 	Cap int
 	// BoardColor is getRequestBoardDomainColor of the request's host (browsing.HostColors.BoardColorOf):

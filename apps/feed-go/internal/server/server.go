@@ -596,6 +596,13 @@ type Server struct {
 	// InfiniteAnswerInputSort is FEED_GO_INFINITE_ANSWER_INPUT_SORT (default off): image.getInfinite's
 	// schema 400 to a sort outside ImageSort (inputSortAfterViewer); off, the `input-sort` hand-back.
 	InfiniteAnswerInputSort bool
+	// InfiniteServeCredential is FEED_GO_INFINITE_SERVE_CREDENTIAL (default off): on image.getInfinite
+	// only, an API key that is not a full-scope personal key (the `bearer-scoped-key` hand-back) is
+	// decided as createContext and enforceTokenScope decide it (infiniteViewer): a key holding
+	// MediaRead is answered as its user with neither the owner's nor the moderator's view
+	// (feed.InfiniteRequest.KeyUser), a key without it gets the app's 403 FORBIDDEN
+	// (nodeanswer.InfiniteKeyScope), and a moderator's key stays handed back (`infinite-key-moderator`).
+	InfiniteServeCredential bool
 	// SearchServeCredential is FEED_GO_SEARCH_SERVE_CREDENTIAL (default off): a public `/api/search/*`
 	// request carrying an API key in its Authorization header is decided as MixedAuthEndpoint decides
 	// it (searchCredential: the key's session, through Resolver) instead of the `bearer-token`
@@ -911,7 +918,7 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 		return feed.InfiniteRequest{}, nil, false, err
 	}
 	crawler := verifiedCrawler(r)
-	user, err := s.Resolver.Resolve(ctx, r)
+	user, keyUser, err := s.infiniteViewer(ctx, r)
 	if err != nil {
 		return feed.InfiniteRequest{}, nil, false, err
 	}
@@ -932,8 +939,14 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 		BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries),
 	}
 	if authorized {
-		req.Viewer = &feed.Viewer{ID: user.ID, IsModerator: isModerator, CanSeeSongs: s.canSeeSongs(ctx, user, isModerator)}
-		req.ViewerUsername = user.Username
+		v := &feed.Viewer{ID: user.ID, IsModerator: isModerator, CanSeeSongs: s.canSeeSongs(ctx, user, isModerator)}
+		if keyUser {
+			// credentialViews: neither the owner's nor the moderator's view, but still the user.
+			req.KeyUser = v
+		} else {
+			req.Viewer = v
+			req.ViewerUsername = user.Username
+		}
 	}
 	return req, user, crawler, nil
 }
