@@ -489,6 +489,31 @@ export function manifestDeclaresReadHook(manifest: unknown, collection?: string)
 }
 
 /**
+ * `storage.imports` of a RAW manifest, by key (as {@link manifestDeclaresReadHook} reads it, and
+ * for the same reason: never from the all-or-nothing parser): each entry's source blockId and the
+ * collections it names, `null` when the entry's collection list is not a list of strings (read as
+ * any collection, failing closed). An entry with no string `from` is skipped.
+ */
+export function manifestDeclaresImportedCollections(
+  manifest: unknown
+): { from: string; collections: string[] | null }[] {
+  if (!isPlainObject(manifest) || !isPlainObject(manifest.storage)) return [];
+  const imports = manifest.storage.imports;
+  if (!Array.isArray(imports)) return [];
+  const out: { from: string; collections: string[] | null }[] = [];
+  for (const entry of imports) {
+    if (!isPlainObject(entry) || typeof entry.from !== 'string') continue;
+    const names = entry.collections;
+    const collections =
+      Array.isArray(names) && names.every((n): n is string => typeof n === 'string')
+        ? names
+        : null;
+    out.push({ from: entry.from, collections });
+  }
+  return out;
+}
+
+/**
  * The manifest's `outputDir` as a bundle-path prefix: `""` when it names the project root (every
  * file is inside it), `null` when the manifest has none (or one the validator refuses anyway).
  */
