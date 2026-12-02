@@ -558,14 +558,26 @@ func nextCursorValue(sort, cursor string) any {
 }
 
 // tagBlocked is isBlockedTagName(tagname ?? tag, blocked names lowercased): the name, lowercased, is
-// one of the blocked tags' names. An empty name is never blocked. The name is ASCII (ParseList); a
-// blocked name that is not falls back, since Go's lowercasing of it is not always JS's.
+// one of the blocked tags' names. An empty name is never blocked. With Config.ServeTagUnicode the test
+// is JS's own lowercasing (feed.BlockedTags.BlockedNameMatch), any name it does not decide falling
+// back; otherwise the name is ASCII (ParseList), and a blocked name that is not falls back, since Go's
+// lowercasing of it is not always JS's.
 func (d *Deps) tagBlocked(ctx context.Context, tag string) (bool, error) {
 	if tag == "" {
 		return false, nil
 	}
 	if d.Blocked == nil {
 		return false, fallback.New("blocked-tags-unconfigured")
+	}
+	if d.Config.ServeTagUnicode {
+		blocked, decided, err := d.Blocked.BlockedNameMatch(ctx, tag)
+		if err != nil {
+			return false, err
+		}
+		if !decided {
+			return false, fallback.New("v1-models-tag")
+		}
+		return blocked, nil
 	}
 	names, ascii, err := d.Blocked.NamesASCII(ctx)
 	if err != nil {

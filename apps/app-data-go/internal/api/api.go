@@ -529,8 +529,9 @@ func (s *Server) exchangeable(token string) bool {
 
 // ReadHookedReason is the adapter's `end` reason for a collection whose approved manifest declares a
 // read hook (src/server/registry-adapter/read-hooked.ts). Only the site runs a read hook, so a
-// private read of one is the site's REST read (records), and a shared one is refused 503 read_hooked
-// (sharedError): the level streams never fall back to REST (WRITES-DESIGN.md).
+// private list of one is the site's REST read (records); a private keyed get (record, streamRefusal)
+// and every shared read (sharedError) are refused 503 read_hooked and never fall back to REST
+// (WRITES-DESIGN.md).
 const ReadHookedReason = "read_hooked"
 
 // readHooked reports whether err is the adapter's read_hooked end.

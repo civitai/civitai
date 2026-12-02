@@ -196,6 +196,7 @@ describe('the level streams over the store (rls on)', () => {
       undefined,
       createLevelFeed({
         clients: parseSharedLevelClients(LEVEL_CLIENT),
+        onReadHooked: () => undefined,
         source: docStoreLevelSource(feed),
         resolve: async (schema) => collections.get(schema) ?? null,
         store: snapshots,

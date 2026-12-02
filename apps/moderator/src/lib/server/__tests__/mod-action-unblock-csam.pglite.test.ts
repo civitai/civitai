@@ -100,7 +100,8 @@ CREATE TABLE "Appeal" (
   "buzzTransactionId" TEXT,
   "entityRemovedAt" TIMESTAMP(3)
 );
-CREATE TABLE "User" ("id" INTEGER PRIMARY KEY, "deletedAt" TIMESTAMP(3), "email" TEXT, "username" TEXT);
+CREATE TABLE "User" ("id" INTEGER PRIMARY KEY, "deletedAt" TIMESTAMP(3), "email" TEXT, "username" TEXT,
+  "isModerator" BOOLEAN, "bannedAt" TIMESTAMP(3));
 -- Rates a restored image as its tags would: an untagged one would go back to the scanner.
 CREATE FUNCTION update_nsfw_levels_new(ids INTEGER[]) RETURNS VOID LANGUAGE SQL AS $$
   UPDATE "Image" SET "nsfwLevel" = 1
@@ -125,6 +126,8 @@ beforeAll(async () => {
 beforeEach(async () => {
   await db.exec(`
     TRUNCATE "Image", "ImageTagForReview", "User", "JobQueue";
+    -- The acting moderator: moderatorById refuses an id that is not a moderator now.
+    INSERT INTO "User" ("id", "isModerator") VALUES (2, true);
     INSERT INTO "Image" ("id", "userId", "ingestion", "blockedFor", "nsfwLevel", "needsReview") VALUES
       (${CSAM}, 7, 'Blocked', 'CSAM', 32, 'csam'),
       (${MODERATED}, 8, 'Blocked', 'moderated', 32, NULL);

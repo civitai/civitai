@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseRowId } from '../form';
+import { parseRowId } from '../../../lib/blocklist-form';
 
 /**
  * `id` is a hidden form field, so every value here is something a client can actually post.

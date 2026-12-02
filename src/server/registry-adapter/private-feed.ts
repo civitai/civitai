@@ -215,7 +215,7 @@ export type PrivateFeedOptions = {
    */
   timing?: PrivateFeedTiming;
   /** Told each time a stream is ended `read_hooked` (`read-hooked.ts`): `private` or `import`. */
-  onReadHooked?: OnReadHooked;
+  onReadHooked: OnReadHooked;
 };
 
 export const PRIVATE_PAGE = 500;
@@ -470,7 +470,7 @@ export function createPrivateDocFeed(opts: PrivateFeedOptions) {
     // here. Read on every poll, so a live stream ends once an approval adds a hook. After the
     // decision: a refused subscriber is still told nothing.
     if (manifestDeclaresReadHook(decision.source.manifest, collection)) {
-      opts.onReadHooked?.(decision.basis === 'grant' ? 'import' : 'private');
+      opts.onReadHooked(decision.basis === 'grant' ? 'import' : 'private');
       throw readHookedEnd();
     }
     if (prev?.appId && prev.appId !== appId) {
