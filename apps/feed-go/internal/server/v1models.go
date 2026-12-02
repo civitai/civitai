@@ -10,7 +10,6 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
-	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
@@ -254,6 +253,10 @@ func (s *Server) computeV1ModelsID(ctx context.Context, r *http.Request) (*compu
 	if !ok || strings.Contains(id, "/") {
 		return nil, fallback.New("v1-models-path")
 	}
+	if nodeKeptPath(EndpointV1ModelsID, r.URL) {
+		// The app's own route beside `[id]` (`com-face`): never `[id]`'s answer, whatever reads the segment.
+		return nil, fallback.New("v1-models-path")
+	}
 	host, err := v1ModelsHost(r)
 	if err != nil {
 		return nil, err
@@ -410,7 +413,7 @@ func (s *Server) signedInViewer(ctx context.Context, r *http.Request, u *auth.Se
 	if u.IsModerator {
 		return nil, false, fallback.New("v1-models-signed-in-moderator")
 	}
-	own, err := namesOwnList(r)
+	own, err := s.namesOwnList(r)
 	if err != nil {
 		return nil, false, err
 	}
@@ -438,10 +441,10 @@ func listViewerFor(u *auth.SessionUser) (*v1models.ListViewer, error) {
 // `favorites`, `hidden`, `followed`), whatever its value: searchViewer keeps the caller as the viewer
 // for any of them, and the handler's 401 depends on the caller. A query that does not parse is
 // `v1-models-query-encoding`.
-func namesOwnList(r *http.Request) (bool, error) {
-	params, err := feed.ParseSearch(r.URL.RawQuery)
+func (s *Server) namesOwnList(r *http.Request) (bool, error) {
+	params, err := v1models.ParseSearch(r.URL.RawQuery, s.v1ListLenient())
 	if err != nil {
-		return false, fallback.New("v1-models-query-encoding")
+		return false, err
 	}
 	for _, p := range params {
 		if slices.Contains(auth.ListOwnListKeys, p.Key) {
@@ -509,7 +512,7 @@ func (s *Server) v1ListCredential(ctx context.Context, r *http.Request) (context
 	// instead of `bearer-key-uncacheable`; an own list is still handed back below.
 	// With V1ModelsServeOwnList a scoped key on a query naming an own list is also read for its user
 	// and scope (auth.ListOptions.ScopedUser), the principal still once; otherwise nothing past it.
-	ownNamed, ownErr := namesOwnList(r)
+	ownNamed, ownErr := s.namesOwnList(r)
 	scopedOwn := s.V1ModelsServeOwnList && ownErr == nil && ownNamed
 	key, err := s.Resolver.ListCredentialKey(ctx, r, auth.ListOptions{SignedIn: s.V1ListSignedIn, Uncacheable: s.V1ModelsServeOAuthKey,
 		ScopedUser: scopedOwn, NoSessionToken: s.V1ModelsServeKeyProvider})
@@ -527,7 +530,7 @@ func (s *Server) v1ListCredential(ctx context.Context, r *http.Request) (context
 		}
 		return withOwnList(withListViewer(ctx, viewer), own), nil
 	}
-	own, err := namesOwnList(r)
+	own, err := s.namesOwnList(r)
 	if err != nil {
 		return ctx, err
 	}
@@ -603,10 +606,10 @@ func listOwnList(ctx context.Context) bool {
 // named (authedOnlyOptions: `Object.keys(req.query)`, whatever the value); truthy, any of the three
 // read true by its booleanString (searchViewer's `ownList`). A value the schema rejects is not decided
 // here (`v1-models-own-list-input`).
-func ownListQuery(r *http.Request) (authed, truthy bool, err error) {
-	params, err := feed.ParseSearch(r.URL.RawQuery)
+func (s *Server) ownListQuery(r *http.Request) (authed, truthy bool, err error) {
+	params, err := v1models.ParseSearch(r.URL.RawQuery, s.v1ListLenient())
 	if err != nil {
-		return false, false, fallback.New("v1-models-query-encoding")
+		return false, false, err
 	}
 	for _, p := range params {
 		if !slices.Contains(auth.ListOwnListKeys, p.Key) {
@@ -642,7 +645,7 @@ func ownListQuery(r *http.Request) (authed, truthy bool, err error) {
 // (`v1-models-own-list-signed-out`).
 func (s *Server) scopedOwnList(ctx context.Context, r *http.Request, key auth.ListKey) (context.Context, error) {
 	noteOwnList(ctx, OwnListCallerScopedKey)
-	authed, truthy, err := ownListQuery(r)
+	authed, truthy, err := s.ownListQuery(r)
 	if err != nil {
 		return ctx, err
 	}

@@ -1000,6 +1000,10 @@ func run(log *slog.Logger) error {
 				ServeFilters:      mc.ServeFilters,
 				ServeAvailability: mc.ServeAvailability,
 				ServeUser:         mc.ServeUser,
+				// Number()-spelled ids, lenient percent-decoding, the `[id]` segment's schema (off: the old fallback).
+				ServeIDsNumber:     mc.ServeIDsNumber,
+				ServeQueryEncoding: mc.ServeQueryEncoding,
+				AnswerID:           mc.AnswerID,
 				// FEED_GO_V1_MODELS_SERVE_OWN_USERNAME: a viewer's own username filter.
 				ServeOwnUsername: mc.ServeOwnUsername,
 				ResponseCacheTTL: mc.ResponseCacheTTL,
