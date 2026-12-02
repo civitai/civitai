@@ -3,7 +3,7 @@
  * The scanner's level recomputed from an image's machine tags, for a baseline where the stored level is a ruling.
  *
  *   DATABASE_URL=<replica> node scripts/mod-v3/tag-levels.mjs --labels export.csv --out <dir> [--batch 10000]
- *     [--statement-timeout-ms 30000]
+ *     [--statement-timeout-ms 30000] [--sleep-ms 0]
  *
  * A moderator's setNsfwLevel overwrites Image.nsfwLevel and ModActivity keeps no old value, but the tags the scan wrote
  * stay: a ruling or a vote only flips `disabled`. So for every image in export.csv this recomputes the level the way
@@ -14,12 +14,14 @@
  * An image with no machine tag gets neither. Tag.nsfwLevel is read as it is now, and a rescan since the ruling replaces
  * the tags, so both are a proxy: calibrate them on knights_heldout, where resolvedFromLevel is the recorded level.
  *
- * Read-only: one REPEATABLE READ READ ONLY transaction, every statement capped. Writes tag-levels.csv and
- * manifest.json to --out (an absolute path); prints counts and control ids only.
+ * Read-only: one REPEATABLE READ READ ONLY transaction, every statement capped. --sleep-ms pauses between batches,
+ * inside that transaction, so it holds its snapshot for the whole run. Writes tag-levels.csv and manifest.json to --out
+ * (an absolute path); prints counts and control ids only.
  */
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import pg from 'pg';
 
 const CLASSES = ['1', '2', '4', '8', '16'];
@@ -31,10 +33,12 @@ const labelsPath = arg('--labels');
 const out = arg('--out') && resolve(arg('--out'));
 const batch = Number(arg('--batch') ?? 10000);
 const timeoutMs = Number(arg('--statement-timeout-ms') ?? 30000);
+const sleepMs = Number(arg('--sleep-ms') ?? 0);
 if (!labelsPath || !out || !process.env.DATABASE_URL)
   throw new Error('--labels, --out and DATABASE_URL required');
 if (!Number.isInteger(batch) || batch < 1 || !Number.isInteger(timeoutMs) || timeoutMs < 1)
   throw new Error('Bad --batch or --statement-timeout-ms');
+if (!Number.isInteger(sleepMs) || sleepMs < 0) throw new Error('Bad --sleep-ms');
 
 const [header, ...lines] = readFileSync(labelsPath, 'utf8').trim().split(/\r?\n/);
 const cols = header.split(',');
@@ -96,6 +100,7 @@ try {
         tagLevelEnabled: r.tagLevelEnabled == null ? '' : String(r.tagLevelEnabled),
       });
     console.error(`${Math.min(i + batch, ids.length)}/${ids.length}`);
+    if (sleepMs && i + batch < ids.length) await sleep(sleepMs);
   }
   await client.query('COMMIT');
 } finally {
