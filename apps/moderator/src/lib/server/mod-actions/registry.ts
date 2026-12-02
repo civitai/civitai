@@ -88,8 +88,8 @@ const notRestoredMessage = (notRestored: number[], notFound: number[], restored:
 const imageModerate: ModAction<z.infer<typeof imageModerateInput>> = {
   schema: imageModerateInput,
   handler: async ({ ids, reviewAction, userId, ip, userAgent, canConfirmReRemoval }) => {
-    // A block only protects, so it is never refused; an unblock of a batch with a withheld image
-    // acts on none of it.
+    // A block only protects, so it is never refused for a withheld image; an unblock of a batch with
+    // one acts on none of it.
     const moderator = await moderatorById(userId);
     const csamReview = holdsCsamReview(moderator);
     if (reviewAction === 'unblock') {
