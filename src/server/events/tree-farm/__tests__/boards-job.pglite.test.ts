@@ -13,6 +13,7 @@ import {
 import { CosmeticFlag } from '~/shared/constants/cosmetic-flags.constants';
 import {
   TREE_FARM_2026_EVENT as EVENT,
+  TREE_FARM_2026_MILESTONE_KEY,
   TREE_FARM_2026_STARTS_AT as START,
 } from '~/shared/constants/treefarm2026.constants';
 
@@ -178,7 +179,7 @@ beforeEach(async () => {
   await h.pg.query(`INSERT INTO "Cosmetic" (id, name, source, data) VALUES ($1, $2, 'Claim', $3)`, [
     FIRST_RUNG_ID,
     FIRST.cosmeticName,
-    JSON.stringify({ event: EVENT }),
+    JSON.stringify({ [TREE_FARM_2026_MILESTONE_KEY]: EVENT }),
   ]);
 });
 

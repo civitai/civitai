@@ -558,6 +558,34 @@ describe('submitVersion — App Storage read hooks', () => {
     expectNothingWritten();
   });
 
+  // The `hook` prefix ends where the key does: a sibling key that merely STARTS with `hook`
+  // (`hookX`) is not the write hook's error, and `readHook` keeps its own.
+  it('🔴 an invalid hook, an invalid readHook and a hookX key: each hook lists only its own key’s errors', async () => {
+    const err = await rejection(
+      submit(
+        {
+          collections: {
+            cards: {
+              visibility: 'private',
+              hook: { file: HOOK_FILE, sha256: 'ABC' },
+              hookX: true,
+              readHook: { file: READ_FILE, sha256: 'DEF' },
+            },
+          },
+        },
+        BOTH_FILES
+      )
+    );
+    expect(err?.problems).toEqual([
+      { collection: 'cards', kind: 'write', file: HOOK_FILE, reason: 'invalid' },
+      { collection: 'cards', kind: 'read', file: READ_FILE, reason: 'invalid' },
+    ]);
+    expect(err?.message).toBe(
+      'storage hooks: storage.collections.cards.hook is not a valid hook declaration; storage.collections.cards.readHook is not a valid hook declaration; storage.collections.cards.hook.sha256 is required and must be the SHA-256 of the file as 64 lowercase hex characters; storage.collections.cards.readHook.sha256 is required and must be the SHA-256 of the file as 64 lowercase hex characters'
+    );
+    expectNothingWritten();
+  });
+
   it('accepts a valid readHook and records its source by sha', async () => {
     const result = await submit(readHooked({ file: READ_FILE, sha256: READ_SHA, timeoutMs: 120 }), {
       [READ_FILE]: READ_SRC,

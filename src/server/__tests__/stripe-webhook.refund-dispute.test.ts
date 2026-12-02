@@ -545,6 +545,31 @@ describe('stripe webhook: charge.refunded', () => {
     expect(clawbacks().map((c) => c.appOwnerShareCents)).toEqual([-300]);
   });
 
+  // The Creator Program's pre-payout review reads this row from the payer's history.
+  it('records a full refund on the payer once, however often Stripe delivers it', async () => {
+    seedGift('pi_gift');
+
+    await deliver('charge.refunded', charge('pi_gift', 5000, 5000));
+    await deliver('charge.refunded', charge('pi_gift', 5000, 5000));
+
+    expect(modActivities).toEqual([
+      {
+        userId: -1,
+        entityType: 'user',
+        entityId: GIFTER,
+        activity: 'payment-refund:pi_gift:refund',
+      },
+    ]);
+  });
+
+  it('records nothing on a partial refund', async () => {
+    seedGift('pi_gift');
+
+    await deliver('charge.refunded', charge('pi_gift', 5000, 1000));
+
+    expect(modActivities).toEqual([]);
+  });
+
   it('marks a gift Refunded on a full refund', async () => {
     seedGift();
 

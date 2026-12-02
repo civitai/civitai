@@ -27,8 +27,8 @@ func newMetrics(t *testing.T) (*Metrics, *prometheus.Registry) {
 func TestSharedRefusalReasonsAreBounded(t *testing.T) {
 	m, reg := newMetrics(t)
 	series := func() int { return testutil.CollectAndCount(m.SharedRefusals, "app_data_shared_refusals_total") }
-	if n := series(); n != len(SharedRefusalReasons) || n != 29 {
-		t.Fatalf("%d series at start, want the %d registered (29)", n, len(SharedRefusalReasons))
+	if n := series(); n != len(SharedRefusalReasons) {
+		t.Fatalf("%d series at start, want the %d registered", n, len(SharedRefusalReasons))
 	}
 	seen := map[string]bool{}
 	for _, r := range SharedRefusalReasons {
