@@ -186,7 +186,12 @@ export type StoreScopeEntrypoint =
   // (`image.getPublishedWithApp`). A separate label from `post-detail` for the same
   // reason that one is separate from `trpc-detail`: two non-store surfaces folded
   // into one label could not show a scope lost on only one of them.
-  | 'image-detail';
+  | 'image-detail'
+  // The profile overview's store-visible app count (`userProfile.overview` → `storeAppCount`,
+  // `getStoreAppCountForViewer`), which decides whether a profile shows its Apps tab. A
+  // NON-STORE read at profile-view rate, so it has its own label for the same reason as
+  // `post-detail`: slice by entrypoint before reading either counter as a statement about the store.
+  | 'profile-overview';
 
 /**
  * Record the scope an entry point actually branched on.

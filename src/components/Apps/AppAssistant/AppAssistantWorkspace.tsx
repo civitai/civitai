@@ -46,6 +46,7 @@ import type { HeldSubmit, PreparedSubmit } from '~/components/Apps/AppAssistant/
 import {
   LISTING_FOLLOW_UP_MESSAGE,
   heldSubmitAfterSend,
+  sendAsUser,
   sendForReview,
   submitBundleFromExport,
   submittedListingFrom,
@@ -685,7 +686,7 @@ export function AppAssistantWorkspace({
             const listing = submittedListingFrom(receipt, app);
             submittedRef.current = listing ? { listing, seen: false } : null;
           },
-          followUp: () => void chatRef.current?.send(LISTING_FOLLOW_UP_MESSAGE),
+          followUp: () => sendAsUser(chatRef.current, LISTING_FOLLOW_UP_MESSAGE),
         },
         // A chat changes only the app it made or chose: a new chat never builds over the open one.
         openApp: () => live.current.active?.app ?? null,

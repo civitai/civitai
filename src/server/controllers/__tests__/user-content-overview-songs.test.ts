@@ -15,6 +15,9 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ensureFliptInitialized: async () => undefined,
   isFliptSync: (key: string, entityId?: string) =>
     key === 'music' ? entityId === String(FAN) : null,
+  // The overview also counts the profile's store apps for the viewer (`storeAppCount`, driven
+  // in `user-content-overview-apps.test.ts`); every store flag is off here.
+  isFlipt: async () => false,
 }));
 
 beforeEach(() => {

@@ -83,9 +83,11 @@ describe('🔴 canShowProfileAppsTab (the tab): only on a profile that has apps'
  * only if the profile navigation hands it the RIGHT count. The type requires a third argument but
  * not which one: a constant, another user's count, or a count from some other read all
  * type-check. So this pins the relationship by source: the exact set of callers of each
- * predicate, and that the navigation's tab call takes its count from the store track-record
- * read for the PROFILE's user. Structural only (a reformat can break it); the behaviour is the
- * blocks above.
+ * predicate, and that the navigation's tab call takes its count from the profile overview's
+ * `storeAppCount` (the track record's `appCount` for the PROFILE's user and THIS viewer, added by
+ * the overview handler: `user-content-overview-apps.test.ts` drives that half), with no separate
+ * track-record request. Structural only (a reformat can break it); the behaviour is the blocks
+ * above and the handler test.
  */
 describe('🔒 who calls the profile Apps predicates', () => {
   const SRC = path.resolve(__dirname, '../../..');
@@ -119,20 +121,36 @@ describe('🔒 who calls the profile Apps predicates', () => {
     expect(callers('canShowProfileAppsTab')).toEqual([NAV]);
   });
 
-  it('the PAGE predicate is called by the page and by the navigation (to gate the count read)', () => {
-    expect(callers('canOpenProfileApps')).toEqual([NAV, PAGE].sort());
+  it('the PAGE predicate is called by the page alone', () => {
+    // The navigation used it only to gate its own track-record request, which is gone: the count
+    // now rides the overview, whose server side applies the store gates itself.
+    expect(callers('canOpenProfileApps')).toEqual([PAGE]);
   });
 
-  it("🔴 the navigation passes the track-record read's appCount as the tab's count", () => {
+  it("🔴 the navigation passes the overview's storeAppCount as the tab's count", () => {
     const code = files.find((f) => f.rel === NAV)!.code.replace(/\s+/g, ' ');
     const read = code.match(
-      /const \{ data: (\w+) \} = trpc\.appListings\.getDeveloperTrackRecord\.useQuery\( \{ userId: user\?\.id \?\? 0 \}/
+      /const \{ data: (\w+),[^}]*\} = trpc\.userProfile\.overview\.useQuery\(\{ username \}\)/
     );
-    expect(read, 'no getDeveloperTrackRecord read in the navigation').toBeTruthy();
+    expect(read, 'no userProfile.overview read in the navigation').toBeTruthy();
     expect(code).toMatch(
       new RegExp(
-        `canShowProfileAppsTab\\(\\s*features,\\s*user,\\s*${read![1]}\\?\\.appCount\\s*\\)`
+        `canShowProfileAppsTab\\(\\s*features,\\s*user,\\s*${read![1]}\\?\\.storeAppCount\\s*\\)`
       )
     );
+  });
+
+  it('🔴 the navigation makes no track-record request of its own (the count rides the overview)', () => {
+    expect(files.find((f) => f.rel === NAV)!.code).not.toMatch(/getDeveloperTrackRecord/);
+  });
+
+  it('the per-viewer store count has exactly one caller: the overview handler', () => {
+    // A second caller would be a second place the count is added to a payload, and the place
+    // to check it is never inside a cache shared across viewers.
+    // (The service file matches too: `function getStoreAppCountForViewer(` is its definition.)
+    expect(callers('getStoreAppCountForViewer')).toEqual([
+      'server/controllers/user-profile.controller.ts',
+      'server/services/blocks/app-listing-track-record.service.ts',
+    ]);
   });
 });

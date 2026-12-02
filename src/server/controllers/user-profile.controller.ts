@@ -43,6 +43,36 @@ import { trackModActivity } from '~/server/services/moderator.service';
 import { getShowcaseHatForUser } from '~/server/events/showcase-hat';
 import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { canSeeSongs } from '~/server/services/song-visibility-sql';
+import { getRequestBrowsingLevel } from '~/server/utils/browsing-level';
+import { isRedCapableHost } from '~/server/utils/server-domain';
+
+/**
+ * `storeAppCount` on the profile overview: how many of the profile's apps this viewer could find
+ * in the store (`getStoreAppCountForViewer`, i.e. the track record's `appCount`), or `null` when
+ * the store is dark for them. A failed count is `null` too, which hides the Apps tab, rather than
+ * failing the whole overview: every profile tab's count rides this payload.
+ */
+async function profileStoreAppCount(ctx: Context, userId: number): Promise<number | null> {
+  try {
+    const { getStoreAppCountForViewer } = await import(
+      '~/server/services/blocks/app-listing-track-record.service'
+    );
+    return await getStoreAppCountForViewer({
+      userId,
+      user: ctx.user,
+      redCapable: isRedCapableHost(ctx.req?.headers?.host),
+      viewerBrowsingLevel: getRequestBrowsingLevel(ctx),
+    });
+  } catch (error) {
+    logToAxiom({
+      type: 'error',
+      name: 'profile-store-app-count',
+      userId,
+      message: (error as Error).message,
+    });
+    return null;
+  }
+}
 
 export const getUserContentOverviewHandler = async ({
   input,
@@ -61,11 +91,16 @@ export const getUserContentOverviewHandler = async ({
       username: input.username,
       variant,
     });
+    if (!overview) return overview;
     // Songs are counted for everyone and cached once: only the owner (on a full credential) and
     // viewers who can see songs get the count.
     const songViewer = ownerOrModeratorViewer(ctx);
-    if (!overview || canSeeSongs(songViewer) || songViewer?.id === overview.id) return overview;
-    return { ...overview, audioCount: 0 };
+    const audioCount =
+      canSeeSongs(songViewer) || songViewer?.id === overview.id ? overview.audioCount : 0;
+    // The apps THIS viewer could find in the store, which decides whether the profile shows its
+    // Apps tab. Per viewer, so it is added here, after the overview's shared cache, never inside it.
+    const storeAppCount = await profileStoreAppCount(ctx, overview.id);
+    return { ...overview, audioCount, storeAppCount };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);

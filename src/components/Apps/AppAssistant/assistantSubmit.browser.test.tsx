@@ -81,7 +81,7 @@ function setup({
   /** The open app's key, for the chosen-app gate; unset, the gate is off. */
   openApp?: () => string | null;
   sent?: (receipt: SubmitReceipt, app: string) => void;
-  followUp?: () => void;
+  followUp?: () => Promise<boolean>;
 } = {}) {
   const prepare = vi.fn(async (sandbox: string) => {
     expect(sandbox).toBe(SANDBOX);
@@ -441,7 +441,7 @@ describe('Submit for review', () => {
         )
     );
     const sent = vi.fn<(receipt: SubmitReceipt, app: string) => void>();
-    const followUp = vi.fn();
+    const followUp = vi.fn(async () => true);
     const { gate } = setup({
       send: vi.fn((prepared: PreparedSubmit) => sendForReview(prepared, fetchImpl)),
       sent,
