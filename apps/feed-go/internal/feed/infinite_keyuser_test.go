@@ -111,12 +111,13 @@ func TestServeInfiniteKeyUserCollection(t *testing.T) {
 
 // `followed` reads the key user's follow list (getAllImagesIndex's currentUserId, `user?.id`), and the
 // feed query names the user as its viewer beside `excludePoi` (feed-shadow.service.ts: `viewerId`
-// from currentUserId).
+// from currentUserId). What is pinned is the query sent: the fake feed answers any query it was not
+// given with a 400, the `feed-status` hand-back, which is not under test here.
 func TestServeInfiniteKeyUserFeedQuery(t *testing.T) {
 	f := newInfFixture(t)
 	src := f.deps.Sources.(*fakeV1Sources)
 	src.follows = map[int][]int{keyUserID: {5}}
-	if _, _, _, err := serveInf(t, f, map[string]any{"followed": true, "disablePoi": true}, InfiniteRequest{KeyUser: keyUser()}); err != nil {
+	if _, _, _, err := serveInf(t, f, map[string]any{"followed": true, "disablePoi": true}, InfiniteRequest{KeyUser: keyUser()}); err != nil && fallback.Reason(err) != "feed-status" {
 		t.Fatalf("followed: %v", err)
 	}
 	if !reflect.DeepEqual(src.followsAsked, []int{keyUserID}) {
@@ -129,7 +130,8 @@ func TestServeInfiniteKeyUserFeedQuery(t *testing.T) {
 }
 
 // `publishedOnly` beside the key user's own `userId` is kept (`unhatted.userId !== user?.id` is false),
-// so it routes the request to Postgres; beside another creator's it is withdrawn and the feed answers.
+// so it routes the request to Postgres; beside another creator's it is withdrawn and the feed is asked
+// (the fake feed's 400 for a query it was not given, `feed-status`, is not under test).
 func TestServeInfiniteKeyUserPublishedOnly(t *testing.T) {
 	for _, c := range []struct {
 		name       string
@@ -142,7 +144,7 @@ func TestServeInfiniteKeyUserPublishedOnly(t *testing.T) {
 		f := newInfFixture(t)
 		f.rows = []RawImage{infRow(31, 702)}
 		if _, _, err := serveInfWith(t, f, InfinitePorts{PublishedOnly: true},
-			map[string]any{"userId": num(c.userID), "publishedOnly": true}, InfiniteRequest{KeyUser: keyUser()}); err != nil {
+			map[string]any{"userId": num(c.userID), "publishedOnly": true}, InfiniteRequest{KeyUser: keyUser()}); err != nil && fallback.Reason(err) != "feed-status" {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		if len(f.sql) != c.sql || len(f.feed.queries) != c.feeds {
