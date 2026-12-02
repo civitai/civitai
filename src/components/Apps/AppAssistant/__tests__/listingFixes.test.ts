@@ -100,7 +100,7 @@ describe('listing problem → fix ledger', () => {
       'scanning-media': 'wait',
       'hidden-mature-rating': 'needs_user',
       'sfw-slot-mature': 'needs_user',
-      'no-source-repo': 'manifest:repository',
+      'no-source-repo': 'tool:publish_app_source',
       'no-issue-tracker': 'manifest:bugs',
     });
     expect(GENERATE_APP_COVER).toBe('generate_app_cover');

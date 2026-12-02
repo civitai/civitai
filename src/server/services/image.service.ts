@@ -97,7 +97,6 @@ import {
   servableLevelWhere,
   KNIGHTS_VOTE_NSFW_LEVEL_REASON,
   minorMatureImageVisibleSql,
-  noBlockMarkerWhere,
   reviewKeptWhenLiftedSql,
   liftedBlockedForSql,
   liftedIngestionSql,
@@ -339,7 +338,6 @@ import {
 } from '~/server/services/image-cacher-retraction';
 import {
   handleLogError,
-  isPrismaRecordNotFound,
   throwAuthorizationError,
   throwBadRequestError,
   throwDbError,
@@ -442,6 +440,7 @@ import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import { fromPrismaSql } from '~/server/db/prisma-sql-kysely';
 import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
+import { revertRestrictedReviewLifts } from '~/server/services/knights/restricted-review';
 import {
   queueOwnerRatingForKnights,
   readKnightsSourcesConfig,
@@ -1557,7 +1556,8 @@ export async function handleUnblockImages({
             tagId,
             disabled: true,
             needsReview: false,
-          }))
+          })),
+        { withheld: { csamReview, then: 'skip' } }
       ),
       rerateLiftedImages(restoredIds),
       dropBlockedImageDeleteQueue(restoredIds),
@@ -7290,6 +7290,10 @@ async function knightsLiftsEnabled() {
 
 const BLOCKED_RATING_REFUSED = 'This image is blocked: lift the block before rating it.';
 
+/** For a write to `"Image" i`: the row is not withheld from the caller, read in the write itself. */
+const notWithheldRowSql = (withheldFor: { csamReview: boolean }) =>
+  sql<boolean>`NOT ${sql.raw(moderatorWithheldSql('i', withheldFor))}`;
+
 export async function updateImageNsfwLevel({
   id,
   nsfwLevel,
@@ -7332,8 +7336,9 @@ export async function updateImageNsfwLevel({
         'A song is published only by its own scan, which is retried automatically; it cannot be rated here.'
       );
     // A Knights consensus is a vote, not a moderator's decision, and has no grant to check.
-    if (activity !== 'setNsfwLevelKono' && loosensImageLevel(image.nsfwLevel, nsfwLevel))
-      await assertMayLoosenImages([id], { csamReview });
+    const loosens =
+      activity !== 'setNsfwLevelKono' && loosensImageLevel(image.nsfwLevel, nsfwLevel);
+    if (loosens) await assertMayLoosenImages([id], { csamReview });
 
     const metadata = (image.metadata as ImageMetadata) ?? undefined;
 
@@ -7353,8 +7358,8 @@ export async function updateImageNsfwLevel({
     // Unhidden or hidden again by its base model's restriction: the documents showing it change.
     let restrictionFlipped =
       image.modelRestricted &&
-      (image.nsfwLevel & nsfwBrowsingLevelsFlag) === 0 &&
-      (nsfwLevel & nsfwBrowsingLevelsFlag) !== 0;
+      ((image.nsfwLevel & nsfwBrowsingLevelsFlag) === 0) !==
+        ((nsfwLevel & nsfwBrowsingLevelsFlag) === 0);
     if (kono) {
       const written = await writeKnightsLevel({
         id,
@@ -7370,21 +7375,44 @@ export async function updateImageNsfwLevel({
       }
       restrictionFlipped = written.lifted || written.rehidden;
     } else {
-      try {
-        await dbWrite.image.update({
-          where: { ...(reblock ? {} : noBlockMarkerWhere()), id },
-          data: {
-            nsfwLevel,
-            nsfwLevelLocked: true,
-            metadata: {
-              ...metadata,
-              nsfwLevelReason: reason ?? null,
-              ...ratingRecordedUnderGrace(metadata, nsfwLevel),
-            },
-          },
-        });
-      } catch (error) {
-        if (!isPrismaRecordNotFound(error)) throw error;
+      const nextMetadata = {
+        ...metadata,
+        nsfwLevelReason: reason ?? null,
+        ...ratingRecordedUnderGrace(metadata, nsfwLevel),
+      };
+      // A non-loosening rating can still lower a row that moved since the read.
+      const fence = loosens
+        ? notWithheldRowSql({ csamReview })
+        : sql<boolean>`NOT (${sql.raw(loosensImageLevelSql(nsfwLevel, 'i."nsfwLevel"'))}
+            AND ${sql.raw(moderatorWithheldSql('i', { csamReview }))})`;
+      // A blocked image keeps its level unless this rates it Blocked again.
+      const noBlockMarker = reblock
+        ? sql<boolean>`true`
+        : sql<boolean>`NOT ${fromPrismaSql<boolean>(hasBlockMarkerSql('i'))}`;
+      const {
+        rows: [row],
+      } = await sql<{ id: number }>`
+        UPDATE "Image" i
+        SET "nsfwLevel" = ${nsfwLevel}, "nsfwLevelLocked" = true,
+          "metadata" = ${JSON.stringify(nextMetadata)}::jsonb, "updatedAt" = ${new Date()}
+        WHERE i.id = ${id} AND ${noBlockMarker} AND ${fence}
+        RETURNING i.id
+      `.execute(kyselyWrite);
+      const written = !!row;
+      if (!written) {
+        // No row: withheld (the assert throws), blocked, or gone.
+        const now = loosens
+          ? undefined
+          : await kyselyWrite
+              .selectFrom('Image')
+              .select(['nsfwLevel', 'ingestion', 'blockedFor'])
+              .where('id', '=', id)
+              .executeTakeFirst();
+        const nowLowers =
+          now && !(!reblock && hasBlockMarker(now)) && loosensImageLevel(now.nsfwLevel, nsfwLevel);
+        if (loosens || nowLowers) await assertMayLoosenImages([id], { csamReview });
+      }
+      if (!written) {
         if (skipBlocked) return skippedBlocked();
         throw throwBadRequestError(BLOCKED_RATING_REFUSED);
       }
@@ -7518,6 +7546,23 @@ export async function setImagesNsfwLevel({
     imageIds.push(item.imageId);
   }
   return imageIds;
+}
+
+/** Undoes logged restricted-review lifts as one moderator's ratings (`revertRestrictedReviewLifts`). */
+export function revertRestrictedReviewUnhides(
+  input: Parameters<typeof revertRestrictedReviewLifts>[1],
+  { actorId, csamReview }: { actorId: number; csamReview: boolean }
+) {
+  // primary: each level is compared with the logged one right before it is overwritten.
+  return revertRestrictedReviewLifts(kyselyWrite, input, (id, nsfwLevel) =>
+    updateImageNsfwLevel({
+      id,
+      nsfwLevel: nsfwLevel as NsfwLevel,
+      userId: actorId,
+      isModerator: true,
+      csamReview,
+    })
+  );
 }
 
 export type KnightsNsfwLevelResult =
@@ -7779,24 +7824,38 @@ export async function resolveIngestionError({
       }),
   });
 
-  // Matched on what was read, so a block or ban landing after the replica read is not lifted.
-  const { count } = await dbWrite.image.updateMany({
-    where: {
-      id,
-      blockedFor: image.blockedFor,
-      needsReview: image.needsReview,
-      user: { bannedAt: null, deletedAt: null },
-    },
-    data: {
+  // Matched on what was read, so a block or ban landing after the replica read is not lifted, nor
+  // an image withheld after the check above.
+  const resolved = await kyselyWrite
+    .updateTable('Image as i')
+    .set({
       nsfwLevel,
       nsfwLevelLocked: true,
       ingestion: ImageIngestionStatus.Scanned,
       blockedFor: null,
       // Not now(): resolving must not move the image in feeds. firstVisibleAt does that, once.
       scannedAt: image.scannedAt ?? image.createdAt,
-    },
-  });
-  if (count === 0) throw throwBadRequestError('This image changed; reload and try again.');
+      updatedAt: new Date(),
+    })
+    .where('i.id', '=', id)
+    .where(sql<boolean>`i."blockedFor" IS NOT DISTINCT FROM ${image.blockedFor}`)
+    .where(sql<boolean>`i."needsReview" IS NOT DISTINCT FROM ${image.needsReview}`)
+    .where(({ exists, selectFrom }) =>
+      exists(
+        selectFrom('User as u')
+          .select('u.id')
+          .whereRef('u.id', '=', 'i.userId')
+          .where('u.bannedAt', 'is', null)
+          .where('u.deletedAt', 'is', null)
+      )
+    )
+    .where(notWithheldRowSql({ csamReview }))
+    .returning('i.id')
+    .executeTakeFirst();
+  if (!resolved) {
+    await assertMayLoosenImages([id], { csamReview });
+    throw throwBadRequestError('This image changed; reload and try again.');
+  }
   // Merged in place, not from the replica row: that copy may predate metadata written since.
   await dbWrite.$executeRaw`
     UPDATE "Image"
@@ -8674,11 +8733,24 @@ export async function updateImageAcceptableMinor({
     where: { id },
     select: { acceptableMinor: true },
   });
-  const image = await dbWrite.image.update({
-    where: { id },
-    data: { acceptableMinor },
-    select: { id: true, acceptableMinor: true },
-  });
+  const image = acceptableMinor
+    ? await kyselyWrite
+        .updateTable('Image as i')
+        .set({ acceptableMinor, updatedAt: new Date() })
+        .where('i.id', '=', id)
+        .where(notWithheldRowSql(isModerator ? { csamReview } : { csamReview: false }))
+        .returning(['i.id', 'i.acceptableMinor'])
+        .executeTakeFirst()
+    : await dbWrite.image.update({
+        where: { id },
+        data: { acceptableMinor },
+        select: { id: true, acceptableMinor: true },
+      });
+  if (!image) {
+    // Withheld after the check above, so the write left it as it was; or the image is gone.
+    await assertMayLoosenImagesAs([id], { isModerator, csamReview });
+    throw throwNotFoundError();
+  }
 
   // Remove it from search index if minor is true
   await queueImageSearchIndexUpdate({
@@ -9167,17 +9239,20 @@ export const toggleImageFlag = async ({
   });
 
   if (!image) throw throwNotFoundError();
-  if (image[flag]) await assertMayLoosenImages([id], { csamReview });
+  const clearing = !!image[flag];
+  if (clearing) await assertMayLoosenImages([id], { csamReview });
 
-  await dbWrite.image.update({
-    where: { id },
-    data: { [flag]: !image[flag] },
+  const written = await updateImagesFlag({
+    ids: [id],
+    flag,
+    value: !clearing,
+    ...(clearing && { withheldFor: { csamReview } }),
   });
-  await imageMetadataCache.refresh(id);
-  if (flag === 'minor') await queueDocumentsForImageMinorChanges({ minorImageIds: [id] });
-
-  // Ensure we update the search index:
-  await imagesMetricsSearchIndex.queueUpdate([{ id, action: SearchIndexUpdateQueueAction.Update }]);
+  if (!written.length) {
+    // Withheld after the check above, so the write left the flag as it was; or the image is gone.
+    if (clearing) await assertMayLoosenImages([id], { csamReview });
+    throw throwNotFoundError();
+  }
 
   return true;
 };
@@ -9195,23 +9270,16 @@ export const updateImagesFlag = async ({
 }) => {
   if (ids.length === 0) return [];
 
-  let written = ids;
-  if (withheldFor) {
-    const rows = await kyselyWrite
-      .updateTable('Image as i')
-      .set({ [flag]: value, updatedAt: new Date() })
-      .where('i.id', 'in', ids)
-      .where(sql<boolean>`NOT ${sql.raw(moderatorWithheldSql('i', withheldFor))}`)
-      .returning('i.id')
-      .execute();
-    written = rows.map((r) => r.id);
-    if (!written.length) return written;
-  } else {
-    await dbWrite.image.updateMany({
-      where: { id: { in: ids } },
-      data: { [flag]: value },
-    });
-  }
+  const rows = await kyselyWrite
+    .updateTable('Image as i')
+    .set({ [flag]: value, updatedAt: new Date() })
+    .where('i.id', 'in', ids)
+    .$if(!!withheldFor, (qb) => qb.where(notWithheldRowSql(withheldFor!)))
+    .returning('i.id')
+    .execute();
+  // Only the rows it wrote: a gone id is neither reported nor reindexed.
+  const written = rows.map((r) => r.id);
+  if (!written.length) return written;
   await imageMetadataCache.refresh(written);
   if (flag === 'minor') await queueDocumentsForImageMinorChanges({ minorImageIds: written });
 

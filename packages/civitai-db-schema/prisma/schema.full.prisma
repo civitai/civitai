@@ -5632,6 +5632,8 @@ model RunnerRunAttempt {
   settledAt       DateTime? @map("settled_at") @db.Timestamptz(6)
   /// The Redis legs the attempt holds: key names and amounts only.
   reservation     Json?
+  /// The data.civitai.com recipe-run this attempt mirrors; null before the recipe runner loop.
+  pdRunUrn        String?   @map("pd_run_urn")
 
   @@unique([runId, attemptNo])
   @@index([userId, runnerClientId, createdAt], map: "runner_run_attempts_user_client_created_idx")

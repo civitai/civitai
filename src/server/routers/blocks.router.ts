@@ -437,7 +437,7 @@ import {
 } from '~/server/services/blocks/consent-revocation.service';
 import { getResourceGenerationSupport } from '~/shared/constants/basemodel.constants';
 import type { ModelType } from '~/shared/utils/prisma/enums';
-import { isAppReviewer } from '~/shared/utils/app-blocks-access';
+import { canMountModelSlot, isAppReviewer } from '~/shared/utils/app-blocks-access';
 import { redactDeployDetailForAuthor } from '~/shared/utils/review-boot-check';
 import { BuzzTypes, TransactionType } from '~/shared/constants/buzz.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -2418,8 +2418,7 @@ async function createBlockTextToImageStep(opts: {
  *   3. Everyone else: the block's canonical listing must be visible to their audience floor
  *      under EXACTLY the predicate the store detail uses (`listingVisibleInStore`, the
  *      app-layer twin of `listingLevelVisibilityFilter`). So `private` is refused to every
- *      non-owner: "anyone with the link can still open it" is a promise about the RUN route,
- *      which never reads the level — the store detail 404s a private listing too.
+ *      non-owner, as the store detail and the run route (`pageAppRunVisibleTo`) refuse it.
  *   4. No listing at all → refused (fail closed: there is no level to admit anyone by).
  *
  * A refusal is surfaced by the caller as the SAME `NOT_FOUND` a missing app produces.
@@ -2627,17 +2626,16 @@ export const blocksRouter = router({
     )
     .query(async ({ input, ctx }) => {
       if ((ctx as { _appBlocksDisabled?: boolean })._appBlocksDisabled) return [];
-      // App Blocks visibility is gated by the `appBlocks` feature flag
-      // (availability ['mod'] in prod today, 'public' once GA'd / on the
-      // anon-conversion preview) — NOT a hardcoded moderator check. The old
-      // `!ctx.user?.isModerator` gate returned [] for every anon / non-mod
-      // viewer even when the flag was public, so the slot rendered but never
-      // received installs — the anonymous-conversion flow's blocks never
-      // appeared. ctx.features mirrors the client `useFeatureFlags()` gate and
-      // the block-token mint gate (getFeatureFlags(...).appBlocks), keeping all
-      // three consistent. In prod the flag is mod-only, so a direct tRPC call
-      // from a non-mod still gets [] (nothing leaks pre-GA).
-      if (!ctx.features.appBlocks) return [];
+      // Gated by feature flags, NOT a hardcoded moderator check: an
+      // `!ctx.user?.isModerator` gate would return [] to every anon / non-mod
+      // viewer even where the flags admit them, so the slot would render but
+      // never receive installs.
+      //
+      // The model-page slot has its OWN flag on top (`canMountModelSlot` =
+      // `appBlocks && appBlocksModelSlots`, the same predicate `BlockSlot` and the
+      // mint's model branch read), so widening the block runtime does not add this
+      // lookup to every model-page view. Off → [] before any registry read.
+      if (!canMountModelSlot(ctx.features)) return [];
       return BlockRegistry.listForModel({
         ...input,
         viewerUserId: ctx.user?.id ?? null,
@@ -9840,15 +9838,15 @@ export const blocksRouter = router({
       })
     )
     .query(async ({ ctx, input }) => {
-      // Gated by the `appBlocks` feature flag (mirrors listForModel +
-      // getShowcaseImages + the block-token mint), NOT a hardcoded moderator
+      // Gated by the model-slot flags (`canMountModelSlot`, as listForModel and
+      // the block-token mint's model branch are), NOT a hardcoded moderator
       // check — otherwise anon / non-mod viewers' blocks FORBIDDEN on
       // checkpoint resolution even when the flag is public, breaking the
       // anonymous-conversion flow. Return a null checkpoint when the flag is
       // off (the block falls back to the platform per-ecosystem default).
       // getEffectiveCheckpoint already accepts userId: number | null, so anon
       // (no viewer override) resolves to the publisher/platform default.
-      if (!ctx.features.appBlocks) return { checkpoint: null };
+      if (!canMountModelSlot(ctx.features)) return { checkpoint: null };
       const checkpoint = await BlockRegistry.getEffectiveCheckpoint({
         blockInstanceId: input.blockInstanceId,
         modelId: input.modelId,

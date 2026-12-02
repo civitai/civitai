@@ -1,4 +1,5 @@
 import { GENERATE_APP_COVER } from './cover';
+import { PUBLISH_APP_SOURCE } from './source-publish';
 
 /**
  * What App Assistant can do about each store-listing problem civitai reports (`computeListingProblems`
@@ -86,7 +87,12 @@ export const LISTING_FIXES: Readonly<Record<ListingProblemCode, ListingFix>> = {
     by: 'needs_user',
     how: `The user replaces the icon or cover with one within the listing’s rating on ${LISTING_MEDIA_PLACE}.`,
   },
-  'no-source-repo': manifest('repository', 'the public source code URL'),
+  // SOURCE_PUBLISH_RULE's terms: offered with ask_choice, and only once the app is live.
+  'no-source-repo': {
+    by: 'tool',
+    tool: PUBLISH_APP_SOURCE,
+    how: `Once the app is live, offer to make its source public on Civitai; if picked, ${PUBLISH_APP_SOURCE} public: true (a confirm button).`,
+  },
   'no-issue-tracker': manifest('bugs', 'where people report problems'),
 };
 

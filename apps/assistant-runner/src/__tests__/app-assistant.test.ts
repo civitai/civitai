@@ -154,6 +154,7 @@ describe('App Assistant’s tools on the runner', () => {
       'generate_app_cover',
       'get_review_feedback',
       'get_user_feedback',
+      'publish_app_source',
       'report_ready',
       'set_checklist',
       'set_feedback_status',
@@ -1241,7 +1242,7 @@ describe('a submit the page reports', () => {
     const note = submittedListingNote(SUBMITTED);
     expect(tools.instructions).toContain(note);
     expect(note).toContain(`[generate_app_cover]: ${LISTING_FIXES['missing-cover'].how}`);
-    expect(note).toContain(`[manifest]: ${LISTING_FIXES['no-source-repo'].how}`);
+    expect(note).toContain(`[publish_app_source]: ${LISTING_FIXES['no-source-repo'].how}`);
     // Last: the chat keeps the first 4,000 characters, so it never pushes out what comes before it.
     expect(tools.instructions!.endsWith(`\n\n${note}`)).toBe(true);
   });
