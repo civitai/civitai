@@ -270,10 +270,7 @@ describe('model.getById face by host, signed out', () => {
   it('civitai.red cuts a long .red description to meta length, with no HTML', async () => {
     const long = `<p>${'<b>word</b> '.repeat(80)}</p>`;
     const shown = await getByHost({ ...matureNoCover, description: long }, 'civitai.red', RED);
-    const description = shown.linkPreview?.description ?? '';
-    expect(description.length).toBeGreaterThan(100);
-    expect(description.length).toBeLessThanOrEqual(155);
-    expect(description).not.toMatch(/[<>]/);
+    expect(shown.linkPreview?.description).toBe(`${Array(30).fill('word').join(' ')}...`);
     expect(JSON.stringify(shown)).not.toContain('<b>word</b>');
   });
 
