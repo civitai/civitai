@@ -249,13 +249,33 @@ describe('model.getById face by host, signed out', () => {
       const shown = await getByHost(model, 'civitai.red', RED);
       expect(shown.name).toBe(COM_TITLE);
       expect(shown.description).toBe('<p>Com description</p>');
+      // The preview pair is meta text only: the raw .red description never reaches this viewer.
       expect(shown.linkPreview).toEqual({
         face: 'own',
         name: RED_TITLE,
-        description: RED_DESCRIPTION,
+        description: 'Red description',
       });
+      expect(JSON.stringify(shown)).not.toContain(RED_DESCRIPTION);
     }
   );
+
+  it('civitai.red cuts a long .red description to meta length, with no HTML', async () => {
+    const long = `<p>${'<b>word</b> '.repeat(80)}</p>`;
+    const shown = await getByHost({ ...matureNoCover, description: long }, 'civitai.red', RED);
+    const description = shown.linkPreview?.description ?? '';
+    expect(description.length).toBeGreaterThan(100);
+    expect(description.length).toBeLessThanOrEqual(155);
+    expect(description).not.toMatch(/[<>]/);
+    expect(JSON.stringify(shown)).not.toContain('<b>word</b>');
+  });
+
+  it('civitai.red gives a signed-in viewer with mature content off the .com pair', async () => {
+    const sfwViewer = { ...stranger, showNsfw: false, browsingLevel: 1 };
+    const shown = await getByHost(matureListed, 'civitai.red', RED, sfwViewer);
+    expect(shown.name).toBe(COM_TITLE);
+    expect(shown.description).toBe('<p>Com description</p>');
+    expect(shown.linkPreview?.name).toBe(RED_TITLE);
+  });
 
   it('civitai.red shows a mature model its .red pair to a viewer browsing mature content', async () => {
     const shown = await getByHost(matureListed, 'civitai.red', RED, matureViewer);

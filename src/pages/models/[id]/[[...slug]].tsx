@@ -996,7 +996,7 @@ export default function ModelDetailsV2({
               creator: !model.user.deletedAt ? model.user.username : undefined,
               downloads: model.rank?.downloadCountAllTime,
               likes: model.rank?.thumbsUpCountAllTime,
-              description: removeTags(model.linkPreview.description ?? ''),
+              description: model.linkPreview.description,
             }),
           }
         : undefined,

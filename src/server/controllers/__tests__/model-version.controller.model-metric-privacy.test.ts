@@ -300,6 +300,9 @@ describe('modelVersion.getById: the model face the model page shows', () => {
     const version = await loadOn('civitai.red', null);
     expect(version.model.name).toBe('Com title');
     expect(version.description).toBeNull();
+    // Read only to decide the face, not served.
+    expect(version.model).not.toHaveProperty('nsfwLevel');
+    expect(version.model).not.toHaveProperty('sfwCoverImageId');
   });
 
   it('civitai.red gives a viewer browsing mature content the .red name and the notes', async () => {

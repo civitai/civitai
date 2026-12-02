@@ -437,7 +437,7 @@ const loadModelVersion = async ({
     const editorModelMeta: ModelMeta | null = isOwnerOrMod
       ? { metricVisibility: getMetaMetricVisibility(modelMeta) }
       : null;
-    // The model page's own call; owners and moderators keep the .red listing, since this seeds the editor.
+    // Owners and moderators keep the .red listing, since this seeds the editor.
     const servedFace = servedModelFace(
       { ...model, nsfwLevel, sfwCoverImageId, meta: modelMeta },
       modelFaceSite(getRequestBoardDomainColor(ctx.req)),
@@ -447,7 +447,7 @@ const loadModelVersion = async ({
     return {
       ...version,
       flags: ctx?.user?.isModerator ? version.flags : toPublicApiVersionFlags(version.flags),
-      // Only the stored .red pair shows version notes, as on the model page.
+      // Only the stored .red pair shows version notes.
       description: servedFace === 'own' ? version.description : null,
       model: {
         ...resolveModelFace(model, servedFace === 'face'),

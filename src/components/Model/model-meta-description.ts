@@ -5,6 +5,14 @@ import { removeTags } from '~/utils/string-helpers';
 /** Google cuts snippets by pixel width, roughly this many characters. */
 const MAX_LENGTH = 155;
 
+/** A creator description as meta text: tags stripped, whitespace collapsed, cut to the meta length. */
+export function metaDescriptionText(description?: string | null) {
+  const text = removeTags(description ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return truncate(text, { length: MAX_LENGTH, separator: ' ' });
+}
+
 export function buildModelMetaDescription({
   name,
   ecosystemName,

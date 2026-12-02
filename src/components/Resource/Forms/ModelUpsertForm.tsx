@@ -382,7 +382,6 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
           // manually transform poi
           poi: poi === 'true',
         });
-      // An emptied civitai.com title removes that card, as its button does.
       if (rest.sfwName != null && !rest.sfwName.trim())
         return confirmSameCardOnBothSites(() =>
           save({ sfwName: null, sfwDescription: null, sfwCoverImageId: null })

@@ -33,7 +33,7 @@ import { abbreviateNumber } from '~/utils/number-helpers';
 import { getDisplayName, removeTags } from '~/utils/string-helpers';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { hasPurgeZone } from '~/server/cloudflare/client';
-import { modelFaceSite, neutralModelName, servedModelFace } from '~/shared/utils/model-sfw-face';
+import { modelFaceSite, servedModelFace, servedModelText } from '~/shared/utils/model-sfw-face';
 import { removeSpoilers } from '~/utils/html-sanitize-helpers';
 import { buildOgCoverEdgeUrl, fetchImageAsDataUri } from '~/server/utils/og-image-helpers';
 import { hasValidCreatorMembershipCached } from '~/server/services/creator-program.service';
@@ -384,12 +384,7 @@ async function fetchModelData(id: number, req: NextApiRequest): Promise<EntityDa
       : served === 'own'
       ? publishedVersion.description || model.description || ''
       : '';
-  const title =
-    served === 'face'
-      ? model.sfwName ?? model.name
-      : served === 'own'
-      ? model.name
-      : neutralModelName(getDisplayName(model.type));
+  const { name: title } = servedModelText(model, served, getDisplayName(model.type));
 
   return {
     title,

@@ -215,8 +215,10 @@ import {
   servedModelFace,
   servedModelText,
   showsSfwFace,
+  type ServedModelFace,
 } from '~/shared/utils/model-sfw-face';
-import { getDisplayName } from '~/utils/string-helpers';
+import { getDisplayName, removeTags } from '~/utils/string-helpers';
+import { metaDescriptionText } from '~/components/Model/model-meta-description';
 import { getPrimaryFile, selectLiveLinkedComponents } from '~/server/utils/model-helpers';
 import {
   GET_ALL_IMAGES_PER_MODEL,
@@ -286,6 +288,14 @@ import {
   6. get suggested resources in another api call
 */
 export type GetModelReturnType = AsyncReturnType<typeof getModelHandler>;
+function linkPreviewText(
+  model: Parameters<typeof servedModelText>[0] & { type: string },
+  face: ServedModelFace
+) {
+  const { name, description } = servedModelText(model, face, getDisplayName(model.type));
+  return { face, name: removeTags(name), description: metaDescriptionText(description) };
+}
+
 export const getModelHandler = async ({
   input: { excludeTrainingData, forEditor, ...input },
   ctx,
@@ -624,13 +634,8 @@ export const getModelHandler = async ({
       ...resolveModelFace(model, withSfwFace),
       ...servedModelText(model, servedFace, getDisplayName(model.type)),
       servedFace,
-      linkPreview:
-        previewFace === servedFace
-          ? null
-          : {
-              face: previewFace,
-              ...servedModelText(model, previewFace, getDisplayName(model.type)),
-            },
+      // Only meta text: a viewer whose own face differs must not get the preview pair's raw HTML.
+      linkPreview: previewFace === servedFace ? null : linkPreviewText(model, previewFace),
       hasSfwFace: hasCompleteSfwFace(model),
       sfwName: isOwner ? model.sfwName : null,
       sfwDescription: isOwner ? model.sfwDescription : null,

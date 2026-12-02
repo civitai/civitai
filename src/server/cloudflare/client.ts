@@ -79,15 +79,18 @@ export async function purgeCache({ urls, tags }: { urls?: string[]; tags?: strin
   // to CF_ZONE_ID: a URL outside a zone can fail that zone's whole batch. Any other host (the
   // image host included) stays on CF_ZONE_ID.
   const unzoned = new Set<string>();
+  const served = servedHosts();
   for (const url of urls ?? []) {
     const host = hostOf(url);
     const zone = zoneIds.get(host);
-    if (!zone && host !== DEFAULT_HOST && servedHosts().has(host)) {
+    if (!zone && host !== DEFAULT_HOST && served.has(host)) {
       unzoned.add(host);
       continue;
     }
     const target = zone ?? env.CF_ZONE_ID;
-    byZone.set(target, [...(byZone.get(target) ?? []), url]);
+    const zoneUrls = byZone.get(target);
+    if (zoneUrls) zoneUrls.push(url);
+    else byZone.set(target, [url]);
   }
   for (const host of unzoned)
     logToAxiom(
