@@ -998,7 +998,7 @@ func TestComputeV1ModelsIDCacheWindowByMode(t *testing.T) {
 
 // Go never serves a Training Data file by its own rules unless the Node app vouched for them. On a
 // public request the statement-hash header is a client's, so it is not read: the vouch is the rule
-// sets the Node builds now answering published (V1ModelsDeps.Rules), and only exactly this build's
+// set the Node app published (V1ModelsDeps.Rules), and only exactly this build's
 // lets the listing go on; none, another build's, or a client's header falls back
 // (`v1-models-training-data-drift`). A sample's header is Node's: with this build's hash the listing
 // goes on. Going on reads the replica (here one with no rows route: `v1-models-training-data-unread`).

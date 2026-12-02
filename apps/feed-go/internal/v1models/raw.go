@@ -110,6 +110,10 @@ func orderBy(sort, pAlias string) string {
 		return pAlias + `."imageCount" DESC, ` + pAlias + `."thumbsUpCount" DESC, ` + pAlias + `."modelId"`
 	case SortOldest:
 		return `mm."lastVersionAt" ASC, ` + pAlias + `."modelId"`
+	case SortRecentlyAdded:
+		// :1254, over the CollectionItem join (RawQuery): the item id alone, the table's primary key,
+		// so no two rows tie.
+		return `ci."id" DESC`
 	}
 	// Newest, and any sort without its own branch.
 	return `mm."lastVersionAt" DESC NULLS LAST, ` + pAlias + `."modelId" DESC`
@@ -536,9 +540,17 @@ func RawQuery(in *RawInput) (string, []any, error) {
 		}
 		and = append(and, sqlRaw(`EXISTS (SELECT 1 FROM "GenerationCoverage" gc WHERE gc."modelId" = m."id" AND gc."`+col+`")`))
 	}
-	if in.CollectionID != 0 {
-		// The `sort !== RecentlyAdded` arm (a Recently Added favorites list is handed back before this),
-		// with no collectionTagId (an unported key).
+	// collectionJoin is getModelsRaw's (model.service.ts:1211-1215): a Recently Added collection is joined,
+	// so its ORDER BY can read ci."id" (CollectionItem is unique on ("collectionId", "modelId"): the join
+	// multiplies no row); every other sort keeps the EXISTS. No collectionTagId (an unported key).
+	var collectionJoin *sqlFrag
+	if in.CollectionID != 0 && in.Sort == SortRecentlyAdded {
+		collectionJoin = sqlRaw(`JOIN "CollectionItem" ci ON ci."modelId" = mm."modelId"
+        AND ci."collectionId" = `).arg(in.CollectionID).raw(`
+        AND `).sub(collectionItemsFilter(in.CollectionViewerID)).raw(`
+        `)
+	} else if in.CollectionID != 0 {
+		// The `sort !== RecentlyAdded` arm.
 		and = append(and, sqlRaw(`EXISTS (
         SELECT 1 FROM "CollectionItem" ci
         WHERE ci."modelId" = mm."modelId"
@@ -552,6 +564,11 @@ func RawQuery(in *RawInput) (string, []any, error) {
 	cc, err := getCursorClauses(order, in.Cursor)
 	if err != nil {
 		return "", nil, err
+	}
+	if collectionJoin != nil && cc.strict != nil && cursorIsDate(order, in.Cursor) {
+		// parseCursor's date branch (a token with a `-` that is not an integer) bound against the int
+		// item id: Postgres refuses it, Node's 500. Not ported.
+		return "", nil, fallback.New("v1-models-cursor")
 	}
 	if !cc.splittable && cc.strict != nil {
 		and = append(and, cc.strict)
@@ -661,7 +678,11 @@ func RawQuery(in *RawInput) (string, []any, error) {
       ) as "rank",
       mm."userId",
       ` + cursorProp + ` as "cursorId"`)
+	// `${fromClause}\n      ${rangedJoin}\n      ${collectionJoin}`: no ranged join on these shapes.
 	fromAndJoin := (&sqlFrag{}).sub(from).raw("\n      \n      ")
+	if collectionJoin != nil {
+		fromAndJoin = fromAndJoin.sub(collectionJoin)
+	}
 	limit := in.Take
 	if limit == 0 {
 		limit = 100
@@ -685,6 +706,20 @@ func RawQuery(in *RawInput) (string, []any, error) {
 	}
 	text, args := q.build()
 	return text, args, nil
+}
+
+// cursorIsDate reports whether cursorValues reads any of cursor's tokens for sort as a date.
+func cursorIsDate(sort, cursor string) bool {
+	values, err := cursorValues(parseSortString(sort), cursor)
+	if err != nil {
+		return false
+	}
+	for _, v := range values {
+		if _, ok := v.(time.Time); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func uniqueInts(ids []int) []int {

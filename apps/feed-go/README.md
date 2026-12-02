@@ -230,13 +230,21 @@ from the primary as the app reads it, instead of handing it back `bearer-key-unc
 `hidden`, `followed` and `favorites` lists for a session, a full-scope key and a scoped key, the scoped
 key's 401 following `REST_SCOPE_ENFORCE` as the app's does; a favorites request whose bookmark
 collection the app would create first is handed back `v1-models-own-list-favorites-missing`
-(DESIGN.md §16.16; `feed_go_v1_models_own_list_total`). `FEED_GO_V1_MODELS_ANSWER_MALFORMED` and
+(DESIGN.md §16.16; `feed_go_v1_models_own_list_total`, whose `reason` label names each hand-back's
+fallback reason). `FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT` (default off; needs
+`FEED_GO_V1_MODELS_SERVE_OWN_LIST` and `FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED`) also answers a
+favorites list sorted Recently Added (the CollectionItem join, ordered and paged by the item id) instead
+of handing it back `v1-models-own-list-favorites-recently-added`. `FEED_GO_V1_MODELS_ANSWER_MALFORMED` and
 `FEED_GO_V1_MODELS_ANSWER_CURSOR` (default off) answer a list query the schema certainly refuses, and a
 cursor parseCursor certainly refuses, with the app's own 400 body, byte for byte, instead of handing
 them back (DESIGN.md §16.3). `FEED_GO_V1_MODELS_SERVE_FILTERS`,
 `_SERVE_AVAILABILITY` and `_SERVE_USER` (default off) compute the list's `hidePaid`, `onSale`,
 `checkpointType`, `fileFormats`, `modelVersionIds`, `rating`, `availability` and `user` filters as the app
-computes them instead of handing them back (DESIGN.md §16.3). On `GET /api/v1/images`,
+computes them instead of handing them back (DESIGN.md §16.3). `FEED_GO_V1_MODELS_SERVE_IDS_NUMBER` and
+`FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING` (default off) read an `ids` part spelled as Number() spells an
+int4 integer, and a `%` not followed by two hex digits, as the app reads them; on `[id]`,
+`FEED_GO_V1_MODELS_ID_ANSWER_ID` (default off) reads the path segment as its schema does and answers a
+refused one with the app's own 400 body (DESIGN.md §16.3). On `GET /api/v1/images`,
 `FEED_GO_V1_IMAGES_SERVE_BEARER` answers an Authorization key, and `FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN`
 (default off; needs `FEED_GO_V1_IMAGES_SERVE_BEARER` and `FEED_GO_BEARER_AUTH`) a `?token=` sent with
 no Authorization header: a principal-cache hit is decided as the same key in the header, a provider

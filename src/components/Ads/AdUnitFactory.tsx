@@ -112,6 +112,7 @@ function AdWrapper({
     if (!adSizes?.length) return null;
     return (
       <SupportUs
+        className={clsx('flex justify-center', className)}
         maxWidth={Math.max(...adSizes.map(([w]) => w))}
         maxHeight={Math.max(...adSizes.map(([, h]) => h))}
       />

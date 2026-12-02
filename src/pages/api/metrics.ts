@@ -80,6 +80,7 @@ import {
   seedAppBlockMediaMetrics,
 } from '~/server/metrics/app-block-runtime.metrics';
 import { refreshDocStoreEnabled } from '~/server/services/apps/doc-store.instance';
+import { refreshReadHookRunnerConfigured } from '~/server/services/apps/doc-store-read-hook';
 import { seedAppBlockSourceMetrics } from '~/server/prom/app-block-source.metrics';
 // Seeds civitai_app_block_builds_total's reachable series at 0, so "no failed builds" reads
 // as zeros rather than as an absent series on every pod that has not received a callback.
@@ -246,6 +247,7 @@ const handler = ProbeEndpoint(async (_, res: NextApiResponse) => {
   seedAppBlockMediaMetrics();
   seedAppBlockSourceMetrics();
   await refreshDocStoreEnabled();
+  refreshReadHookRunnerConfigured();
   await seedProviderDownloadMetrics();
 
   const metrics = await collectRegistryMetrics(client.register, 'default');

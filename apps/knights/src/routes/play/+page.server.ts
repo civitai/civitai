@@ -110,6 +110,7 @@ function withRankPerks(progress: ProgressNotice | null): Notice | null {
     voteWeight: perks.voteWeight,
     goldMultiplier: perks.goldMultiplier,
     dailyGoldCap: perks.dailyGoldCap,
+    shieldCap: perks.shieldCap,
   };
 }
 

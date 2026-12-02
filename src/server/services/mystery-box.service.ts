@@ -49,7 +49,9 @@ import {
   refundCallOptions,
   refundClaimedCharge,
   runPurchaseChecks,
+  SHOP_PURCHASE_CLAIM_STATUS,
   shopPurchaseTransactionId,
+  shopPurchaseUserPrefix,
 } from '~/server/services/shop-purchase-charge';
 import {
   isPrismaLockTimeout,
@@ -58,6 +60,7 @@ import {
   throwRateLimitError,
 } from '~/server/utils/errorHandling';
 import { createKeyedTtlMemo, createTtlMemo } from '~/server/utils/ttl-memoize';
+import { startOfDay } from '~/utils/date-helpers';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { TransactionType } from '~/shared/constants/buzz.constants';
 import {
@@ -450,6 +453,8 @@ export type MysteryBoxView = {
     title: string;
     unitAmount: number;
     availableTo: Date | null;
+    /** Sold under the daily Blue allowance too (`payWith: 'blue'`): whether today's is used. */
+    dailyBlue: { usedToday: boolean } | null;
   } | null;
   /** The listing selling a pack of these boxes, under the same conditions as `listing`. */
   packListing: {
@@ -497,6 +502,7 @@ export const BOX_DEFINITION_SELECT = {
   version: true,
   status: true,
   params: true,
+  sellerId: true,
 } as const;
 
 type BoxDefinitionRow = {
@@ -506,6 +512,7 @@ type BoxDefinitionRow = {
   version: number;
   status: string;
   params: Prisma.JsonValue;
+  sellerId: number | null;
 };
 
 type BoxTierRow = MysteryBoxView['tiers'][number] & { boxDefinitionId: number };
@@ -598,6 +605,7 @@ export async function readBoxListings(boxIds: number[]) {
   });
   const listings = rows.map(({ meta, ...listing }) => ({
     ...listing,
+    meta,
     pack: packTermsOrNull(meta),
   }));
   // Only a listing with a quantity needs its sold count, read for those ids alone.
@@ -739,6 +747,15 @@ export async function buildBoxViews(
     getBoxTiers(boxIds),
   ]);
 
+  const offersDailyBlue = (box: BoxDefinitionRow, listing: { meta: unknown } | undefined) =>
+    !!listing && sellsDailyBlue(listing.meta, box);
+  const sellable = boxes.filter(
+    (box) => playable && box.status === ITEM_DEFINITION_STATUS.published
+  );
+  const dailyBlueUsed = sellable.some((box) => offersDailyBlue(box, onSale(box.id)))
+    ? (await countDailyBlueClaims(dbRead, { userId })) > 0
+    : false;
+
   const views = await Promise.all(
     boxes.map(async (box): Promise<MysteryBoxView | null> => {
       const sold = playable && box.status === ITEM_DEFINITION_STATUS.published;
@@ -760,6 +777,7 @@ export async function buildBoxViews(
               title: listing.title,
               unitAmount: listing.unitAmount,
               availableTo: listing.availableTo,
+              dailyBlue: offersDailyBlue(box, listing) ? { usedToday: dailyBlueUsed } : null,
             }
           : null,
         packListing: pack
@@ -858,6 +876,49 @@ async function countPendingBoxClaims(
   return { boxes, packs };
 }
 
+/**
+ * Whether a listing sells its box under the daily Blue allowance: a house event box sold singly
+ * (not a pack) whose listing opts in to Blue.
+ */
+function sellsDailyBlue(meta: unknown, box: { sellerId: number | null; params: unknown }) {
+  return (
+    !!(meta as CosmeticShopItemMeta | null)?.acceptsBlueBuzz &&
+    packTermsOrNull(meta) === null &&
+    box.sellerId == null &&
+    isEventShopItemData(box.params ?? {})
+  );
+}
+
+/**
+ * The buyer's Blue box purchases this UTC day: paid, pending, or with a refund whose outcome is
+ * unknown. A declined charge deletes its claim, so it does not count. Decides a claim only under
+ * the buyer's `lockItemHolder`.
+ *
+ * shortcut: a day is the claim's creation day, which the (status, createdAt) index serves. An
+ * uncharged claim from an earlier day resumed today is not counted, so it can sell a second box
+ * that day. Upgrade by stamping the charge day on the claim if that is ever seen.
+ */
+function countDailyBlueClaims(
+  db: Prisma.TransactionClient,
+  { userId, exceptTransactionId }: { userId: number; exceptTransactionId?: string }
+) {
+  const dayStart = startOfDay(new Date(), { utc: true });
+  const { pending, paid, refunding } = SHOP_PURCHASE_CLAIM_STATUS;
+  return db.cosmeticShopPurchaseClaim.count({
+    where: {
+      status: { in: [pending, paid, refunding] },
+      createdAt: { gte: dayStart },
+      transactionId: {
+        startsWith: shopPurchaseUserPrefix('blueBox', userId),
+        ...(exceptTransactionId ? { not: exceptTransactionId } : {}),
+      },
+    },
+  });
+}
+
+export const DAILY_BLUE_BOX_USED_MESSAGE =
+  "You've already bought today's Blue Buzz box. Come back tomorrow.";
+
 export type MysteryBoxShopItem = {
   id: number;
   itemDefinitionId: number;
@@ -917,7 +978,8 @@ export async function purchaseMysteryBox({
   idempotencyKey: string | undefined;
   expectedUnitAmount: number | undefined;
   expectedVersion: number | undefined;
-  payWith?: 'default' | 'blue-first';
+  /** 'blue': all in Blue, once a UTC day, on a listing that sells its box so (sellsDailyBlue). */
+  payWith?: 'default' | 'blue-first' | 'blue';
   buzzType: BuzzSpendType;
   mysteryBoxEnabled: boolean | undefined;
   /** The buyer turned "Show Mystery Boxes" off: new purchases are refused. */
@@ -927,6 +989,8 @@ export async function purchaseMysteryBox({
 }): Promise<MysteryBoxPurchaseResult> {
   const shopItemId = shopItem.id;
   const boxDefinitionId = shopItem.itemDefinitionId;
+  const dailyBlue = payWith === 'blue';
+  const kind = dailyBlue ? 'blueBox' : 'box';
   let pack: BoxPackTerms | undefined;
   try {
     pack = boxPackTermsOf(shopItem.meta);
@@ -937,7 +1001,7 @@ export async function purchaseMysteryBox({
   // A retry of a purchase that completed answers with the boxes it granted, so a buy-and-open whose
   // response was lost can still open them. An opened box is gone, and the claim answers below.
   if (idempotencyKey) {
-    const sourceKey = shopPurchaseTransactionId('box', userId, shopItemId, idempotencyKey);
+    const sourceKey = shopPurchaseTransactionId(kind, userId, shopItemId, idempotencyKey);
     const held = pack
       ? await listHeldItemsBySourcePrefix(dbWrite, {
           sourcePrefix: packBoxSourcePrefix(sourceKey),
@@ -955,7 +1019,7 @@ export async function purchaseMysteryBox({
   });
 
   const start = await beginShopPurchase({
-    kind: 'box',
+    kind,
     userId,
     shopItemId,
     idempotencyKey,
@@ -989,8 +1053,8 @@ export async function purchaseMysteryBox({
     if (isMysteryBoxBlockedIn(countryCode, await getMysteryBoxBlockedRegions()))
       throw throwBadRequestError('Mystery boxes are not available in your region');
 
-    // Paid Buzz only, event box or not.
-    if (payWith !== 'default')
+    // Paid Buzz only, but for the event's daily Blue box, paid all in Blue (never split).
+    if (payWith === 'blue-first' || (dailyBlue && !sellsDailyBlue(shopItem.meta, box)))
       throw throwBadRequestError("This box can't be bought with Blue Buzz");
 
     const params = (box.params ?? {}) as BoxParams;
@@ -1000,7 +1064,6 @@ export async function purchaseMysteryBox({
       isModerator,
       // The event only: a box is sold to every team, and draws from the buyer's.
       data: { event: params.event },
-      payWith,
       resumingClaim: chargedBefore,
     });
     return params.event;
@@ -1038,6 +1101,11 @@ export async function purchaseMysteryBox({
       const sameKeyClaim = existingClaim ? null : await findShopPurchaseClaim(transactionId, tx);
       if (!chargedBefore && !sameKeyClaim)
         await runPurchaseChecks(pendingClaim, async () => {
+          if (
+            dailyBlue &&
+            (await countDailyBlueClaims(tx, { userId, exceptTransactionId: transactionId })) > 0
+          )
+            throw throwBadRequestError(DAILY_BLUE_BOX_USED_MESSAGE);
           await assertBoxSellable(tx, box.id);
           const pool = await getBoxPoolForUser(tx, { boxDefinitionId: box.id, userId, team });
           const held = await countHeldItems(tx, { itemDefinitionId: box.id, userId });
@@ -1096,7 +1164,7 @@ export async function purchaseMysteryBox({
       createMultiAccountBuzzTransaction(
         {
           fromAccountId: userId,
-          fromAccountTypes: [buzzType],
+          fromAccountTypes: [dailyBlue ? 'blue' : buzzType],
           toAccountId: 0, // bank
           amount: unitAmount,
           type: TransactionType.Purchase,
