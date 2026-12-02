@@ -353,7 +353,6 @@ describe('setImagesNsfwLevel (the moderator image.setNsfwLevel endpoint)', () =>
   it('writes nothing when a later item would lower a withheld image', async () => {
     await forbidden(rate(1));
     expect((await row(CLEAN)).nsfwLevel).toBe(4);
-    expect(dbMock.dbWrite.image.update).not.toHaveBeenCalled();
   });
 
   it('writes every item when the withheld one is raised', async () => {

@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { IMAGE_WRITE_TABLES_SQL, withholdImageSql } from '~/__tests__/pglite-image-writes';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
+import { NsfwLevel } from '~/server/common/enums';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import type * as Caches from '~/server/redis/caches';
 
@@ -161,6 +162,8 @@ describe('updateImageNsfwLevel, a moderator lowering the level', () => {
     });
   });
 
+  // Above the requested 16 and not Blocked: a level the raise would now lower.
+  const MOVED_ABOVE = NsfwLevel.XXX | NsfwLevel.X | NsfwLevel.R;
   const raise = (csamReview: boolean) =>
     updateImageNsfwLevel({ id: IMAGE, nsfwLevel: 16, userId: 5, isModerator: true, csamReview });
 
@@ -173,15 +176,15 @@ describe('updateImageNsfwLevel, a moderator lowering the level', () => {
 
   it('leaves the level when a raise would now lower a withheld image moved above it', async () => {
     holder.flagBefore = WRITE;
-    holder.moveTo = 32 - 4; // above the requested 16, and not Blocked
+    holder.moveTo = MOVED_ABOVE;
     expect(isForbidden(await settle(raise(false)))).toBe(true);
     expect(holder.flagBefore).toBeNull();
-    expect((await row()).nsfwLevel).toBe(28);
+    expect((await row()).nsfwLevel).toBe(MOVED_ABOVE);
   });
 
   it('writes that raise for a moderator with the grant, under the same race', async () => {
     holder.flagBefore = WRITE;
-    holder.moveTo = 28;
+    holder.moveTo = MOVED_ABOVE;
     await settle(raise(true));
     expect(holder.flagBefore).toBeNull();
     expect((await row()).nsfwLevel).toBe(16);

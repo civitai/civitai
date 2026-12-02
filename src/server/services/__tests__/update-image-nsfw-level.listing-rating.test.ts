@@ -1,7 +1,6 @@
 import { globSync, readFileSync, statSync } from 'fs';
 import path from 'path';
 import { PGlite } from '@electric-sql/pglite';
-import { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
@@ -165,7 +164,6 @@ beforeEach(async () => {
     postId: null,
     nsfwLevel: NsfwLevel.X,
   } as never);
-  dbMock.dbWrite.image.update.mockResolvedValue({} as never);
 });
 
 describe('updateImageNsfwLevel → listing rating re-derive', () => {
@@ -350,15 +348,6 @@ describe("policy: a rating write doesn't move a blocked row's level; re-blocking
   const CLEAN: Row = { ingestion: 'Scanned', nsfwLevel: NsfwLevel.R, blockedFor: null };
 
   describe('a moderator rating (the mod api-route and image.controller)', () => {
-    // Evaluates the Prisma where the write sends against the row, as the database would.
-    const matches = (row: Row & { id: number }, where: Record<string, unknown>): boolean =>
-      Object.entries(where).every(([key, cond]) => {
-        const value = row[key as keyof typeof row];
-        if (cond && typeof cond === 'object' && 'not' in cond)
-          return value !== (cond as { not: unknown }).not;
-        return value === cond;
-      });
-    // A lower rating writes the PGlite row; re-blocking to 32 goes through the Prisma write.
     const seed = async (row: Row) => {
       await seedRow(row);
       dbMock.dbWrite.image.findUnique.mockResolvedValue({
@@ -366,14 +355,6 @@ describe("policy: a rating write doesn't move a blocked row's level; re-blocking
         postId: null,
         nsfwLevel: row.nsfwLevel,
       } as never);
-      dbMock.dbWrite.image.update.mockImplementation((async ({ where }: { where: never }) => {
-        if (!matches({ id: IMAGE_ID, ...row }, where))
-          throw new Prisma.PrismaClientKnownRequestError('No record was found for an update.', {
-            code: 'P2025',
-            clientVersion: 'test',
-          });
-        return {};
-      }) as never);
     };
     const rate = (nsfwLevel: number, skipBlocked?: boolean) =>
       updateImageNsfwLevel({
