@@ -3,25 +3,24 @@ import { loggingMock } from '~/__tests__/mocks/logging.mock';
 
 // The dual-write gate and the bounded secondary insert, with only process boundaries mocked.
 
-const { secondaryInsert, isFlipt, timeoutSignal, fetchTimeoutSignal } = vi.hoisted(() => {
-  const timeoutSignal = new AbortController().signal;
-  return {
-    secondaryInsert: vi.fn<(args: unknown) => Promise<void>>(async () => undefined),
-    isFlipt: vi.fn<(flag: string) => Promise<boolean>>(async () => true),
-    timeoutSignal,
-    fetchTimeoutSignal: vi.fn((_ms: number) => timeoutSignal),
-  };
-});
+const { secondaryInsert, isFlipt } = vi.hoisted(() => ({
+  secondaryInsert: vi.fn<(args: unknown) => Promise<void>>(async () => undefined),
+  isFlipt: vi.fn<(flag: string) => Promise<boolean>>(async () => true),
+}));
 
 vi.mock('~/server/clickhouse/metrics-writer-client', () => ({
   clickhouseMetricsWriter: { insert: secondaryInsert },
   clickhouseMetricsWriterDatabase: 'test_db_7',
 }));
 vi.mock('~/server/flipt/client', () => ({
-  FLIPT_FEATURE_FLAGS: { METRICS_SECONDARY_DUAL_WRITE: 'metrics-secondary-dual-write' },
+  FLIPT_FEATURE_FLAGS: {
+    METRICS_SECONDARY_DUAL_WRITE: 'metrics-secondary-dual-write',
+    OUTBOUND_FETCH_TIMEOUTS_OFF: 'outbound-fetch-timeouts-off',
+  },
   isFlipt,
+  // The outbound-timeout off switch reads unset, so the real fetchTimeoutSignal keeps its deadline.
+  isFliptSync: () => null,
 }));
-vi.mock('~/server/utils/fetch-timeout', () => ({ fetchTimeoutSignal }));
 
 const { getMetricsSecondaryWriter, insertMetricsSecondary } = await import(
   '~/server/services/metrics-secondary-dual-write'
@@ -49,20 +48,22 @@ describe('getMetricsSecondaryWriter', () => {
 });
 
 describe('insertMetricsSecondary', () => {
-  it('bounds the insert with the timeout signal', async () => {
+  it('bounds the insert with a 5 s timeout signal', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
     const writer = (await getMetricsSecondaryWriter())!;
     await insertMetricsSecondary(writer, {
       table: 'metricExcludedUsers',
       values: [{ userId: 31 }],
       source: 'test',
     });
-    expect(fetchTimeoutSignal).toHaveBeenCalledWith(5_000);
+    expect(timeout).toHaveBeenCalledWith(5_000);
     expect(secondaryInsert).toHaveBeenCalledWith(
       expect.objectContaining({
         table: 'test_db_7.metricExcludedUsers',
-        abort_signal: timeoutSignal,
+        abort_signal: timeout.mock.results[0].value,
       })
     );
+    timeout.mockRestore();
   });
 
   it('never throws when the insert is aborted, and logs the table and row count', async () => {
