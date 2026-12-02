@@ -596,6 +596,9 @@ var ownListStoreReasons = []string{
 	"v1-models-tag-name-miss", "v1-models-tag-name-read-failed", "v1-models-tag-name-stale",
 	"v1-models-files-miss", "v1-models-files-read-failed", "v1-models-files-stale",
 	"v1-models-showcase-miss", "v1-models-showcase-miss-failed", "v1-models-showcase-stale",
+	// Audit round 1 on #11277: reached after the caller is recorded (an own list beside
+	// availability=Private, a curated version showcase on a listed model).
+	"v1-models-availability-own-list", "v1-models-curated-showcase",
 	"v1-models-membership-miss", "v1-models-membership-read-failed", "v1-models-filename",
 	"v1-models-training-data", "v1-models-training-data-drift", "v1-models-training-data-unread",
 	"v1-models-held-level-unset", "v1-models-lag-flag-failed", "v1-models-gallery-unconfigured",

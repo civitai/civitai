@@ -116,7 +116,8 @@ func TestOwnListHandBackReasonLedger(t *testing.T) {
 		"v1-models-signed-in-own-list":         "the switch off: no caller is decided",
 		"v1-models-signed-in-moderator":        "before the caller is decided",
 	}
-	lit := regexp.MustCompile(`"(v1-models-(?:own-list|signed-in)-[a-z0-9-]+)"`)
+	// `own-list` anywhere in the name (v1-models-availability-own-list ends in it), and every signed-in reason.
+	lit := regexp.MustCompile(`"(v1-models-(?:[a-z0-9-]*own-list[a-z0-9-]*|signed-in-[a-z0-9-]+))"`)
 	found := map[string]bool{}
 	files := 0
 	for _, dir := range []string{".", filepath.Join("..", "v1models")} {
