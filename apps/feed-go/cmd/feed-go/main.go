@@ -752,7 +752,8 @@ func run(log *slog.Logger) error {
 			AnswerInputNumber: cfg.V1ImagesAnswerInputNumber, AnswerInputUsername: cfg.V1ImagesAnswerInputUsername,
 			AnswerInputPeriod: cfg.V1ImagesAnswerInputPeriod, AnswerInputType: cfg.V1ImagesAnswerInputType,
 			AnswerInputIDs: cfg.V1ImagesAnswerInputIDs, AnswerTags: cfg.V1ImagesAnswerTags,
-			AnswerDateCursor: cfg.V1ImagesAnswerDateCursor,
+			AnswerDateCursor: cfg.V1ImagesAnswerDateCursor, AnswerInputFraction: cfg.V1ImagesAnswerInputFraction,
+			AnswerInputSpelling: cfg.V1ImagesAnswerInputSpelling,
 		},
 	}
 	if cfg.V1ImagesServeGallerySettingsMiss {
@@ -993,6 +994,10 @@ func run(log *slog.Logger) error {
 				// The answers to a query or cursor the app certainly refuses (off: the old fallback).
 				AnswerMalformed: mc.AnswerMalformed,
 				AnswerCursor:    mc.AnswerCursor,
+				// The list filters served behind their own switches (off: the old fallback).
+				ServeFilters:      mc.ServeFilters,
+				ServeAvailability: mc.ServeAvailability,
+				ServeUser:         mc.ServeUser,
 				// FEED_GO_V1_MODELS_SERVE_OWN_USERNAME: a viewer's own username filter.
 				ServeOwnUsername: mc.ServeOwnUsername,
 				ResponseCacheTTL: mc.ResponseCacheTTL,
@@ -1401,6 +1406,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_IMAGES_ANSWER_INPUT_IDS", cfg.V1ImagesAnswerInputIDs,
 		"FEED_GO_V1_IMAGES_ANSWER_TAGS", cfg.V1ImagesAnswerTags,
 		"FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR", cfg.V1ImagesAnswerDateCursor,
+		"FEED_GO_V1_IMAGES_ANSWER_INPUT_FRACTION", cfg.V1ImagesAnswerInputFraction,
+		"FEED_GO_V1_IMAGES_ANSWER_INPUT_SPELLING", cfg.V1ImagesAnswerInputSpelling,
 		"FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS", cfg.V1ImagesServeOtherMethods,
 		"FEED_GO_V1_IMAGES_SERVE_CRAWLERS", cfg.V1ImagesServeCrawlers)
 	log.Info("public /api/search", "FEED_GO_SERVE_SEARCH", sc.Serve, "mounted", srv.SearchFallback != nil,

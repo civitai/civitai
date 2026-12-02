@@ -270,6 +270,11 @@ type V1Models struct {
 	// AnswerCursor is FEED_GO_V1_MODELS_ANSWER_CURSOR (default off): a cursor parseCursor certainly
 	// refuses, likewise (`v1-models-cursor`). They read nothing.
 	AnswerMalformed, AnswerCursor bool
+	// ServeFilters, ServeAvailability and ServeUser are FEED_GO_V1_MODELS_SERVE_FILTERS (`hidePaid`,
+	// `onSale`, `checkpointType`, `fileFormats`, `modelVersionIds`, `rating`), _SERVE_AVAILABILITY and
+	// _SERVE_USER (default off each): the list filters computed as getModelsRaw computes them instead of
+	// handed back (`v1-models-<key>`). They read nothing a list request does not already read.
+	ServeFilters, ServeAvailability, ServeUser bool
 }
 
 // LoadV1Models reads the V1Models settings from the environment.
@@ -338,6 +343,10 @@ func LoadV1Models() V1Models {
 		// The list's answers to a query or cursor the app certainly refuses, with the app's own body.
 		AnswerMalformed: boolEnv("FEED_GO_V1_MODELS_ANSWER_MALFORMED", false),
 		AnswerCursor:    boolEnv("FEED_GO_V1_MODELS_ANSWER_CURSOR", false),
+		// The list filters served behind their own switches.
+		ServeFilters:      boolEnv("FEED_GO_V1_MODELS_SERVE_FILTERS", false),
+		ServeAvailability: boolEnv("FEED_GO_V1_MODELS_SERVE_AVAILABILITY", false),
+		ServeUser:         boolEnv("FEED_GO_V1_MODELS_SERVE_USER", false),
 
 		PrototypeKeysFallBack: boolEnv("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK", false),
 	}

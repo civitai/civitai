@@ -89,8 +89,10 @@ each behind its own default-off switch (`FEED_GO_V1_MODELS_ANSWER_METHOD`,
 `FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT`, `FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED`,
 `FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS` (a bodyless PUT, PATCH or DELETE as a GET), the images route's
 schema 400s per kind of issue (`FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER`, `_INPUT_USERNAME`,
-`_INPUT_PERIOD`, `_INPUT_TYPE`, `_INPUT_IDS`, `_TAGS`, and `_DATE_CURSOR` for a cursor in the Date
-spelling; `feed_go_v1_images_input_port_total`),
+`_INPUT_PERIOD`, `_INPUT_TYPE`, `_INPUT_IDS`, `_TAGS`, `_DATE_CURSOR` for a cursor in the Date
+spelling, and `_INPUT_FRACTION` / `_INPUT_SPELLING`, which widen the number and ids answers to a
+decimal fraction and to Infinity, an exponent or a 0x / 0o / 0b literal;
+`feed_go_v1_images_input_port_total`),
 `FEED_GO_TRPC_ANSWER_ORIGIN`, and image.getInfinite's 400 to a GET with no input,
 `FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE`; outcome `fixed_answer`; DESIGN.md §6.3), and the tRPC routes'
 answer to a request the app certainly refuses, `FEED_GO_TRPC_ANSWER_MALFORMED` (the app's status and
@@ -228,7 +230,10 @@ collection the app would create first is handed back `v1-models-own-list-favorit
 (DESIGN.md §16.16; `feed_go_v1_models_own_list_total`). `FEED_GO_V1_MODELS_ANSWER_MALFORMED` and
 `FEED_GO_V1_MODELS_ANSWER_CURSOR` (default off) answer a list query the schema certainly refuses, and a
 cursor parseCursor certainly refuses, with the app's own 400 body, byte for byte, instead of handing
-them back (DESIGN.md §16.3). On `GET /api/v1/images`,
+them back (DESIGN.md §16.3). `FEED_GO_V1_MODELS_SERVE_FILTERS`,
+`_SERVE_AVAILABILITY` and `_SERVE_USER` (default off) compute the list's `hidePaid`, `onSale`,
+`checkpointType`, `fileFormats`, `modelVersionIds`, `rating`, `availability` and `user` filters as the app
+computes them instead of handing them back (DESIGN.md §16.3). On `GET /api/v1/images`,
 `FEED_GO_V1_IMAGES_SERVE_BEARER` answers an Authorization key, and `FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN`
 (default off; needs `FEED_GO_V1_IMAGES_SERVE_BEARER` and `FEED_GO_BEARER_AUTH`) a `?token=` sent with
 no Authorization header: a principal-cache hit is decided as the same key in the header, a provider

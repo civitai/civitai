@@ -100,9 +100,15 @@ const IMAGES_ENDPOINT_STRING_KEYS = [
  *   - `range`: `limit`'s and `browsingLevel`'s issues below their minimum (`<key>.min`, sent -1) and
  *     above their maximum (`<key>.max`, sent one past it);
  *   - `element`: per kind of rejected element, its issue at index 0 (`ids.nan`, `ids.min` for 0,
- *     `ids.int` for 1.5, `tags.nan`; Go writes the element's own index into `path`);
+ *     `ids.int` for 1.5, `ids.infinity` and `ids.negInfinity` for the strings Number() reads as
+ *     Infinity and -Infinity, `tags.nan`; Go writes the element's own index into `path`);
  *   - `tooMany`: `ids`' issue for more parts than IMAGE_IDS_BATCH_MAX (the only issue zod reports
- *     then, whatever the parts hold).
+ *     then, whatever the parts hold);
+ *   - `infinite`: per numeric key, its issue for a string Number() reads as Infinity
+ *     (`<key>.infinity`, sent 'Infinity') and as -Infinity (`<key>.negInfinity`, sent '-Infinity'):
+ *     z.number() refuses a non-finite number, and the issue names no value but its sign;
+ *   - `fraction`: `browsingLevel`'s issue for a finite number that is no integer (sent 1.5; its
+ *     `.int()` reports only that, whatever the value's sign or size).
  *
  * Each is checked to be exactly one issue on that key's path, or the projection throws.
  */
@@ -134,6 +140,8 @@ function imagesEndpointIssues() {
     'ids.nan': one('ids', 'feed-go-invalid', ['ids', 0]),
     'ids.min': one('ids', '0', ['ids', 0]),
     'ids.int': one('ids', '1.5', ['ids', 0]),
+    'ids.infinity': one('ids', 'Infinity', ['ids', 0]),
+    'ids.negInfinity': one('ids', '-Infinity', ['ids', 0]),
     'tags.nan': one('tags', 'feed-go-invalid', ['tags', 0]),
   };
   const tooMany = {
@@ -145,7 +153,13 @@ function imagesEndpointIssues() {
       ['ids']
     ),
   };
-  return { order, repeated, invalid, item, nan, range, element, tooMany };
+  const infinite: Record<string, unknown> = {};
+  for (const key of IMAGES_ENDPOINT_NUMBER_KEYS) {
+    infinite[`${key}.infinity`] = one(key, 'Infinity', [key]);
+    infinite[`${key}.negInfinity`] = one(key, '-Infinity', [key]);
+  }
+  const fraction = { browsingLevel: one('browsingLevel', '1.5', ['browsingLevel']) };
+  return { order, repeated, invalid, item, nan, range, element, tooMany, infinite, fraction };
 }
 
 // `/api/v1/images` keys read as numbers: numericString's (a NaN is its custom issue) and
