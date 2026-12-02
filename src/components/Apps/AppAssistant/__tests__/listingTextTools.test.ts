@@ -9,8 +9,12 @@ import {
 } from '@civitai/app-assistant';
 import { createAssistantGate } from '~/components/Apps/AppAssistant/assistantGate';
 import {
+  LISTING_TEXT_SAVED_IN_REVIEW_MESSAGE,
+  LISTING_TEXT_SAVED_MESSAGE,
   listingTextProblems,
+  listingTextSavedMessage,
   sandboxManifestFiles,
+  versionInReviewOf,
   withListingText,
 } from '~/components/Apps/AppAssistant/assistantListingText';
 
@@ -182,5 +186,23 @@ describe('sandboxManifestFiles', () => {
         '{}'
       )
     ).rejects.toThrow();
+  });
+});
+
+describe('a version waiting for review', () => {
+  const at = (kind: string, status: string) => ({ submissions: [{ kind, status }] });
+
+  it('is a pending VERSION submission, not a pending listing change or a reviewed version', () => {
+    expect(versionInReviewOf(at('version', 'pending'))).toBe(true);
+    expect(versionInReviewOf(at('listing', 'pending'))).toBe(false);
+    expect(versionInReviewOf(at('version', 'approved'))).toBe(false);
+    expect(versionInReviewOf(null)).toBe(false);
+  });
+
+  it('changes what the page tells the assistant after the press', () => {
+    expect(listingTextSavedMessage(true)).toBe(LISTING_TEXT_SAVED_IN_REVIEW_MESSAGE);
+    expect(listingTextSavedMessage(false)).toBe(LISTING_TEXT_SAVED_MESSAGE);
+    expect(listingTextSavedMessage(null)).toBe(LISTING_TEXT_SAVED_MESSAGE);
+    expect(LISTING_TEXT_SAVED_IN_REVIEW_MESSAGE).toContain('waiting for review');
   });
 });

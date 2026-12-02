@@ -5,11 +5,14 @@ import {
   LISTING_TEXT_CATEGORY_NOTE,
   LISTING_TEXT_CHANGED,
   LISTING_TEXT_DONE,
+  LISTING_TEXT_DONE_IN_REVIEW,
+  LISTING_TEXT_IN_REVIEW_NOTE,
   LISTING_TEXT_FAILED,
   LISTING_TEXT_NOT_LIVE,
   LISTING_TEXT_REFUSED,
   LISTING_TEXT_REPOSITORY_NOTE,
   LISTING_TEXT_REVIEW_NOTE,
+  LISTING_TEXT_UNKNOWN_REVIEW_NOTE,
   createListingTextCards,
   type ManifestFiles,
 } from '~/components/Apps/AppAssistant/assistantListingText';
@@ -66,12 +69,17 @@ function offerCall(changes: Record<string, string>) {
 function liveCard(
   changes: Record<string, string>,
   sandbox = sandboxFiles(),
-  opts: { openApp?: string | null; onSaved?: (app: string) => void } = {}
+  opts: {
+    openApp?: string | null;
+    onSaved?: (app: string, saved: { versionInReview: boolean | null }) => void;
+    versionInReview?: (app: string) => Promise<boolean>;
+  } = {}
 ) {
   const cards = createListingTextCards({
     openApp: () => (opts.openApp === undefined ? APP : opts.openApp),
     files: sandbox.files,
     onSaved: opts.onSaved,
+    versionInReview: opts.versionInReview,
   });
   const { call, result } = offerCall(changes);
   cards.onToolResult(result);
@@ -118,7 +126,7 @@ describe('update_listing_text card', () => {
     await expect.poll(() => el.textContent).toContain(LISTING_TEXT_DONE);
     expect(sandbox.files.write).toHaveBeenCalledOnce();
     expect(sandbox.manifest()).toEqual({ ...MANIFEST, ...ALL_FIVE });
-    expect(onSaved).toHaveBeenCalledExactlyOnceWith(APP);
+    expect(onSaved).toHaveBeenCalledExactlyOnceWith(APP, { versionInReview: null });
     expect(button(el)).toBeUndefined();
   });
 
@@ -131,6 +139,36 @@ describe('update_listing_text card', () => {
       await expect.poll(() => el.textContent).toContain(LISTING_TEXT_DONE);
       expect(sandbox.manifest()).toEqual({ ...MANIFEST, [key]: value });
     }
+  });
+
+  test('with a version waiting for review, the card says the text goes in after that review', async () => {
+    const onSaved = vi.fn();
+    const el = liveCard({ tagline: 'Grow pixel plants' }, sandboxFiles(), {
+      onSaved,
+      versionInReview: async () => true,
+    });
+    await expect.poll(() => button(el)).toBeDefined();
+    expect(el.textContent).toContain(LISTING_TEXT_IN_REVIEW_NOTE);
+    expect(el.textContent).not.toContain(LISTING_TEXT_REVIEW_NOTE);
+    button(el)!.click();
+    await expect.poll(() => el.textContent).toContain(LISTING_TEXT_DONE_IN_REVIEW);
+    expect(onSaved).toHaveBeenCalledExactlyOnceWith(APP, { versionInReview: true });
+  });
+
+  test('with no version waiting, or when that cannot be read, the card says so', async () => {
+    const none = liveCard({ tagline: 'Grow pixel plants' }, sandboxFiles(), {
+      versionInReview: async () => false,
+    });
+    await expect.poll(() => button(none)).toBeDefined();
+    expect(none.textContent).toContain(LISTING_TEXT_REVIEW_NOTE);
+    expect(none.textContent).not.toContain(LISTING_TEXT_UNKNOWN_REVIEW_NOTE);
+    const unread = liveCard({ tagline: 'Grow pixel plants' }, sandboxFiles(), {
+      versionInReview: async () => {
+        throw new Error('unreachable');
+      },
+    });
+    await expect.poll(() => button(unread)).toBeDefined();
+    expect(unread.textContent).toContain(LISTING_TEXT_UNKNOWN_REVIEW_NOTE);
   });
 
   test('the category and repository notes show only when those keys change', async () => {

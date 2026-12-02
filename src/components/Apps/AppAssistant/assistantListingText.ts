@@ -35,8 +35,14 @@ export interface ListingTextCardDeps {
   /** The app open now: a card writes only the app it was offered for, while it is open. */
   openApp: () => string | null;
   files: ManifestFiles;
-  /** Told once a press wrote the file. */
-  onSaved?: (app: string) => void;
+  /**
+   * Whether a version of `app` waits for moderator review now: then a new submit is refused, and the
+   * card says the text goes in with the next submit after that review. Absent, or a failed read, and
+   * the card says both cases.
+   */
+  versionInReview?: (app: string) => Promise<boolean>;
+  /** Told once a press wrote the file, with whether a version was waiting for review. */
+  onSaved?: (app: string, saved: { versionInReview: boolean | null }) => void;
 }
 
 export const LISTING_TEXT_LABELS: Record<ListingTextField, string> = {
@@ -50,6 +56,11 @@ export const listingTextTitle = (app: string) => `Listing text for ${app}`;
 export const NOT_SET = '(not set)';
 export const LISTING_TEXT_REVIEW_NOTE =
   'Saving writes these to block.manifest.json. They go to moderator review with your next submit. If the app is already live, its store listing keeps the current text until a moderator approves that version.';
+/** Instead of the last sentence of {@link LISTING_TEXT_REVIEW_NOTE} when the review state is known. */
+export const LISTING_TEXT_IN_REVIEW_NOTE =
+  'Saving writes these to block.manifest.json. A version of this app is waiting for review, so they go in with your next submit after that review. Until a moderator approves a version with them, the store listing keeps its current text.';
+export const LISTING_TEXT_UNKNOWN_REVIEW_NOTE =
+  'If a version is already waiting for review, they go in with your next submit after that review.';
 export const LISTING_TEXT_CATEGORY_NOTE =
   'The store takes the category from block.manifest.json only while the app has no category yet. Once it has one, only a moderator can change it.';
 export const LISTING_TEXT_REPOSITORY_NOTE =
@@ -59,6 +70,8 @@ export const LISTING_TEXT_REFUSED =
 export const LISTING_TEXT_BUTTON = 'Save to block.manifest.json';
 export const LISTING_TEXT_DONE =
   'Saved to block.manifest.json. It goes to moderator review with your next submit.';
+export const LISTING_TEXT_DONE_IN_REVIEW =
+  'Saved to block.manifest.json. It goes to moderator review with your next submit, after the version waiting now is reviewed.';
 export const LISTING_TEXT_FAILED = 'Could not save just now. Press the button to try again.';
 export const LISTING_TEXT_UNREADABLE =
   'Could not read your app’s block.manifest.json just now. Press the button to try again.';
@@ -72,6 +85,18 @@ export const LISTING_TEXT_NOT_LIVE =
   'This offer is from an earlier visit. Ask App Assistant again to change the listing text.';
 /** What the page says in the chat, as the user, once a press saved the text. */
 export const LISTING_TEXT_SAVED_MESSAGE = 'I saved the new listing text to block.manifest.json.';
+export const LISTING_TEXT_SAVED_IN_REVIEW_MESSAGE =
+  'I saved the new listing text to block.manifest.json. A version is still waiting for review.';
+/** What the page says in the chat once a press saved the text: the rule then offers a submit, or not. */
+export const listingTextSavedMessage = (versionInReview: boolean | null) =>
+  versionInReview ? LISTING_TEXT_SAVED_IN_REVIEW_MESSAGE : LISTING_TEXT_SAVED_MESSAGE;
+
+/** Whether a review read (`get_review_feedback`'s) has a version submission still pending. */
+export function versionInReviewOf(
+  review: { submissions: readonly { kind: string; status: string }[] } | null
+): boolean {
+  return !!review?.submissions.some((s) => s.kind === 'version' && s.status === 'pending');
+}
 
 /** Why a submit would refuse each value, by key; empty when it would take them all. */
 export function listingTextProblems(
@@ -191,6 +216,8 @@ interface Card {
   phase: Phase;
   /** The old values the card shows, which a press checks are still the file's. */
   shown: Partial<Record<ListingTextField, string>> | null;
+  /** Whether a version waits for review, as read when the card loaded; null when unknown. */
+  inReview: boolean | null;
 }
 
 export function createListingTextCards(deps: ListingTextCardDeps): ListingTextCards {
@@ -222,17 +249,21 @@ export function createListingTextCards(deps: ListingTextCardDeps): ListingTextCa
     return out;
   };
 
-  const notes = (offer: ListingTextOffer) => [
-    line(LISTING_TEXT_REVIEW_NOTE),
-    ...(offer.changes.category !== undefined ? [line(LISTING_TEXT_CATEGORY_NOTE)] : []),
-    ...(offer.changes.repository !== undefined ? [line(LISTING_TEXT_REPOSITORY_NOTE)] : []),
+  const notes = (card: Card) => [
+    ...(card.inReview === true
+      ? [line(LISTING_TEXT_IN_REVIEW_NOTE)]
+      : card.inReview === false
+      ? [line(LISTING_TEXT_REVIEW_NOTE)]
+      : [line(LISTING_TEXT_REVIEW_NOTE), line(LISTING_TEXT_UNKNOWN_REVIEW_NOTE)]),
+    ...(card.offer.changes.category !== undefined ? [line(LISTING_TEXT_CATEGORY_NOTE)] : []),
+    ...(card.offer.changes.repository !== undefined ? [line(LISTING_TEXT_REPOSITORY_NOTE)] : []),
   ];
 
   const show = (card: Card, ...children: HTMLElement[]) => {
     const title = document.createElement('div');
     title.textContent = listingTextTitle(card.offer.app);
     title.style.fontWeight = '600';
-    card.el.replaceChildren(title, ...rows(card), ...notes(card.offer), ...children);
+    card.el.replaceChildren(title, ...rows(card), ...notes(card), ...children);
   };
 
   const button = (card: Card, text: string, style: string, onPress: () => void) => {
@@ -290,6 +321,9 @@ export function createListingTextCards(deps: ListingTextCardDeps): ListingTextCa
     const shown = await readShown(card);
     if (!shown) return;
     card.shown = shown;
+    card.inReview = deps.versionInReview
+      ? await deps.versionInReview(card.offer.app).catch(() => null)
+      : null;
     const problems = listingTextProblems(card.offer.changes);
     const fields = LISTING_TEXT_FIELDS.filter((field) => problems[field] !== undefined);
     if (fields.length > 0) {
@@ -331,9 +365,9 @@ export function createListingTextCards(deps: ListingTextCardDeps): ListingTextCa
       return offerSave(card, line(LISTING_TEXT_FAILED, 'alert'));
     }
     card.phase = 'done';
-    show(card, line(LISTING_TEXT_DONE, 'status'));
+    show(card, line(card.inReview ? LISTING_TEXT_DONE_IN_REVIEW : LISTING_TEXT_DONE, 'status'));
     try {
-      deps.onSaved?.(card.offer.app);
+      deps.onSaved?.(card.offer.app, { versionInReview: card.inReview });
     } catch {
       // The file is written; telling the assistant is best effort, and the card says it is saved.
     }
@@ -346,7 +380,7 @@ export function createListingTextCards(deps: ListingTextCardDeps): ListingTextCa
     el.setAttribute('role', 'group');
     el.setAttribute('aria-label', listingTextTitle(offer.app));
     el.style.cssText = CARD_STYLE;
-    card = { el, offer, phase: 'waiting', shown: null };
+    card = { el, offer, phase: 'waiting', shown: null, inReview: null };
     cards.set(offer.listingText, card);
     if (live.has(offer.listingText)) void load(card);
     else show(card, line(LISTING_TEXT_NOT_LIVE));

@@ -1,9 +1,10 @@
 import type { ChatRemoteRunner } from '@civitai/components-chat/civitai-chat';
-import { runPaths } from '@civitai/components-chat/runner-protocol';
+import { runPaths, type RunPageState } from '@civitai/components-chat/runner-protocol';
 import {
   previewGrantConversation,
   runnerPreviewOf,
   type ShownPreview,
+  type SubmittedListing,
 } from '@civitai/app-assistant';
 
 /**
@@ -16,6 +17,24 @@ export const RUNNER_VIEWER_TOKEN_ROUTE = '/api/apps/assistant/runner-viewer-toke
 export const RUN_GRANT_ROUTE = '/api/apps/assistant/run-grant';
 /** The header a start (and a patch) carries its run grant in; the runner's `GRANT_HEADER`. */
 export const RUN_GRANT_HEADER = 'X-Run-Grant';
+
+/**
+ * What the page tells the runner as each reply starts (the runner's `readPageState` validates it):
+ * the open app's key, that the page woke it from sleep, and the submit the user's press sent since.
+ */
+export type AppAssistantPageState = {
+  app: string | null;
+  woken?: true;
+  submitted?: SubmittedListing;
+};
+
+/** `state` as the run protocol's JSON: every field the page set, none it left out. */
+export function pageStateJson({ app, woken, submitted }: AppAssistantPageState): RunPageState {
+  const out: RunPageState = { app };
+  if (woken) out.woken = true;
+  if (submitted) out.submitted = submitted;
+  return out;
+}
 
 /** A viewer token this close to expiry is replaced rather than sent. */
 const EXPIRY_MARGIN_MS = 60_000;
@@ -125,8 +144,11 @@ export function createAppAssistantRemoteRunner({
   fetchImpl = (...args) => fetch(...args),
 }: {
   credentials: RunnerCredentials;
-  /** What the runner's tools need of the page as each reply starts: the app open in it. */
-  pageState: () => { app: string | null };
+  /**
+   * What the runner's tools need of the page as each reply starts: the app open in it, whether the
+   * page woke it, and the submit the user's press sent since (the runner validates all of it).
+   */
+  pageState: () => AppAssistantPageState;
   basePath?: string;
   fetchImpl?: typeof fetch;
 }): ChatRemoteRunner {
@@ -134,7 +156,7 @@ export function createAppAssistantRemoteRunner({
   return {
     url: base,
     headers: async () => ({ Authorization: `Bearer ${await credentials.viewerToken()}` }),
-    pageState: () => ({ app: pageState().app }),
+    pageState: () => pageStateJson(pageState()),
     fetch: async (input, init) => {
       const { path, method } = requestOf(input, init);
       let grant: string | undefined;
@@ -249,7 +271,7 @@ export async function restartRunnerPreview(
  */
 export function appAssistantRemoteRunnerFor(
   enabled: boolean,
-  pageState: () => { app: string | null },
+  pageState: () => AppAssistantPageState,
   credentials: () => RunnerCredentials = () => createRunnerCredentials()
 ): ChatRemoteRunner | undefined {
   return enabled
