@@ -68,7 +68,7 @@ export function visibilityLevelDescription(level: AppListingVisibility, kind: Li
   switch (level) {
     case 'private':
       return kind === 'onsite'
-        ? 'Not listed in the store or search. Anyone who already has the link can still open it.'
+        ? 'Not listed in the store or search. Only you, your collaborators and moderators can open it.'
         : 'Not listed in the store or search. Anyone who already has the link can still open it.';
     case 'moderators':
       return 'Visible in the store to moderators only.';
