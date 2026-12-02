@@ -212,9 +212,8 @@
         </p>
         <p>
           A shield is used up automatically, either way: it keeps your streak when you miss exactly one day
-          (miss two or more and the streak resets), and it blocks the smite when you fail a skill check. Only a
-          failed skill check's smite can be blocked; other smites, such as an Acolyte's for too many wrong answers or
-          one a moderator gives, never are.
+          (miss two or more and the streak resets), and it can sometimes absorb a penalty from a ruling that goes
+          against you. When it does, your judgment history says so.
         </p>
         <p>
           Reach a streak of {facts.watch.badgeStreaks.join(', ')} days and you earn a Vigil badge for it, once
@@ -223,7 +222,7 @@
       </div>
       <ul class="facts">
         <li><Icon name="flame" size={18} /><span><b>Streak bonus</b>Grows with every day, up to {facts.watch.streakCap}</span></li>
-        <li><Icon name="shield-check" size={18} /><span><b>Shields</b>Cover a missed day or block a smite</span></li>
+        <li><Icon name="shield-check" size={18} /><span><b>Shields</b>Cover a missed day, and sometimes a penalty</span></li>
         <li><Icon name="coins" size={18} /><span><b>Daily gold cap</b>Grows with your level; XP still counts past it</span></li>
       </ul>
     </div>
