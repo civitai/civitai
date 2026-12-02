@@ -180,15 +180,18 @@ const splitCursor = (cursor: string) => {
   return { key: cursor.slice(0, at), id };
 };
 
-const MICROSECOND_KEY = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+const MICROSECOND_KEY = /^[1-9]\d{3}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 // Cursors issued before microsecond keys. Compared at their own precision, so the cursor row is not
-// fetched again; a comment sharing its millisecond with a lower id can be skipped on that one page.
-const MILLISECOND_KEY = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+// fetched again; a comment sharing its millisecond can be skipped or repeated on that one page.
+const MILLISECOND_KEY = /^[1-9]\d{3}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const createdAtAfter = (cursor: string, op: '>' | '<') => {
   const { key, id } = splitCursor(cursor);
   const legacy = MILLISECOND_KEY.test(key);
-  if ((!legacy && !MICROSECOND_KEY.test(key)) || Number.isNaN(new Date(key).getTime()))
-    throw new Error('bad cursor');
+  // A date JS rolls over (Feb 30) would reach Postgres and fail there instead.
+  const date = new Date(key);
+  const real =
+    !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 23) === key.slice(0, 23);
+  if ((!legacy && !MICROSECOND_KEY.test(key)) || !real) throw new Error('bad cursor');
   const createdAt = legacy ? sql`date_trunc('milliseconds', c."createdAt")` : sql`c."createdAt"`;
   return sql`(${createdAt}, c.id) ${sql.raw(op)} (${key}::timestamptz, ${id}::int)`;
 };

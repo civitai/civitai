@@ -424,7 +424,7 @@ describe('date cursors at microsecond precision', () => {
   });
 
   // Cursors issued before microsecond keys compare at millisecond precision for their one page. That
-  // page can skip a comment sharing the cursor's millisecond with a lower id; accepted for that page.
+  // page can skip or repeat a comment sharing the cursor's millisecond; accepted for that page.
   it('continues from a millisecond cursor a client already holds without repeating its row', async () => {
     const next = await page(ThreadSort.Oldest, 3, '2026-11-27T17:52:15.207Z_1302');
     expect(next.rootIds).toEqual([1303]);
@@ -433,12 +433,16 @@ describe('date cursors at microsecond precision', () => {
     expect(newest.rootIds).toEqual([1302]);
   });
 
-  it.each(['2026-11-27T17:52:15.2078849Z_1', '2026-11-27 17:52:15Z_1', 'tomorrow_1', '_1'])(
-    'refuses the malformed date cursor %s',
-    async (cursor) => {
-      await expect(page(ThreadSort.Oldest, 3, cursor)).rejects.toThrow('bad cursor');
-    }
-  );
+  it.each([
+    '2026-11-27T17:52:15.2078849Z_1',
+    '2026-11-27 17:52:15Z_1',
+    '2026-02-30T00:00:00.000000Z_1',
+    '0000-01-01T00:00:00.000Z_1',
+    'tomorrow_1',
+    '_1',
+  ])('refuses the malformed date cursor %s', async (cursor) => {
+    await expect(page(ThreadSort.Oldest, 3, cursor)).rejects.toThrow('bad cursor');
+  });
 });
 
 describe('getCommentReplies', () => {
