@@ -200,8 +200,10 @@ the flag on, so no playlist row exists before every reader can decode the value.
   that is not loaded starts it from there.
 - **Waveform peaks** (`useSongPeaks`): read from `Track.peaks` (`image.getSongPeaks`). A song with
   none is measured by the orchestrator's `audioPeaks` step the first time a viewer asks (one viewer
-  at a time per song), and the peaks are stored; until then the browser downloads and decodes the
-  audio, as the player bar does only after a second of listening.
+  at a time per song), and the peaks are stored. A measurement still running is read by later
+  requests rather than started again, and one that fails is not retried for an hour. Until a song has
+  peaks, the browser downloads and decodes the audio, as the player bar does only after a second of
+  listening.
 - **Generation data** (the (i) popover and the detail view, `SongMeta`): the style prompt, the model
   (the resource, else the ecosystem's name) and the seed. Lyrics show in the player; the generator's
   `duration` is a cap rather than the song's length, so neither is listed.

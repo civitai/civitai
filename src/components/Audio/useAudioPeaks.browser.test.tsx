@@ -119,6 +119,19 @@ describe('stored waveform peaks', () => {
     await expect.poll(() => fetches.requests.map((r) => r.url)).toEqual([source('a')]);
   });
 
+  test('decodes the audio when the stored peaks are not the requested count', async () => {
+    await renderWithProviders(<Waveform src={source('a')} loadStored={async () => [1, 2, 3]} />);
+    await expect.poll(() => fetches.requests.map((r) => r.url)).toEqual([source('a')]);
+  });
+
+  test('draws silence as flat, not as missing', async () => {
+    const screen = await renderWithProviders(
+      <Waveform src={source('a')} loadStored={async () => new Array(10).fill(0)} />
+    );
+    await expect.element(screen.getByText('peaks 0,0,0,0,0,0,0,0,0,0')).toBeInTheDocument();
+    expect(fetches.requests).toHaveLength(0);
+  });
+
   test('decodes the audio when the stored read fails', async () => {
     await renderWithProviders(
       <Waveform src={source('a')} loadStored={() => Promise.reject(new Error('offline'))} />

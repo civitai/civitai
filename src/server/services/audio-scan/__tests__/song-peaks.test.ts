@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { buildAudioPeaksStep, readMeasuredPeaks } from '~/server/services/audio-scan/song-peaks';
+import {
+  buildAudioPeaksStep,
+  nextSongPeaksStep,
+  readMeasuredPeaks,
+} from '~/server/services/audio-scan/song-peaks';
 import { SONG_WAVEFORM_PEAKS } from '~/shared/constants/song-waveform.constants';
 
 const measured = Array.from({ length: SONG_WAVEFORM_PEAKS }, (_, i) => i % 256);
@@ -35,5 +39,45 @@ describe('readMeasuredPeaks', () => {
     ['a fractional level', finished(measured.map((p, i) => (i === 0 ? 0.5 : p)))],
   ])('stores nothing for %s', (_case, workflow) => {
     expect(readMeasuredPeaks(workflow)).toEqual({ state: 'unusable' });
+  });
+});
+
+describe('nextSongPeaksStep', () => {
+  const song = (peaks: number[] = []) => ({ type: 'audio', urlAllowed: true, track: { peaks } });
+  const ask = (over: Partial<Parameters<typeof nextSongPeaksStep>[0]> = {}) =>
+    nextSongPeaksStep({
+      visible: true,
+      song: song(),
+      failed: false,
+      runningWorkflowId: null,
+      ...over,
+    });
+
+  it('measures a visible song with nothing stored', () => {
+    expect(ask()).toEqual({ action: 'measure' });
+  });
+
+  it('answers with the stored peaks without measuring', () => {
+    expect(ask({ song: song([1, 2, 3]) })).toEqual({ action: 'return', peaks: [1, 2, 3] });
+  });
+
+  it('gives a song the viewer cannot open nothing, even when peaks are stored', () => {
+    expect(ask({ visible: false, song: song([1, 2, 3]) })).toEqual({ action: 'return', peaks: [] });
+  });
+
+  it('reads the measurement already running instead of starting another', () => {
+    expect(ask({ runningWorkflowId: 'wf-1' })).toEqual({ action: 'read', workflowId: 'wf-1' });
+  });
+
+  it.each([
+    ['a song that recently failed', { failed: true }],
+    ['an image that is not a song', { song: { ...song(), type: 'image' } }],
+    [
+      'a song whose file the orchestrator may not fetch',
+      { song: { ...song(), urlAllowed: false } },
+    ],
+    ['a missing image', { song: null }],
+  ])('does not measure %s', (_case, over) => {
+    expect(ask(over)).toEqual({ action: 'return', peaks: [] });
   });
 });

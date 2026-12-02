@@ -6817,7 +6817,7 @@ export type Track = {
   genre: string | null;
   /**
    * The waveform the player draws: `SONG_WAVEFORM_PEAKS` levels (0-255) from the orchestrator's
-   * audioPeaks step. Empty until the song is first drawn.
+   * audioPeaks step. Empty until a viewer's request has measured them.
    */
   peaks: Generated<number[]>;
 };

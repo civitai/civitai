@@ -38,3 +38,30 @@ export function readMeasuredPeaks(workflow: { status?: string } | undefined): Me
   if (parsed.success) return { state: 'measured', peaks: parsed.data.steps[0].output.peaks };
   return UNFINISHED.has(workflow?.status ?? '') ? { state: 'running' } : { state: 'unusable' };
 }
+
+export type SongPeaksStep =
+  | { action: 'return'; peaks: number[] }
+  | { action: 'read'; workflowId: string }
+  | { action: 'measure' };
+
+/**
+ * What a request for a song's peaks does: answer with what is stored (nothing for a song the viewer
+ * can't open, or one that recently failed), read the measurement already running, or start one.
+ */
+export function nextSongPeaksStep({
+  visible,
+  song,
+  failed,
+  runningWorkflowId,
+}: {
+  visible: boolean;
+  song: { type: string; urlAllowed: boolean; track: { peaks: number[] } | null } | null;
+  failed: boolean;
+  runningWorkflowId: string | null;
+}): SongPeaksStep {
+  if (!visible || !song || song.type !== 'audio') return { action: 'return', peaks: [] };
+  if (song.track?.peaks.length) return { action: 'return', peaks: song.track.peaks };
+  if (failed || !song.urlAllowed) return { action: 'return', peaks: [] };
+  if (runningWorkflowId) return { action: 'read', workflowId: runningWorkflowId };
+  return { action: 'measure' };
+}
