@@ -815,7 +815,7 @@ describe('the contract file', () => {
       hook_unavailable:
         'needs a hook source and a runner, which the request table cannot express yet; doc-store-api.hooks.test.ts',
       not_supported_here:
-        'the signed internal route (doc-store-api.unchanged-writes.test.ts), and an index query on a collection with a readHook (doc-store-api.read-hooks.test.ts), which the request table cannot express',
+        'the signed internal route (doc-store-api.unchanged-writes.test.ts), and an index query on a collection with a readHook (doc-store-api.hooks.test.ts, "read hooks on the read path"), which the request table cannot express',
       stale_major:
         'raised only on the signed internal route, never the public one; doc-store-api.unchanged-writes.test.ts',
       removed:
@@ -5344,7 +5344,7 @@ describe('the app-data shadow read: handed each list after the response, never a
   });
 
   // A SERVED (200) list of a read-hooked collection never reaching the shadow needs a read runner,
-  // which this file has none of: that case is `doc-store-api.read-hooks.test.ts` ("the app-data
+  // which this file has none of: that case is `doc-store-api.hooks.test.ts` ("the app-data
   // shadow is skipped for a read-hooked list"). Here the hook cannot run, so the read fails closed.
   it('a list of a read-hooked collection with no read runner fails closed, and the shadow is handed nothing', async () => {
     const { token, claims } = await twoPrivateDocs(readHookedOn('prefs'));
