@@ -216,6 +216,10 @@ export type BankableLedger = {
 export type BankableAmount = BankableLedger & {
   /** What may still be banked this month, before the tier cap. Never negative. */
   remaining: number;
+  /** Banked since the cutover, this month included, net of extractions and their fees. */
+  banked: number;
+  /** How far paid to other users plus banked exceeds snapshot + earned (+ bought); later bankable earnings fill this before `remaining` grows. */
+  shortfall: number;
   /** Whether `bought` counted towards `remaining`. */
   boughtBankable: boolean;
 };
@@ -550,18 +554,22 @@ export function withBankedThisMonth(
 ): BankableAmount {
   // What the creator paid other users comes out of what they earned, then out of the snapshot.
   // Both are totals since the cutover, so later earnings make up the snapshot first.
-  const remaining = Math.max(
-    0,
+  const banked = ledger.consumed + bankedThisMonth;
+  const sum =
     ledger.snapshot +
-      ledger.earned +
-      // A ledger cached before `bought` existed has none.
-      (boughtBankable ? ledger.bought ?? 0 : 0) -
-      // A ledger cached before `spent` existed has none.
-      (ledger.spent ?? 0) -
-      ledger.consumed -
-      bankedThisMonth
-  );
-  return { ...ledger, remaining, boughtBankable };
+    ledger.earned +
+    // A ledger cached before `bought` existed has none.
+    (boughtBankable ? ledger.bought ?? 0 : 0) -
+    // A ledger cached before `spent` existed has none.
+    (ledger.spent ?? 0) -
+    banked;
+  return {
+    ...ledger,
+    remaining: Math.max(0, sum),
+    banked,
+    shortfall: Math.max(0, -sum),
+    boughtBankable,
+  };
 }
 
 export async function getBankableAmount(

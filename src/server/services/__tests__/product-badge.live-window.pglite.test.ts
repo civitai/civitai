@@ -101,6 +101,18 @@ describe('getProductsWithBadges', () => {
     expect(row.currentBadge?.name).toBe('dec-2026 badge');
   });
 
+  it("shows the month's badge on the 1st before its window opens", async () => {
+    await product(url('nov-2026'));
+    await nov();
+    await dec();
+    await next2027();
+    at('2026-12-01T01:00:00Z');
+
+    const [row] = await getProductsWithBadges({});
+
+    expect(row.currentBadge?.name).toBe('dec-2026 badge');
+  });
+
   it('shows the newest badge already started when no badge is live (a gap between months)', async () => {
     await product(url('nov-2026'));
     await nov();

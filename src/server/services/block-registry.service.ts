@@ -51,7 +51,12 @@ import {
   toPublicBlockManifest,
   toPublicScreenshots,
 } from '~/server/schema/blocks/subscription.schema';
-import { isLaunchSlot, PAGE_SLOT_ID } from '~/shared/constants/slot-registry';
+import {
+  hasInstallSlot,
+  isLaunchSlot,
+  PAGE_SLOT_ID,
+  type InstallSlotManifest,
+} from '~/shared/constants/slot-registry';
 import { effectiveBlockScopes } from '~/shared/constants/block-effective-scopes';
 import {
   matureRatingAllowed,
@@ -3080,6 +3085,20 @@ export class BlockRegistry {
     if (!block) throw throwNotFoundError('App block not found') as never;
     if (block.status !== 'approved') {
       throw throwBadRequestError('App block is not approved') as never;
+    }
+    // INSTALL-SLOT GATE. A blanket row only takes effect through slot rendering
+    // (`listForModel`, `resolveBlockInstance`), and both require the manifest to target
+    // the slot (`manifest @> {"targets":[{"slotId": <model slot>}]}` /
+    // `manifestTargetsSlot`). An app with no non-page target (a page-only app,
+    // stateless by decision) can never match, so a row written for it renders nowhere,
+    // and the card/detail page offer no Install/Manage for it. `hasInstallSlot` is the
+    // same shared predicate those surfaces use, so "can install" and "may hold a
+    // subscription row" cannot disagree. Applies to every caller, moderators included.
+    // It admits ANY non-empty, non-page slot id, registered or not; manifest validation
+    // now refuses unknown ids, but an app approved before that validation existed can
+    // still carry one, and this check does not catch it.
+    if (!hasInstallSlot(block.manifest as InstallSlotManifest | null)) {
+      throw throwBadRequestError('This app has no install slot to subscribe to') as never;
     }
     // Empty arrays normalised to an empty TEXT[] in Postgres — the SQL
     // `array_length(... , 1) IS NULL` predicate treats that as "no filter."

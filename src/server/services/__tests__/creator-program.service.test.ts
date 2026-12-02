@@ -877,6 +877,8 @@ describe('getBanked after the bankable-amount cutover', () => {
       consumed: 0,
       bought: 0,
       remaining: 35000,
+      banked: 5000,
+      shortfall: 0,
       boughtBankable: false,
     });
     expect(mockFetchThroughCache).toHaveBeenCalledWith(
