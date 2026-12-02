@@ -69,12 +69,13 @@ import {
   BANKABLE_CUTOVER,
   CAP_DEFINITIONS,
   EXTRACTION_FEE_DESCRIPTION,
+  MIN_BANK_AMOUNT,
   MIN_CREATOR_SCORE,
   MIN_WITHDRAWAL_AMOUNT,
   PEAK_EARNING_WINDOW,
   WITHDRAWAL_FEES,
 } from '~/shared/constants/creator-program.constants';
-import { getCapForDefinition } from '~/shared/utils/creator-program.utils';
+import { getCapForDefinition, getMinBankAmount } from '~/shared/utils/creator-program.utils';
 import { creatorScoreCategorySumSql } from '~/shared/utils/creator-score';
 import { Flags } from '~/shared/utils/flags';
 import { CashWithdrawalMethod, CashWithdrawalStatus } from '~/shared/utils/prisma/enums';
@@ -82,7 +83,7 @@ import { withRetries } from '~/utils/errorHandling';
 import { signalClient } from '~/utils/signal-client';
 import { Prisma } from '@prisma/client';
 import { logToAxiom } from '~/server/logging/client';
-import { formatToLeastDecimals } from '~/utils/number-helpers';
+import { formatToLeastDecimals, numberWithCommas } from '~/utils/number-helpers';
 import { userUpdateCounter } from '~/server/prom/client';
 import { FLIPT_FEATURE_FLAGS, isFliptSync } from '~/server/flipt/client';
 import { refundExternalTransactionId } from '~/server/services/buzz-refund-id';
@@ -594,7 +595,6 @@ export async function bankBuzz(
 
   const monthAccount = getMonthAccount();
   const bankAccountType = getBankAccountType(buzzType);
-  // A function, not a value: `amount` is clamped below, and the deposit sends the clamped amount.
   const deposit = () => ({
     amount,
     fromAccountId: userId,
@@ -617,50 +617,61 @@ export async function bankBuzz(
     async () => {
       // With a key, a deposit the ledger already holds is this action's, from an earlier request
       // whose answer was lost. Looked up BEFORE the cap and bankable checks: they read a banked
-      // total that already includes it, and would clamp or refuse a retry whose Buzz moved.
-      if (keyedId !== undefined && keyed) {
-        let held: unknown;
+      // total that already includes it, and would refuse a retry whose Buzz moved.
+      const continueHeld = async (stage: string) => {
+        if (keyedId === undefined || !keyed) return undefined;
+        let held: Awaited<ReturnType<typeof getTransactionByExternalId>>;
         try {
           held = await getTransactionByExternalId(keyedId);
         } catch (lookupError) {
           throw keyed.paymentOutcomeUnknown(
             { externalTransactionId: keyedId, userId, amount },
-            'deposit lookup before checks failed',
+            stage,
             { lookupError }
           );
         }
-        if (held) {
-          // Resends under the held id (moves nothing) and refuses a deposit since refunded. The
-          // amount is not compared: the earlier attempt may have banked less than was asked (the
-          // cap or the bankable amount clamps it), and this retry resends the asked amount. The
-          // banked total is read from the ledger, so the held deposit's own amount is what counts.
-          await keyed.chargeByExternalId(
-            { ...deposit(), externalTransactionId: keyedId },
-            { reusable: true, declinedMessage, matchAmount: false }
-          );
-          await bustFetchThroughCache(`${REDIS_KEYS.CREATOR_PROGRAM.BANKED}:${userId}`);
-          return true;
-        }
-      }
+        if (!held) return undefined;
+        // Resends under the held id (moves nothing) and refuses a deposit since refunded. The
+        // amount is not compared: a deposit from before over-limit requests were refused may
+        // hold a lowered amount, and the ledger's amount is what was banked.
+        await keyed.chargeByExternalId(
+          { ...deposit(), externalTransactionId: keyedId },
+          { reusable: true, declinedMessage, matchAmount: false }
+        );
+        await bustFetchThroughCache(`${REDIS_KEYS.CREATOR_PROGRAM.BANKED}:${userId}`);
+        return { banked: held.amount, requested: amount };
+      };
+      const answered = await continueHeld('deposit lookup before checks failed');
+      if (answered) return answered;
 
       const banked = await getBankedBalance(userId, { fresh: true });
-      if (banked.cap.cap < banked.total + amount) amount = banked.cap.cap - banked.total;
       const bankable = await getBankableAmount(userId, banked.total, new Date(), {
         boughtBankable: isBoughtBuzzBankable(),
       });
-      if (bankable) {
-        if (bankable.remaining <= 0)
+      if (bankable && bankable.remaining <= 0)
+        throw throwBadRequestError(
+          'You have no bankable Buzz left. See the bankable Buzz breakdown for what counts.'
+        );
+      const max = Math.min(banked.cap.cap - banked.total, bankable?.remaining ?? Infinity);
+      if (max <= 0) throw throwBadRequestError('You have reached your banking cap for this month.');
+      const min = getMinBankAmount(max);
+      // Refuse, never lower: the user confirmed this exact amount.
+      if (amount > max || amount < min) {
+        // A retry whose deposit the first lookup missed has that deposit in `banked` by now.
+        const late = await continueHeld('deposit lookup before refusing failed');
+        if (late) return late;
+        if (amount > max)
           throw throwBadRequestError(
-            'You have no bankable Buzz left. See the bankable Buzz breakdown for what counts.'
+            `You can bank at most ${numberWithCommas(max)} Buzz right now.`
           );
-        amount = Math.min(amount, bankable.remaining);
+        throw throwBadRequestError(
+          min < MIN_BANK_AMOUNT
+            ? `Only your full remaining ${numberWithCommas(min)} Buzz can be banked right now.`
+            : `The minimum deposit is ${numberWithCommas(min)} Buzz.`
+        );
       }
-      if (amount <= 0) throw new Error('Amount exceeds cap');
 
       if (keyedId !== undefined && keyed) {
-        // matchAmount: false on purpose; an earlier attempt may have banked a differently
-        // clamped amount. The ledger is the only record of the deposit, so there is no row to
-        // write under a lock.
         await keyed.chargeByExternalId(
           { ...deposit(), externalTransactionId: keyedId },
           { reusable: true, declinedMessage, matchAmount: false }
@@ -670,7 +681,7 @@ export async function bankBuzz(
       }
 
       await bustFetchThroughCache(`${REDIS_KEYS.CREATOR_PROGRAM.BANKED}:${userId}`);
-      return true;
+      return { banked: amount, requested: amount };
     }
   );
   // Null also means Redis could not take the lock, not only that another deposit holds it.
@@ -690,6 +701,8 @@ export async function bankBuzz(
     target: SignalMessages.CompensationPoolUpdate,
     data: compensationPool,
   });
+
+  return deposited;
 }
 
 export async function extractBuzz(userId: number) {
