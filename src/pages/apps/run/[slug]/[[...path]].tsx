@@ -20,6 +20,8 @@ import { readListingBetaBySlugForRender } from '~/server/services/blocks/app-lis
 import { recordAppListingOpen } from '~/server/services/blocks/app-listing-open.service';
 import { isAppBlocksPrivateRunEnabled } from '~/server/services/app-blocks-flag';
 import { resolvePrivateRunAccess } from '~/server/services/blocks/private-run-access.service';
+import { readAppBlockListingVisibility } from '~/server/services/blocks/app-listing-visibility.service';
+import { pageAppRunVisibleTo } from '~/server/services/blocks/page-run-visibility.service';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { ratingAllowedOnHost } from '~/server/utils/server-domain';
 import { getServerBrowsingLevel } from '~/server/utils/browsing-level';
@@ -238,8 +240,12 @@ export const getServerSideProps = createServerSideProps<PageProps>({
     // the launch). Signed-out viewers have no hides and skip it. The service is imported
     // LAZILY, like the router does: its static chain (user.service → the db clients and the
     // server env) would otherwise load for every importer of this page module, signed in or not.
+    //
+    // The fourth read is the backing listing's visibility LEVEL, for the run gate below. Keyed on
+    // the slug through the block's `block_id`, so it issues with the others rather than after
+    // the resolve. Unlike the beta and hide reads it does NOT fail open: it decides admission.
     const viewerId = session?.user?.id;
-    const [page, beta, hiddenForViewer] = await Promise.all([
+    const [resolvedPage, beta, hiddenForViewer, listingLevel] = await Promise.all([
       BlockRegistry.resolvePageBlockBySlug(slug, { db: 'read' }),
       readListingBetaBySlugForRender(slug, dbRead),
       viewerId != null
@@ -247,14 +253,36 @@ export const getServerSideProps = createServerSideProps<PageProps>({
             .then(({ isMyAppHidden }) => isMyAppHidden({ userId: viewerId, slug }))
             .catch(() => false)
         : false,
+      readAppBlockListingVisibility({ blockId: slug }, dbRead),
     ]);
+
+    // ── THE LISTING'S VISIBILITY LEVEL ─────────────────────────────────────────
+    // 🔴 A viewer the listing's level excludes (a moderators-only, testers-only or private
+    // listing) is folded into the resolver's own `null`, so they take EXACTLY the path a
+    // missing slug takes: the private-run fallback below, which refuses every approved app,
+    // then the same bare 404. Checked before every gate that reveals anything about the app
+    // (the browsing-level notice names its rating) and before the play is recorded. The rule
+    // and who it admits (moderators, the owner and accepted collaborators, the viewer's
+    // cohort) live in `pageAppRunVisibleTo`, shared with the page-token mint.
+    const page =
+      resolvedPage &&
+      (await pageAppRunVisibleTo({
+        appBlockId: resolvedPage.appBlockId,
+        level: listingLevel,
+        viewer: session?.user,
+        db: 'read',
+      }))
+        ? resolvedPage
+        : null;
 
     // ── PRIVATE RUN — THE DELISTED/SUSPENDED FALLBACK ──────────────────────────
     // 🔴 A FALLBACK BEHIND A NULL, NEVER A BRANCH INSIDE THE PUBLIC GATE. The resolve
     // above is UNCHANGED and still `status:'approved'`-only, so a public request cannot
     // reach a non-approved block by any path through this file — that property is
     // preserved BY CONSTRUCTION, not by a condition someone has to keep correct. We only
-    // get here when the approved-only resolver has already returned nothing.
+    // get here when the approved-only resolver has already returned nothing, or when the
+    // listing-level gate above refused an approved app — which this fallback refuses too
+    // (`'approved'`), so that viewer ends on the same 404 as a missing slug.
     //
     // This is the SAME SHAPE the token mint already uses (`resolvePageBlock` → null →
     // `tryPrivateRunMint`, `src/pages/api/v1/block-tokens/index.ts`). That symmetry is the

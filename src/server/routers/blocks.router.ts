@@ -2418,8 +2418,7 @@ async function createBlockTextToImageStep(opts: {
  *   3. Everyone else: the block's canonical listing must be visible to their audience floor
  *      under EXACTLY the predicate the store detail uses (`listingVisibleInStore`, the
  *      app-layer twin of `listingLevelVisibilityFilter`). So `private` is refused to every
- *      non-owner: "anyone with the link can still open it" is a promise about the RUN route,
- *      which never reads the level — the store detail 404s a private listing too.
+ *      non-owner, as the store detail and the run route (`pageAppRunVisibleTo`) refuse it.
  *   4. No listing at all → refused (fail closed: there is no level to admit anyone by).
  *
  * A refusal is surfaced by the caller as the SAME `NOT_FOUND` a missing app produces.
