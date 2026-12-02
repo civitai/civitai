@@ -518,11 +518,16 @@ describe('syncEventHats -> engine', () => {
         'Image:102',
       ]);
       await db.pg.exec(`UPDATE "EventCosmeticPlacement" SET "endedAt" = now()`);
-      await syncOwnersEventHats([
-        { userId: OWNER, entityType: 'Image', entityId: 100 },
-        { userId: OWNER, entityType: 'Image', entityId: 101 },
-        { userId: OTHER, entityType: 'Image', entityId: 102 },
-      ]);
+      await syncOwnersEventHats(
+        [
+          { userId: OWNER, entityType: 'Image', entityId: 100 },
+          { userId: OWNER, entityType: 'Image', entityId: 101 },
+          { userId: OTHER, entityType: 'Image', entityId: 102 },
+        ],
+        // The event's own clock, not the wall's: once the event has ended for real, a revoke
+        // judged at today's date no-ops and this would test the calendar instead of the sync.
+        LIVE
+      );
       expect(Object.fromEntries(hashes.get(keys.hats)!)).toEqual({});
       expect(log.slice(3).map((e) => e.v)).toEqual(['', '', '']);
     });

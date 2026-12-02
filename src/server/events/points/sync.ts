@@ -399,16 +399,20 @@ async function syncOwnerOneEvent(
 }
 
 // The owners of several placements that just changed together, e.g. a revoke across many holders.
-// Past OWNER_BATCH_MAX owners it runs one full reconcile instead.
-export async function syncOwnersEventHats(placements: (HatEntity & { userId: number })[]) {
+// Past OWNER_BATCH_MAX owners it runs one full reconcile instead. `now` is the clock every owner's
+// sync (or the reconcile) is judged at, as for `syncOwnerEventHats`; callers pass nothing.
+export async function syncOwnersEventHats(
+  placements: (HatEntity & { userId: number })[],
+  now = new Date()
+) {
   const byOwner = new Map<number, HatEntity[]>();
   for (const { userId, ...entity } of placements)
     byOwner.set(userId, [...(byOwner.get(userId) ?? []), entity]);
   if (byOwner.size > OWNER_BATCH_MAX) {
-    await syncEventHats().catch((error) =>
+    await syncEventHats(now).catch((error) =>
       logSyncError('syncOwnersEventHats', error, { owners: byOwner.size })
     );
     return;
   }
-  for (const [ownerId, touched] of byOwner) await syncOwnerEventHats(ownerId, touched);
+  for (const [ownerId, touched] of byOwner) await syncOwnerEventHats(ownerId, touched, now);
 }
