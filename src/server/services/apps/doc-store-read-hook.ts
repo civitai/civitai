@@ -65,11 +65,9 @@
 // every pod that serves the storage route: until then every read of a read-hooked collection there
 // answers 503. Each process publishes `civitai_app_block_storage_read_hook_runner_configured` (1/0,
 // evaluated on every scrape by /api/metrics, `refreshReadHookRunnerConfigured` below); the switch
-// waits for that gauge to read 1 on every pod that serves the storage route (civitai-dp-prod's
-// -api pool, its Flagger -primary, and -trpc). The SSR, -jobs and -resource-intent pools read 0
-// by design: they do not serve the route. One exception reaches a 0 pool anyway: a request routed
-// to the canary can land on the SSR canary, where a read of a read-hooked collection fails closed
-// (503).
+// waits for that gauge to read 1 on every pod that serves the storage route (ask an infra owner
+// which pools those are). A pod that does not serve the route reads 0 by design; a read of a
+// read-hooked collection that reaches one anyway fails closed (503).
 import type { Registry } from 'prom-client';
 import { logToAxiom } from '~/server/logging/client';
 import {
@@ -92,7 +90,7 @@ import {
   HOOK_UNAVAILABLE_RETRY_AFTER_SECONDS,
   isHookRunnerOffline,
   loadHookSource,
-  normalizeHookRunnerSecret,
+  hookRunnerConfigFrom,
   postToHookRunner,
   type HookRunnerConfig,
 } from '~/server/services/apps/doc-store-hook';
@@ -127,9 +125,8 @@ export const READ_CLIENT_MS_PER_DOC = 1;
 /**
  * Per KiB of the request: the runner's input credit (`READ_HOST_MS_PER_KIB`, 0.1) plus its copy
  * into and out of the worker (`READ_TRANSFER_MS_PER_KIB`, 0.1) plus the request thread parsing,
- * validating and hashing the body and signing the answer, outside any worker (measured ~0.06 ms per
- * KiB: 609 ms over HTTP against 241 ms in the worker for a 6.4 MB page; README "Large documents"),
- * rounded up to 0.1.
+ * validating and hashing the body and signing the answer, outside any worker (the runner README,
+ * "Large documents"), rounded up to 0.1.
  */
 export const READ_CLIENT_MS_PER_KIB = 0.3;
 
@@ -146,8 +143,7 @@ export function clampReadHookTimeoutMs(ms: number | undefined): number {
  * `readBudgetMs` (`timeoutMs` + 0.25 ms per document + 0.2 ms per KiB + 30 ms) + 100 ms from
  * dispatch; before dispatch the call can queue, and the request thread parses the body; then the
  * network. So: `timeoutMs` + 1 ms per document + 0.3 ms per KiB + 30 + 100 (backstop) + 250 (queue)
- * + 100 (network). For the largest page (100 documents, ~6.4 MB, `timeoutMs` 500) that is ~2.9 s;
- * for a get of a small document at the default 50 ms, ~531 ms. Shorter turns a slow but healthy
+ * + 100 (network). Shorter turns a slow but healthy
  * page into `hook_unavailable`; a page queued behind another app's slowest page can still meet it,
  * and is refused (fail closed), never served unhooked.
  */
@@ -169,10 +165,10 @@ export function readHookClientTimeoutMs(
 
 /** The read runner's URL and secret from the environment, or null when either is unset or blank. */
 export function readHookRunnerConfig(): HookRunnerConfig | null {
-  const url = (env.STORAGE_HOOK_READ_RUNNER_URL ?? '').trim();
-  const secret = normalizeHookRunnerSecret(env.STORAGE_HOOK_READ_RUNNER_SECRET);
-  if (!url || secret.length < 32) return null;
-  return { url: url.replace(/\/+$/, ''), secret };
+  return hookRunnerConfigFrom(
+    env.STORAGE_HOOK_READ_RUNNER_URL,
+    env.STORAGE_HOOK_READ_RUNNER_SECRET
+  );
 }
 
 /**

@@ -2581,19 +2581,22 @@ describe('read hooks on the read path', () => {
       expect(runner.reads).toHaveLength(0);
     });
 
-    it('keyPrefix and the key/createdAt/updatedAt sorts are allowed', async () => {
+    it('keyPrefix and the key/createdAt/updatedAt sorts are allowed, and applied', async () => {
       const { P } = freshReadApps();
-      await seed(P, V1, 'cards', ['x']);
+      const keys = await seed(P, V1, 'cards', ['x', 'y', 'z']);
       const token = await mint(P, V1);
-      const allowed: Record<string, string>[] = [
-        { keyPrefix: '0' },
-        { sort: 'key' },
-        { sort: '-createdAt' },
-        { sort: 'updatedAt' },
-      ];
-      for (const query of allowed) {
+      const served = async (query: Record<string, string>) => {
         const r = await call({ token, method: 'GET', path: '/cards', query });
         expect(r.status, JSON.stringify(query)).toBe(200);
+        return (r.body.items as { key: string }[]).map((i) => i.key);
+      };
+      // keyPrefix narrows the page to the one key it names, not every document or none.
+      expect(await served({ keyPrefix: keys[1] })).toEqual([keys[1]]);
+      // The key sort orders by key.
+      expect(await served({ sort: 'key' })).toEqual([...keys].sort());
+      // The timestamp sorts serve every document (their order can tie within a millisecond).
+      for (const sort of ['-createdAt', 'updatedAt']) {
+        expect((await served({ sort })).sort(), sort).toEqual([...keys].sort());
       }
     });
 

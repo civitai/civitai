@@ -1383,7 +1383,7 @@ export function ensureRegisterAppBlockRuntimeMetrics(reg: Registry = client.regi
   );
 
   // One increment per READ-hook page the document-store read path asked for
-  // (apps/doc-store-read-hook.ts), by outcome. A get is a page of one document, a list or batch get
+  // (services/apps/doc-store-read-hook.ts), by outcome. A get is a page of one document, a list or batch get
   // one page. `ok` is a page the hook answered document by document; `timeout`, `oom`,
   // `stack_overflow` and `load` (the module did not load) are page faults, the whole page hidden;
   // `unavailable` and `offline` are the fail-closed outcomes (the read was refused 503).
@@ -1414,7 +1414,7 @@ export function ensureRegisterAppBlockRuntimeMetrics(reg: Registry = client.regi
   );
   // 1 when this process has a read runner configured (`STORAGE_HOOK_READ_RUNNER_URL` and a
   // `STORAGE_HOOK_READ_RUNNER_SECRET` of at least 32 characters), 0 otherwise. Labelless, evaluated
-  // on every scrape by /api/metrics (apps/doc-store-read-hook.ts `refreshReadHookRunnerConfigured`).
+  // on every scrape by /api/metrics (services/apps/doc-store-read-hook.ts `refreshReadHookRunnerConfigured`).
   // The precondition for switching `readHooks` on: while it reads 0, every read of a read-hooked
   // collection answers 503 (fail closed), so that switch must wait for 1 on every site pod.
   const storageReadHookRunnerConfigured = getOrCreateGauge(

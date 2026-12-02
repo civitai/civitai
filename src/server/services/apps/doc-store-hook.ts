@@ -175,12 +175,23 @@ export function normalizeHookRunnerSecret(raw: string | undefined): string {
   return (raw ?? '').trim();
 }
 
-/** The runner's URL and secret from the environment, or null when either is unset or blank. */
-export function hookRunnerConfig(): HookRunnerConfig | null {
-  const url = (env.STORAGE_HOOK_RUNNER_URL ?? '').trim();
-  const secret = normalizeHookRunnerSecret(env.STORAGE_HOOK_RUNNER_SECRET);
+/**
+ * A runner's config from its URL and secret: null when the URL is blank or the secret (normalised)
+ * is under 32 characters; the URL loses trailing slashes. Shared by the write and read runners.
+ */
+export function hookRunnerConfigFrom(
+  rawUrl: string | undefined,
+  rawSecret: string | undefined
+): HookRunnerConfig | null {
+  const url = (rawUrl ?? '').trim();
+  const secret = normalizeHookRunnerSecret(rawSecret);
   if (!url || secret.length < 32) return null;
   return { url: url.replace(/\/+$/, ''), secret };
+}
+
+/** The runner's URL and secret from the environment, or null when either is unset or blank. */
+export function hookRunnerConfig(): HookRunnerConfig | null {
+  return hookRunnerConfigFrom(env.STORAGE_HOOK_RUNNER_URL, env.STORAGE_HOOK_RUNNER_SECRET);
 }
 
 export const sha256Hex = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
