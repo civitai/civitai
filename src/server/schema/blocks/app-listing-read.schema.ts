@@ -245,8 +245,9 @@ export type ListingCard = {
   coverUrl: string | null;
   /**
    * The cover's playable MP4 rendition when the cover is a short video, else absent/null.
-   * `coverUrl` is then its poster. Optional: a producer that cannot see the media type (the read
-   * model) leaves it out, and the card shows the still.
+   * `coverUrl` is then its poster. Optional: a producer that predates the field leaves it out,
+   * and the card shows the still. The read model carries it from the stream's cover item
+   * (`videoUrl`, `registryListingMedia`).
    */
   coverVideoUrl?: string | null;
   creator: ListingCreatorChip | null;

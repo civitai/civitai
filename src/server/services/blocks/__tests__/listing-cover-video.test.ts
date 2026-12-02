@@ -147,8 +147,14 @@ describe('persistListingAssetImage — a declared video is refused before anythi
   });
 
   it('an undeclared upload still takes the image path (a video there is unreadable as an image)', async () => {
-    putVideo(mp4Head(), 3 * MiB);
-    await expect(persistDeclared('image/png')).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    // The whole object is the MP4 head, well under every image cap, so the refusal is the image
+    // decoder's, not a size check that would fire on either path.
+    const head = mp4Head();
+    putVideo(head, head.byteLength);
+    await expect(persistDeclared('image/png')).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: "That image couldn't be read. Try a different PNG, JPEG or WebP.",
+    });
     expect(probeVideo).not.toHaveBeenCalled();
   });
 });
