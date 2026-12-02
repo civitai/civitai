@@ -4,6 +4,7 @@ import { sql, type Kysely } from 'kysely';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { addDays, dayStart, utcDay, type Day } from '../daily/days';
+import { shieldCapFor } from '../daily/config';
 import { liveStreak, shieldCoversToday, streakAfterReset } from '../daily/streak';
 import { servableItems } from '../queue/queue.service';
 import { metrics } from '../metrics';
@@ -160,6 +161,7 @@ async function withStreakAtRisk(db: Kysely<DB>, day: Day): Promise<number[]> {
     )
     .select([
       'pl.userId',
+      'pl.rankType',
       'k.streak',
       'k.shields',
       sql<string>`k."lastWatchDay"::text`.as('lastWatchDay'),
@@ -183,7 +185,8 @@ async function withStreakAtRisk(db: Kysely<DB>, day: Day): Promise<number[]> {
         row.startAt,
         row.watchCompletedAt
       );
-      return liveStreak(state, day) > 0 && !shieldCoversToday(state, day);
+      const cap = shieldCapFor(row.rankType);
+      return liveStreak(state, day, cap) > 0 && !shieldCoversToday(state, day, cap);
     })
     .map((row) => row.userId);
 }

@@ -378,6 +378,39 @@ export function paidToUsersSql(userId: number, { from, to }: { from: Date; to?: 
   `;
 }
 
+export type BankableMark = 'bankable' | 'notBankable' | 'usesBankable' | 'banked';
+
+/**
+ * Conditions for a transaction's mark, in precedence order (they feed `multiIf`). `bankable` mirrors
+ * the ledger's `earned`, plus `bought` when `boughtBankable` (as in `withBankedThisMonth`),
+ * `usesBankable` the direct leg of `paidToUsersSql`, `banked` the `bank` rows of `consumed`.
+ */
+export function bankableMarkConditions(
+  userId: number,
+  { boughtBankable = false }: { boughtBankable?: boolean } = {}
+): Record<BankableMark, string> {
+  const sinceCutover = `date >= ${clickhouseDateTime(BANKABLE_CUTOVER)}`;
+  const toMyBank = `toAccountId = ${userId} AND toAccountType IN (${buzzBankTypesSql}) AND ${sinceCutover}`;
+  const fromMyBank = `fromAccountId = ${userId} AND fromAccountType IN (${buzzBankTypesSql})`;
+  const paidToUser = `fromAccountId = ${userId} AND toAccountId > 0 AND toAccountId != ${userId} AND toAccountType IN (${buzzBankTypesSql}) AND ${sinceCutover}`;
+  return {
+    bankable: boughtBankable
+      ? `${toMyBank} AND (${BANKABLE_EARNING_PREDICATE_SQL} OR ${PLATFORM_PURCHASE_SQL})`
+      : `${toMyBank} AND ${BANKABLE_EARNING_PREDICATE_SQL}`,
+    usesBankable: `${paidToUser} AND ${BANKABLE_EARNING_PREDICATE_SQL} AND ${RECEIVED_FROM_USER_SQL}`,
+    banked: `${fromMyBank} AND ${sinceCutover} AND type = 'bank'`,
+    // An extraction hands banked Buzz back, and a transfer to oneself moves nothing.
+    notBankable: `${toMyBank} AND fromAccountId != ${userId} AND type != 'extract'`,
+  };
+}
+
+/** A row matching no condition gets `''` and is not marked (pre-cutover rows, for one). */
+export function bankableMarkSql(userId: number, options: { boughtBankable?: boolean } = {}) {
+  return `multiIf(${Object.entries(bankableMarkConditions(userId, options))
+    .map(([mark, condition]) => `(${condition}), '${mark}'`)
+    .join(', ')}, '')`;
+}
+
 /** A day past what is stored: a row landing later than that would be left out of it for good. */
 const SPENT_SETTLE_MS = 24 * 60 * 60 * 1000;
 
