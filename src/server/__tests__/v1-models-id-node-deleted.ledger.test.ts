@@ -181,10 +181,13 @@ const CACHE_WRITERS: CacheRow[] = [
   {
     // The Training Data listing rule set the Node builds list by (feed-go-training-data-rules.ts):
     // the Go service lists a Training Data file on this route only while the hash's live fields are
-    // exactly its own rule set. Each field lives 5 minutes after its last write. `[id]` wrote it on
-    // every request; the list still does. Once the scheduled writer (its own change,
-    // `training-data-rules-live-writer`, registered in run-jobs) is on main, it is pinned here in
-    // place of the list's site, which the list's deletion removes.
+    // exactly its own rule set. Each field lives 5 minutes after its last write. `[id]`'s per-request
+    // call goes with its handler (pinned below). The surviving writer is the scheduled job of #11238
+    // (`training-data-rules-live-writer`, every minute, registered in run-jobs), which becomes the
+    // key's only writer and removes the handlers' per-request calls; this deletion merges only once
+    // it is live. Until #11238 is on main the list's per-request call is the writer on this base and
+    // is pinned here; #11238 removes it, so this row fails then and is re-pinned to the job's file
+    // and its run-jobs registration.
     key: 'feed-go:training-data-rules-live',
     writers: [
       {
