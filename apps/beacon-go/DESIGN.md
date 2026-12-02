@@ -453,8 +453,9 @@ insert carries the same random `insert_deduplication_token`, with `async_insert_
 `deduplicate_blocks_in_dependent_materialized_views=1`, so an attempt that was in fact applied is
 dropped as a duplicate on the retry, in the table and in its materialized views (`impressions` ->
 `daily_impressions`). The token is per insert, never a hash of the rows, so two inserts with the same
-rows are both kept, as in Node. Each failed attempt logs one `clickhouse insert attempt failed` line
-(table, attempt, status, failure class, pod; never the rows or the error text), and every retried
+rows are both kept, as in Node. A failed attempt logs a `clickhouse insert attempt failed` line
+(table, attempt, status, failure class, pod, `suppressed`; never the rows or the error text), at
+most one per second per table and failure class, the next line counting those skipped; every retried
 insert is counted once in `beacon_go_track_batch_insert_retries_total{table, result}` with its final
 result.
 

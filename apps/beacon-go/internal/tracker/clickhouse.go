@@ -24,16 +24,21 @@ var ClickHouseSettings = [][2]string{
 // a 5xx had in fact been applied, the retry's block is dropped as a duplicate:
 //   - async_insert_deduplicate=1: deduplicate async inserts (off in the server's profile; under
 //     deduplicate_insert=backward_compatible_choice this turns it on). The dedup window for async
-//     inserts is the tables' replicated_deduplication_window_for_async_inserts (10000 per partition),
-//     far wider than the one retry's few seconds.
+//     inserts is the server's replicated_deduplication_window_for_async_inserts (the last 10000
+//     deduplicated async inserts, within 7 days; read 2026-12-02, the tables do not override it).
+//     Only inserts that ask for dedup (beacon-go's) fill it, and the retry comes at most ~11 s
+//     after the attempt it repeats, so the window holds while beacon-go sends fewer than ~900
+//     inserts per second to a table (not measured at 100%).
 //   - deduplicate_blocks_in_dependent_materialized_views=1: the same for the blocks the insert pushes
 //     into materialized views (impressions -> daily_impressions_mv -> daily_impressions). A block
 //     dropped as a duplicate at the source is not pushed to its views at all, which is what keeps a
 //     retry from counting twice in daily_impressions; this setting only adds the view-side check for
 //     an insert applied to the table but not to the view, a failure a client of
 //     wait_for_async_insert=0 never sees and so never retries. Set anyway because it is the
-//     documented recipe for retried inserts and costs nothing when no duplicate arrives
-//     (operator-approved settings, 2026-12-02).
+//     documented recipe for retried inserts (operator-approved settings, 2026-12-02).
+//
+// Not free: with dedup on, every insert (not only a retry) records its block id for the window, and
+// the extra settings give beacon-go's inserts their own async-insert buffer, apart from Node's.
 //
 // The token is random, not a hash of the rows: two different inserts with identical rows are both
 // kept, exactly as Node keeps them.

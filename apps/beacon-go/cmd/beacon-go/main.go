@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -90,20 +91,50 @@ func insertWriter(cfg *config.Config, metrics *server.Metrics, log *slog.Logger)
 	w.Observe = func(table string, d time.Duration) {
 		metrics.TrackerSendSeconds.WithLabelValues(table).Observe(d.Seconds())
 	}
-	w.AttemptFailed = insertFailureLogger(log, podName())
+	w.AttemptFailed = insertFailureLogger(log, podName(), time.Now)
 	w.Retried = func(table, result string) { metrics.TrackBatchInsertRetries.WithLabelValues(table, result).Inc() }
 	w.Start(cfg.ClickHouseWorkers, cfg.ClickHouseQueue)
 	return w
 }
 
-// insertFailureLogger logs one direct-insert attempt that failed: its table, the attempt number, the
-// status or transport-error class (tracker.FailureClass) and the pod. Never the rows, and never the
-// error's text (it can carry the request URL).
-func insertFailureLogger(log *slog.Logger, pod string) func(table string, attempt, status int, err error) {
+// insertFailureEvery is the most often one (table, failure class) pair is logged: during an outage
+// every insert fails, and one line per attempt would flood the log pipeline. The rest are counted in
+// the next line's `suppressed` (beacon_go_track_batch_insert_rows_total and
+// beacon_go_track_batch_insert_retries_total carry every failure).
+const insertFailureEvery = time.Second
+
+// insertFailureLogger logs a direct-insert attempt that failed: its table, the attempt number, the
+// status or transport-error class (tracker.FailureClass), the pod, and how many failures of the same
+// table and class were not logged since the last line (at most one line per pair per
+// insertFailureEvery). Never the rows, and never the error's text (it can carry the request URL).
+func insertFailureLogger(log *slog.Logger, pod string, now func() time.Time) func(table string, attempt, status int, err error) {
+	type key struct{ table, class string }
+	type state struct {
+		last       time.Time
+		suppressed int
+	}
+	var mu sync.Mutex
+	seen := map[key]*state{}
 	return func(table string, attempt, status int, err error) {
+		class := tracker.FailureClass(status, err)
+		t := now()
+		mu.Lock()
+		st := seen[key{table, class}]
+		if st == nil {
+			st = &state{}
+			seen[key{table, class}] = st
+		}
+		if !st.last.IsZero() && t.Sub(st.last) < insertFailureEvery {
+			st.suppressed++
+			mu.Unlock()
+			return
+		}
+		suppressed := st.suppressed
+		st.last, st.suppressed = t, 0
+		mu.Unlock()
 		log.Warn("clickhouse insert attempt failed",
 			"table", table, "attempt", attempt, "max_attempts", tracker.InsertAttempts,
-			"status", status, "class", tracker.FailureClass(status, err), "pod", pod)
+			"status", status, "class", class, "pod", pod, "suppressed", suppressed)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -63,7 +64,7 @@ func TestInsertWriterLogsAndRetries(t *testing.T) {
 	}
 	pod := podName()
 	want := map[string]any{"level": "WARN", "msg": "clickhouse insert attempt failed", "table": "feedEvents",
-		"attempt": float64(1), "max_attempts": float64(2), "status": float64(503), "class": "http_503", "pod": pod}
+		"attempt": float64(1), "max_attempts": float64(2), "status": float64(503), "class": "http_503", "pod": pod, "suppressed": float64(0)}
 	delete(rec, "time")
 	if len(rec) != len(want) {
 		t.Fatalf("log fields %v, want exactly %v", rec, want)
@@ -78,5 +79,32 @@ func TestInsertWriterLogsAndRetries(t *testing.T) {
 	}
 	if n := testutil.ToFloat64(metrics.TrackBatchInsertRows.WithLabelValues(beacon.TableFeedEvents, "ok")); n != 1 {
 		t.Fatalf("ok rows %v, want 1", n)
+	}
+}
+
+// During an outage every attempt fails: one (table, class) pair logs at most one line per second,
+// the next line carrying how many were skipped; another table or class is not held back by it.
+func TestInsertFailureLoggerThrottles(t *testing.T) {
+	var buf bytes.Buffer
+	now := time.Unix(1000, 0)
+	logf := insertFailureLogger(slog.New(slog.NewJSONHandler(&buf, nil)), "pod-a", func() time.Time { return now })
+	for range 5 {
+		logf("impressions", 1, 503, nil)
+	}
+	logf("feedEvents", 1, 503, nil)
+	logf("impressions", 2, 502, nil)
+	now = now.Add(insertFailureEvery)
+	logf("impressions", 1, 503, nil)
+	var got []string
+	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(l), &rec); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, fmt.Sprintf("%v/%v/%v", rec["table"], rec["class"], rec["suppressed"]))
+	}
+	want := "[impressions/http_503/0 feedEvents/http_503/0 impressions/http_502/0 impressions/http_503/4]"
+	if fmt.Sprint(got) != want {
+		t.Fatalf("lines %v, want %s", got, want)
 	}
 }
