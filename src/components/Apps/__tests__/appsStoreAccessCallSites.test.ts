@@ -28,13 +28,13 @@ import { describe, it, expect } from 'vitest';
  *   - `AppListingsMarketplaceBody.storeGate.browser.test.tsx` — the grid query gate
  *   - `hasAppsStoreAccess.test.ts`                 — the predicate + the SSR seam
  *
- * THREE of the eight sites are pinned STRUCTURALLY ONLY — `pages/apps/index.tsx`
+ * Some sites are pinned STRUCTURALLY ONLY — among them `pages/apps/index.tsx`
  * and `pages/apps/store-preview/[slug].tsx` (Next pages, no component harness) and
  * `components/Apps/RelatedListings.tsx` (its only existing test covers the pure
  * selection helper and never mounts the component, so it never touches
  * `useFeatureFlags` / `canSeeStore`). Those three are covered against REVERSION,
- * not against a wrong-argument call. Stated rather than implied. The seventh —
- * `appsNavVisibility.ts` — has behavioural cover in the same unit project
+ * not against a wrong-argument call. Stated rather than implied.
+ * `appsNavVisibility.ts` has behavioural cover in the same unit project
  * (`AppHeader/appsNavVisibility.test.ts`, which asserts the external-only and
  * catalog-only cohorts resolve `marketplace: true`), so its own argument IS
  * checked. The top-nav pill (`nav-registry.ts`) is NOT a site of this ledger any more:
@@ -55,15 +55,14 @@ import { describe, it, expect } from 'vitest';
  * other object — a source scan cannot see that, and no render-level test mounts this
  * hook.
  *
- * 🔴 AND THE SCOPE THAT MATTERS IN THE NODE TIER: five of the eight sites are pinned
+ * 🔴 AND THE SCOPE THAT MATTERS IN THE NODE TIER: most sites are pinned
  * STRUCTURALLY ONLY there, by this file — which is why a hole in its masker (see below) still
  * matters. (`appsNavVisibility` and `resolveAppsPageAccess` are the exceptions:
  * their behavioural tests are unit tests too — the resolver's cover is the two
  * `resolveAppsPageAccess` describe blocks inside `hasAppsStoreAccess.test.ts`. Two more are
  * browser-covered (`AppsRailNav`, `AppListingsMarketplaceBody`) and have no node-tier pin.
- * `nav-registry` was the third unit-covered exception until it moved to the nav-link
- * ledger at the bottom of this file. These counts date from an eight-site ledger; the
- * list below has grown since and is the authority.)
+ * `nav-registry` was a third unit-covered exception until it moved to the nav-link
+ * ledger at the bottom of this file. `STORE_GATE_SITES` below is the list; count it there.)
  *
  * 🔴 TWO MEASURED LIMITS OF THIS FILE — issue #3932, not fixed here. Read them
  * before treating a green run as "no site re-inlines the gate":
