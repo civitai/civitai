@@ -122,7 +122,12 @@ export const inquisitorActions = {
         now: queueDeps.now,
         poolCap: (await skillChecks()).poolCap,
         setImageLevel: async (imageId, level) => {
-          const written = await setImageLevelAsModerator({ cookie, imageId, level });
+          const written = await setImageLevelAsModerator({
+            cookie,
+            slot: locals.sessionSlot,
+            imageId,
+            level,
+          });
           if (!written.ok) {
             throw new OverrideWriteError('no moderator session to write the level with', false);
           }

@@ -1,7 +1,13 @@
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { mainAppBase, mainAppIsInternal, mainAppPublicHost } from '../main-app-base';
-import { hostSessionCookieName, parseCookieHeader, readSessionToken } from '@civitai/auth';
+import {
+  hostSessionCookieName,
+  parseCookieHeader,
+  readSessionToken,
+  sessionCookieNameForSlot,
+  type CookieSlot,
+} from '@civitai/auth';
 import { OverrideWriteError } from './override-error';
 
 const TIMEOUT_MS = 8000;
@@ -27,15 +33,20 @@ function httpsMainAppBase(): string {
  */
 export async function setImageLevelAsModerator({
   cookie,
+  slot,
   imageId,
   level,
 }: {
   cookie: string | null;
+  /** The slot whose session signed the moderator in; without it, the slot a cookie read picks. */
+  slot?: CookieSlot;
   imageId: number;
   level: number;
 }): Promise<{ ok: true } | { ok: false; reason: 'no-session' }> {
-  // The slot Knights' own guard reads: a host-mode Knights holds its session in the host-only cookie alone.
-  const name = cookie
+  // A host-mode Knights holds its session in the host-only cookie alone.
+  const name = slot
+    ? sessionCookieNameForSlot(slot)
+    : cookie
     ? readSessionToken(parseCookieHeader(cookie), { host: null })?.name
     : undefined;
   // The segment as the browser sent it, never decoded and re-encoded.
@@ -48,8 +59,7 @@ export async function setImageLevelAsModerator({
     : undefined;
   if (!session || /[;\r\n]/.test(session)) return { ok: false, reason: 'no-session' };
   const url = `${httpsMainAppBase()}/api/mod/image/set-nsfw-level`;
-  // Sent as the host-only slot, which the main app reads whatever its cookie mode; it skips the shared slot on a
-  // host-mode site.
+  // Sent as the host-only slot: the main app reads it in every cookie mode.
   const headers = {
     'content-type': 'application/json',
     cookie: `${hostSessionCookieName()}=${session}`,

@@ -500,6 +500,7 @@ describe('overriding the image level', () => {
   it('records no vote and leaves the review open and unclaimed when the main app refuses, so the mod can retry', async () => {
     const id = await reviewed(1);
     await voteWith(id, MOD_A, '8');
+    vi.mocked(logToAxiom).mockClear();
     const refusing = vi.fn(async () => {
       throw new OverrideWriteError('main app refused the rating (403)', false, 403);
     });
@@ -523,6 +524,7 @@ describe('overriding the image level', () => {
         },
       })
     );
+    expect(logToAxiom).toHaveBeenCalledTimes(1);
     expect(await votesOn(id)).toEqual([{ moderatorId: MOD_A, answer: '8' }]);
     expect(
       (await pg.query(`SELECT status,"claimedBy" FROM "KnightsInquisitorReview" WHERE id=$1`, [id]))
@@ -548,11 +550,15 @@ describe('overriding the image level', () => {
   it('closes the review when the write failed to answer but the image is now ruled at the agreed level', async () => {
     const id = await reviewed(1);
     await voteWith(id, MOD_A, '8');
+    vi.mocked(logToAxiom).mockClear();
     const landedSilently = vi.fn(async (imageId: number, level: number) => {
       await setImageLevel(imageId, level);
       throw new OverrideWriteError('main app did not answer the rating (TimeoutError)', true);
     });
     expect(await voteWith(id, MOD_B, '8', landedSilently)).toEqual({ status: 'confirmed' });
+    expect(vi.mocked(logToAxiom).mock.calls.map(([event]) => [event.type, event.details])).toEqual([
+      ['info', expect.objectContaining({ status: null, ambiguous: true, landed: true })],
+    ]);
     expect(await pool()).toEqual([
       { imageId: 1, pool: 'skillCheck', source: 'inquisitor', answer: '8' },
     ]);

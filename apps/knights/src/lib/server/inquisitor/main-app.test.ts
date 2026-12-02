@@ -51,6 +51,19 @@ describe('setImageLevelAsModerator', () => {
     );
   });
 
+  it('forwards the session from the slot that signed the moderator in, not a dead cookie in the other slot', async () => {
+    fetchMock.mockResolvedValue(new Response('{}', { status: 200 }));
+    await setImageLevelAsModerator({
+      cookie: `${NAME}=dead-shared; ${HOST_NAME}=host-session`,
+      slot: 'host',
+      imageId: 12,
+      level: 8,
+    });
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('cookie')).toBe(
+      `${HOST_NAME}=host-session`
+    );
+  });
+
   it("forwards Knights' own host-only session, which the main app reads in every cookie mode", async () => {
     fetchMock.mockResolvedValue(new Response('{}', { status: 200 }));
     expect(await write(`other=1; ${HOST_NAME}=host-session; theme=dark`)).toEqual({ ok: true });
