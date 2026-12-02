@@ -991,6 +991,10 @@ func run(log *slog.Logger) error {
 				AnswerQuery:             mc.AnswerQuery,
 				ServeQueryCursor:        mc.ServeQueryCursor,
 				ServeUsernameMiss:       mc.ServeUsernameMiss,
+				// The list filters served behind their own switches (off: the old fallback).
+				ServeFilters:      mc.ServeFilters,
+				ServeAvailability: mc.ServeAvailability,
+				ServeUser:         mc.ServeUser,
 				// FEED_GO_V1_MODELS_SERVE_OWN_USERNAME: a viewer's own username filter.
 				ServeOwnUsername: mc.ServeOwnUsername,
 				ResponseCacheTTL: mc.ResponseCacheTTL,

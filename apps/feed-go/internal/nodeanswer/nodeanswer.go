@@ -52,6 +52,10 @@ const (
 	// primary has a user for, as handleEndpointError writes it. Not decided by the request alone (both
 	// databases are read). FEED_GO_V1_MODELS_SERVE_USERNAME_MISS.
 	V1ModelsUserNotFound Kind = "v1-models-user-not-found"
+	// V1ModelsAvailabilityPrivate: the 401 getModelsRaw throws (throwAuthorizationError) for
+	// `availability=Private` when the listed user is not the viewer, as handleEndpointError writes it.
+	// FEED_GO_V1_MODELS_SERVE_AVAILABILITY.
+	V1ModelsAvailabilityPrivate Kind = "v1-models-availability-private"
 	// V1ImagesPageLimit: the 429 of `/api/v1/images`' paging guard. FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT.
 	V1ImagesPageLimit Kind = "v1-images-page-limit"
 	// V1ImagesFeedRefused: the 400 `/api/v1/images` answers a query the feed service refuses (a feed
