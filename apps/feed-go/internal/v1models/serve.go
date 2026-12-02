@@ -60,8 +60,8 @@ type DetailRequest struct {
 	// TrainingDataSQL is the Node Training Data rule-set id a sample carried (TrainingDataSQLHeader);
 	// "" = none (always so on a public request, whose header is never read).
 	TrainingDataSQL string
-	// Rules, on a public request, vouches for this build's rules when the Node builds now answering
-	// published exactly them; read only when the body has a Training Data candidate. With neither
+	// Rules, on a public request, vouches for this build's rules when the Node app published exactly
+	// them; read only when the body has a Training Data candidate. With neither
 	// vouching, a Training Data candidate falls back as drift.
 	Rules *TrainingDataRules
 }
