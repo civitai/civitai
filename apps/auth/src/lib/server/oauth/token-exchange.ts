@@ -208,11 +208,30 @@ export interface BlockExchangeRecord {
   blockJti: string;
 }
 
+/**
+ * What ties a token minted by the session token exchange (session-exchange.ts) to its user, the calling
+ * client and the session it came from. Introspection does not answer for these (it reads them as
+ * inactive), and no further exchange accepts them as a subject: the resource verifies them locally.
+ */
+export interface SessionExchangeRecord {
+  kind: 'session-exchange';
+  /** The subject session's family id (its `sid`, or its own `jti` for a root session). */
+  sid: string;
+  /** The subject session token's `jti`. */
+  sessionJti: string;
+  userId: number;
+  clientId: string;
+  resource: string;
+  scopeBits: bigint;
+  exp: number;
+}
+
 export type TokenRecord =
   | ExchangeRecord
   | ServiceTokenRecord
   | ServiceExchangeRecord
-  | BlockExchangeRecord;
+  | BlockExchangeRecord
+  | SessionExchangeRecord;
 
 /**
  * Mint an exchanged `at+jwt` and store its record: the one way the user exchange and the block exchange

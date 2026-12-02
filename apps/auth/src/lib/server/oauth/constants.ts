@@ -34,6 +34,8 @@ export const DEVICE_ID_TOKEN_TYPE = 'urn:civitai:token-type:device-id';
 /** An App Block token (the site's RS256 block JWT) as `subject_token`, for the block token exchange. */
 export const BLOCK_TOKEN_TYPE = 'urn:civitai:token-type:block-token';
 export const JWT_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:jwt';
+/** A hub session token as `subject_token`, for the session token exchange (session-exchange.ts). */
+export const SESSION_TOKEN_TYPE = 'urn:civitai:token-type:session';
 /** The only grant a service client holds: it gets resource tokens from the token route, nothing else. */
 export const SERVICE_GRANT = 'urn:civitai:grant:service';
 /** A worker device id, as sent in `subject_token` or read from a Salad token's machine id. */
