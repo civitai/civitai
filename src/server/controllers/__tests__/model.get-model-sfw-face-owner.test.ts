@@ -439,6 +439,7 @@ describe('model.getById face by host, signed out', () => {
       trainingDetails: {
         type: 'Character',
         samplePrompts: ['red sample prompt'],
+        samplesOverrides: [{ lyrics: 'red sample lyrics', duration: 30 }],
         negativePrompt: 'red negative prompt',
         continueFromEpoch: {
           air: 'urn:air:x',
@@ -574,6 +575,7 @@ describe('model.getById face by host, signed out', () => {
           'red-vae-file',
           'red-config-file',
           'red sample prompt',
+          'red sample lyrics',
           'red negative prompt',
           'red source version',
           'Red other model',

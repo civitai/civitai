@@ -206,8 +206,9 @@ export type ModelFaceAudience =
  * Which title and description a host serves a model with. On .com a mature model never shows its
  * .red text: it shows its .com pair only while that pair lists it there, else a neutral name. On
  * .red a viewer with no mature levels (anyone signed out included) gets a mature model's .com pair,
- * or the neutral name when it has none or the re-check took it off .com, while a link preview of a mature model shows its .red pair. A
- * link preview is otherwise drawn as for a signed-out viewer. The owner's or a moderator's editor
+ * or the neutral name when it has none or the re-check took it off .com. A link preview of a
+ * mature model shows its .red pair; otherwise a link preview is drawn as for a signed-out viewer.
+ * The owner's or a moderator's editor
  * read keeps the stored .red pair on either host.
  */
 export function servedModelFace(
@@ -273,6 +274,7 @@ export function neutralVersionText<
     trainedWords?: string[] | null;
     trainingDetails?: {
       samplePrompts?: string[];
+      samplesOverrides?: unknown[];
       negativePrompt?: string;
       continueFromEpoch?: { sourceVersionName?: string };
     } | null;
@@ -294,6 +296,7 @@ export function neutralVersionText<
         ? {
             ...version.trainingDetails,
             samplePrompts: [],
+            samplesOverrides: [],
             negativePrompt: undefined,
             continueFromEpoch: version.trainingDetails.continueFromEpoch && {
               ...version.trainingDetails.continueFromEpoch,

@@ -635,7 +635,7 @@ export const getModelHandler = async ({
       ...resolveModelFace(model, withSfwFace),
       ...servedModelText(model, servedFace, getDisplayName(model.type)),
       servedFace,
-      // Only meta text, and only signed out: a signed-in viewer's page and shares carry their own face.
+      // Crawlers look signed out, so only a signed-out page carries the preview pair.
       linkPreview:
         ctx.user || previewFace === servedFace ? null : linkPreviewText(model, previewFace),
       hasSfwFace: hasCompleteSfwFace(model),

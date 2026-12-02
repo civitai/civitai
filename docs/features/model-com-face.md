@@ -14,7 +14,8 @@ The face follows the viewer's browsing level, not only the site:
 
 - A viewer whose browsing level has no mature levels sees the .com face: everyone on civitai.com,
   anyone signed out, and a civitai.red viewer who has mature content turned off. On civitai.red
-  such a viewer sees a mature model that has no .com title under a neutral name instead.
+  such a viewer sees a mature model that has no .com title, or one the listing re-check took off
+  .com, under a neutral name instead.
 - Everyone else sees the .red listing.
 - Link previews (the og card and the page's og:/twitter: tags) on civitai.red show a mature model's
   .red listing, as built meta text only: the title and a description cut to 155 characters, never
