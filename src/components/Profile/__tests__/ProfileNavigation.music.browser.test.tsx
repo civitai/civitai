@@ -22,7 +22,26 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
         isRefetching: false,
       }),
     },
-    'userProfile.get': { useQuery: () => ({ data: { id: 7, username: 'alice', profile: {} } }) },
+    // Enough for the header's phone branch to render the real inline sidebar.
+    'userProfile.get': {
+      useQuery: () => ({
+        data: {
+          id: 7,
+          username: 'alice',
+          image: null,
+          profilePicture: null,
+          deletedAt: null,
+          bannedAt: null,
+          muted: false,
+          memorial: null,
+          rank: null,
+          cosmetics: [],
+          links: [],
+          stats: null,
+          profile: { location: null, bio: null, badgeId: null, showcaseItems: [] },
+        },
+      }),
+    },
   }),
 }));
 vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
@@ -33,19 +52,15 @@ vi.mock('~/components/UserSettings/hooks', async (orig) => ({
 vi.mock('~/components/HiddenPreferences/useApplyHiddenPreferences', () => ({
   useApplyHiddenPreferences: () => ({ items: [] }),
 }));
-// The header's phone branch renders the inline sidebar, which needs the whole app's providers;
-// these tests count tab bars, not sidebar content.
-vi.mock('~/components/Profile/ProfileSidebar', () => ({ ProfileSidebar: () => null }));
-vi.mock('~/components/CreatorJourney/useProfileAchievements', () => ({
-  useProfileAchievements: () => ({ count: 0 }),
-}));
 
+import { AccountProvider } from '~/components/CivitaiWrapped/AccountProvider';
 import {
   ContainerProvider,
   useContainerProviderStore,
 } from '~/components/ContainerProvider/ContainerProvider';
 import { ProfileHeader } from '~/components/Profile/ProfileHeader';
 import { ProfileNavigation, SubnavProfileNavigation } from '~/components/Profile/ProfileNavigation';
+import { BrowserSettingsProvider } from '~/providers/BrowserSettingsProvider';
 
 const musicTab = () => page.getByRole('link', { name: /music/i });
 
@@ -77,7 +92,13 @@ describe('the profile tabs in the site sub-navigation', () => {
       <div style={{ width }}>
         <ContainerProvider containerName={`profile-subnav-${width}`}>
           <SubnavProfileNavigation username="alice" />
-          {withHeader && <ProfileHeader username="alice" />}
+          {withHeader && (
+            <AccountProvider>
+              <BrowserSettingsProvider>
+                <ProfileHeader username="alice" />
+              </BrowserSettingsProvider>
+            </AccountProvider>
+          )}
         </ContainerProvider>
       </div>
     );
