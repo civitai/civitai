@@ -211,11 +211,10 @@ import {
 import {
   hasCompleteSfwFace,
   modelFaceSite,
-  neutralModelName,
   resolveModelFace,
   servedModelFace,
+  servedModelText,
   showsSfwFace,
-  type ServedModelFace,
 } from '~/shared/utils/model-sfw-face';
 import { getDisplayName } from '~/utils/string-helpers';
 import { getPrimaryFile, selectLiveLinkedComponents } from '~/server/utils/model-helpers';
@@ -313,13 +312,15 @@ export const getModelHandler = async ({
     const isOwner = ownerViewer?.id === model.user.id || !!ownerViewer?.isModerator;
     // The editor needs the stored .red pair; the page shows owners and mods the same face as everyone.
     const editorRead = isOwner && !!forEditor;
-    const servedFace: ServedModelFace = editorRead
-      ? 'own'
-      : servedModelFace(model, {
-          site: modelFaceSite(getRequestBoardDomainColor(ctx.req)),
-          showSfwFace: showsSfwFace(getRequestBrowsingLevel(ctx)),
-        });
+    const site = modelFaceSite(getRequestBoardDomainColor(ctx.req));
+    const servedFace = servedModelFace(model, site, {
+      kind: 'viewer',
+      showSfwFace: showsSfwFace(getRequestBrowsingLevel(ctx)),
+      editorRead,
+    });
     const withSfwFace = servedFace === 'face';
+    // The page's og:/twitter: tags are read by link previews, which get their own answer.
+    const previewFace = servedModelFace(model, site, { kind: 'linkPreview' });
 
     // Prevent non-owners from viewing scheduled/draft/unpublished models
     if (!isOwner && model.status !== ModelStatus.Published) {
@@ -621,11 +622,15 @@ export const getModelHandler = async ({
 
     return {
       ...resolveModelFace(model, withSfwFace),
-      ...(servedFace === 'neutral' && {
-        name: neutralModelName(getDisplayName(model.type)),
-        description: null,
-      }),
+      ...servedModelText(model, servedFace, getDisplayName(model.type)),
       servedFace,
+      linkPreview:
+        previewFace === servedFace
+          ? null
+          : {
+              face: previewFace,
+              ...servedModelText(model, previewFace, getDisplayName(model.type)),
+            },
       hasSfwFace: hasCompleteSfwFace(model),
       sfwName: isOwner ? model.sfwName : null,
       sfwDescription: isOwner ? model.sfwDescription : null,

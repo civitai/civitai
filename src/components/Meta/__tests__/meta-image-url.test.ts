@@ -181,3 +181,53 @@ describe('Meta og:image for a card drawn by host', () => {
     expect(ogOn('civitai.red')).toBe('https://civitai.com/api/og?type=model&id=1&v=2');
   });
 });
+
+// A link preview reads the og: and twitter: tags; the tab and search results read the rest.
+describe('Meta link-preview text', () => {
+  const tags = (props: Record<string, unknown>) => {
+    const html = renderToStaticMarkup(
+      createElement(Meta as (p: Record<string, unknown>) => ReturnType<typeof Meta>, {
+        canonical: '/x',
+        ...props,
+      })
+    );
+    const content = (attr: string) =>
+      html.match(new RegExp(`<meta ${attr} content="([^"]*)"`))?.[1] ?? null;
+    return {
+      title: html.match(/<title>([^<]*)<\/title>/)?.[1] ?? null,
+      metaTitle: content('name="title"'),
+      ogTitle: content('property="og:title"'),
+      twitterTitle: content('property="twitter:title"'),
+      description: content('name="description"'),
+      ogDescription: content('property="og:description"'),
+      twitterDescription: content('property="twitter:description"'),
+    };
+  };
+
+  it('gives link previews their own title and description when the page passes them', () => {
+    expect(
+      tags({
+        title: 'Page title',
+        description: 'Page description',
+        linkPreview: { title: 'Preview title', description: 'Preview description' },
+      })
+    ).toEqual({
+      title: 'Page title',
+      metaTitle: 'Page title',
+      ogTitle: 'Preview title',
+      twitterTitle: 'Preview title',
+      description: 'Page description',
+      ogDescription: 'Preview description',
+      twitterDescription: 'Preview description',
+    });
+  });
+
+  it('gives link previews the page text otherwise', () => {
+    const shown = tags({ title: 'Page title', description: 'Page description' });
+    expect([shown.ogTitle, shown.twitterTitle]).toEqual(['Page title', 'Page title']);
+    expect([shown.ogDescription, shown.twitterDescription]).toEqual([
+      'Page description',
+      'Page description',
+    ]);
+  });
+});

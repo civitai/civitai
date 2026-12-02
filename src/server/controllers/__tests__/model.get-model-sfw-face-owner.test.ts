@@ -180,9 +180,10 @@ describe('model.getById .com face', () => {
 });
 
 /**
- * The model page's title and description (and so its `<head>`) by host, for a signed-out
- * visitor. A mature model shows its own .red pair on .red, and on .com only its .com pair while
- * that pair lists it there; otherwise .com gets a neutral name, never the .red text.
+ * The model page's title and description by host (docs/features/model-com-face.md). On .com a
+ * mature model shows only its .com pair while that pair lists it there, else a neutral name, never
+ * the .red text. On .red a viewer with no mature levels (signed out included) gets the .com pair,
+ * while the page's link-preview tags keep the .red pair.
  */
 
 const RED_TITLE = 'Red title';
@@ -234,15 +235,46 @@ const getByHost = (
   } as never);
 };
 
+// Signed in on .red, browsing mature content.
+const matureViewer = { ...stranger, showNsfw: true, browsingLevel: 31 };
+
 describe('model.getById face by host, signed out', () => {
   it.each([
     ['without a .com cover', matureNoCover],
     ['with a .com cover', matureListed],
     ['taken off .com by the re-check', matureRemoved],
-  ])('civitai.red shows a mature model %s its own .red pair', async (_, model) => {
-    const shown = await getByHost(model, 'civitai.red', RED);
+  ])(
+    'civitai.red shows a mature model %s its .com pair, and its .red pair to link previews',
+    async (_, model) => {
+      const shown = await getByHost(model, 'civitai.red', RED);
+      expect(shown.name).toBe(COM_TITLE);
+      expect(shown.description).toBe('<p>Com description</p>');
+      expect(shown.linkPreview).toEqual({
+        face: 'own',
+        name: RED_TITLE,
+        description: RED_DESCRIPTION,
+      });
+    }
+  );
+
+  it('civitai.red shows a mature model its .red pair to a viewer browsing mature content', async () => {
+    const shown = await getByHost(matureListed, 'civitai.red', RED, matureViewer);
     expect(shown.name).toBe(RED_TITLE);
     expect(shown.description).toBe(RED_DESCRIPTION);
+    expect(shown.linkPreview).toBeNull();
+  });
+
+  it("the owner's editor read on civitai.red keeps the stored .red pair", async () => {
+    const shown = await getByHost(matureListed, 'civitai.red', RED, owner, true);
+    expect(shown.name).toBe(RED_TITLE);
+  });
+
+  it('civitai.com link previews never get the .red pair', async () => {
+    for (const model of [matureNoCover, matureListed, matureRemoved, matureNoComText]) {
+      const shown = await getByHost(model, 'civitai.com', COM);
+      expect(shown.linkPreview).toBeNull();
+      expect(JSON.stringify(shown)).not.toContain(RED_TITLE);
+    }
   });
 
   it.each([
@@ -309,11 +341,15 @@ describe('model.getById face by host, signed out', () => {
         },
       ],
     });
-    const notes = async (model: typeof base, host: string, features: object) =>
-      (await getByHost(withVersion(model), host, features)).modelVersions[0]?.description;
+    const notes = async (model: typeof base, host: string, features: object, user?: object) =>
+      (await getByHost(withVersion(model), host, features, user)).modelVersions[0]?.description;
 
-    it('are kept on civitai.red for a mature model', async () => {
-      expect(await notes(matureNoCover, 'civitai.red', RED)).toBe(VERSION_NOTES);
+    it('are kept on civitai.red for a viewer browsing mature content', async () => {
+      expect(await notes(matureNoCover, 'civitai.red', RED, matureViewer)).toBe(VERSION_NOTES);
+    });
+
+    it('are dropped on civitai.red for a signed-out viewer, who gets the .com pair', async () => {
+      expect(await notes(matureNoCover, 'civitai.red', RED)).toBeNull();
     });
 
     it('are dropped on civitai.com for a mature model named neutrally', async () => {

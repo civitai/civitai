@@ -980,6 +980,26 @@ export default function ModelDetailsV2({
         likes: model.rank?.thumbsUpCountAllTime,
         description: plainDescription,
       }),
+      linkPreview: model.linkPreview
+        ? {
+            title: buildModelPageTitle({
+              name: model.linkPreview.name,
+              versionName: selectedVersion?.name,
+              ecosystemName: selectedEcosystemName,
+              typeName: getDisplayName(model.type),
+              neutral: model.linkPreview.face === 'neutral',
+            }),
+            description: buildModelMetaDescription({
+              name: model.linkPreview.name,
+              ecosystemName: selectedEcosystemName,
+              typeName: getDisplayName(model.type),
+              creator: !model.user.deletedAt ? model.user.username : undefined,
+              downloads: model.rank?.downloadCountAllTime,
+              likes: model.rank?.thumbsUpCountAllTime,
+              description: removeTags(model.linkPreview.description ?? ''),
+            }),
+          }
+        : undefined,
       images: withheld ? undefined : versionImages,
       ogEndpoint: withheld ? undefined : modelOgEndpoint(model),
       ogOnViewedHost: true,

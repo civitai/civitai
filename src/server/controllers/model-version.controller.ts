@@ -117,7 +117,15 @@ import {
   getViewableModelVersionIds,
 } from '~/server/services/model-version-visibility.service';
 import { getRequestBrowsingLevel } from '~/server/utils/browsing-level';
-import { resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import {
+  modelFaceSite,
+  resolveModelFace,
+  servedModelFace,
+  servedModelText,
+  showsSfwFace,
+} from '~/shared/utils/model-sfw-face';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
+import { getDisplayName } from '~/utils/string-helpers';
 import {
   Availability,
   LicensingFeeSettlementCurrency,
@@ -247,6 +255,8 @@ const loadModelVersion = async ({
             id: true,
             name: true,
             sfwName: true,
+            sfwCoverImageId: true,
+            nsfwLevel: true,
             type: true,
             status: true,
             mode: true,
@@ -423,20 +433,25 @@ const loadModelVersion = async ({
 
     // The version editor shows what the model's hide/show settings make each metric. Only those
     // settings leave here, and only to the owner or a moderator: the rest of the meta is internal.
-    const { meta: modelMeta, ...model } = version.model;
+    const { meta: modelMeta, nsfwLevel, sfwCoverImageId, ...model } = version.model;
     const editorModelMeta: ModelMeta | null = isOwnerOrMod
       ? { metricVisibility: getMetaMetricVisibility(modelMeta) }
       : null;
-    // As on the model page: owners and moderators keep the .red listing, since this seeds the editor.
-    const withSfwFace = !isOwnerOrMod && model.sfwName != null && showsSfwFace(browsingLevel);
+    // The model page's own call; owners and moderators keep the .red listing, since this seeds the editor.
+    const servedFace = servedModelFace(
+      { ...model, nsfwLevel, sfwCoverImageId, meta: modelMeta },
+      modelFaceSite(getRequestBoardDomainColor(ctx.req)),
+      { kind: 'viewer', showSfwFace: showsSfwFace(browsingLevel), editorRead: isOwnerOrMod }
+    );
 
     return {
       ...version,
       flags: ctx?.user?.isModerator ? version.flags : toPublicApiVersionFlags(version.flags),
-      // A .com face has no per-version description; the .red one is not shown in its place.
-      description: withSfwFace ? null : version.description,
+      // Only the stored .red pair shows version notes, as on the model page.
+      description: servedFace === 'own' ? version.description : null,
       model: {
-        ...resolveModelFace(model, withSfwFace),
+        ...resolveModelFace(model, servedFace === 'face'),
+        name: servedModelText(model, servedFace, getDisplayName(model.type)).name,
         meta: editorModelMeta,
         ownerMetricPrivacyDefaults,
       },
