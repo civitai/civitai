@@ -374,7 +374,7 @@ async function fetchModelData(id: number, req: NextApiRequest): Promise<EntityDa
       ].filter(isDefined)
     : [];
 
-  // Link previews have no signed-in viewer: the host alone decides which pair the card shows.
+  // Link previews have no signed-in viewer, so the .com face is always eligible.
   const served = servedModelFace(model, {
     site: modelFaceSite(getRequestBoardDomainColor(req)),
     showSfwFace: true,

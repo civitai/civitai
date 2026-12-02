@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import type * as LagHelpers from '~/server/db/db-lag-helpers';
 
 // As in production: civitai.red is both the blue and the red domain.
 vi.stubEnv('SERVER_DOMAIN_GREEN', 'civitai.com');
@@ -26,7 +27,8 @@ vi.mock('next/og', () => ({
     }
   },
 }));
-vi.mock('~/server/db/db-lag-helpers', () => ({
+vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => ({
+  ...(await importOriginal<typeof LagHelpers>()),
   getDbWithoutLag: vi.fn(async () => ({ model: { findFirst } })),
 }));
 
