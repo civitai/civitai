@@ -14,10 +14,11 @@ import {
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import { Prisma } from '@prisma/client';
 import {
-  isHeldForReview,
+  isClearOfReviewHold,
   isServableLevelOrOwnUnrated,
   notHeldForReviewWhere,
   servableLevelOrOwnUnratedWhere,
+  servableView,
 } from '~/server/common/image-visibility';
 import {
   onStorySparkLost,
@@ -2936,9 +2937,7 @@ async function editorHiddenImages(
   const listed = new Set(listedIds);
   const isHidden = (image: (typeof images)[number]) =>
     !listed.has(image.id) ||
-    (isHeldForReview(image.needsReview) &&
-      !(ownerSeesHeld && image.userId === user.id) &&
-      !(asModerator && image.needsReview === 'minor')) ||
+    !isClearOfReviewHold(image, user.id, servableView({ asOwner: ownerSeesHeld, asModerator })) ||
     !isServableLevelOrOwnUnrated(image, servableLevels, user.id);
   const hidden = images.filter(isHidden);
   const movable = new Map(
