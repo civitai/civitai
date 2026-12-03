@@ -110,6 +110,9 @@ export function parseBackfillArgs(args: string[]) {
     throw new Error(
       '--to <id> is required, above --from; --page is 1 to 5000; --limit and --max-rate are at least 1'
     );
+  // A run that embeds nothing must not record the collection as a complete catalog.
+  if (args.includes('--no-embed') && args.includes('--stamp-catalog'))
+    throw new Error('--stamp-catalog cannot be combined with --no-embed');
   return {
     from,
     to,

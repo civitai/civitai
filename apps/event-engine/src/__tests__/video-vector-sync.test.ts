@@ -451,6 +451,12 @@ describe('backfill --no-embed', () => {
     }
   }, 60_000);
 
+  test('a run that embeds nothing cannot stamp the catalog', () => {
+    expect(() =>
+      parseBackfillArgs(['--to', '10', '--confirm', '--no-embed', '--stamp-catalog'])
+    ).toThrow(/--stamp-catalog cannot be combined with --no-embed/);
+  });
+
   test('without the flag, a write run still needs embedding on', async () => {
     const { config } = await import('@/config');
     const global = config.vectorSync.embedEnabled;
