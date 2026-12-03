@@ -84,8 +84,9 @@ function useRequestAccessDeepLink({
 }
 
 /**
- * The request itself: an OPTIONAL "what do you want to build?" and one button, so a request is
- * one click. Validated by the same schema the server uses (only the length cap is left).
+ * The request itself: an OPTIONAL "what do you want to build?" and one Submit button: the pitch's
+ * big Request access button opens this form, and one Submit sends the request. Validated by the
+ * same schema the server uses (only the length cap is left).
  *
  * The server decides what a request becomes. Approved on the spot (`app-access-auto-approve`, for
  * an account that passes its checks), the grant is already on the person's refreshed session, so
@@ -101,6 +102,7 @@ function AppAccessRequestForm({
   navigate,
   statusLoading = false,
   focusRequest = 0,
+  onSubmitted,
 }: {
   submitLabel: string;
   onRequest?: () => void;
@@ -114,6 +116,8 @@ function AppAccessRequestForm({
    * focus a form that is already mounted.
    */
   focusRequest?: number;
+  /** A request was sent and left for review; the panel stops asking for focus. */
+  onSubmitted?: () => void;
 }) {
   const router = useRouter();
   const utils = trpc.useUtils();
@@ -137,6 +141,8 @@ function AppAccessRequestForm({
         else router.reload();
         return;
       }
+      // A later remount of the form (say, the request comes back declined) must not steal focus.
+      onSubmitted?.();
       await utils.appAccessRequest.getMine.invalidate();
       showSuccessNotification({
         title: 'Request sent',
@@ -199,7 +205,14 @@ function AppAccessRequestForm({
  * request: the request is the form's Submit). Signed out, `LoginRedirect` intercepts the click
  * and sends the viewer through sign-in first.
  */
-export function RequestAccessCta({ onClick }: { onClick?: () => void }) {
+export function RequestAccessCta({
+  onClick,
+  loading = false,
+}: {
+  onClick?: () => void;
+  /** The viewer's request status has not loaded yet (a pending viewer is about to see it instead). */
+  loading?: boolean;
+}) {
   return (
     <Button
       size="xl"
@@ -209,6 +222,7 @@ export function RequestAccessCta({ onClick }: { onClick?: () => void }) {
       w={{ base: '100%', sm: 'auto' }}
       leftSection={<IconSparkles size={24} />}
       onClick={onClick}
+      loading={loading}
       data-testid="app-access-request-button"
     >
       Request access
@@ -257,6 +271,7 @@ export function AppAccessRequestPanel({
     setFormOpen(true);
     setFocusRequest((n) => n + 1);
   }, []);
+  const resetFocus = useCallback(() => setFocusRequest(0), []);
   useRequestAccessDeepLink({
     signedOut,
     // `getMine` answers null for "never asked", so undefined means not loaded yet (or failed, in
@@ -275,7 +290,10 @@ export function AppAccessRequestPanel({
   }
 
   if (!request) {
-    if (!formOpen) return <RequestAccessCta onClick={openForm} />;
+    if (!formOpen) {
+      // `isClient`-deferred like `statusLoading` below: the server render reports the query idle.
+      return <RequestAccessCta onClick={openForm} loading={isClient && isLoading} />;
+    }
     return (
       <AppAccessRequestForm
         submitLabel="Submit request"
@@ -285,6 +303,7 @@ export function AppAccessRequestPanel({
         // the server render as idle, and a differing `loading` would be a hydration mismatch.
         statusLoading={isClient && isLoading}
         focusRequest={focusRequest}
+        onSubmitted={resetFocus}
       />
     );
   }
@@ -320,6 +339,7 @@ export function AppAccessRequestPanel({
           onRequest={onRequest}
           navigate={navigate}
           focusRequest={focusRequest}
+          onSubmitted={resetFocus}
         />
       )}
     </Stack>
