@@ -26,6 +26,18 @@ export async function appUsesScannedSourceRows(
   return readAppBlockSourceFlag('source-scanned-rows', appBlockId);
 }
 
+/**
+ * Whether this app's generation inputs on an external host are refused
+ * (`app-block-refuse-external-sources`). Evaluated PER APP like the flag above (entityId = the app
+ * block id, no context), so it can be ramped with an ENTITY_ID segment of app block ids. No app
+ * block id: the flag's default answer.
+ */
+export async function appRefusesExternalSources(
+  appBlockId: string | null | undefined
+): Promise<boolean> {
+  return readAppBlockSourceFlag('refuse-external-sources', appBlockId ?? undefined);
+}
+
 const appBlockSourceFlagKey = (flag: AppBlockSourceFlag): string =>
   flag === 'source-scanned-rows'
     ? FLIPT_FEATURE_FLAGS.APP_BLOCK_SOURCE_SCANNED_ROWS
