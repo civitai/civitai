@@ -49,6 +49,7 @@ are not found, and no music nav entry, chip or tab shows).
 | Song Card (`SongCard`)     | Any song in an image feed renders as one: cover, play button, length, title, creator, genre, plays, reactions (the total of every reaction type) and comments.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Media filter               | The Filters panel's Media type section offers Audio beside Image and Video.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Profile music tab          | `/user/<name>/music` lists the creator's songs, with the song count on the profile's Music tab; the owner keeps the Published / Draft toggle.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Profile music section      | A "Music" section creators can place on their profile overview (Edit profile → page sections, on by default): the creator's newest published songs as Song Cards in one row, with "View all songs" to the Music tab. Not rendered for a creator with no songs, and neither the section nor its editor row shows without the `music` flag. |
 
 Playing a song from a list starts it with `playFromList` and the list's songs loaded at that moment,
 in display order, so Up next shows the ones after it as "Next from <name>". A page loaded afterwards
@@ -66,7 +67,7 @@ then uses the Civitai primary, so Shuffle and Repeat read as on.
 | Played from                                        | Up next name                       |
 | -------------------------------------------------- | ---------------------------------- |
 | `/music`                                           | "All music", or the selected genre |
-| A profile's music tab                              | The creator's username             |
+| A profile's music tab or Music section             | The creator's username             |
 | Rising this week                                   | "Rising this week"                 |
 | Recently played                                    | "Recently played"                  |
 | A collection                                       | The collection's name              |
@@ -498,7 +499,3 @@ song's review, it is refused, with nothing written, while the song's scans are r
 which the write re-checks. A song that can never be reviewed (removed, its file gone, or its scan past
 its retry ceiling) closes its dispute as a deleted entity's closes: nothing applied, no notification. The owner's notification names the song ("your song "<title>"") and links its page.
 
-## After launch
-
-- **A music section on the profile overview.** The profile's Music tab lists a creator's songs; a
-  section creators can place on their overview waits until after launch (decided 2026-11-20).

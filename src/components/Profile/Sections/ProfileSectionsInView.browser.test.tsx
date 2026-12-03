@@ -6,6 +6,7 @@ import { renderWithProviders } from '../../../../test/component-setup';
 import type * as BrowsingLevelMod from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import type * as ModelCardContextMod from '~/components/Cards/ModelCardContext';
 import type * as ImageUtilsMod from '~/components/Image/image.utils';
+import type * as ImagesProviderMod from '~/components/Image/Providers/ImagesProvider';
 import type * as ModelUtilsMod from '~/components/Model/model.utils';
 import type * as ReviewUtilsMod from '~/components/ResourceReview/resourceReview.utils';
 import type * as TrpcMod from '~/utils/trpc';
@@ -13,13 +14,20 @@ import { IntersectionObserverProvider } from '~/components/IntersectionObserver/
 import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { MyImagesSection } from './MyImagesSection';
+import { MusicSection } from './MusicSection';
 import { MyModelsSection } from './MyModelsSection';
 import { OnSaleSection } from './OnSaleSection';
 import { PopularModelsSection } from './PopularModelsSection';
 import { RecentReviewsSection } from './RecentReviewsSection';
 import { ShowcaseSection } from './ShowcaseSection';
 
-const h = vi.hoisted(() => ({ items: [] as any[], renderBody: false }));
+const h = vi.hoisted(() => ({
+  items: [] as any[],
+  renderBody: false,
+  flags: {} as Record<string, boolean>,
+  audioCount: 1,
+  songQueries: [] as (boolean | undefined)[],
+}));
 // A real react-query query, so a disabled one reports isLoading=false like production does.
 function useFakeQuery(enabled?: boolean) {
   return useQuery({
@@ -58,6 +66,17 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
     'image.getEntitiesCoverImage': {
       useQuery: (_input: unknown, opts: { enabled?: boolean }) => useFakeQuery(opts.enabled),
     },
+    // The song list reads one feed page; the section asks the cached overview whether to read it.
+    'image.getInfinite': {
+      useQuery: (_input: unknown, opts: { enabled?: boolean }) => {
+        h.songQueries.push(opts.enabled);
+        const q = useFakeQuery(opts.enabled);
+        return { ...q, data: q.data ? { items: q.data } : undefined };
+      },
+    },
+    'userProfile.overview': {
+      useQuery: () => ({ data: { audioCount: h.audioCount }, isLoading: false }),
+    },
   }),
 }));
 vi.mock('~/components/HiddenPreferences/useApplyHiddenPreferences', () => ({
@@ -91,7 +110,8 @@ vi.mock('~/components/Cards/ImageCard', () => ({
   ImageCard: () => <div data-testid="card" style={{ height: 200 }} />,
 }));
 vi.mock('~/components/Cards/GenericImageCard', () => ({ GenericImageCard: () => null }));
-vi.mock('~/components/Image/Providers/ImagesProvider', () => ({
+vi.mock('~/components/Image/Providers/ImagesProvider', async (importOriginal) => ({
+  ...(await importOriginal<typeof ImagesProviderMod>()),
   ImagesProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 vi.mock('~/components/HatTurf/TurfSummaryProvider', () => ({
@@ -127,13 +147,19 @@ const sections = [
     Section: ShowcaseSection,
     item: { entityId: 1, entityType: 'Model', tags: [] },
   },
+  {
+    name: 'MusicSection',
+    Section: MusicSection,
+    item: { id: 1, type: 'audio' },
+    flags: { music: true },
+  },
 ];
 
 let providerCount = 0;
 // A fresh provider id per mount keeps one test's cached size from leaking into the next.
 const mount = (Section: React.ComponentType<any>, providerId: string, top: number, u = user) =>
   renderWithProviders(
-    <FeatureFlagsProvider flags={{} as FeatureAccess}>
+    <FeatureFlagsProvider flags={h.flags as FeatureAccess}>
       <IntersectionObserverProvider id={providerId}>
         <div data-testid="host" style={{ position: 'absolute', top, left: 0, width: 600 }}>
           <Section user={u} />
@@ -148,6 +174,9 @@ const settle = () => new Promise((r) => setTimeout(r, 300));
 beforeEach(() => {
   h.items = [];
   h.renderBody = false;
+  h.flags = {};
+  h.audioCount = 1;
+  h.songQueries = [];
 });
 
 // First visit renders at once (no cached size) and, being far below the fold, is reported out of
@@ -170,7 +199,11 @@ async function visitThenReturn(
   await mount(Section, providerId, 20000, returnUser);
 }
 
-describe.each(sections)('$name', ({ Section, item }) => {
+describe.each(sections)('$name', ({ Section, item, flags }) => {
+  beforeEach(() => {
+    h.flags = flags ?? {};
+  });
+
   test('a section that was scrolled away earlier still mounts its observed wrapper, then loads on return', async () => {
     await visitThenReturn(Section, [item], [item]);
     await expect.poll(() => host().firstElementChild, { timeout: 2000 }).not.toBeNull();
@@ -238,5 +271,25 @@ describe.each(sections.slice(0, 4))('$name with more items than its rows show', 
 
     await screen.getByRole('button', { name: 'Show less' }).click();
     await expect.poll(shown).toBeLessThan(13);
+  });
+});
+
+describe('MusicSection', () => {
+  test('renders nothing and reads no songs without the music flag', async () => {
+    h.items = [{ id: 1, type: 'audio' }];
+    await mount(MusicSection, `music-off-${providerCount++}`, 0);
+    await settle();
+    expect(host().firstElementChild).toBeNull();
+    expect(h.songQueries.some(Boolean)).toBe(false);
+  });
+
+  test('renders nothing and reads no songs for a creator with none', async () => {
+    h.flags = { music: true };
+    h.audioCount = 0;
+    h.items = [{ id: 1, type: 'audio' }];
+    await mount(MusicSection, `music-none-${providerCount++}`, 0);
+    await settle();
+    expect(host().firstElementChild).toBeNull();
+    expect(h.songQueries.some(Boolean)).toBe(false);
   });
 });
