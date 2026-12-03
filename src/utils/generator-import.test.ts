@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const pushError = vi.hoisted(() => vi.fn());
 vi.mock('@grafana/faro-web-sdk', () => ({ faro: { api: { pushError } } }));
-const showErrorNotification = vi.hoisted(() => vi.fn());
-vi.mock('~/utils/notifications', () => ({ showErrorNotification }));
+const showNotification = vi.hoisted(() => vi.fn());
+vi.mock('@mantine/notifications', () => ({ showNotification, hideNotification: vi.fn() }));
 
 import { downloadGeneratorImages, notifyGeneratorImportFailures } from '~/utils/generator-import';
 
@@ -17,7 +17,7 @@ const asset = (name: string, type: 'image' | 'video' = 'video') =>
 describe('downloadGeneratorImages', () => {
   beforeEach(() => {
     pushError.mockClear();
-    showErrorNotification.mockClear();
+    showNotification.mockClear();
   });
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -52,11 +52,11 @@ describe('downloadGeneratorImages', () => {
 });
 
 describe('notifyGeneratorImportFailures', () => {
-  beforeEach(() => showErrorNotification.mockClear());
+  beforeEach(() => showNotification.mockClear());
 
   it('stays quiet when nothing failed', () => {
     notifyGeneratorImportFailures(0);
-    expect(showErrorNotification).not.toHaveBeenCalled();
+    expect(showNotification).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -64,7 +64,7 @@ describe('notifyGeneratorImportFailures', () => {
     [2, "2 files from the generator didn't load"],
   ])('says how many failed (%i)', (count, title) => {
     notifyGeneratorImportFailures(count);
-    expect(showErrorNotification).toHaveBeenCalledTimes(1);
-    expect(showErrorNotification.mock.calls[0][0].title).toBe(title);
+    expect(showNotification).toHaveBeenCalledTimes(1);
+    expect(showNotification.mock.calls[0][0].title).toBe(title);
   });
 });
