@@ -265,7 +265,7 @@ describe('usage limits served today', () => {
 });
 
 /**
- * Site limiters PR1: each limit as it was enforced before it had a registry entry (a literal rule,
+ * Migration pin for civitai/civitai#11485: each limit as it was enforced before it had a registry entry (a literal rule,
  * or the service's own constant, on origin/main). With no override the entry must serve exactly
  * this: `<window seconds or type>:<limit>`.
  */

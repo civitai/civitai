@@ -60,7 +60,20 @@ export function nextUtcDay(now = Date.now()): { retryAfterSeconds: number; reset
   return { retryAfterSeconds: Math.max(1, Math.ceil((end.getTime() - now) / 1000)), resetAt: end };
 }
 
+/** A count the meta can carry: a whole number, at least 0 (`parseRateLimitMeta` drops others). */
 const wholeCount = (value: number) => (Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0);
+
+/** `meta` with `counts` added, as the meta's count fields. */
+export function withUsageCounts(meta: RateLimitMeta, counts: UsageLimitCounts): RateLimitMeta {
+  const limit = wholeCount(counts.limit);
+  const used = wholeCount(counts.used);
+  const withCounts: RateLimitMeta = { ...meta, limit, used, remaining: Math.max(0, limit - used) };
+  if (counts.windowSeconds !== undefined)
+    withCounts.windowSeconds = wholeCount(counts.windowSeconds);
+  if (counts.resetAt && !Number.isNaN(counts.resetAt.getTime()))
+    withCounts.resetAt = counts.resetAt.toISOString();
+  return withCounts;
+}
 
 /**
  * The meta of a refusal by registry entry `id`, for a service that counts the limit itself. Its
@@ -77,15 +90,7 @@ export function usageLimitMeta(
     id,
     kind: def.kind,
   };
-  if (counts && usageLimitReportsCounts(def)) {
-    meta.limit = wholeCount(counts.limit);
-    meta.used = wholeCount(counts.used);
-    meta.remaining = Math.max(0, meta.limit - meta.used);
-    if (counts.windowSeconds !== undefined) meta.windowSeconds = wholeCount(counts.windowSeconds);
-    if (counts.resetAt && !Number.isNaN(counts.resetAt.getTime()))
-      meta.resetAt = counts.resetAt.toISOString();
-  }
-  return meta;
+  return counts && usageLimitReportsCounts(def) ? withUsageCounts(meta, counts) : meta;
 }
 
 /** Throws the TOO_MANY_REQUESTS refusal by registry entry `id`, carrying its meta. */

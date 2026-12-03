@@ -1,7 +1,14 @@
 import { TRPCError } from '@trpc/server';
 import type { NextApiResponse } from 'next';
 import type { AppBlockRateLimitBucket } from '~/server/metrics/app-block-runtime.metrics';
-import { rateLimitMetaFor, throwRateLimited } from '~/server/utils/rate-limit-error';
+import {
+  nextUtcDay,
+  rateLimitMetaFor,
+  STANDING_USAGE_LIMIT_RETRY_SECONDS,
+  throwRateLimited,
+  withUsageCounts,
+  type UsageLimitCounts,
+} from '~/server/utils/rate-limit-error';
 import { REST_ERROR_CODE, restErrorBody } from '~/server/utils/rest-error-envelope';
 import {
   usageLimitDefsById,
@@ -107,14 +114,7 @@ export const BRIDGE_BUCKET_RATE_LIMIT_ID: Readonly<
 };
 
 /** What a product refusal reports. `used` may exceed `limit`. */
-export type AppRateLimitCounts = {
-  limit: number;
-  used: number;
-  /** The window's length, for a windowed limit; omitted for a standing one. */
-  windowSeconds?: number;
-  /** When the whole window is clear, for a windowed limit. */
-  resetAt?: Date;
-};
+export type AppRateLimitCounts = UsageLimitCounts;
 
 /** A retry delay the meta can carry: a whole number of seconds, at least 1. */
 export function retryAfterSecondsOf(raw: unknown, fallbackSeconds: number): number {
@@ -123,21 +123,14 @@ export function retryAfterSecondsOf(raw: unknown, fallbackSeconds: number): numb
 }
 
 /** Seconds from `now` to the next UTC midnight (at least 1), and that instant. */
-export function utcDayReset(now = Date.now()): { retryAfterSeconds: number; resetAt: Date } {
-  const d = new Date(now);
-  const end = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1));
-  return { retryAfterSeconds: Math.max(1, Math.ceil((end.getTime() - now) / 1000)), resetAt: end };
-}
+export const utcDayReset = nextUtcDay;
 
 /**
  * A standing allowance (pending submissions, store items held) frees up only when the user's own
  * usage drops, so no instant clears it. Its refusal still names a retry delay, because the meta
  * requires one: this re-check interval, with no `resetAt`.
  */
-export const STANDING_LIMIT_RETRY_SECONDS = 60 * 60;
-
-/** A count the meta can carry: a whole number, at least 0 (`parseRateLimitMeta` drops others). */
-const wholeCount = (value: number) => (Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0);
+export const STANDING_LIMIT_RETRY_SECONDS = STANDING_USAGE_LIMIT_RETRY_SECONDS;
 
 /** The `rateLimit` meta of a refusal by `id`; the counts are kept only for a limit that reports them. */
 export function appRateLimitMeta(
@@ -151,15 +144,7 @@ export function appRateLimitMeta(
     id,
     kind,
   };
-  if (reportsCounts && counts) {
-    meta.limit = wholeCount(counts.limit);
-    meta.used = wholeCount(counts.used);
-    meta.remaining = Math.max(0, meta.limit - meta.used);
-    if (counts.windowSeconds !== undefined) meta.windowSeconds = wholeCount(counts.windowSeconds);
-    if (counts.resetAt && !Number.isNaN(counts.resetAt.getTime()))
-      meta.resetAt = counts.resetAt.toISOString();
-  }
-  return meta;
+  return reportsCounts && counts ? withUsageCounts(meta, counts) : meta;
 }
 
 /**

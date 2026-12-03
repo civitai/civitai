@@ -13,7 +13,6 @@ const toTRPCError = (error: unknown) =>
 
 export const merchRouter = router({
   claimByKey: protectedProcedure
-    // A valid key is unforgeable; this bounds the endpoint anyway.
     .use(rateLimit(usageLimits('merch.claim-attempts')))
     .input(claimMerchByKeySchema)
     .mutation(async ({ input, ctx }) => {
