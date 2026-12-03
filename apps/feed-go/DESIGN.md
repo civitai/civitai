@@ -6406,3 +6406,68 @@ Known divergences, none in the body, each accepted:
   the entry is the one Node reads, so the two differ only if a system block's metadata changed in that
   window without a bust. A bust (`bustSystemHomeBlockCaches`, on the system-block writers) sets
   `cachedAt` to 0, which reads as stale here (`home-block-source-stale`) at once.
+
+## 23. `model.getResourceSelect` (tRPC; served only behind `FEED_GO_RESOURCE_SELECT_SERVE`, default off)
+
+The generator's resource picker: one page of models-index documents for a tab, filters and a query.
+Measured on the trpc pool 2026-12-03 (Pyroscope, one armed hour): 77% of the route's on-CPU time is
+under tRPC's response writing, 59% devalue stringify/flatten, because a page carries every hit's whole
+document (2,373,305 bytes and 142K JSON nodes for 50 models, measured on a live response). The search
+call is Node's; this service writes the answer.
+
+### 23.1 What the Node path does
+
+Router `src/server/routers/model.router.ts` (`getResourceSelect`: `publicProcedure`,
+`getResourceSelectSchema`), `getResourceSelectModels` (`src/server/services/resource-select.service.ts`):
+`coverageAudience(ctx.user)` (two Flipt flags), then a lookup (`lookupResourceSelectModel`: the pasted
+model or version, one hit, the type, base-model, tag and pricing filters dropped) or a tab: `featured`
+reads getFeaturedModels, `recent` / `liked` read the viewer's id lists, the default browse (`all` with
+no query or filter) pins the official models of the requested types: their ids are kept out of the
+search stream on every page, and on the first page their Postgres-built index records are prepended.
+`buildFilter` writes the search filter (src/shared/utils/meili-filter.ts); one search on `models_v9`
+(`withMeiliResourceSelect`: its own limiter and timeout, no circuit); `transformModelHits` reshapes each
+hit (nsfwLevel flags summed, three dates as Dates, tag ids); the answer is `{ items, nextCursor,
+coverageNext, member }`.
+
+### 23.2 What is served, and what is handed back
+
+Served (`internal/resourceselect`, `computeResourceSelect`): signed out and signed-in sessions (not an
+API key's user or a banned session), the `all`, `official` and `mine` tabs and lookups, with
+generation-coverage-next and loading-open-to-all as production runs them (every viewer a member). The
+filter text and the search request are Node's; the hits are read as JSON.parse reads them (JS key order,
+numbers as doubles) and written as superjson, or devalue for a signed-in web client that reads it.
+
+| Reason | Why |
+|---|---|
+| `resource-select-off`, `resource-select-unconfigured` | the switch is off (nothing read); no stores wired |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | as every tRPC route; also a fractional or negative cursor or limit, a null optional |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the shared gates |
+| `resource-select-api-key`, `resource-select-banned` | viewers not answered here |
+| `resource-select-coverage` | coverage-next on without loading open to all (membership by tier) |
+| `resource-select-tab` | `featured`, `recent`, `liked` |
+| `resource-select-official-pin` | the default browse's first page while an official model of a requested type exists |
+| official-models cache reasons (`official-models-*`) | its read, only where Node reads it (§15.2.2) |
+| `resource-select-search` | the search failed or answered something that is not a search response |
+| `resource-select-hit`, `resource-select-value` | a hit transformModelHits throws on or reads otherwise (no `tags`, a non-ISO date, ...); a value JSON.parse or the writers here read otherwise (duplicate key, `__proto__`, escaped surrogate, -0, U+2028) |
+
+### 23.3 Flags and settings
+
+`FEED_GO_RESOURCE_SELECT_SERVE` (default off). Every env name of this route starts
+`FEED_GO_RESOURCE_SELECT_`. The search backend is the one `GET /api/v1/models`' text search reads
+(SEARCH_HOST, SEARCH_API_KEY), called without that client's circuit or concurrency slot (`SearchRaw`),
+as Node's picker call has neither; the serve slots bound it. The coverage flags are the existing
+mirrors (`FEED_GO_GENERATION_COVERAGE_NEXT`, `FEED_GO_GENERATION_LOADING_OPEN_TO_ALL`).
+
+### 23.4 Parity evidence and known divergences
+
+`testdata/golden/resource-select/` (written by `gen-resource-select.mjs`) holds per fixture the input,
+the official-models list, the search request Node sends and the response it reads, and Node's answer as
+superjson and devalue bytes. The filter and hit transform there are transcriptions;
+`src/server/services/__tests__/resource-select.feed-go-golden.test.ts` runs the real service, through the
+real input schema, over the same responses and requires the same request and bytes.
+`TestResourceSelectGolden` requires the same of this route.
+
+Known divergences: the pinned first page is handed back (porting it means building index records from
+Postgres, or reading them from the index, which differs when the index is stale); Node's own limiter
+(MEILI_RESOURCE_SELECT_CONCURRENCY) and timeout are not mirrored (a failed or slow search hands back);
+the per-caller headers every Go-served tRPC route lacks (§9).
