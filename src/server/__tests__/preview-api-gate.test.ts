@@ -270,7 +270,7 @@ describe('on a dev-database preview', () => {
   it.each([
     ['a user Flipt enables', TESTER],
     ['a moderator', MODERATOR],
-  ])('lets %s through, by cookie or API key', async (_name, user) => {
+  ] as [string, User][])('lets %s through, by cookie or API key', async (_name, user) => {
     // `/api/v1/me` re-reads an API key's row, which the faked database does not hold.
     expect(await callRoute(meRoute, '/api/v1/me', { cookie: user })).toMatchObject({
       status: 200,
