@@ -414,8 +414,13 @@ func ListKeyNone(req *http.Request) bool {
 // is read then, and a webhook token there is no bearer, so the cookies are read), a header with no
 // token part (the cookies are read), and several lines (not decided here: listBearer's
 // `bearer-multiple-headers`).
-func ListHeaderBearer(_ *http.Request) bool {
-	return false
+func ListHeaderBearer(req *http.Request) bool {
+	values := req.Header.Values("Authorization")
+	if len(values) != 1 || values[0] == "" {
+		return false
+	}
+	parts := strings.Split(values[0], " ")
+	return len(parts) >= 2 && parts[1] != ""
 }
 
 // listBearer is readRequestBearerToken for the list: the Authorization header when it is set and not

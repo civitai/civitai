@@ -4876,6 +4876,22 @@ decided by its cookies: none is the signed-out body; a session cookie goes the s
 (`FEED_GO_V1_MODELS_SERVE_SESSION_ANON`, the session read without the Authorization header or `token`
 values), and is `v1-models-key-none` without that switch. The headers stay the credentialed arm.
 
+**A token beside a session cookie (`FEED_GO_V1_MODELS_SERVE_BEARER_WITH_COOKIE`, default off; needs
+`FEED_GO_V1_MODELS_SERVE_CREDENTIAL`).** When the Authorization header gives `readRequestBearerToken` a
+token (one non-empty line whose `split(' ')[1]` is non-empty, whatever the scheme; the `?token=` is then
+not read), `resolveSession` takes the session from `getSessionFromBearerToken` alone and returns: neither
+the hub cookie nor the preview cookie is read, and a null bearer session is memoized as null, so a later
+resolve does not reach the cookies either. `requestCarriesCallerCredentials` is already true on the
+header, so `Vary` and `Cache-Control` are the credentialed arm with or without the cookie, and nothing
+else the route runs reads it (`addCorsHeaders` without `allowCredentials`, the banned check, which a
+bearer session never trips, `getRegion`, the handler's `getRequestCredential`). On, such a request
+(`auth.ListHeaderBearer`) skips the serve-only `v1-models-session-cookie` check and is decided by
+`v1ListCredential` exactly as without the cookie; the cookie is never read. Every shape where Node does
+read the cookie despite an Authorization line stays `v1-models-session-cookie`: a header with no token
+part (`Bearer`, `Bearer `, `Bearer  key`, `Token`; `v1-models-key-none` with `FEED_GO_V1_MODELS_SERVE_KEY_NONE`),
+an empty header or no header with a `?token=` (a webhook token there is no bearer, and this service does
+not hold that secret), and several header lines.
+
 **OAuth keys (`FEED_GO_V1_MODELS_SERVE_OAUTH_KEY`, default off).** The principal cache never holds a
 key whose ApiKey row has a `clientId` or is an `Access` token (`isCacheableApiKey`,
 `src/server/auth/api-key-principal-cache.ts`): `getSessionFromBearerToken`
