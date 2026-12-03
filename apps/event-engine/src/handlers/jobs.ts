@@ -29,7 +29,7 @@ export const jobsHandler = createEventHandler<JobRecord>({
     const generatedCount = record?.blobsCount || 1
 
     // Remix metrics. Anything but a positive integer (e.g. "123-20260909150629757") is not an
-    // Image id, and as an entityId it fails the ClickHouse insert of the whole metric batch.
+    // Image id.
     const remixOfId = remixImageId(record?.remixOfId)
     if (record?.remixOfId != null && record.remixOfId !== '' && remixOfId === undefined) {
       jobsHandlerMetrics.invalidRemixOfId.inc()

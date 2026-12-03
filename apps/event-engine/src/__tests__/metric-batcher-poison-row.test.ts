@@ -151,6 +151,26 @@ describe('a batch with one row ClickHouse cannot parse', () => {
     expect(commits).toEqual([]);
   });
 
+  test('past the cap with other rows landing: nothing is dropped, the refused and untried rows re-queued', async () => {
+    const bad = new Set([1000, 1010, 1020, 1030, 1039]);
+    const ch = fakeClickhouse({ refuses: (r) => bad.has(r.entityId as number) });
+    const { batcher, commits } = batcherOn(ch.client, 3);
+    events(40).forEach((e) => batcher.add(e));
+    batcher.markOffset({ topic: 't', partition: 2, offset: '40' });
+    const before = await rejectedCount();
+
+    await expect(batcher.flush()).rejects.toThrow(/Cannot parse input/);
+
+    expect(ch.landed.length).toBeGreaterThan(0);
+    expect(ch.landed.some((r) => bad.has(r.entityId as number))).toBe(false);
+    expect((await rejectedCount()) - before).toBe(0);
+    expect(batcher.getStats()).toEqual({
+      currentQueueSize: 40 - ch.landed.length,
+      partitionsTracked: 1,
+    });
+    expect(commits).toEqual([]);
+  });
+
   test('a batch refused row by row, under the cap, with nothing landing: nothing is dropped', async () => {
     // With no row landing there is no telling bad rows from a bad table; keep them. A later flush
     // that also carries good rows drops them.
