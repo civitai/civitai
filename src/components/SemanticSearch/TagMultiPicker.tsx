@@ -41,7 +41,11 @@ export function TagMultiPicker({
   );
 
   const known = new Map(value.map((t) => [String(t.id), t]));
-  for (const t of data?.items ?? []) known.set(String(t.id), { id: t.id, name: t.name });
+  for (const t of data?.items ?? []) {
+    // A picked tag can carry a stand-in id (a name from the URL); list it once, not twice.
+    if (value.some((v) => v.name === t.name)) continue;
+    known.set(String(t.id), { id: t.id, name: t.name });
+  }
 
   return (
     <MultiSelect

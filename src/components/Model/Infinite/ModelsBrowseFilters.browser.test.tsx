@@ -591,6 +591,12 @@ describe('the tag picker in the /models filters menu', () => {
   };
   const filterCount = () =>
     document.querySelector('.mantine-Indicator-indicator')?.textContent ?? null;
+  /** The feed's request follows the URL by a render; it must arrive and then stay. */
+  const expectFeedTag = async (tag: string) => {
+    await expect.poll(() => lastRequest().tag).toBe(tag);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(lastRequest().tag).toBe(tag);
+  };
 
   test('a tag picked in the menu goes in the URL, counts as a filter and reaches the feed', async () => {
     await mount();
@@ -600,7 +606,7 @@ describe('the tag picker in the /models filters menu', () => {
     await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
 
     await expect.poll(() => router.query.tag).toBe('cat ears');
-    await expect.poll(() => lastRequest().tag).toBe('cat ears');
+    await expectFeedTag('cat ears');
     expect(filterCount()).toBe('1');
     // URL only, like the category chips: the next bare visit does not inherit it.
     expect(localStorage.getItem('model-filters') ?? '').not.toContain('cat ears');
@@ -614,7 +620,7 @@ describe('the tag picker in the /models filters menu', () => {
     await userEvent.click(page.getByRole('button', { name: 'Clear all filters' }));
 
     await expect.poll(() => router.replace.mock.calls.length).toBeGreaterThan(0);
-    expect(router.query.tag).toBeUndefined();
+    await expect.poll(() => router.query.tag).toBeUndefined();
   });
 
   test('a category chip and then the picker leave one tag, the picked one', async () => {
@@ -627,7 +633,7 @@ describe('the tag picker in the /models filters menu', () => {
     await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
 
     await expect.poll(() => router.query.tag).toBe('cats');
-    expect(lastRequest().tag).toBe('cats');
+    await expectFeedTag('cats');
   });
 
   test('the picker and then a category chip leave one tag, the chip', async () => {
@@ -640,6 +646,6 @@ describe('the tag picker in the /models filters menu', () => {
     await userEvent.click(page.getByRole('button', { name: 'style', exact: true }));
 
     await expect.poll(() => router.query.tag).toBe('style');
-    expect(lastRequest().tag).toBe('style');
+    await expectFeedTag('style');
   });
 });

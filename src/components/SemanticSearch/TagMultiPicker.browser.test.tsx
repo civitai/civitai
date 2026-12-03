@@ -18,8 +18,8 @@ const answer = (path: string, input: unknown) => {
 };
 
 let picked: PickedTag[] = [];
-function Picker({ single }: { single?: boolean }) {
-  const [value, setValue] = useState<PickedTag[]>([]);
+function Picker({ single, initial = [] }: { single?: boolean; initial?: PickedTag[] }) {
+  const [value, setValue] = useState<PickedTag[]>(initial);
   return (
     <TagMultiPicker
       aria-label="Tags"
@@ -57,5 +57,16 @@ describe('the tag picker', () => {
   test('in single mode, a second tag replaces the first', async () => {
     await pickBoth(true);
     await expect.poll(() => picked.map((tag) => tag.name)).toEqual(['cats']);
+  });
+
+  test('a picked tag under a stand-in id is listed once when the search finds it', async () => {
+    renderWithProviders(
+      <ScriptedTrpcNetwork answer={answer}>
+        <Picker single initial={[{ id: -1, name: 'cats' }]} />
+      </ScriptedTrpcNetwork>
+    );
+    await userEvent.fill(page.getByRole('textbox', { name: 'Tags' }), 'cat');
+    await expect.element(page.getByRole('option', { name: 'cat ears', exact: true })).toBeVisible();
+    expect(page.getByRole('option', { name: 'cats', exact: true }).elements()).toHaveLength(1);
   });
 });
