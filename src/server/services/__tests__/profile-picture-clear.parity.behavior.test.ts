@@ -142,4 +142,17 @@ describe('the shared profile-picture rule callers', () => {
     // Every call names a kind: a call without one is not counted above and would slip through.
     expect(source.match(/servablePictureSql\(/g)).toHaveLength(calls);
   });
+
+  // feed-go hand-copies servableProfilePictureSql for its cache-miss lookup, which serves every feed
+  // viewer, so it must hide any hold like the other form here.
+  it('🔴 feed-go avatar miss lookup hides any review hold', () => {
+    const source = readFileSync(
+      join(process.cwd(), 'apps/feed-go/internal/hydrate/users.go'),
+      'utf8'
+    );
+    const query = source.match(/func \(s \*Sources\) profilePicturesFrom[\s\S]*?, miss\)/)?.[0];
+    expect(query).toBeDefined();
+    const review = query!.match(/i\."needsReview"[^\n]*/g);
+    expect(review).toEqual(['i."needsReview" IS NULL']);
+  });
 });

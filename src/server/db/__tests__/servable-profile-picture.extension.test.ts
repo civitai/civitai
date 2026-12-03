@@ -143,6 +143,26 @@ describe('the servable profile picture gate', () => {
     expect(result.every((row) => row.profilePicture === null)).toBe(true);
   });
 
+  // 🔴 These reads serve every viewer, so a picture under any review hold is withheld, and so is
+  // the sibling User.image that names it; otherwise the avatar falls back to the held picture.
+  it('nulls a sibling image naming a picture under any other review hold', async () => {
+    const rows = [
+      {
+        image: 'avatar-Scanned',
+        profilePicture: { ...picture('Scanned'), nsfwLevel: 1, needsReview: 'poi' },
+      },
+      { image: 'avatar-Scanned', profilePicture: { ...picture('Scanned'), nsfwLevel: 1 } },
+    ];
+
+    const result = await gateProfilePictures(
+      { select: simpleUserSelect },
+      queryReturning(rows),
+      vi.fn()
+    );
+
+    expect(result.map((row) => row.image)).toEqual([null, 'avatar-Scanned']);
+  });
+
   it('nulls a mature picture made with a restricted base model, keeping a SFW one', async () => {
     const query = vi.fn(async (args: unknown) => {
       const sent = (args as { select: { profilePicture: { select: Record<string, boolean> } } })

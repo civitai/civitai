@@ -163,7 +163,7 @@ func (s *Sources) profilePicturesFrom(ctx context.Context, ids []int, got map[in
 			WHERE u.id = ANY($1::int[])
 			  AND i.ingestion <> 'Blocked'
 			  AND i."nsfwLevel" != 0
-			  AND (i."needsReview" IS NULL OR i."needsReview" NOT IN ('csam', 'minor'))
+			  AND i."needsReview" IS NULL
 			  AND `+ImageReviewedSQL("i")+`
 			  AND ((i."nsfwLevel" & 60) = 0 OR NOT i."modelRestricted")
 			  AND NOT `+HasBlockMarkerSQL("i"), miss)

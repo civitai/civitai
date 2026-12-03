@@ -69,7 +69,7 @@ const isBlocked = (picture: BlockFields) =>
 
 /**
  * A user's `User.image` as a fallback avatar: null when it names `picture` (the user's profile
- * picture) while that picture is under an owner-hidden review hold or carries a block marker. The
+ * picture) while that picture is under any review hold or carries a block marker. The
  * profile-picture half of `fallbackUserImageColumn` only: it does not see another own upload that
  * `User.image` names. The block fields are required so a read that does not select them fails to
  * compile.
@@ -79,7 +79,7 @@ export function fallbackUserImage<T extends string | null | undefined>(
   picture: ({ url: unknown; needsReview: unknown } & BlockFields) | null | undefined
 ): T | null {
   if (!image || !picture) return image;
-  if (!isHeldForReview(picture.needsReview as string | null) && !isBlocked(picture)) return image;
+  if (picture.needsReview == null && !isBlocked(picture)) return image;
   return namesPicture(image, picture.url) ? null : image;
 }
 
