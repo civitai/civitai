@@ -45,6 +45,44 @@ type Deps struct {
 	Prefix string
 	// Now is the clock the system-metadata entry's freshness is read against (nil: clock.Now).
 	Now func() time.Time
+	// ServeFlagged is FEED_GO_HOME_BLOCK_SERVE_FLAGGED (default off): a block whose metadata names a
+	// `featureFlag` is decided for the request's viewer as canViewHomeBlock decides it (Flags), and
+	// answered with the private cache policy the controller's `ctx.cache.skip` gives it. Off, every such
+	// block is the `home-block-gated` hand-back, as before.
+	ServeFlagged bool
+	// Flags evaluates a Flipt key for a viewer (isFliptOnForTesters / isFliptPublic); nil with
+	// ServeFlagged on hands every flagged block back (`home-block-gated`).
+	Flags FlagReader
+	// ServeUserCollections is FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS (default off): a user's own
+	// Collection block whose collection getCollectionBlockAudience finds `shared` without the viewer
+	// (Public, or Unlisted and owned by the block's owner) is answered from the shared entry, the
+	// collection read from the replica. Off, every user's own Collection block is the
+	// `home-block-collection-audience` hand-back, as before.
+	ServeUserCollections bool
+}
+
+// FlagReader answers Node's isFlipt(fliptKey, entityID, evalCtx): the Flipt server's boolean
+// evaluation, cached per viewer (fliptuser.UserFlag, one per key).
+type FlagReader interface {
+	Enabled(ctx context.Context, fliptKey, entityID string, evalCtx map[string]string) (bool, error)
+}
+
+// Viewer is eventViewerOf(ctx) for the request: nil when there is no ctx.user (signed out, or a banned
+// session, which trpcViewer moves to `bannedUser`).
+type Viewer struct {
+	ID          int
+	IsModerator bool
+	// APIKey: the viewer came from an API key. A flagged block is then handed back
+	// (`home-block-gated-key`): withModeratorRightsFor decides a key's moderator rights, not ported.
+	APIKey bool
+}
+
+// Answer is a served call: the value the procedure returns, and whether the controller keeps it off
+// every shared cache (Private: `ctx.cache.skip`, so edgeCacheIt sets no TTL and the private default
+// stands).
+type Answer struct {
+	Value   any
+	Private bool
 }
 
 // Request is one parsed call.
@@ -54,6 +92,8 @@ type Request struct {
 	// Domain is the board color the request's host resolves to (Domain): "green", "blue", "red", or ""
 	// for none (the key's `unscoped` segment).
 	Domain string
+	// Viewer is the request's viewer (nil: none), read only to decide a flagged block.
+	Viewer *Viewer
 }
 
 // domainColors is DomainColor (the Prisma enum the input's `domain` is a z.enum of).
@@ -196,57 +236,125 @@ func readRow(ctx context.Context, db Querier, id int) (homeBlockRow, bool, error
 // back before the entry is read, and the entry's key carries the type, so no other type's entry holds
 // a section.
 func Serve(ctx context.Context, d *Deps, req Request) (any, error) {
+	a, err := ServeFor(ctx, d, req)
+	return a.Value, err
+}
+
+// ServeFor is Serve with the cache policy the answer takes (Answer.Private). Beyond Serve's reasons,
+// in getHomeBlockById's order:
+//
+//   - `home-block-event`: an Event block (its access is the event's own, not ported);
+//   - a `featureFlag` member (canViewHomeBlock): with ServeFlagged on, decided for the viewer, as
+//     isFlagOnFor(getFeatureFliptKey(flag), viewer) decides it: a moderator is on without Flipt; a
+//     signed-in viewer is isFliptOnForTesters (entity the user id, context `{ userId, isModerator:
+//     'false' }`); anyone else isFliptPublic (entity and userId '0'). Handed back:
+//     `home-block-gated` (the switch off), `home-block-flag-unknown` (not a FeatureFlagKey with a
+//     Flipt key: Node denies it), `home-block-gated-key` (an API-key viewer),
+//     `home-block-flag-failed` (the read failed: Node reads a failure as off), `home-block-denied`
+//     (off for this viewer: Node answers NOT_FOUND). On, the answer is Private;
+//   - a user's own Collection block (getCollectionBlockAudience, blockUserId the row's owner): with
+//     ServeUserCollections on, the collection's `read` and owner from the replica: `shared` (Public,
+//     or Unlisted owned by the block's owner) is answered from the shared entry; handed back:
+//     `home-block-collection-audience` (the switch off), `home-block-collection-miss` (no row on the
+//     replica: Node asks the primary), `home-block-collection-failed`, `home-block-collection-viewer`
+//     (the audience depends on the viewer: Node reads their permissions, then builds the block for them
+//     alone or answers NOT_FOUND).
+func ServeFor(ctx context.Context, d *Deps, req Request) (Answer, error) {
 	r, found, err := readRow(ctx, d.Replica, req.ID)
 	if err != nil {
-		return nil, fallback.Wrap("home-block-row-failed", err)
+		return Answer{}, fallback.Wrap("home-block-row-failed", err)
 	}
 	if !found {
-		return nil, fallback.New("home-block-row-miss")
+		return Answer{}, fallback.New("home-block-row-miss")
 	}
 	var metadata jspack.Obj
 	fromSystem := false
 	if r.sourceID != nil {
 		if metadata, err = d.resolveSource(ctx, *r.sourceID); err != nil {
-			return nil, err
+			return Answer{}, err
 		}
 		fromSystem = true
 	} else if metadata, err = rowMetadata(r.metadata); err != nil {
-		return nil, err
+		return Answer{}, err
 	}
-	if _, flagged := metadata.Get("featureFlag"); flagged || r.typ == "Event" {
-		return nil, fallback.New("home-block-gated")
+	if r.typ == "Event" {
+		return Answer{}, fallback.New("home-block-gated")
 	}
-	identifier, err := blockIdentifier(r, metadata, fromSystem)
+	private := false
+	if flag, flagged := metadata.Get("featureFlag"); flagged {
+		if err := d.gate(ctx, flag, req.Viewer); err != nil {
+			return Answer{}, err
+		}
+		private = true
+	}
+	shared := fromSystem || r.userID == -1
+	if r.typ == "Collection" && !shared {
+		if err := d.collectionShared(ctx, r, metadata); err != nil {
+			return Answer{}, err
+		}
+		shared = true
+	}
+	identifier, err := blockIdentifier(r, metadata, shared)
 	if err != nil {
-		return nil, err
+		return Answer{}, err
 	}
 	key := d.Prefix + CacheKey(r.typ, identifier, req.Domain)
 	raw, err := d.Cache.Get(ctx, key).Bytes()
 	if errors.Is(err, redis.Nil) {
-		return nil, fallback.New("home-block-cache-miss")
+		return Answer{}, fallback.New("home-block-cache-miss")
 	}
 	if err != nil {
-		return nil, fallback.Wrap("home-block-cache-failed", err)
+		return Answer{}, fallback.Wrap("home-block-cache-failed", err)
 	}
 	decoded, err := jspack.DecodeBigInt(raw)
 	if err != nil {
-		return nil, fallback.Wrap("home-block-cache-decode", err)
+		return Answer{}, fallback.Wrap("home-block-cache-decode", err)
 	}
 	cached, isObj := decoded.(jspack.Obj)
 	if !isObj {
-		return nil, fallback.Newf("home-block-cache-decode", "a %T entry", decoded)
+		return Answer{}, fallback.Newf("home-block-cache-decode", "a %T entry", decoded)
 	}
 	var sourceID any
 	if r.sourceID != nil {
 		sourceID = float64(*r.sourceID)
 	}
-	return wireValue(spread(cached, jspack.O(
+	v, err := wireValue(spread(cached, jspack.O(
 		"id", float64(r.id),
 		"metadata", metadata,
 		"type", r.typ,
 		"userId", float64(r.userID),
 		"sourceId", sourceID,
 	)))
+	if err != nil {
+		return Answer{}, err
+	}
+	return Answer{Value: v, Private: private}, nil
+}
+
+// gate is canViewHomeBlock's flag check (placeholder until the port: every flagged block is handed
+// back, as before).
+func (d *Deps) gate(_ context.Context, _ any, _ *Viewer) error {
+	return fallback.New("home-block-gated")
+}
+
+// collectionShared is getCollectionBlockAudience for a user's own Collection block (placeholder until
+// the port: handed back, as before).
+func (d *Deps) collectionShared(_ context.Context, _ homeBlockRow, _ jspack.Obj) error {
+	return fallback.New("home-block-collection-audience")
+}
+
+// collectionID is metadata.collection?.id when it is a positive integer within float64's exact range
+// (the audience's and the identifier's `!id`, spelled as String() spells it), else the
+// `home-block-identifier` hand-back.
+func collectionID(metadata jspack.Obj) (int64, error) {
+	collection, _ := metadata.Get("collection")
+	o, _ := collection.(jspack.Obj)
+	id, _ := o.Get("id")
+	n, isNum := id.(float64)
+	if !isNum || n != math.Trunc(n) || n < 1 || n > 1<<53 {
+		return 0, fallback.New("home-block-identifier")
+	}
+	return int64(n), nil
 }
 
 // keySystemMetadata is REDIS_KEYS.CACHES.HOME_BLOCKS_SYSTEM: getSystemBlockMetadata's fetchThroughCache
@@ -331,9 +439,9 @@ func rowMetadata(text *string) (jspack.Obj, error) {
 }
 
 // blockIdentifier is getHomeBlockIdentifier for the types this service answers (`sourceId ?? id`, or
-// the resolved collection id), after getCollectionBlockAudience's shared case for a Collection
-// (blockUserId: fromSystem ? -1 : the row's userId).
-func blockIdentifier(r homeBlockRow, metadata jspack.Obj, fromSystem bool) (string, error) {
+// the resolved collection id); shared is whether a Collection's audience is known `shared` (a system
+// block, a clone of one, or collectionShared).
+func blockIdentifier(r homeBlockRow, metadata jspack.Obj, shared bool) (string, error) {
 	switch r.typ {
 	case "Announcement":
 		return "", fallback.New("home-block-announcement")
@@ -347,19 +455,14 @@ func blockIdentifier(r homeBlockRow, metadata jspack.Obj, fromSystem bool) (stri
 	case "FeaturedModelVersion":
 		return featuredModelsKey, nil
 	case "Collection":
-		if !fromSystem && r.userID != -1 {
+		if !shared {
 			return "", fallback.New("home-block-collection-audience")
 		}
-		collection, _ := metadata.Get("collection")
-		o, _ := collection.(jspack.Obj)
-		id, _ := o.Get("id")
-		n, isNum := id.(float64)
-		// metadata.collection?.id, truthy (the audience's and the identifier's `!id`), spelled as String()
-		// spells it: a positive integer within float64's exact range only.
-		if !isNum || n != math.Trunc(n) || n < 1 || n > 1<<53 {
-			return "", fallback.New("home-block-identifier")
+		n, err := collectionID(metadata)
+		if err != nil {
+			return "", err
 		}
-		return strconv.FormatInt(int64(n), 10), nil
+		return strconv.FormatInt(n, 10), nil
 	}
 	return "", fallback.Newf("home-block-type", "%s", fallback.Token(r.typ))
 }

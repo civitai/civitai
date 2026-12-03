@@ -1,0 +1,66 @@
+{
+  "name": "signed-in-ungated",
+  "description": "A signed-in caller on an ungated system Feed block: the same body as signed out, and the public 60 s TTL, which edgeCacheIt sets over createContext's signed-in zero TTLs (canCache is always true).",
+  "viewer": {
+    "id": 1001,
+    "isModerator": false
+  },
+  "flags": [],
+  "writeDevalue": false,
+  "request": {
+    "host": "green.example.test",
+    "input": "{\"json\":{\"id\":101}}",
+    "headers": {}
+  },
+  "db": {
+    "homeBlock": {
+      "id": 101,
+      "metadata": "{\"feed\": {\"entity\": \"images\"}, \"title\": \"Trending\"}",
+      "type": "Feed",
+      "userId": -1,
+      "sourceId": null
+    }
+  },
+  "redis": {
+    "key": "packed:home-blocks:Feed:101:green",
+    "packed": "3gAGomlkZahtZXRhZGF0Yd4AAaV0aXRsZaNvbGSkdHlwZaRGZWVkpnVzZXJJZP+oc291cmNlSWTAqWZlZWRJdGVtc94AAqZlbnRpdHmmaW1hZ2VzpWl0ZW1zkd4ABaJpZM0g0aN1cmzZJDAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDQwMaljcmVhdGVkQXTX/zuaygBrDpOYpG1ldGHUAACkdXNlct4AA6JpZM0D6ah1c2VybmFtZaVhbHBoYalkZWxldGVkQXTA",
+    "value": {
+      "id": 101,
+      "metadata": {
+        "title": "old"
+      },
+      "type": "Feed",
+      "userId": -1,
+      "sourceId": null,
+      "feedItems": {
+        "entity": "images",
+        "items": [
+          {
+            "id": 8401,
+            "url": "00000000-0000-4000-8000-000000000401",
+            "createdAt": {
+              "$date": "2026-12-01T09:30:00.250Z"
+            },
+            "meta": {
+              "$undefined": true
+            },
+            "user": {
+              "id": 1001,
+              "username": "alpha",
+              "deletedAt": null
+            }
+          }
+        ]
+      }
+    }
+  },
+  "expect": {
+    "status": 200,
+    "headers": {
+      "cache-control": "public, max-age=60, s-maxage=60, stale-while-revalidate=30",
+      "content-type": "application/json",
+      "vary": "trpc-accept, accept"
+    },
+    "body": "{\"result\":{\"data\":{\"json\":{\"id\":101,\"metadata\":{\"feed\":{\"entity\":\"images\"},\"title\":\"Trending\"},\"type\":\"Feed\",\"userId\":-1,\"sourceId\":null,\"feedItems\":{\"entity\":\"images\",\"items\":[{\"id\":8401,\"url\":\"00000000-0000-4000-8000-000000000401\",\"createdAt\":\"2026-12-01T09:30:00.250Z\",\"meta\":null,\"user\":{\"id\":1001,\"username\":\"alpha\",\"deletedAt\":null}}]}},\"meta\":{\"values\":{\"feedItems.items.0.createdAt\":[\"Date\"],\"feedItems.items.0.meta\":[\"undefined\"]},\"v\":1}}}}"
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "name": "user-collection-public",
+  "description": "A user's own Collection block on a Public collection someone else owns: getCollectionBlockAudience answers shared without the viewer, so the shared entry is answered with the public TTL.",
+  "viewer": {
+    "id": 1004,
+    "isModerator": false
+  },
+  "flags": [],
+  "writeDevalue": false,
+  "request": {
+    "host": "green.example.test",
+    "input": "{\"json\":{\"id\":108}}",
+    "headers": {}
+  },
+  "db": {
+    "homeBlock": {
+      "id": 108,
+      "metadata": "{\"title\": \"My picks\", \"collection\": {\"id\": 77, \"limit\": 8}}",
+      "type": "Collection",
+      "userId": 1001,
+      "sourceId": null
+    },
+    "collection": {
+      "id": 77,
+      "read": "Public",
+      "userId": 1003
+    }
+  },
+  "redis": {
+    "key": "packed:home-blocks:Collection:77:green",
+    "packed": "3gAGomlkbKhtZXRhZGF0Yd4AAKR0eXBlqkNvbGxlY3Rpb26mdXNlcklkzQPpqHNvdXJjZUlkwKpjb2xsZWN0aW9u3gAFomlkTaRuYW1lpVBpY2tzpHJlYWSmUHVibGljqWNyZWF0ZWRBdNf/AW42AGd2AiWlaXRlbXOQ",
+    "value": {
+      "id": 108,
+      "metadata": {},
+      "type": "Collection",
+      "userId": 1001,
+      "sourceId": null,
+      "collection": {
+        "id": 77,
+        "name": "Picks",
+        "read": "Public",
+        "createdAt": {
+          "$date": "2025-01-02T03:04:05.006Z"
+        },
+        "items": []
+      }
+    }
+  },
+  "expect": {
+    "status": 200,
+    "headers": {
+      "cache-control": "public, max-age=60, s-maxage=60, stale-while-revalidate=30",
+      "content-type": "application/json",
+      "vary": "trpc-accept, accept"
+    },
+    "body": "{\"result\":{\"data\":{\"json\":{\"id\":108,\"metadata\":{\"title\":\"My picks\",\"collection\":{\"id\":77,\"limit\":8}},\"type\":\"Collection\",\"userId\":1001,\"sourceId\":null,\"collection\":{\"id\":77,\"name\":\"Picks\",\"read\":\"Public\",\"createdAt\":\"2025-01-02T03:04:05.006Z\",\"items\":[]}},\"meta\":{\"values\":{\"collection.createdAt\":[\"Date\"]},\"v\":1}}}}"
+  }
+}

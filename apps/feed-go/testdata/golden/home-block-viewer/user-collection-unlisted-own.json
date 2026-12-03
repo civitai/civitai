@@ -1,0 +1,55 @@
+{
+  "name": "user-collection-unlisted-own",
+  "description": "A user's own Collection block on an Unlisted collection the block's owner owns: shared whoever asks, so served signed out with the public TTL.",
+  "viewer": null,
+  "flags": [],
+  "writeDevalue": false,
+  "request": {
+    "host": "green.example.test",
+    "input": "{\"json\":{\"id\":109}}",
+    "headers": {}
+  },
+  "db": {
+    "homeBlock": {
+      "id": 109,
+      "metadata": "{\"title\": \"Mine\", \"collection\": {\"id\": 78}}",
+      "type": "Collection",
+      "userId": 1001,
+      "sourceId": null
+    },
+    "collection": {
+      "id": 78,
+      "read": "Unlisted",
+      "userId": 1001
+    }
+  },
+  "redis": {
+    "key": "packed:home-blocks:Collection:78:green",
+    "packed": "3gAGomlkbahtZXRhZGF0Yd4AAKR0eXBlqkNvbGxlY3Rpb26mdXNlcklkzQPpqHNvdXJjZUlkwKpjb2xsZWN0aW9u3gAFomlkTqRuYW1lpE1pbmWkcmVhZKhVbmxpc3RlZKljcmVhdGVkQXTW/2egQHKlaXRlbXOQ",
+    "value": {
+      "id": 109,
+      "metadata": {},
+      "type": "Collection",
+      "userId": 1001,
+      "sourceId": null,
+      "collection": {
+        "id": 78,
+        "name": "Mine",
+        "read": "Unlisted",
+        "createdAt": {
+          "$date": "2025-02-03T04:05:06.000Z"
+        },
+        "items": []
+      }
+    }
+  },
+  "expect": {
+    "status": 200,
+    "headers": {
+      "cache-control": "public, max-age=60, s-maxage=60, stale-while-revalidate=30",
+      "content-type": "application/json",
+      "vary": "trpc-accept, accept"
+    },
+    "body": "{\"result\":{\"data\":{\"json\":{\"id\":109,\"metadata\":{\"title\":\"Mine\",\"collection\":{\"id\":78}},\"type\":\"Collection\",\"userId\":1001,\"sourceId\":null,\"collection\":{\"id\":78,\"name\":\"Mine\",\"read\":\"Unlisted\",\"createdAt\":\"2025-02-03T04:05:06.000Z\",\"items\":[]}},\"meta\":{\"values\":{\"collection.createdAt\":[\"Date\"]},\"v\":1}}}}"
+  }
+}

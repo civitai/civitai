@@ -1,0 +1,75 @@
+{
+  "name": "gated-signed-in-on-devalue",
+  "description": "The same, for a web bundle that reads devalue, on a pool that writes it (TRPC_WRITE_DEVALUE): a non-edge-cached answer is written as devalue, with the private Cache-Control responseMeta adds.",
+  "viewer": {
+    "id": 1001,
+    "isModerator": false
+  },
+  "flags": [
+    {
+      "fliptKey": "feed-go-transport-infinite",
+      "entity": "1001",
+      "on": true
+    }
+  ],
+  "writeDevalue": true,
+  "request": {
+    "host": "green.example.test",
+    "input": "{\"json\":{\"id\":107}}",
+    "headers": {
+      "x-client": "web",
+      "x-client-version": "5.0.2080"
+    }
+  },
+  "db": {
+    "homeBlock": {
+      "id": 107,
+      "metadata": "{\"feed\": {\"entity\": \"images\"}, \"title\": \"Testers only\", \"featureFlag\": \"feedGoTransportInfinite\"}",
+      "type": "Feed",
+      "userId": -1,
+      "sourceId": null
+    }
+  },
+  "redis": {
+    "key": "packed:home-blocks:Feed:107:green",
+    "packed": "3gAGomlka6htZXRhZGF0Yd4AAaV0aXRsZaNvbGSkdHlwZaRGZWVkpnVzZXJJZP+oc291cmNlSWTAqWZlZWRJdGVtc94AAqZlbnRpdHmmaW1hZ2VzpWl0ZW1zkd4ABaJpZM0g0aN1cmzZJDAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDQwMaljcmVhdGVkQXTX/zuaygBrDpOYpG1ldGHUAACkdXNlct4AA6JpZM0D6ah1c2VybmFtZaVhbHBoYalkZWxldGVkQXTA",
+    "value": {
+      "id": 107,
+      "metadata": {
+        "title": "old"
+      },
+      "type": "Feed",
+      "userId": -1,
+      "sourceId": null,
+      "feedItems": {
+        "entity": "images",
+        "items": [
+          {
+            "id": 8401,
+            "url": "00000000-0000-4000-8000-000000000401",
+            "createdAt": {
+              "$date": "2026-12-01T09:30:00.250Z"
+            },
+            "meta": {
+              "$undefined": true
+            },
+            "user": {
+              "id": 1001,
+              "username": "alpha",
+              "deletedAt": null
+            }
+          }
+        ]
+      }
+    }
+  },
+  "expect": {
+    "status": 200,
+    "headers": {
+      "cache-control": "max-age=0, private, no-cache",
+      "content-type": "application/json",
+      "vary": "trpc-accept, accept"
+    },
+    "body": "{\"result\":{\"data\":\"[{\\\"id\\\":1,\\\"metadata\\\":2,\\\"type\\\":7,\\\"userId\\\":8,\\\"sourceId\\\":9,\\\"feedItems\\\":10},107,{\\\"feed\\\":3,\\\"title\\\":5,\\\"featureFlag\\\":6},{\\\"entity\\\":4},\\\"images\\\",\\\"Testers only\\\",\\\"feedGoTransportInfinite\\\",\\\"Feed\\\",-1,null,{\\\"entity\\\":4,\\\"items\\\":11},[12],{\\\"id\\\":13,\\\"url\\\":14,\\\"createdAt\\\":15,\\\"meta\\\":-1,\\\"user\\\":16},8401,\\\"00000000-0000-4000-8000-000000000401\\\",[\\\"Date\\\",\\\"2026-12-01T09:30:00.250Z\\\"],{\\\"id\\\":17,\\\"username\\\":18,\\\"deletedAt\\\":9},1001,\\\"alpha\\\"]\"}}"
+  }
+}
