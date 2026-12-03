@@ -794,6 +794,7 @@ func run(log *slog.Logger) error {
 			UnknownKey:       cfg.InfiniteServeInputUnknownKey,
 			NextCursor:       cfg.InfiniteServeInputNextCursor,
 			WithTags:         cfg.InfiniteServeInputWithTags,
+			ClientKeys:       cfg.InfiniteServeInputClientKeys,
 		},
 		// A collection's Random seed: the system redis key, read-only.
 		RandomSeed: &feed.RandomSeed{Sys: sys},
@@ -1387,6 +1388,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY", cfg.InfiniteServeInputUnknownKey,
 		"FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR", cfg.InfiniteServeInputNextCursor,
 		"FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS", cfg.InfiniteServeInputWithTags,
+		"FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS", cfg.InfiniteServeInputClientKeys,
 		"FEED_GO_INFINITE_SERVE_SORT_RANDOM", cfg.InfiniteServeSortRandom,
 		"FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS", cfg.InfiniteServeGallerySettingsMiss,
 		"FEED_GO_INFINITE_SERVE_JUDGE_SCORE", cfg.InfiniteServeJudgeScore,

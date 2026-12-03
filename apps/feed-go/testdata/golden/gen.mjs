@@ -3987,6 +3987,19 @@ const INFINITE = [
       'levels=1&excludedTags=9901&excludePoi=1&sort=newest&limit=2': { body: { items: [8007, 8006], ...fc('1717000000000', '8006') } },
     },
   },
+  // `accept_types` / `deletedUser` (FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS): a client outside this repo.
+  {
+    name: 'client-keys-ignored',
+    description: 'The `accept_types` and `deletedUser` keys (outside getInfiniteImagesSchema, sent by a client outside this repo): zod strips them, so the answer is the first page without them, whatever they hold.',
+    goConfig: { serveClientKeys: true },
+    viewer: null,
+    host: HOST.green,
+    input: { sort: 'Newest', browsingLevel: 1, limit: 2, accept_types: ['image', 'video'], deletedUser: true },
+    unknownKeys: ['accept_types', 'deletedUser'],
+    replies: {
+      'levels=1&excludedTags=9901&excludePoi=1&sort=newest&limit=2': { body: { items: [8007, 8006], ...fc('1717000000000', '8006') } },
+    },
+  },
   // `withTags` (FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS): the schema's transform adds 'tags' to `include`.
   {
     name: 'with-tags-signed-out',

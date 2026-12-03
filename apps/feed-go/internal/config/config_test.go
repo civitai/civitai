@@ -812,9 +812,10 @@ func TestLoadInfiniteInputPortsDefaultOff(t *testing.T) {
 		"FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY":        func(c *Config) bool { return c.InfiniteServeInputUnknownKey },
 		"FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR":        func(c *Config) bool { return c.InfiniteServeInputNextCursor },
 		"FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS":          func(c *Config) bool { return c.InfiniteServeInputWithTags },
+		"FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS":        func(c *Config) bool { return c.InfiniteServeInputClientKeys },
 	}
-	if len(ports) != 9 {
-		t.Fatalf("%d ports, want 9", len(ports))
+	if len(ports) != 10 {
+		t.Fatalf("%d ports, want 10", len(ports))
 	}
 	for name, get := range ports {
 		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
