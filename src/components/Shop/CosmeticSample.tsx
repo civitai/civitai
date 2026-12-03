@@ -172,11 +172,7 @@ export const CosmeticSample = ({
           className="relative aspect-[4/3] w-full overflow-hidden rounded-md bg-gray-0 dark:bg-dark-6"
           style={{ minWidth: values.badgeSize }}
         >
-          <SidebarBackgroundArt
-            data={sidebarData}
-            loading={loading}
-            className="absolute inset-x-0 top-0 h-3/4"
-          />
+          <SidebarBackgroundArt data={sidebarData} loading={loading} className="absolute inset-0" />
         </div>
       );
     }
