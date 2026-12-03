@@ -140,6 +140,7 @@ describe('CosmeticPreview creator-card cosmetics', () => {
     profileFailed = true;
     await renderPreview(badge);
     expect(spinner()).toBeNull();
+    expect(container.textContent).toContain('couldn’t load');
     expect(container.textContent).not.toContain('Sign in');
   });
 });

@@ -23,6 +23,14 @@ export function profileBarBackground(color: string | null) {
   return color ? `${color}ed` : undefined;
 }
 
+/** The redesigned sidebar's default dark base; ProfileLayout2's sidebar class spells it rgb(28_29_32). */
+export const defaultSidebarColor = '#1c1d20';
+
+/** The redesigned sidebar's background: its base colour, fading darker downwards. */
+export function profileSidebarBackground(color: string) {
+  return `linear-gradient(180deg,rgba(0,0,0,0),rgba(0,0,0,.45)),${color}`;
+}
+
 const hexChannels = (hex: string) =>
   [1, 3, 5].map((start) => parseInt(hex.slice(start, start + 2), 16));
 

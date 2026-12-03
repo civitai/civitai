@@ -1,8 +1,13 @@
 import { Stack } from '@mantine/core';
+import type { CSSProperties } from 'react';
 import {
   SidebarBackgroundArt,
   sidebarHeaderArtClassName,
 } from '~/components/Profile/SidebarBackgroundArt';
+import {
+  defaultSidebarColor,
+  profileSidebarBackground,
+} from '~/components/Profile/profile-card-color';
 import { Username } from '~/components/User/Username';
 import { UserAvatarBase } from '~/components/UserAvatar/UserAvatarBase';
 import { constants } from '~/server/common/constants';
@@ -24,9 +29,13 @@ export function SidebarBackgroundPreview({
   return (
     <div
       data-testid="sidebar-background-preview"
-      // Same base as the profile's sidebar column (ProfileLayout2), so the fade reads as it does there.
-      className="relative isolate w-full overflow-hidden rounded-md border border-solid border-gray-3 bg-gray-0 dark:border-dark-4 dark:[background:linear-gradient(180deg,rgba(0,0,0,0),rgba(0,0,0,.45)),rgb(28_29_32)]"
-      style={{ maxWidth: constants.profile.sidebarWidth }}
+      className="relative isolate w-full overflow-hidden rounded-md border border-solid border-gray-3 bg-gray-0 dark:border-dark-4 dark:[background:var(--sidebar-preview-bg)]"
+      style={
+        {
+          maxWidth: constants.profile.sidebarWidth,
+          '--sidebar-preview-bg': profileSidebarBackground(defaultSidebarColor),
+        } as CSSProperties
+      }
     >
       <SidebarBackgroundArt data={data} className={sidebarHeaderArtClassName} />
       <Stack gap="md" align="center" p="md" pb="xl">
