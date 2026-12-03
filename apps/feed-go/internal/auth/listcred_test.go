@@ -63,6 +63,9 @@ func TestListCredential(t *testing.T) {
 	f.principal(t, "k-runner", f.apiKeyRow(58, func(row map[string]any) {
 		row["tokenScope"], row["tokenScopeWide"] = ScopeRunnerOnly|ScopeReadOnly, ScopeRunnerOnly|ScopeReadOnly
 	}))
+	f.principal(t, "k-delegate", f.apiKeyRow(59, func(row map[string]any) {
+		row["tokenScope"], row["tokenScopeWide"] = ScopeDelegateOnly|1, ScopeDelegateOnly|1
+	}))
 	const list = "/api/v1/models?limit=2"
 	cases := []struct {
 		name    string
@@ -79,6 +82,7 @@ func TestListCredential(t *testing.T) {
 		{"a full-scope System key: not isFullScopeUserKey", list, [][2]string{authz("Bearer k-system")}, ListKeyScoped, "", 1},
 		{"a client-credentials key: no session", list, [][2]string{authz("Bearer k-cc")}, ListKeyScoped, "", 1},
 		{"a runner key: no session", list, [][2]string{authz("Bearer k-runner")}, ListKeyScoped, "", 1},
+		{"a delegate key: no session", list, [][2]string{authz("Bearer k-delegate")}, ListKeyScoped, "", 1},
 		{"any scheme: the second part is the token", list, [][2]string{authz("Token k-read")}, ListKeyScoped, "", 1},
 		{"a full-scope personal key: searched as its user", list, [][2]string{authz("Bearer k-full")}, ListKeyFull, "v1-models-key-full", 1},
 		{"a banned user's full key: handed back as full", list, [][2]string{authz("Bearer k-banned")}, ListKeyFull, "v1-models-key-full", 1},

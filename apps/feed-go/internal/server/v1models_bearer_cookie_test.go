@@ -72,6 +72,10 @@ func TestServeV1ModelsListBearerWithCookie(t *testing.T) {
 		{"nsfw: the handler's own Cache-Control", list + "&nsfw=true", [][2]string{{"Authorization", "Bearer k-read"}, {"Cookie", "civ-token=x"}}, sw{}, "", "private, no-store"},
 		{"the cookie among others on two lines", list, [][2]string{{"Authorization", "Bearer k-read"}, {"Cookie", "a=1"}, {"Cookie", "b=2; __Secure-civ-token=x"}}, sw{}, "", "max-age=0, private, no-cache"},
 		{"every session switch on: the cookie still unread", list, [][2]string{{"Authorization", "Bearer k-read"}, {"Cookie", "__Secure-civ-token=x"}}, sw{keyNone: true, sessions: true}, "", "max-age=0, private, no-cache"},
+		// A delegate agent's key beside the user's own session cookie: answered as the key alone, signed
+		// out. The cookie never lends the agent the user's session.
+		{"a delegate key and a session cookie", list, [][2]string{{"Authorization", "Bearer k-delegate"}, {"Cookie", "__Secure-civ-token=x"}}, sw{}, "", "max-age=0, private, no-cache"},
+		{"a delegate key and a session cookie, every session switch on", list, [][2]string{{"Authorization", "Bearer k-delegate"}, {"Cookie", "__Secure-civ-token=x"}}, sw{keyNone: true, sessions: true}, "", "max-age=0, private, no-cache"},
 		// Handed back: Node reads the cookie, or this service cannot tell whether it does.
 		{"off", list, [][2]string{{"Authorization", "Bearer k-read"}, {"Cookie", "__Secure-civ-token=x"}}, sw{off: true}, "v1-models-session-cookie", ""},
 		{"the scheme alone", list, [][2]string{{"Authorization", "Bearer"}, {"Cookie", "__Secure-civ-token=x"}}, sw{}, "v1-models-session-cookie", ""},
@@ -157,6 +161,8 @@ func TestServeV1ModelsListBearerWithCookieMatchesBearerAlone(t *testing.T) {
 		{"a provider token, on", list, "Bearer github:x", true, "", auth.ListKeyOther},
 		{"a malformed key", list, "Bearer k-r\xe9ad", false, "bearer-malformed", auth.ListKeyOther},
 		{"own list: hidden", list + "&hidden=true", "Bearer k-read", false, "v1-models-key-own-list", auth.ListKeyScoped},
+		{"a delegate agent's key", list, "Bearer k-delegate", false, "", auth.ListKeyScoped},
+		{"own list: hidden, a delegate agent's key", list + "&hidden=true", "Bearer k-delegate", false, "v1-models-key-own-list", auth.ListKeyScoped},
 	}
 	type answer struct {
 		code                                int

@@ -3,6 +3,13 @@ import { sql, type Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { runnerMintReads } from '@civitai/db-queries/recipe-runner';
 import {
+  listAttempts,
+  moveAttempt,
+  touchAttempt,
+  withConsentLock,
+  type AttemptLedger,
+} from '~/server/services/blocks/attempt-ledger.service';
+import {
   decideRunnerMint,
   RUNNER_TOKEN_SCOPE,
   type RunnerMintRefusal,
@@ -21,13 +28,19 @@ export type RunnerAttemptState =
   | 'refunded'
   | 'failed';
 
-const TRANSITIONS: Readonly<Record<string, readonly RunnerAttemptState[]>> = {
-  reserved: ['submitting', 'refunded'],
-  submitting: ['submitted', 'refunded', 'unknown'],
-  // Adopted: the sweeper moved a sent attempt to `unknown` before its submit returned a workflow.
-  unknown: ['submitted'],
-  // The reconciler, on a terminal workflow.
-  submitted: ['settled', 'failed', 'refunded'],
+export const RUNNER_LEDGER: AttemptLedger<RunnerAttemptState> = {
+  table: 'runner_run_attempts',
+  name: 'runner',
+  transitions: {
+    reserved: ['submitting', 'refunded'],
+    submitting: ['submitted', 'refunded', 'unknown'],
+    // Adopted: the sweeper moved a sent attempt to `unknown` before its submit returned a workflow.
+    unknown: ['submitted'],
+    // The reconciler, on a terminal workflow.
+    submitted: ['settled', 'failed', 'refunded'],
+  },
+  settledFrom: ['submitted'],
+  extraSelect: sql`, a.run_id AS "runId", a.reservation, a.pd_run_urn AS "pdRunUrn"`,
 };
 
 /**
@@ -74,13 +87,7 @@ export async function reserveRunnerAttempt(
 ): Promise<RunnerReserveResult> {
   const refuse = (refusal: RunnerReserveRefusal): RunnerReserveResult => ({ ok: false, refusal });
   try {
-    return await db.transaction().execute(async (trx) => {
-      const locked = await sql`
-        SELECT 1 FROM "OauthConsent"
-        WHERE "userId" = ${input.userId} AND "clientId" = ${input.clientId}
-        FOR UPDATE`.execute(trx);
-      if (locked.rows.length === 0) return refuse('consent');
-
+    const reserved = await withConsentLock(db, input.userId, input.clientId, async (trx) => {
       const decision = await decideRunnerMint(
         {
           userId: input.userId,
@@ -112,8 +119,9 @@ export async function reserveRunnerAttempt(
                ${input.amount}, ${input.externalId}
         FROM runner_run_attempts WHERE run_id = ${input.runId}
         RETURNING attempt_no AS "attemptNo"`.execute(trx);
-      return { ok: true, attemptId, attemptNo: Number(rows[0].attemptNo) };
+      return { ok: true as const, attemptId, attemptNo: Number(rows[0].attemptNo) };
     });
+    return reserved ?? refuse('consent');
   } catch (e) {
     if (isUniqueViolation(e)) return refuse('run_live');
     throw e;
@@ -131,19 +139,11 @@ export async function transitionRunnerAttempt(
   to: RunnerAttemptState,
   patch: { workflowId?: string; reservation?: RunnerReservation; chargedAmount?: number } = {}
 ): Promise<boolean> {
-  if (!TRANSITIONS[from]?.includes(to)) {
-    throw new Error(`runner attempt: no transition ${from} -> ${to}`);
-  }
-  const reservation = patch.reservation ? JSON.stringify(patch.reservation) : null;
-  const result = await sql`
-    UPDATE runner_run_attempts
-    SET state = ${to}, updated_at = now(),
-        workflow_id = COALESCE(${patch.workflowId ?? null}::text, workflow_id),
-        reservation = COALESCE(${reservation}::jsonb, reservation),
-        charged_amount = COALESCE(${patch.chargedAmount ?? null}::int, charged_amount),
-        settled_at = CASE WHEN ${from} = 'submitted' THEN now() ELSE settled_at END
-    WHERE attempt_id = ${attemptId} AND state = ${from}`.execute(db);
-  return Number(result.numAffectedRows ?? 0) > 0;
+  return moveAttempt(RUNNER_LEDGER, db, attemptId, from, to, {
+    workflowId: patch.workflowId,
+    chargedAmount: patch.chargedAmount,
+    reservation: patch.reservation ? JSON.stringify(patch.reservation) : undefined,
+  });
 }
 
 /**
@@ -156,9 +156,7 @@ export async function touchRunnerAttempt(
   state: RunnerAttemptState,
   delaySeconds: number
 ): Promise<void> {
-  await sql`
-    UPDATE runner_run_attempts SET updated_at = now() + ${delaySeconds}::int * interval '1 second'
-    WHERE attempt_id = ${attemptId} AND state = ${state}`.execute(db);
+  await touchAttempt(RUNNER_LEDGER, db, attemptId, state, delaySeconds);
 }
 
 /** An attempt's state, or null when there is no such attempt. */
@@ -192,15 +190,5 @@ export async function listRunnerAttempts(
   db: Kysely<DB>,
   input: { state: RunnerAttemptState; updatedBefore: Date; limit: number }
 ): Promise<RunnerAttemptRow[]> {
-  const { rows } = await sql<RunnerAttemptRow>`
-    SELECT a.attempt_id AS "attemptId", a.run_id AS "runId", a.user_id AS "userId",
-           a.app_block_id AS "appBlockId", b.app_id AS "appId", a.state,
-           a.reserved_amount AS "reservedAmount", a.workflow_id AS "workflowId",
-           a.reservation, a.updated_at AS "updatedAt", a.pd_run_urn AS "pdRunUrn"
-    FROM runner_run_attempts a
-    LEFT JOIN app_blocks b ON b.id = a.app_block_id
-    WHERE a.state = ${input.state} AND a.updated_at < ${input.updatedBefore}
-    ORDER BY a.updated_at
-    LIMIT ${input.limit}`.execute(db);
-  return rows;
+  return listAttempts<RunnerAttemptState, RunnerAttemptRow>(RUNNER_LEDGER, db, input);
 }
