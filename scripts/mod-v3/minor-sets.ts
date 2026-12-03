@@ -46,6 +46,37 @@ const legColumns = EXCLUSION_LEGS.map(
   ([name, sqlText]) => `COALESCE((${sqlText}), false) AS "${name}"`
 ).join(',\n  ');
 
+const ySplit = (rows: Row[]) => {
+  const pos = rows.filter((r) => r.y === true).length;
+  // A null scan label is written as y=0 in sets.csv; counted apart here so it is visible.
+  const nul = rows.filter((r) => r.y === null).length;
+  return `y=0 ${rows.length - pos - nul} y=1 ${pos}` + (nul ? ` y=null ${nul}` : '');
+};
+
+/**
+ * Drops every row any exclusion leg or the scanner CSAM leg marks, and prints aggregate counts only:
+ * the source split by y, what each leg alone would drop by y, and what is left after each leg in order.
+ */
+export function applyExclusions(
+  rows: Row[],
+  scannerCsam: Set<number>,
+  set: string,
+  log: (line: string) => void = console.log
+) {
+  const legs: [string, (r: Row) => boolean][] = [
+    ...EXCLUSION_LEGS.map(([leg]): [string, (r: Row) => boolean] => [leg, (r) => r[leg] === true]),
+    ['scanner_csam_hit', (r) => scannerCsam.has(Number(r.id))],
+  ];
+  log(`${set} source: ${ySplit(rows)}`);
+  for (const [leg, hit] of legs) log(`${set} leg ${leg} alone drops: ${ySplit(rows.filter(hit))}`);
+  let left = rows;
+  for (const [leg, hit] of legs) {
+    left = left.filter((r) => !hit(r));
+    log(`${set} after ${leg}: ${ySplit(left)}`);
+  }
+  return left;
+}
+
 /** The latest minor ruling per image; a later `minor:false` overrides an earlier `minor:true`. */
 export const EVAL_SQL = `
 WITH src AS (
@@ -82,9 +113,9 @@ FROM src JOIN "Image" img ON img.id = src.id
 CROSS JOIN LATERAL (SELECT src.id AS id, img."pHash" AS "pHash") ghost
 WHERE img.type = 'image'`;
 
-type Row = {
+export type Row = {
   id: number;
-  y: boolean;
+  y: boolean | null;
   owner: number | null;
   animeLabel: string | null;
   deleted: boolean;
@@ -144,29 +175,17 @@ export async function buildSets({
   }
 
   const scannerCsam = await scannerCsamHits([...evalRows, ...trainRows].map((r) => Number(r.id)));
-  const keep = (rows: Row[], set: string) => {
-    for (const [leg] of EXCLUSION_LEGS)
-      console.log(`${set} leg ${leg}: dropped ${rows.filter((r) => r[leg] === true).length}`);
-    console.log(
-      `${set} leg scanner_csam_hit: dropped ${
-        rows.filter((r) => scannerCsam.has(Number(r.id))).length
-      }`
-    );
-    return rows.filter(
-      (r) => !EXCLUSION_LEGS.some(([leg]) => r[leg] === true) && !scannerCsam.has(Number(r.id))
-    );
-  };
-  const evalAll = keep(evalRows, 'eval');
+  const evalAll = applyExclusions(evalRows, scannerCsam, 'eval');
   // Ruled images with no Image row keep their scan rows: graded for the detector only (eval_deleted).
   const evalKept = evalAll.filter((r) => !r.deleted);
   const evalDeleted = evalAll.filter((r) => r.deleted);
   const evalIds = new Set(evalKept.map((r) => Number(r.id)));
   const evalOwners = new Set(evalKept.map((r) => r.owner).filter((o) => o !== null));
-  const trainAll = keep(trainRows, 'train');
+  const trainAll = applyExclusions(trainRows, scannerCsam, 'train');
   const trainNotEvalId = trainAll.filter((r) => !evalIds.has(Number(r.id)));
+  console.log(`train after eval_id: ${ySplit(trainNotEvalId)}`);
   const trainKept = trainNotEvalId.filter((r) => r.owner === null || !evalOwners.has(r.owner));
-  console.log(`train dropped as eval ids: ${trainAll.length - trainNotEvalId.length}`);
-  console.log(`train dropped as eval owners: ${trainNotEvalId.length - trainKept.length}`);
+  console.log(`train after eval_owner: ${ySplit(trainKept)}`);
 
   const count = (rows: Row[], set: string) => {
     const by = new Map<string, number>();
