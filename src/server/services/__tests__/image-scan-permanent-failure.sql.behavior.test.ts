@@ -40,6 +40,9 @@ setEnv({
 const { ingestImage } = await import('~/server/services/image.service');
 const { ingestImages } = await import('~/server/jobs/image-ingestion');
 const { markImageScanError } = await import('~/server/services/image-scan-pipeline');
+const { createImageIngestionRequest } = await vi.importActual<typeof Orchestrator>(
+  '~/server/services/orchestrator/orchestrator.service'
+);
 
 let pg: PGlite;
 const HOUR = 60 * 60 * 1000;
@@ -229,5 +232,26 @@ describe('control: a history of transient failures only', () => {
     expect(row.ingestion).toBe('Error');
     expect(row.scanJobs.permanentFailure).toBeUndefined();
     expect(row.reviewed).toBe(true);
+  });
+});
+
+describe('a video with no measurable duration after repeated scans (#11148)', () => {
+  it.each([true, false])('ends hidden from non-owners (nsfwLevelLocked: %s)', async (locked) => {
+    await pg.query(
+      `INSERT INTO "Image" (id, url, type, width, height, "createdAt", ingestion, "scanJobs", "nsfwLevelLocked")
+       VALUES (7, $1, 'video', 100, 100, $2, 'Pending', $3, $4)`,
+      [url(7), ago(HOUR), { retryCount: 3 }, locked]
+    );
+    dbMock.dbWrite.image.findUnique.mockImplementation(
+      (async () =>
+        (await pg.query(`SELECT metadata, "scanJobs" FROM "Image" WHERE id = 7`)).rows[0]) as never
+    );
+    mockCreateImageIngestionRequest.mockImplementation(createImageIngestionRequest);
+
+    await ingestImage({ image: { id: 7, url: url(7), type: 'video', width: 100, height: 100 } });
+
+    const row = await stored(7);
+    expect(row.ingestion).toBe('Error');
+    expect(row.reviewed).toBe(false);
   });
 });
