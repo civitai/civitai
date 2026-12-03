@@ -208,7 +208,8 @@ export async function callBootChecker(
   return {
     result: body.result,
     ms: typeof body.ms === 'number' && Number.isFinite(body.ms) ? Math.round(body.ms) : null,
-    messagesSeen: stringList(body.messagesSeen),
+    // The app's own messages can quote the preview URL, so the entry token goes here too.
+    messagesSeen: stringList(body.messagesSeen).map(sanitizeBootError),
     firstError: body.result === 'failed' ? firstBootError(body) : null,
   };
 }

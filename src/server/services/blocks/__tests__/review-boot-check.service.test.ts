@@ -100,6 +100,20 @@ describe('callBootChecker', () => {
     });
   });
 
+  it('🔴 a message that quotes the preview URL loses its entry token', async () => {
+    const out = await call(
+      respond(200, {
+        result: 'failed',
+        messagesSeen: ['BLOCK_HELLO', `loaded https://${HOST}/my-app?mr=abc.def&x=1`],
+        consoleErrors: ['boom'],
+      })
+    );
+    expect(out).toMatchObject({
+      result: 'failed',
+      messagesSeen: ['BLOCK_HELLO', `loaded https://${HOST}/my-app?mr=[redacted]&x=1`],
+    });
+  });
+
   it('🔴 a 4xx is a contract refusal: unavailable, reason contract, logged at error level', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
