@@ -247,6 +247,30 @@ async function resolveTarget(
   };
 }
 
+/**
+ * Whether `appListingId` is `actor`'s own on-site listing that was never approved (no app block yet).
+ * Its source cannot be published until a moderator approves it, which a publish says in those words
+ * rather than as a missing repo. Read only after {@link resolveTarget} refused, and only the owner
+ * learns this; anyone else still gets the not-found answer.
+ */
+async function isOwnNeverApprovedListing(
+  appListingId: string,
+  actor: SourcePublishActor
+): Promise<boolean> {
+  if (actor.bannedAt) return false;
+  const listing = await dbWrite.appListing.findUnique({
+    where: { id: appListingId },
+    select: { kind: true, appBlockId: true, revisionOfId: true, userId: true },
+  });
+  return (
+    !!listing &&
+    listing.kind === 'onsite' &&
+    !listing.revisionOfId &&
+    !listing.appBlockId &&
+    listing.userId === actor.id
+  );
+}
+
 /** Set (or, with `null`, clear where it is `url`) the link on the listing and its open revision. */
 async function writeListingLink(listingId: string, url: string, value: string | null) {
   await dbWrite.appListing.updateMany({
@@ -288,7 +312,21 @@ async function publishAppSourceUnlogged(args: {
   appListingId: string;
   actor: SourcePublishActor;
 }): Promise<SourcePublishResult> {
-  const t = await resolveTarget(args.appListingId, args.actor, false);
+  let t: Target;
+  try {
+    t = await resolveTarget(args.appListingId, args.actor, false);
+  } catch (err) {
+    if (
+      err instanceof TRPCError &&
+      err.code === 'NOT_FOUND' &&
+      (await isOwnNeverApprovedListing(args.appListingId, args.actor))
+    )
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: SOURCE_PUBLISH_NOT_LIVE_MESSAGE,
+      });
+    throw err;
+  }
   if (t.status !== 'approved')
     throw new TRPCError({ code: 'PRECONDITION_FAILED', message: SOURCE_PUBLISH_NOT_LIVE_MESSAGE });
   // primary: a takedown a moderator just wrote must hold.

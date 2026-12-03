@@ -20,6 +20,7 @@ import {
   createSourcePublishTools,
   createListingTextTools,
   createSourceSaveScheduler,
+  listingStatusFrom,
   chosenAppOf,
   createSandboxClient,
   openApp,
@@ -518,9 +519,11 @@ export class AppAssistantTools implements ToolProvider {
             signal,
           })
         : unconfiguredListingMediaTools();
+      const feedbackSource =
+        this.#options.appFeedback?.(runId, signal) ?? unconfiguredFeedbackSource;
       const feedback = createFeedbackTools({
         current: () => sandbox.active?.app ?? null,
-        source: this.#options.appFeedback?.(runId, signal) ?? unconfiguredFeedbackSource,
+        source: feedbackSource,
         nextId: () => offerId(runId, 'feedback'),
       });
       const pageTools: Record<string, ChatTool> = {
@@ -529,6 +532,7 @@ export class AppAssistantTools implements ToolProvider {
         ...createSourcePublishTools({
           current: () => sandbox.active?.app ?? null,
           nextId: () => offerId(runId, 'source'),
+          listingStatus: listingStatusFrom(feedbackSource),
         }),
         ...createListingTextTools({
           current: () => sandbox.active?.app ?? null,
