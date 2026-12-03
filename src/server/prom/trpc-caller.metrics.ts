@@ -97,7 +97,7 @@ export const TOOL_USER_AGENT_PREFIXES = [
   'insomnia',
 ] as const;
 
-const TOOL_USER_AGENT_PATTERN = new RegExp(
+export const TOOL_USER_AGENT_PATTERN = new RegExp(
   `^(?:${TOOL_USER_AGENT_PREFIXES.map((p) => p.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')).join(
     '|'
   )})\\b`,
