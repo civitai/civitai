@@ -194,6 +194,8 @@ describe('reconcileRunnerAttempts', () => {
       reconcileRunnerAttempts(db, deps, NOW),
       reconcileRunnerAttempts(db, deps, NOW),
     ]);
+    // The control: both passes listed the attempt and read its workflow, so they did race.
+    expect(deps.getWorkflow).toHaveBeenCalledTimes(2);
     expect(deps.mirrorFinal).toHaveBeenCalledTimes(1);
     expect(deps.mirrorFinal).toHaveBeenCalledWith(
       'rat_m',
