@@ -94,3 +94,21 @@ export const WORK_CHECK_FAILED =
 export function workPausedNote(app: string): string {
   return `${app} was paused: one app runs at a time.`;
 }
+
+/** The drift notice on a `?work=` arrival at a copy that no longer holds the target's source. */
+export function workDriftNotice(version: string, state: 'live' | 'in-review'): string {
+  return `Your workspace differs from ${workVersionLabel(version, state)}.`;
+}
+/** The reset button: replace the workspace copy with the target version. */
+export function workResetLabel(version: string): string {
+  return `Load v${version} instead`;
+}
+/** What the reset does first, said beside its button. */
+export function workResetNote(app: string): string {
+  return `Your workspace is downloaded first as ${app}.zip.`;
+}
+/** The reset stopped at its first step: nothing was deleted. */
+export const WORK_RESET_EXPORT_FAILED =
+  'Your workspace couldn’t be downloaded first, so nothing was changed.';
+/** The reset stopped after the download, before the copy was replaced. */
+export const WORK_RESET_FAILED = 'The workspace couldn’t be replaced. Your download has a copy.';

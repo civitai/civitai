@@ -81,12 +81,15 @@ const m = vi.hoisted(() => ({
   workStartResult: null as unknown,
   opened: [] as string[],
   woken: [] as string[],
-  sleeping: [] as Array<{ app: string }>,
+  sleeping: [] as Array<{ app: string; sha256?: string }>,
   /** What the page's list query shows; the arrival reads `sleeping` fresh instead. */
-  sleepingListed: [] as Array<{ app: string }>,
+  sleepingListed: [] as Array<{ app: string; sha256?: string }>,
   sleepingReadFails: 0,
   wakeFails: 0,
   removeError: null as unknown,
+  fingerprintFetch: vi.fn(async (_input: unknown): Promise<unknown> => null),
+  deleteMine: vi.fn(async (_input: unknown): Promise<unknown> => ({})),
+  events: [] as string[],
 }));
 
 vi.mock('~/components/Apps/AppAssistant/AppAssistantChat', async () => {
@@ -163,6 +166,7 @@ vi.mock('~/components/Apps/AppAssistant/useSandboxes', () => ({
         opts: { onSuccess?: (r: { sandbox: Sandbox }) => void; onError?: (e: unknown) => void }
       ) => {
         m.seedCalls.push(args);
+        m.events.push(`seed:${args.app}`);
         const result = m.seedResult;
         setTimeout(() => {
           if (result && 'sandbox' in result) {
@@ -178,6 +182,7 @@ vi.mock('~/components/Apps/AppAssistant/useSandboxes', () => ({
     remove: {
       mutateAsync: async (name: string) => {
         if (m.removeError) throw m.removeError;
+        m.events.push(`remove:${name}`);
         m.removed.push(name);
         m.list = m.list.filter((s) => s.name !== name);
       },
@@ -202,50 +207,71 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcMod>()),
   // The page's direct reads: the sleeping records an arrival reads fresh; the rest are inert.
   trpcVanilla: vanillaProxy([]),
-  trpc: makeTrpcProxy({
-    'appListings.getForkSession': {
-      useQuery: (input: { forkSlug: string }, opts?: { enabled?: boolean }) =>
-        opts?.enabled
-          ? {
-              data: input.forkSlug === FORK_SLUG ? m.session : null,
-              isFetched: true,
-              isSuccess: true,
-            }
-          : { data: undefined, isFetched: false, isSuccess: false },
-    },
-    'appListings.getWorkTarget': {
-      useQuery: (input: unknown, opts?: { enabled?: boolean }) => {
-        if (!opts?.enabled) return { data: undefined, isFetched: false, isSuccess: false };
-        m.workTargetInputs.push(input);
-        return { data: m.workTarget, isFetched: true, isSuccess: true };
+  trpc: makeTrpcProxy(
+    {
+      'appListings.getForkSession': {
+        useQuery: (input: { forkSlug: string }, opts?: { enabled?: boolean }) =>
+          opts?.enabled
+            ? {
+                data: input.forkSlug === FORK_SLUG ? m.session : null,
+                isFetched: true,
+                isSuccess: true,
+              }
+            : { data: undefined, isFetched: false, isSuccess: false },
+      },
+      'appListings.getWorkTarget': {
+        useQuery: (input: unknown, opts?: { enabled?: boolean }) => {
+          if (!opts?.enabled) return { data: undefined, isFetched: false, isSuccess: false };
+          m.workTargetInputs.push(input);
+          return { data: m.workTarget, isFetched: true, isSuccess: true };
+        },
+      },
+      'appListings.startWork': {
+        useMutation: () => ({
+          mutateAsync: async (input: unknown) => {
+            m.events.push('startWork');
+            m.workStarts.push(input);
+            return m.workStartResult;
+          },
+          isPending: false,
+        }),
+      },
+      'appHibernation.listMine': {
+        useQuery: (_input: unknown, opts?: { enabled?: boolean }) =>
+          opts?.enabled
+            ? { data: m.sleepingListed, isFetched: true, isSuccess: true }
+            : { data: undefined, isFetched: false, isSuccess: false },
+      },
+      'appListings.startFork': {
+        useMutation: (opts?: { onSuccess?: (data: unknown, vars: unknown) => unknown }) => ({
+          mutate: (input: unknown) => {
+            m.starts.push(input);
+            void opts?.onSuccess?.({ forkSlug: NEXT_SLUG }, input);
+          },
+          isPending: false,
+        }),
       },
     },
-    'appListings.startWork': {
-      useMutation: () => ({
-        mutateAsync: async (input: unknown) => {
-          m.workStarts.push(input);
-          return m.workStartResult;
-        },
-        isPending: false,
-      }),
-    },
-    'appHibernation.listMine': {
-      useQuery: (_input: unknown, opts?: { enabled?: boolean }) =>
-        opts?.enabled
-          ? { data: m.sleepingListed, isFetched: true, isSuccess: true }
-          : { data: undefined, isFetched: false, isSuccess: false },
-    },
-    'appListings.startFork': {
-      useMutation: (opts?: { onSuccess?: (data: unknown, vars: unknown) => unknown }) => ({
-        mutate: (input: unknown) => {
-          m.starts.push(input);
-          void opts?.onSuccess?.({ forkSlug: NEXT_SLUG }, input);
-        },
-        isPending: false,
-      }),
-    },
-  }),
+    {
+      // The drift read is a `useUtils()` fetch: a stable spy for it, inert helpers for the rest.
+      useUtils: () => utilsProxy([]),
+    }
+  ),
 }));
+
+function utilsProxy(path: string[]): unknown {
+  return new Proxy(() => undefined, {
+    get: (_target, key) => {
+      if (typeof key !== 'string') return undefined;
+      const next = [...path, key];
+      if (next.join('.') === 'appListings.getWorkFingerprint.fetch') return m.fingerprintFetch;
+      if (['invalidate', 'fetch', 'refetch', 'cancel', 'prefetch', 'reset'].includes(key))
+        return async () => undefined;
+      if (['setData', 'getData'].includes(key)) return () => undefined;
+      return utilsProxy(next);
+    },
+  });
+}
 
 function vanillaProxy(path: string[]): unknown {
   return new Proxy(() => undefined, {
@@ -260,6 +286,7 @@ function vanillaProxy(path: string[]): unknown {
           }
           return m.sleeping;
         };
+      if (next.join('.') === 'appHibernation.deleteMine.mutate') return m.deleteMine;
       if (key === 'query' || key === 'mutate') return async () => [];
       return vanillaProxy(next);
     },
@@ -298,6 +325,16 @@ beforeEach(async () => {
   m.sleepingReadFails = 0;
   m.wakeFails = 0;
   m.removeError = null;
+  m.fingerprintFetch.mockReset();
+  m.fingerprintFetch.mockResolvedValue(null);
+  m.deleteMine.mockReset();
+  m.deleteMine.mockImplementation(async (input: unknown) => {
+    const { app } = input as { app: string };
+    m.events.push(`forget:${app}`);
+    m.sleeping = m.sleeping.filter((s) => s.app !== app);
+    return {};
+  });
+  m.events = [];
   router.query = { fork: FORK_SLUG };
   router.pathname = '/apps/build';
   router.push.mockClear();
@@ -761,5 +798,188 @@ describe('"Work on this app": never a copy over a sleeping one (fresh reads, Try
     await expect
       .element(page.getByTestId('app-work-arrival'))
       .toHaveTextContent('other-running-app was paused: one app runs at a time.');
+  });
+});
+
+describe('"Work on this app" drift and reset (?work= at an existing copy)', () => {
+  const WORK_SLUG = 'tide-journal';
+  const TARGET = {
+    listingId: 'apl_work_ws_9401',
+    slug: WORK_SLUG,
+    appName: 'Tide Journal',
+    publishRequestId: 'pubreq_work_ws_9402',
+    version: '0.1.2',
+    state: 'live',
+    notice: null,
+  };
+  const WORK_SEED: SandboxSeed = {
+    url: 'https://seeds.fork.test/fork-seeds/work-1-tide-journal/cc.zip',
+    sha256: 'c'.repeat(64),
+    bytes: 1024,
+  };
+  const VERSION_FILES: Record<string, string> = {
+    'block.manifest.json': JSON.stringify({
+      blockId: WORK_SLUG,
+      name: 'Tide Journal',
+      version: '0.1.2',
+    }),
+    'src/main.ts': 'export const tide = 1;\n',
+  };
+  let exportFiles: Record<string, string> = VERSION_FILES;
+  let exportStatus = 200;
+  let fetchSpy: ReturnType<typeof vi.spyOn>;
+  let clickSpy: ReturnType<typeof vi.spyOn>;
+  const downloads: string[] = [];
+
+  async function exportZip(files: Record<string, string>): Promise<Blob> {
+    const { default: JSZip } = await import('jszip');
+    const zip = new JSZip();
+    // The sandbox export holds the app's files under its folder.
+    for (const [path, content] of Object.entries(files)) zip.file(`${WORK_SLUG}/${path}`, content);
+    return zip.generateAsync({ type: 'blob' });
+  }
+
+  beforeEach(async () => {
+    const { sourceFingerprint } = await import('~/shared/utils/app-source-fingerprint');
+    const enc = new TextEncoder();
+    const target = await sourceFingerprint(
+      Object.entries(VERSION_FILES).map(([path, content]) => ({
+        path,
+        content: enc.encode(content),
+      }))
+    );
+    m.fingerprintFetch.mockImplementation(async () => ({
+      publishRequestId: TARGET.publishRequestId,
+      fingerprint: target,
+    }));
+    router.query = { work: WORK_SLUG };
+    m.workTarget = TARGET;
+    m.workStartResult = { ...TARGET, seed: WORK_SEED };
+    m.list = [sandbox('sbx-work00000011', { app: WORK_SLUG })];
+    m.seedResult = { sandbox: sandbox('sbx-work00000012', { app: WORK_SLUG }) };
+    exportFiles = VERSION_FILES;
+    exportStatus = 200;
+    downloads.length = 0;
+    const realFetch = globalThis.fetch.bind(globalThis);
+    fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/export?app=')) {
+        m.events.push('export');
+        if (exportStatus !== 200) return new Response('{"error":"down"}', { status: exportStatus });
+        return new Response(await exportZip(exportFiles), { status: 200 });
+      }
+      return realFetch(input, init);
+    });
+    clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        m.events.push(`save:${this.download}`);
+        downloads.push(this.download);
+      });
+  });
+
+  afterEach(() => {
+    fetchSpy.mockRestore();
+    clickSpy.mockRestore();
+  });
+
+  async function mountWork(hibernate = false) {
+    await renderWithProviders(
+      <>
+        <AppAssistantWorkspace canPreview sandboxUrl={BASE} workOnApp hibernate={hibernate} />
+        <DialogProvider />
+      </>
+    );
+    await expect.element(page.getByTestId('chat')).toBeInTheDocument();
+  }
+  const drift = () => page.getByTestId('app-work-drift');
+
+  test('a copy that differs gets the notice and the button; nothing changes without a press', async () => {
+    exportFiles = { ...VERSION_FILES, 'src/main.ts': 'export const tide = 2;\n' };
+    await mountWork();
+    await expect.element(drift()).toBeInTheDocument();
+    expect(drift().element().textContent).toBe(
+      'Your workspace differs from v0.1.2 (live).Your workspace is downloaded first as tide-journal.zip.Load v0.1.2 instead'
+    );
+    expect(m.fingerprintFetch).toHaveBeenCalledWith({ slug: WORK_SLUG });
+    expect(m.removed).toEqual([]);
+    expect(m.workStarts).toEqual([]);
+    expect(downloads).toEqual([]);
+  });
+
+  test('a copy that still holds the version (iframe.src and secrets aside) gets no notice', async () => {
+    exportFiles = {
+      ...VERSION_FILES,
+      'block.manifest.json': JSON.stringify({
+        version: '0.1.2',
+        name: 'Tide Journal',
+        blockId: WORK_SLUG,
+        iframe: { src: 'https://stamp-9403.apps-host.test/' },
+      }),
+      '.env': 'SECRET=9404',
+    };
+    await mountWork();
+    await expect.poll(() => m.events.includes('export')).toBe(true);
+    await expect.poll(() => m.fingerprintFetch.mock.calls.length).toBe(1);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(drift().elements()).toHaveLength(0);
+  });
+
+  test('Load vX instead: download first, then delete, then load the version fresh', async () => {
+    exportFiles = { ...VERSION_FILES, 'src/extra.ts': 'export {};\n' };
+    await mountWork();
+    await expect.element(drift()).toBeInTheDocument();
+    m.events = [];
+    await userEvent.click(page.getByRole('button', { name: 'Load v0.1.2 instead' }));
+    await expect
+      .poll(() => m.events)
+      .toEqual([
+        'export',
+        'save:tide-journal.zip',
+        'remove:sbx-work00000011',
+        'startWork',
+        `seed:${WORK_SLUG}`,
+      ]);
+    expect(m.workStarts).toEqual([{ slug: WORK_SLUG }]);
+    await expect
+      .element(page.getByTestId('app-work-arrival'))
+      .toHaveTextContent('Loaded v0.1.2 (live). What do you want to change?');
+  });
+
+  test('with app hibernate, the copy’s sleeping record goes too, so it cannot wake in its place', async () => {
+    exportFiles = { ...VERSION_FILES, 'src/extra.ts': 'export {};\n' };
+    m.sleeping = [{ app: WORK_SLUG, sha256: 'a'.repeat(64) }];
+    m.sleepingListed = m.sleeping;
+    await mountWork(true);
+    await expect.element(drift()).toBeInTheDocument();
+    m.events = [];
+    await userEvent.click(page.getByRole('button', { name: 'Load v0.1.2 instead' }));
+    await expect
+      .poll(() => m.events)
+      .toEqual([
+        'export',
+        'save:tide-journal.zip',
+        'remove:sbx-work00000011',
+        `forget:${WORK_SLUG}`,
+        'startWork',
+        `seed:${WORK_SLUG}`,
+      ]);
+    expect(m.deleteMine).toHaveBeenCalledWith({ app: WORK_SLUG, sha256: 'a'.repeat(64) });
+  });
+
+  test('a download that fails stops the reset before anything is deleted', async () => {
+    exportFiles = { ...VERSION_FILES, 'src/extra.ts': 'export {};\n' };
+    await mountWork();
+    await expect.element(drift()).toBeInTheDocument();
+    exportStatus = 500;
+    m.events = [];
+    await userEvent.click(page.getByRole('button', { name: 'Load v0.1.2 instead' }));
+    await expect
+      .element(page.getByTestId('app-work-reset-error'))
+      .toHaveTextContent('Your workspace couldn’t be downloaded first, so nothing was changed.');
+    expect(m.events.filter((e) => e !== 'export')).toEqual([]);
+    expect(m.removed).toEqual([]);
+    expect(m.workStarts).toEqual([]);
+    expect(downloads).toEqual([]);
   });
 });

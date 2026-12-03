@@ -577,7 +577,28 @@ export function AppAssistantWorkspace({
   // woken if asleep) or created with its files, and a fresh one gets a new chat. See
   // `AppAssistantWork`. `startByHand` is defined further down, so it is reached through a ref.
   const startPausedRef = useRef<(sandbox: Sandbox) => void>(() => undefined);
+  // The drift check's export and the reset's delete, defined further down with the page's own.
+  const workExportRef = useRef<(sandbox: Sandbox) => Promise<Blob>>(() =>
+    Promise.reject(new AppExportError(EXPORT_FAILED, 'failed'))
+  );
+  const workRemoveRef = useRef<(name: string) => Promise<unknown>>(() =>
+    Promise.reject(new Error('Not ready'))
+  );
   const work = useAppWork({
+    active,
+    exportApp: (sandbox) => workExportRef.current(sandbox),
+    saveExport: (blob, app) => saveBlob(blob, exportFileName(app)),
+    removeApp: (name) => workRemoveRef.current(name),
+    // The app's sleeping record, so it cannot wake in place of the copy the reset loads.
+    forgetSleeping: async (app) => {
+      if (!hibernate) return;
+      // Read now: the copy the reset just deleted may have been woken from a record kept since.
+      const records = await trpcVanilla.appHibernation.listMine.query();
+      const record = records.find((s) => s.app === app);
+      if (!record) return;
+      await trpcVanilla.appHibernation.deleteMine.mutate({ app, sha256: record.sha256 });
+      void trpcUtils.current.appHibernation.listMine.invalidate();
+    },
     enabled: workOnApp,
     sandboxes,
     hibernate,
@@ -1648,6 +1669,19 @@ export function AppAssistantWorkspace({
   removeRef.current = sandboxes.remove.mutateAsync;
   const onRemovedRef = useRef(onRemoved);
   onRemovedRef.current = onRemoved;
+  // "Work on this app": the drift check's and the reset's export (started first if it is paused),
+  // and the reset's delete, as the page's own Export and Delete do them.
+  workExportRef.current = async (target: Sandbox) => {
+    if (!sandboxClient) throw new AppExportError(EXPORT_GONE, 'gone');
+    return exportAppZip({
+      client: sandboxClient,
+      sandbox: target,
+      start: startApp,
+      discard: (gone) => removeRef.current(gone).then(() => onRemovedRef.current(gone)),
+    });
+  };
+  workRemoveRef.current = (name: string) =>
+    removeRef.current(name).then(() => onRemovedRef.current(name));
   // The bundle a Submit for review press sends: the app's export (started first if it is paused).
   prepareSubmitRef.current = async (name: string) => {
     const target = live.current.apps?.find((s) => s.name === name);
@@ -2117,7 +2151,13 @@ export function AppAssistantWorkspace({
       />
       <WorkStatus creating={work.creating} problem={work.problem} retry={work.retry} />
       {work.arrival && active?.app === work.arrival.app && (
-        <WorkArrivalCard arrival={work.arrival} />
+        <WorkArrivalCard
+          arrival={work.arrival}
+          drift={work.drift}
+          reset={work.reset}
+          resetting={work.resetting}
+          resetError={work.resetError}
+        />
       )}
       {fork.setup && active?.app === fork.setup.app && (
         <ForkSetupCard
