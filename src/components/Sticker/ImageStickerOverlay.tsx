@@ -125,8 +125,8 @@ export function ImageStickerOverlay({
   // because the count chip counts it and toggles reveal — the fetch above stays
   // ungated so that total is right, which is the part the notification path
   // actually depends on.
-  // Two exceptions show them regardless: `alwaysShow`, and a replay in progress
-  // (stepping through the history with the reveal off would drive a panel
+  // Also shown with the reveal off: while placing, with `alwaysShow`, and during a
+  // replay (stepping through the history with the reveal off would drive a panel
   // against a blank image, and the person stepping has already asked for it).
   const placements = revealed || isPlacing || alwaysShow || historyStep != null ? all : [];
 
