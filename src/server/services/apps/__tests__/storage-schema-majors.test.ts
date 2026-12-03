@@ -11,9 +11,9 @@ import {
 /**
  * The shared majors module's own additions: the history order, the current major of each
  * collection and the forward step chain. The derivation itself (`isAdditive`,
- * `deriveCollectionMajors`, `migrateSteps`) moved here unchanged from the registry adapter, and its
- * table of cases still runs, unchanged, in `registry-adapter/__tests__/collection-schema.test.ts`
- * through the adapter's re-export. Every expectation is a literal.
+ * `deriveCollectionMajors`, `migrateSteps`) moved here from the registry adapter, and its table of
+ * cases runs in `registry-adapter/__tests__/collection-schema.test.ts` through the adapter's
+ * re-export. Every expectation is a literal.
  */
 
 type S = Record<string, unknown>;
@@ -170,6 +170,83 @@ describe('applyMajorChain', () => {
     [1.5, 3],
   ])('refuses a chain from %s to %s', (from, to) => {
     expect(() => applyMajorChain(CHAIN, V1_BODY, from, to)).toThrow(RangeError);
+  });
+
+  it('🔴 a `remove` is unconditional, as the registry migrations proposal defines it: it drops a value the newer schema still accepts', () => {
+    // @v1 → @v2 narrows `bio` (maxLength 500 → 100) and covers it with a `remove`. 'Short' fits
+    // @v2, and is dropped all the same: the proposal's step, not the in-place run's guard.
+    const NARROWED: Pick<CollectionMajors, 'majors' | 'migrations'> = {
+      majors: [
+        obj({ title: {}, bio: { type: 'string', maxLength: 500 } }),
+        obj({ title: {}, bio: { type: 'string', maxLength: 100 } }),
+      ],
+      migrations: [null, [{ op: 'remove', path: '/bio' }]],
+    };
+    expect(applyMajorChain(NARROWED, { title: 'Reed', bio: 'Short' }, 1, 2)).toEqual({
+      title: 'Reed',
+    });
+    // From the major it was written under (@v2), nothing runs: the value is kept.
+    expect(applyMajorChain(NARROWED, { title: 'Reed', bio: 'Short' }, 2, 2)).toEqual({
+      title: 'Reed',
+      bio: 'Short',
+    });
+  });
+
+  it('🔴 a derived major carries the `remove` covering a narrowing as a step (remove is unconditional, as the registry migrations proposal defines it)', () => {
+    const d = deriveCollectionMajors([
+      {
+        id: 'pubreq_a',
+        manifest: manifest({
+          cards: {
+            visibility: 'private',
+            schema: obj({ title: {}, bio: { type: 'string', maxLength: 500 } }),
+          },
+        }),
+      },
+      {
+        id: HEAD_STEP,
+        manifest: manifest({
+          cards: {
+            visibility: 'private',
+            schema: obj({ title: {}, bio: { type: 'string', maxLength: 100 } }),
+            migrations: [{ op: 'remove', path: '/bio' }],
+          },
+        }),
+      },
+    ]);
+    expect(d.collections.get('cards')?.migrations).toEqual([
+      null,
+      [{ op: 'remove', path: '/bio' }],
+    ]);
+  });
+
+  it('🔴 an `erase` is served as a `remove` step: the chain and the published steps hide it the same way', () => {
+    const d = deriveCollectionMajors([
+      {
+        id: 'pubreq_a',
+        manifest: manifest({
+          cards: {
+            visibility: 'private',
+            schema: obj({ title: {}, bio: { type: 'string', maxLength: 500 } }),
+          },
+        }),
+      },
+      {
+        id: HEAD_STEP,
+        manifest: manifest({
+          cards: {
+            visibility: 'private',
+            schema: obj({ title: {}, bio: { type: 'string', maxLength: 100 } }),
+            migrations: [{ op: 'erase', path: '/bio' }],
+          },
+        }),
+      },
+    ]);
+    const cards = d.collections.get('cards');
+    expect(cards?.migrations).toEqual([null, [{ op: 'remove', path: '/bio' }]]);
+    expect(applyMajorChain(cards!, { title: 'Reed', bio: 'Short' }, 1, 2)).toEqual({
+      title: 'Reed',
+    });
   });
 
   it('over majors derived from a real history, the minting transition’s ops are the steps', () => {

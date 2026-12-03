@@ -13,7 +13,7 @@ type Kv = {
 };
 
 /** Rejects once `ms` pass: a command queued while the cluster reconnects otherwise never settles. */
-function within<T>(work: Promise<T>, ms: number): Promise<T> {
+export function within<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
     work,

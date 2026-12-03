@@ -34,6 +34,8 @@ import {
   APP_STORAGE_MIGRATION_PATH_MAX_LENGTH,
   APP_STORAGE_MIGRATION_PATH_PATTERN,
   APP_STORAGE_OWNED_POINTER_PATTERN,
+  APP_STORAGE_READ_HOOK_TIMEOUT_MAX_MS,
+  APP_STORAGE_READ_HOOK_TIMEOUT_MIN_MS,
   APP_STORAGE_REGISTRY_AUDIENCES,
   APP_STORAGE_RESERVED_INDEX_NAMES,
   APP_STORAGE_SCHEMA_KEYWORDS,
@@ -97,6 +99,7 @@ const imp = (extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 const imports = (...list: unknown[]) => ({ imports: list });
+const EXT = { from: 'notes-app', collection: 'notes' };
 /** A collection schema nested `levels` deep through `properties` (the schema itself is 1). */
 const deepSchema = (levels: number) => {
   let s: Record<string, unknown> = { type: 'number' };
@@ -118,6 +121,9 @@ const CARD = {
 const SHA = 'd'.repeat(64);
 const hook = (extra: Record<string, unknown> = {}) => ({
   hook: { file: 'hooks/cards.js', sha256: SHA, ...extra },
+});
+const readHook = (extra: Record<string, unknown> = {}) => ({
+  readHook: { file: 'hooks/read.js', sha256: SHA, ...extra },
 });
 
 /**
@@ -195,6 +201,31 @@ const CASES: Array<[string, unknown, boolean, boolean?]> = [
   ['keyedBy with counters', shared({ keyedBy: 'viewer', counters: ['plays'] }), false],
   ['keyedBy with an empty marks list', shared({ keyedBy: 'viewer', marks: [] }), false],
   ['imports only', imports(imp()), true],
+  // Extensions: private docs only; the covering import and the limit are parser-only (below). Not
+  // phased: `extensions` is on in production.
+  ['extends with a read import', { ...priv({ extends: EXT }), ...imports(imp()) }, true],
+  ['extends on a shared collection', { ...shared({ extends: EXT }), ...imports(imp()) }, false],
+  [
+    'extends on a log collection',
+    { ...priv({ kind: 'log', extends: EXT }), ...imports(imp()) },
+    false,
+  ],
+  [
+    'extends without collection',
+    { ...priv({ extends: { from: 'notes-app' } }), ...imports(imp()) },
+    false,
+  ],
+  [
+    'extends with an unknown key',
+    { ...priv({ extends: { ...EXT, via: 'x' } }), ...imports(imp()) },
+    false,
+  ],
+  [
+    'extends from with uppercase',
+    { ...priv({ extends: { ...EXT, from: 'Notes-app' } }), ...imports(imp()) },
+    false,
+  ],
+  ['extends not an object', { ...priv({ extends: 'notes-app' }), ...imports(imp()) }, false],
   ['imports beside collections', { ...priv(), ...imports(imp({ access: 'readwrite' })) }, true],
   [
     '8 imports, 16 collections, 40-char from',
@@ -219,6 +250,7 @@ const CASES: Array<[string, unknown, boolean, boolean?]> = [
         { op: 'default', path: '/status', value: 'draft' },
         { op: 'rename', from: '/name', to: '/title' },
         { op: 'remove', path: '/legacy' },
+        { op: 'erase', path: '/secret' },
         { op: 'acknowledge', path: '/stars', keyword: 'maximum' },
         { op: 'acknowledge', path: '/tags', keyword: 'maxItems' },
         { op: 'acknowledge', path: '', keyword: 'additionalProperties' },
@@ -254,6 +286,15 @@ const CASES: Array<[string, unknown, boolean, boolean?]> = [
   ['hook timeoutMs 500', priv(hook({ timeoutMs: 500 })), true],
   ['hook file of 200 chars', priv(hook({ file: `${'a'.repeat(197)}.js` })), true],
   ['hook file with dots and dashes', priv(hook({ file: 'src/a.b/c-d_e.js' })), true],
+  // accept — read hooks. Not phased: `readHooks` is on in production.
+  ['readHook on a private collection', priv(readHook()), true],
+  ['readHook beside a write hook', priv({ ...hook(), ...readHook() }), true],
+  ['readHook on shared own', shared(readHook()), true],
+  ['readHook on a viewer-keyed collection', shared({ keyedBy: 'viewer', ...readHook() }), true],
+  // Indexed where/sort is refused at READ time (400 not_supported_here), not at submit.
+  ['readHook with indexes', priv({ indexes: { status: 'string' }, ...readHook() }), true],
+  ['readHook .mjs, timeoutMs 1', priv(readHook({ file: 'a.mjs', timeoutMs: 1 })), true],
+  ['readHook timeoutMs 500', priv(readHook({ timeoutMs: 500 })), true],
   // reject — containers
   ['storage null', null, false],
   ['storage array', [], false],
@@ -452,6 +493,22 @@ const CASES: Array<[string, unknown, boolean, boolean?]> = [
   ['hook timeoutMs fractional', priv(hook({ timeoutMs: 1.5 })), false],
   ['hook decide (v2)', priv(hook({ decide: { allow: true } })), false],
   ['hook unknown key', priv(hook({ source: 'x' })), false],
+  // reject — read hooks
+  ['readHook not an object', priv({ readHook: 'hooks/read.js' }), false],
+  ['readHook without sha256', priv({ readHook: { file: 'r.js' } }), false],
+  ['readHook without file', priv({ readHook: { sha256: SHA } }), false],
+  ['readHook sha256 uppercase', priv(readHook({ sha256: 'D'.repeat(64) })), false],
+  ['readHook file with a leading slash', priv(readHook({ file: '/hooks/read.js' })), false],
+  ['readHook file with a ".." segment', priv(readHook({ file: 'a/../read.js' })), false],
+  ['readHook file .ts', priv(readHook({ file: 'read.ts' })), false],
+  ['readHook file of 201 chars', priv(readHook({ file: `${'a'.repeat(198)}.js` })), false],
+  ['readHook file in node_modules', priv(readHook({ file: 'node_modules/x/r.js' })), false],
+  ['readHook timeoutMs 0', priv(readHook({ timeoutMs: 0 })), false],
+  ['readHook timeoutMs 501', priv(readHook({ timeoutMs: 501 })), false],
+  ['readHook timeoutMs fractional', priv(readHook({ timeoutMs: 1.5 })), false],
+  ['readHook unknown key', priv(readHook({ decide: { allow: true } })), false],
+  // The registry export reads with no viewer, so a read hook could not run for it.
+  ['readHook with registry public', shared({ registry: 'public', ...readHook() }), false],
   // reject — ownedModelVersions
   ['ownedModelVersions not an array', shared({ ownedModelVersions: '/v' }), false],
   ['ownedModelVersions empty', shared({ ownedModelVersions: [] }), false],
@@ -559,6 +616,25 @@ const PARSER_ONLY: Array<[string, unknown]> = [
     'a default value over 4096 bytes',
     priv({ migrations: [{ op: 'default', path: '/a', value: 'v'.repeat(4096) }] }),
   ],
+  // Extensions: the import that covers one is another field of the manifest, and the limit
+  // counts across collections.
+  ['extends with no covering import', priv({ extends: EXT })],
+  [
+    'extends through a readwrite import',
+    { ...priv({ extends: EXT }), ...imports(imp({ access: 'readwrite' })) },
+  ],
+  [
+    '5 collections extending',
+    {
+      collections: Object.fromEntries(
+        names(5, 'e').map((n, i) => [
+          n,
+          { visibility: 'private', extends: { from: 'notes-app', collection: `r${i}` } },
+        ])
+      ),
+      ...imports(imp({ collections: names(5, 'r') })),
+    },
+  ],
   // Hooks: one file is compared across collections.
   [
     'one hook file pinned with two sha256s',
@@ -566,6 +642,18 @@ const PARSER_ONLY: Array<[string, unknown]> = [
       collections: {
         a: { visibility: 'private', ...hook() },
         b: { visibility: 'private', ...hook({ sha256: 'e'.repeat(64) }) },
+      },
+    },
+  ],
+  [
+    'one file pinned by a write hook and a read hook with two sha256s',
+    {
+      collections: {
+        a: { visibility: 'private', ...hook() },
+        b: {
+          visibility: 'private',
+          ...readHook({ file: 'hooks/cards.js', sha256: 'e'.repeat(64) }),
+        },
       },
     },
   ],
@@ -578,6 +666,10 @@ const PARSER_ONLY: Array<[string, unknown]> = [
 const PARSER_ONLY_MANIFESTS: Array<[string, Record<string, unknown>]> = [
   ['hook file inside outputDir', { outputDir: 'dist', storage: priv(hook({ file: 'dist/h.js' })) }],
   ['hook file with outputDir "."', { outputDir: '.', storage: priv(hook()) }],
+  [
+    'readHook file inside outputDir',
+    { outputDir: 'dist', storage: priv(readHook({ file: 'dist/r.js' })) },
+  ],
 ];
 
 describe('app-block v1 schema ⇄ storage parser drift guard', () => {
@@ -742,6 +834,9 @@ describe('app-block v1 schema ⇄ storage parser drift guard', () => {
     )[0];
     const declared = (collection.properties as Record<string, SchemaObject>).hook;
     expect(declared.$ref).toBe('#/$defs/storageCollectionHook');
+    expect(String(declared.description)).toMatch(
+      /^Optional, in a limited rollout: a new or changed hook is refused at submit, on the git-push path and at approve unless the platform has enabled hooks for the account that submitted the version; a hook kept exactly as approved is accepted\. /
+    );
     const def = schema.$defs.storageCollectionHook;
     expect(def.type).toBe('object');
     expect(def.additionalProperties).toBe(false);
@@ -762,6 +857,71 @@ describe('app-block v1 schema ⇄ storage parser drift guard', () => {
       APP_STORAGE_HOOK_TIMEOUT_MIN_MS,
       APP_STORAGE_HOOK_TIMEOUT_MAX_MS,
     ]);
+  });
+
+  it('pins the read-hook declaration to the exported constants, as its own key', () => {
+    const collections = (storageSchema.properties as Record<string, SchemaObject>).collections;
+    const collection = Object.values(
+      collections.patternProperties as Record<string, SchemaObject>
+    )[0];
+    const declared = (collection.properties as Record<string, SchemaObject>).readHook;
+    expect(declared.$ref).toBe('#/$defs/storageCollectionReadHook');
+    // In a limited rollout (the `readHooks` switch on, a new or changed one gated per account by
+    // the hooks cohort, storage-hooks.ts), never RESERVED.
+    expect(String(declared.description)).toMatch(
+      /^Optional, in a limited rollout: a new or changed read hook is refused at submit, on the git-push path and at approve unless the platform has enabled read hooks for the account that submitted the version; a read hook kept exactly as approved is accepted\. /
+    );
+    expect(String(declared.description)).not.toMatch(/RESERVED|do not declare it yet/);
+    const def = schema.$defs.storageCollectionReadHook;
+    expect([def.type, def.additionalProperties, def.required]).toEqual([
+      'object',
+      false,
+      ['file', 'sha256'],
+    ]);
+    const p = def.properties as Record<string, SchemaObject>;
+    expect(Object.keys(p)).toEqual(['file', 'sha256', 'timeoutMs']);
+    expect([p.file.type, p.file.pattern, p.file.maxLength]).toEqual([
+      'string',
+      APP_STORAGE_HOOK_FILE_PATTERN,
+      APP_STORAGE_HOOK_FILE_MAX_LENGTH,
+    ]);
+    expect((p.file.not as SchemaObject).pattern).toBe(
+      APP_STORAGE_HOOK_FILE_FORBIDDEN_SEGMENT_PATTERN
+    );
+    expect([p.sha256.type, p.sha256.pattern]).toEqual(['string', APP_STORAGE_HOOK_SHA256_PATTERN]);
+    expect([p.timeoutMs.type, p.timeoutMs.minimum, p.timeoutMs.maximum]).toEqual([
+      'integer',
+      APP_STORAGE_READ_HOOK_TIMEOUT_MIN_MS,
+      APP_STORAGE_READ_HOOK_TIMEOUT_MAX_MS,
+    ]);
+  });
+
+  it('pins the extends declaration to the exported constants', () => {
+    const collections = (storageSchema.properties as Record<string, SchemaObject>).collections;
+    const collection = Object.values(
+      collections.patternProperties as Record<string, SchemaObject>
+    )[0];
+    const declared = (collection.properties as Record<string, SchemaObject>).extends;
+    expect(declared.$ref).toBe('#/$defs/storageCollectionExtends');
+    const def = schema.$defs.storageCollectionExtends;
+    expect([def.type, def.additionalProperties, def.required]).toEqual([
+      'object',
+      false,
+      ['from', 'collection'],
+    ]);
+    const p = def.properties as Record<string, SchemaObject>;
+    expect(Object.keys(p)).toEqual(['from', 'collection']);
+    expect([p.from.type, p.from.pattern]).toEqual(['string', APP_STORAGE_IMPORT_FROM_RE.source]);
+    expect([p.collection.type, p.collection.pattern]).toEqual([
+      'string',
+      APP_STORAGE_COLLECTION_NAME_RE.source,
+    ]);
+    // In a limited rollout (the `extensions` switch on, a new one gated per account by the
+    // extensions cohort, storage-extends.ts), never RESERVED.
+    expect(String(declared.description)).toMatch(
+      /^Optional, in a limited rollout: a new `extends` is refused at submit, on the git-push path and at approve unless the platform has enabled extensions for the account that submitted the version\. /
+    );
+    expect(String(declared.description)).not.toMatch(/RESERVED|do not declare it yet/);
   });
 
   it('the evaluator resolves a local $ref and refuses one it cannot resolve', () => {

@@ -58,10 +58,10 @@ that its target is still imported somewhere; if not, delete it too.
 
 A barrel is the same shape. The `~/libs/form` barrel built every form input, the rich-text and
 cosmetic inputs among them, so `SendTipModal`, which needs three plain inputs, reached the editor
-and the cosmetic picker, and they reached the modal back. The plain inputs moved to
-`~/libs/form/basic-inputs.ts`, which the barrel re-exports, and the modal imports that and the
-`Form`/`useForm` modules directly. The 24-module client cycle split into three small ones, and 11
-of its modules left cycles entirely.
+and the cosmetic picker, and they reached the modal back. The barrel is gone: each input is its own
+module under `~/libs/form/inputs/`, and callers import the inputs they use, plus `Form` and
+`useForm` from their own modules. Do not add a barrel back: one that builds every input puts all of
+them in each caller's import graph again.
 
 ### A shared piece lives in a big service
 
@@ -82,6 +82,22 @@ The same move works the other way round: a widely imported service holding one f
 heavy import. Example: `notification.service`, which most notification senders import, held
 `getUserNotifications`, the one function that needs the notification detail fetchers. It moved to
 `notification-feed.service`, which only the notification controller imports.
+
+### A lazily loaded child imports back from its parent
+
+A parent lazily loads a child (a V2 menu, a hover card's creator card, a lightbox) and the child
+imports a helper, a context or the parent's own parts back. The dynamic import still counts, so
+split the parent: either move what the child imports into its own module, or move the lazy load
+out of the module the child imports.
+
+Examples: `UserMenu.tsx` held the V2/legacy switch and the parts the V2 menu imports; the switch
+moved to `UserMenuSwitch.tsx`. `ToursProvider`'s context moved to `tour-context.ts`, which the
+lazily loaded tours read. `UserAvatar` wraps `UserAvatarBase` in the hover card, and the creator
+card the hover card shows uses `UserAvatarBase`. `GeneratedOutput` takes an `onOpen` prop instead
+of importing the lightbox that renders it; the feed and queue pass it.
+
+Some of these are a real recursion, not a shared helper: the rich-text editor opens the blurb
+manager, which hosts an editor. Those stay until the feature changes.
 
 ### A low-level module calls up
 

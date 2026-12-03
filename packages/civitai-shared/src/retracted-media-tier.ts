@@ -6,6 +6,7 @@ import {
   heldItemImageSql,
   unreadableImageSql,
 } from './held-media';
+import { csamInBlockedForSql } from './csam-blocked-for';
 import { heldUrlSql, reportListedUrlSql } from './held-url';
 import { blockedForSignal, type BlockedForPatterns, type ScannerVerdict } from './media-signals';
 
@@ -46,7 +47,8 @@ function retractedEligibleSql(image: string, cdnLeg: boolean): string {
   ))`;
 }
 
-/** A scanned row whose url the CDN refuses, with no held file and nothing but this row behind it. */
+/** A scanned row whose url the CDN refuses, with no held file and nothing but this row behind it,
+ *  on no post a case keeps for deletion. */
 function scannedRefusedSql(image: string): string {
   return `(
       ${image}.ingestion = 'Scanned'
@@ -60,6 +62,11 @@ function scannedRefusedSql(image: string): string {
       AND NOT EXISTS (SELECT 1 FROM "Image" so WHERE so.url = ${image}."url" AND so.id <> ${image}.id)
       AND NOT EXISTS (SELECT 1 FROM "ImageCdnModeratorDelete" sd WHERE sd.url = ${image}."url")
       AND NOT EXISTS (SELECT 1 FROM "ImageCdnShopTakedown" st WHERE st.url = ${image}."url")
+      AND NOT EXISTS (
+        SELECT 1 FROM "Post" kp
+        WHERE kp.id = ${image}."postId"
+          AND kp.metadata ->> 'unpublishedReason' = '${PENDING_DELETE_REASON}'
+      )
     )`;
 }
 
@@ -169,6 +176,47 @@ function buildCsamRestrictedSql(image: string): string {
 }
 
 /**
+ * Whether the "Image" row aliased `image` carries a CSAM mark that keeps a moderated or tos block's
+ * media from its owner: csam on the row (`csamRowSql` or its block reasons) or on another row on its
+ * url, a CSAM-review moderator delete on the url that no verified report covers (`heldUrlSql`,
+ * `owners: false`), reported bytes (`reportListedUrlSql`, less this row's own listing), or
+ * `URL_SIBLING_CAP` or more other rows on the url (the rows past the cap go unread). NULL reads as
+ * marked.
+ *
+ * Unlike `moderatorWithheldSql`, the row's own listing on a CSAM report does not count, on purpose:
+ * an owner keeps seeing their own report-listed media. Nor does an owner-level hold.
+ */
+export function ownerCsamMarkedSql(image: string): string {
+  // Lower case only: it is spliced unquoted, so a mixed-case alias would name another relation.
+  if (!/^[a-z_][a-z0-9_]*$/.test(image) || OWNER_CSAM_MARKED_ALIASES.has(image))
+    throw new Error(`Bad table alias: ${image}`);
+  return buildOwnerCsamMarkedSql(image);
+}
+
+function buildOwnerCsamMarkedSql(image: string): string {
+  const marked = (row: string) => `(
+    ${csamRowSql(row)}
+    OR ${csamBlockedForSql(row)}
+  )`;
+  const siblings = (alias: string) =>
+    `SELECT * FROM "Image" ${alias} WHERE ${alias}.url = ${image}."url" AND ${alias}.id <> ${image}.id LIMIT ${URL_SIBLING_CAP}`;
+  return `COALESCE((
+    ${marked(image)}
+    OR EXISTS (SELECT 1 FROM (${siblings('os')}) os WHERE COALESCE(${marked('os')}, true))
+    OR (SELECT count(*) FROM (${siblings('oc')}) oc) >= ${URL_SIBLING_CAP}
+    OR ${heldUrlSql(`${image}."url"`, { owners: false })}
+    OR ${reportListedUrlSql(`${image}."url"`, { exceptImageId: `${image}."id"` })}
+  ), true)`;
+}
+
+const OWNER_CSAM_MARKED_ALIASES = new Set(
+  [...buildOwnerCsamMarkedSql('i').matchAll(/(?:FROM|JOIN) "\w+" (\w+)/g)]
+    .map((m) => m[1].toLowerCase())
+    // Derived-table and function aliases the pattern above does not see.
+    .concat(['mw_reason', 'rl_e', 'le', 'listed', 'rl_ids'])
+);
+
+/**
  * Whether the "Image" row aliased `image` is withheld from a moderator without the CSAM grant, in
  * every moderator view (lists, actions, the retracted-media routes). Withheld when it or any other
  * row on its url is in the CSAM queue, blocked as CSAM (anywhere in its comma list of block
@@ -186,13 +234,45 @@ export function moderatorWithheldSql(
   return csamReview ? 'false' : buildModeratorWithheldSql(image);
 }
 
+/**
+ * `NOT moderatorWithheldSql` for the row an UPDATE of an unaliased "Image" writes, read in the write
+ * itself so an image withheld after the caller's check is left as it is. The row is read through
+ * `(SELECT "Image".*) i`: a self-join would read the statement's snapshot instead.
+ */
+export function notWithheldTargetSql({ csamReview }: { csamReview: boolean }): string {
+  return `NOT (SELECT ${moderatorWithheldSql('i', { csamReview })} FROM (SELECT "Image".*) i)`;
+}
+
+/**
+ * `NOT moderatorWithheldSql` for the image `imageId` names (a column or an id), for the WHERE of a
+ * loosening write to another table: read in the write itself, so an image withheld after the
+ * caller's check is left as it is.
+ */
+export function notWithheldImageSql(
+  imageId: string | number,
+  { csamReview }: { csamReview: boolean }
+): string {
+  if (
+    typeof imageId === 'number'
+      ? !Number.isInteger(imageId)
+      : !/^(?:(?:\w+|"\w+")\.)?"\w+"$/.test(imageId)
+  )
+    throw new Error(`Bad image id: ${imageId}`);
+  return `NOT EXISTS (SELECT 1 FROM "Image" wi WHERE wi.id = ${imageId} AND ${moderatorWithheldSql(
+    'wi',
+    { csamReview }
+  )})`;
+}
+
+/** Whether `row."blockedFor"`, a comma list of block reasons, names CSAM anywhere in it. NULL reads false. */
+export function csamBlockedForSql(row: string): string {
+  return csamInBlockedForSql(`${row}."blockedFor"`);
+}
+
 function buildModeratorWithheldSql(image: string): string {
   const marked = (row: string) => `(
     COALESCE(${heldItemImageSql(row)}, false)
-    OR EXISTS (
-      SELECT 1 FROM unnest(string_to_array(${row}."blockedFor", ',')) AS mw_reason(value)
-      WHERE lower(btrim(mw_reason.value)) = 'csam'
-    )
+    OR ${csamBlockedForSql(row)}
     OR ${csamSignalImageSql(row, { scanFlag: false, hold: false })}
   )`;
   return `COALESCE((

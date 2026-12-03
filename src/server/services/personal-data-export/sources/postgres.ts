@@ -1,6 +1,8 @@
 import { Prisma } from '@prisma/client';
 import type { PoolClient } from 'pg';
 import { OWNER_HIDDEN_REVIEWS } from '@civitai/shared/owner-hidden-reviews';
+import { LISTED_IMAGE_IDS_SQL } from '@civitai/shared/held-media';
+import { csamBlockedForSql } from '@civitai/shared/retracted-media-tier';
 import {
   STAFF_NAME_RE,
   STAFF_PLACEHOLDER,
@@ -105,18 +107,12 @@ const OWNER_HIDDEN_SQL_LIST = OWNER_HIDDEN_REVIEWS.map((review) => {
  * as `excludedImageRow`. Over "Image" unaliased.
  */
 export const IMAGE_SAFETY_CONDITION = `(
-  COALESCE("Image"."blockedFor", '') = 'CSAM'
+  ${csamBlockedForSql('"Image"')}
   OR COALESCE("Image"."needsReview", '') IN (${OWNER_HIDDEN_SQL_LIST})
   OR ("Image"."minor" AND ("Image"."ingestion" = 'Blocked' OR "Image"."blockedFor" IS NOT NULL))
   OR "Image"."userId" IN (SELECT c."userId" FROM "CsamReport" c WHERE c."userId" IS NOT NULL)
-  OR "Image".id IN (
-    SELECT (e ->> 'id')::bigint
-    FROM "CsamReport" c
-    CROSS JOIN LATERAL jsonb_array_elements(
-      CASE WHEN jsonb_typeof(c.images) = 'array' THEN c.images ELSE '[]'::jsonb END
-    ) e
-    WHERE (e ->> 'id') ~ '^[0-9]{1,18}$'
-  )
+  -- Without the NULL filter, one non-numeric listing makes the IN read NULL, and the export's NOT drops every image.
+  OR "Image".id IN (SELECT li.id FROM (${LISTED_IMAGE_IDS_SQL}) li(id) WHERE li.id IS NOT NULL)
 )`;
 export const IMAGE_SAFETY_EXCLUSION = `NOT ${IMAGE_SAFETY_CONDITION}`;
 

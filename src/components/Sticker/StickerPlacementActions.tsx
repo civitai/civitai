@@ -56,7 +56,8 @@ export function StickerPlacementActions({
    * cover more of the image than a wide one.
    */
   stacked?: boolean;
-  onDone?: () => void;
+  /** Called after a successful request (not on a request error), with how many placements did not go through. */
+  onDone?: (failed: number) => void;
 }) {
   const [confirming, setConfirming] = useState(false);
   const [approving, setApproving] = useState(false);
@@ -84,7 +85,7 @@ export function StickerPlacementActions({
       void utils.user.checkNotifications.invalidate();
       setConfirming(false);
       setApproving(false);
-      onDone?.();
+      onDone?.(result.failed.length);
     },
     onError: (error) =>
       showErrorNotification({ title: "Couldn't do that", error: new Error(error.message) }),
@@ -123,7 +124,14 @@ export function StickerPlacementActions({
       className={clsx(stacked && 'flex-col items-stretch max-sm:basis-full max-sm:flex-row')}
     >
       {asksAboutNote ? (
-        <Popover opened={approving} onChange={setApproving} withArrow position="top" width={280}>
+        <Popover
+          opened={approving}
+          onChange={setApproving}
+          withArrow
+          withinPortal
+          position="top"
+          width={280}
+        >
           <Popover.Target>{approveButton}</Popover.Target>
           {/* Unpadded so the header's divider can run the full width of the
               panel. Same reason, and the same shape, as the sticker hover
@@ -141,7 +149,14 @@ export function StickerPlacementActions({
         approveButton
       )}
 
-      <Popover opened={confirming} onChange={setConfirming} withArrow position="top" width={260}>
+      <Popover
+        opened={confirming}
+        onChange={setConfirming}
+        withArrow
+        withinPortal
+        position="top"
+        width={260}
+      >
         <Popover.Target>
           <Button
             size={size}

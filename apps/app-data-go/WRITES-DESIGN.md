@@ -51,11 +51,12 @@ one wins. What it makes of migration step 1:
 | Shared reads: the union of the level streams in the viewer's mask and the per-viewer stream; `@me` gets; `keyPrefix`, `author=me`, key-sorted pages | here | #10393 |
 | Signed-out reads from the level streams | here | #10393 |
 | No REST fallback (the step-1 table) | here | #10393: with `APP_DATA_WRITES` on, every read |
-| Region forwarding on the per-viewer subscription | here | not built: until it is, the adapter holds every signed-in viewer behind this service to SFW |
+| Region forwarding on the per-viewer and private subscriptions | here | built, behind `APP_DATA_FORWARD_REGION` (default off): while off, the adapter holds every signed-in viewer behind this service to SFW |
 | Second replica, header-hash sticky routing | deployment | not built |
 | Internal route, store `seq`/`recordId`, `app_storage_requests_total{via}` | site | built, #10128, #10142 |
 | The internal route's delete answer names its key (an `@me` delete's derived key) | site | #10392 |
 | `Entity.seq`, `k2`, the private head | adapter | built, #10128 |
+| `Entity.version` on private entities, `k3`; a private item's `version` | adapter, here | built, #10507 |
 | Level streams of plain documents, the shared-level allowlist | adapter | built, dark, #10302, #10343 |
 | `meta.truncated` on level streams | adapter | #10392 |
 | The per-viewer stream | adapter | #10392 |
@@ -204,7 +205,19 @@ none named means current. The site decides it: this service forwards a named `ma
 parameter (shape-checked only) and relays the answer, and the site validates it against the
 collection's current major (`resolveSchemaMajor`, `doc-store-schema-major.ts`) and answers
 `409 stale_major`, the same major it stamps on every write (`withSchemaMajor`,
-`doc-store-api.ts:825-833`). No copy of the current major is kept here, so none can be stale.
+`doc-store-api.ts:825-833`). No copy of the current major is kept here for a write, so none can be
+stale. A READ that names no major is likewise of the current major when the adapter names it: every
+private and level stream names `currentMajor` in its `live` and `progress` meta, by the store's own
+rule (`currentCollectionMajors` over `manifestHistory`, in `doc-streams.ts` `collectionFamily`, never
+a second copy), and app-data-go follows a stream that names another major than the one it opened
+(once), remembering it per collection only as where the next read opens (`internal/api/major.go`).
+A stream that names none is read at the major it opened (1 unless a stream named
+another), never refused: app-data-go and the registry adapter ship, and roll back, independently.
+One rule decides the major a request naming none uses, for both: a write naming no major is
+acknowledged (its read-your-writes overlay held) at the major the next no-major read of that
+collection opens, so the read-back's floor finds it. A read that moves releases the streams it alone
+opened at the first major. A hinted major the adapter no longer resolves is dropped (a level stream
+ends `not_resolved`; an empty, unnamed private stream there is checked against major 1).
 **Imports are not v1** (below).
 
 **The internal route.** The public route's path under an `internal` prefix, on the site, running
@@ -372,8 +385,9 @@ would refuse every user (its predicate admits the app's rating against the held 
 `private-feed.ts:312-322`). **Chosen: forward the edge's region.** app-data-go copies the region
 values the edge set on the viewer's request (the edge sets them and strips any a client sent; this
 service never reads a client's) onto the subscription it opens for that viewer, as the adapter's
-region headers. **Precondition:** app-data-go is reachable only through the edge, which strips
-client-sent region headers; otherwise region forwarding is off and the SFW hold applies. A viewer's
+region headers, behind `APP_DATA_FORWARD_REGION` (off: the SFW hold applies). **Decided
+(2026-11-25):** the flag is turned on with this release, trusting the edge's region headers on the
+same terms as the site's own region handling. A viewer's
 streams are keyed by token and region, so a viewer whose region changes opens new ones. The exact mask is
 ANDed with the region hold. Level streams are read as a service, which has no region; the region hold reaches a
 viewer through the mask the per-viewer stream names.
@@ -441,8 +455,10 @@ no fallback to read it elsewhere; the fix is raising the bound.
 **Decided by the operator:** app-data-go reads the level streams under its own service identity, as an
 anonymous viewer, and serves signed-out viewers from them. Registry-only.
 
-- **How app-data-go authenticates to the adapter:** a hub service token for its own client
-  (client credentials, `AppsRead`), accepted because the adapter's service-client list names it, as
+- **How app-data-go authenticates to the adapter:** a hub service token for its own service client
+  (`APP_DATA_SERVICE_CLIENT_ID`, a client separate from the relay client: the hub mints a service
+  token only for a client whose grants are exactly the service grant, and refuses a client that is
+  both a relay and a service; client credentials, `AppsRead`), accepted because the adapter's service-client list names it, as
   the app index's is (`auth.jwt.ts:15-25`, `:197-212`; `REGISTRY_ADAPTER_SERVICE_CLIENTS`,
   `auth.live.ts:47-57`), and on the shared-level allowlist above. A service subscription otherwise
   reads every rating (`SERVICE_AUDIENCE`, `audience.ts`), so it names one level bit and the adapter
@@ -476,7 +492,9 @@ writing token's caches at once.
 **Why `rev` and `version` cannot order writes.** A private entity's `rev` is a digest (`privateRev`,
 `private-feed.ts:184-192`); `doc.version` restarts at 1 when a key is re-created (`SQL_INSERT_DOC`,
 `SQL_DELETE_DOC`, around `doc-store.ts:834-862`), and a re-created key is a new row with a new
-`record_id` and URN. **Documents are ordered by `doc.seq`, per key.**
+`record_id` and URN. **Documents are ordered by `doc.seq`, per key.** (`version` is still what a
+read answers beside each private item, for the next write's `ifVersion`: format `k3` sends it, and a
+record overlay carries the one its write answered.)
 
 **Marks get their own sequence, and leave `doc.seq` alone.** Giving a mark a `doc.seq` would take
 `usage_app` (lock 2) inside a transaction that today takes none, and would move the revision that
@@ -596,7 +614,10 @@ Answer: **no, not without routing**. The fix:
 is a snapshot read from the store at that moment (`DESIGN.md:30-36`), holding every committed write and
 carrying heads that meet any earlier floor. A block token whose one exchange was spent on the dead
 replica cannot open a stream: the read answers `401 block_token_spent`, and the SDK gets a fresh block
-token from its host and retries once.
+token from its host and retries once. With the shared cache on ([CACHE-DESIGN.md](CACHE-DESIGN.md)) the
+exchanges and each private stream's snapshot survive it (the overlays do not, and need not): a block
+token is not spent again, and a private stream resumes from its snapshot, answered only once the
+adapter's first poll since is in.
 
 **The contract a client may rely on:** a write acknowledged by this service is in the store; a read
 through this service on the same token afterwards returns it (with the floors, also after routing
@@ -746,6 +767,7 @@ catalog), not this path: app-data-go reads the adapter directly, not through `re
      | `too_large`, private stream | `503 too_large` for every read of that collection on that token. A private stream over its bound is closed (`DESIGN.md:336-337`), and a private collection is the user's own, so it is never served in part |
      | `too_large`, level stream | the window: list answers are unchanged for the app ("The bound is at least the app's own read"); a keyed `get` or `update` outside it is `503 too_large` |
      | `unkeyed` | `503`: an adapter without keys cannot serve a cut-over app, so the adapter release is a prerequisite |
+     | `read_hooked` (the adapter's `end` for a collection whose approved manifest declares a `readHook`) | the one exception: a private list goes to the site's REST read, where the hook runs; the private keyed `get` and every shared read are `503 read_hooked`, never REST. The site's mint gate (`resolveAppDataInit`, `app-data-writes-routing.ts`) does not send an app here when, AT MINT TIME, its own approved manifest or the approved manifest of a source it imports declares a `readHook` on a collection it declares or imports; a `readHook` approved after the mint still reaches this path until the next mint, so these refusals remain the backstop |
 
    - **the site's counter**, which does not exist on `main`: `app_storage_requests_total{app, op, via,
      viewer, token_kind}`, `via` in `direct|service`, counted on both routes for every op. A series that
@@ -849,6 +871,12 @@ On this service (no label carries a token, user, app, collection or key, as the 
 - `app_data_level_stream_records{bit}` against its bound, and `app_data_streams_open` against
   `MAX_STREAMS` (the alerts above);
 - `app_data_signed_out_reads_total{outcome}`;
+- `app_data_shared_refusals_total{reason}`: shared and signed-out reads answered `401`/`503` instead of
+  documents, by a fixed reason set (`metrics.SharedRefusalReasons`: the answer's code, with
+  `viewer_refused`, `block_mismatch`, `block_token_refused` and `signed_out_busy` naming causes whose
+  codes are shared or vague; a reason outside the set counts as `other`). Each such read is also one
+  `app_data_reads_total{source="registry"}` `refused`/`unavailable`/`floor_not_met`, and never an
+  `app_data_fallbacks_total` (whose reasons it reuses: a shared read never goes to REST);
 - **write-to-stream lag**, observed after cutover: the time from a write's acknowledgement to the first
   stream event at a sequence ≥ the write's, as a histogram. It sizes nothing; it measures how stale
   every other reader is.

@@ -1,7 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'node:fs';
 import { Prisma } from '@prisma/client';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Audit from '~/utils/metadata/audit';
 import type * as Blocklist from '~/server/services/blocklist.service';
 import type * as ImageService from '~/server/services/image.service';
@@ -28,7 +28,7 @@ vi.mock('~/server/services/blocklist.service', async (importOriginal) => ({
 vi.mock('~/server/services/image.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageService>()),
   getImagesModRules: vi.fn(async () => []),
-  resetBlockedNsfwLevel: vi.fn(async () => undefined),
+  rerateLiftedImages: vi.fn(async () => undefined),
   refreshImageLevelCaches: vi.fn(async () => undefined),
   dropBlockedImageDeleteQueue: vi.fn(async () => undefined),
   queueImageSearchIndexUpdate: vi.fn(async () => undefined),
@@ -64,6 +64,7 @@ import {
   liftedNeedsReviewSql,
   liftedNsfwLevelSql,
   scanKeepsRowSql,
+  liftedMetadataSql,
   unblockedMetadataSql,
 } from '~/server/common/image-visibility';
 import { blockImageFromRating } from '../image-scan-result.service';
@@ -79,12 +80,16 @@ import {
   ingestImageById,
   refreshImageLevelCaches,
   requeueUnverifiedImages,
-  resetBlockedNsfwLevel,
+  rerateLiftedImages,
 } from '~/server/services/image.service';
 import { evaluateRules } from '~/server/utils/mod-rules';
 import { createNotification } from '~/server/services/notification.service';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { ModerationRuleAction } from '~/shared/utils/prisma/enums';
+import {
+  CSAM_LINK_TABLES_SQL,
+  WITHHELD_TABLES_SQL,
+} from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 
 const holder = vi.hoisted(() => ({
   db: null as unknown as PGlite,
@@ -105,11 +110,15 @@ beforeAll(async () => {
   holder.db = new PGlite();
   await holder.db.exec(`
     CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'Rescan');
-    CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp(3), "deletedAt" timestamp(3));
+    ${CSAM_LINK_TABLES_SQL}
+    ${WITHHELD_TABLES_SQL}
+    ALTER TABLE "User" ADD "bannedAt" timestamp(3), ADD "deletedAt" timestamp(3);
+    ALTER TABLE "CsamReport" ADD "archivedAt" timestamp(3);
     CREATE TABLE "ModActivity" (id serial PRIMARY KEY, "entityType" text, "entityId" int, activity text, "createdAt" timestamp(3) DEFAULT now());
     CREATE TABLE "Image" (
       id int PRIMARY KEY,
       "userId" int NOT NULL REFERENCES "User"(id),
+      url text,
       "postId" int,
       type text NOT NULL DEFAULT 'image',
       "updatedAt" timestamp(3),
@@ -125,6 +134,11 @@ beforeAll(async () => {
       metadata jsonb,
       "scanJobs" jsonb
     );
+    -- One url per image unless a test sets one, so no row is another's url sibling.
+    CREATE FUNCTION image_default_url() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN NEW.url := COALESCE(NEW.url, 'img-' || NEW.id); RETURN NEW; END $$;
+    CREATE TRIGGER image_default_url BEFORE INSERT ON "Image"
+      FOR EACH ROW EXECUTE FUNCTION image_default_url();
     CREATE TYPE "EntityType" AS ENUM ('Image', 'Post');
     CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
     CREATE TABLE "Appeal" (
@@ -132,14 +146,6 @@ beforeAll(async () => {
       "entityType" "EntityType" NOT NULL,
       "entityId" int NOT NULL,
       status "AppealStatus" NOT NULL DEFAULT 'Pending'
-    );
-    CREATE TABLE "CsamReport" (
-      id serial PRIMARY KEY,
-      "userId" int,
-      details jsonb NOT NULL DEFAULT '{}',
-      images jsonb NOT NULL DEFAULT '[]',
-      "reportSentAt" timestamp(3),
-      "archivedAt" timestamp(3)
     );
   `);
 });
@@ -170,6 +176,12 @@ beforeEach(async () => {
       ];
     if (text.includes('is_new_user')) return [{ isNewUser: false }];
     if (text.includes(' AS kept ')) return (await runOnPglite(strings, values)).rows;
+    // The restore's count of the withheld rows it left.
+    if (
+      text.includes('COUNT(*)') &&
+      Prisma.sql(strings, ...(values as never[])).text.includes('ImageCdn')
+    )
+      return (await runOnPglite(strings, values)).rows;
     if (text.includes('FROM "Image" i WHERE i.id')) {
       const { rows } = await runOnPglite(strings, values);
       if (holder.csamLandsAfterRead != null)
@@ -316,6 +328,29 @@ describe('a scan of a CSAM-blocked image', () => {
     ]);
   });
 
+  it('reads a CSAM block inside a comma list as one when a moderation rule blocks it', async () => {
+    vi.mocked(getImagesModRules).mockResolvedValue([{ id: 1 }] as never);
+    vi.mocked(evaluateRules).mockReturnValue({
+      id: 1,
+      action: ModerationRuleAction.Block,
+      reason: 'rule',
+    } as never);
+    await holder.db.exec(`
+      UPDATE "Image" SET "blockedFor" = 'TOS,csam' WHERE id = ${CSAM};
+      UPDATE "Image" SET "blockedFor" = 'TOS,Moderated', ingestion = 'Rescan' WHERE id = ${OTHER};
+    `);
+
+    await scan(CSAM);
+    await scan(OTHER);
+
+    expect(await imageRow(CSAM)).toEqual({ ...STILL_CSAM, blockedFor: 'TOS,csam' });
+    // Control: a list without CSAM takes the rule's block, and its owner the rule notice.
+    expect((await imageRow(OTHER)).blockedFor).toBe('moderated');
+    expect(vi.mocked(createNotification).mock.calls.map(([n]) => n.key)).toEqual([
+      `image-block:${OTHER}`,
+    ]);
+  });
+
   it('keeps the block while an appeal is pending, when the block landed after the load', async () => {
     dbMock.dbWrite.appeal.findMany.mockResolvedValue([{ entityId: CSAM }] as never);
     // Loaded under an earlier block; the CSAM reason was written after the load, before the verdict.
@@ -389,6 +424,47 @@ describe('the rating block', () => {
 
     const outcome = await resolveScanOutcome({
       image: await loaded(CSAM),
+      blocked: { reason: 'tos' },
+      workflowId: 'wf',
+    });
+    expect(outcome.blockedFor).toBe('CSAM');
+  });
+
+  // Decision: the reason reported for a rating block comes from the row as stored when the scan
+  // finishes, never the loaded copy. A lift made while the scan ran must not report the old block.
+  it('🔴 reports the rating reason, not the loaded CSAM, when the block was lifted mid-scan', async () => {
+    await blockImageFromRating({ imageId: CSAM, blockedReason: 'tos' });
+    const image = await loaded(CSAM);
+    // A moderator lifts the CSAM block after the scan loaded the image.
+    await holder.db.query(
+      `UPDATE "Image" SET ingestion = 'Scanned', "blockedFor" = NULL, "nsfwLevel" = 1 WHERE id = $1`,
+      [CSAM]
+    );
+    const outcome = await resolveScanOutcome({
+      image,
+      blocked: { reason: 'tos' },
+      workflowId: 'wf',
+    });
+    expect(image.blockedFor).toBe('CSAM');
+    expect(outcome.blockedFor).toBe('tos');
+  });
+
+  it('🔴 keeps the loaded CSAM reason when the read of the row fails', async () => {
+    await blockImageFromRating({ imageId: CSAM, blockedReason: 'tos' });
+    const image = await loaded(CSAM);
+    const route = vi.mocked(dbMock.dbWrite.$queryRaw).getMockImplementation() as unknown as (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => Promise<unknown>;
+    vi.mocked(dbMock.dbWrite.$queryRaw).mockImplementation(((
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) =>
+      strings.join('').includes('SELECT i."blockedFor" FROM "Image" i')
+        ? Promise.reject(new Error('primary unavailable'))
+        : route(strings, ...values)) as never);
+    const outcome = await resolveScanOutcome({
+      image,
       blocked: { reason: 'tos' },
       workflowId: 'wf',
     });
@@ -552,7 +628,6 @@ describe('a restore and the recorded review flag, on the real statement', () => 
         (88, ${OWNER}, 'Blocked', 'moderated', 32, NULL, ${crumbs('not-a-review')}),
         (89, ${OWNER}, 'Blocked', 'moderated', 32, NULL, ${crumbs('csam')}),
         (90, ${OWNER}, 'Blocked', 'moderated', 32, NULL, ${crumbs(null)}),
-        (91, ${OWNER}, 'Blocked', 'moderated', 32, 'csam', ${crumbs('minor')}),
         (92, ${OWNER}, 'Blocked', 'moderated', 32, 'poi', ${crumbs('minor')}),
         (93, ${OWNER}, 'Blocked', 'moderated', 32, 'minor', ${crumbs('newUser')}),
         (94, ${OWNER}, 'Blocked', 'moderated', 32, 'newUser', ${crumbs('poi')}),
@@ -581,10 +656,10 @@ describe('a restore and the recorded review flag, on the real statement', () => 
     await unblockAccountDeletionImages(OWNER);
 
     const rows = await reviewsOf([
-      81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 98, 99, 100, 101, 102, 103,
+      81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 92, 93, 94, 95, 96, 98, 99, 100, 101, 102, 103,
     ]);
     // Control: every row was restored, so the review flags below are the restore's doing.
-    expect(rows.map((row) => row.ingestion)).toEqual(Array(22).fill('Scanned'));
+    expect(rows.map((row) => row.ingestion)).toEqual(Array(21).fill('Scanned'));
     expect(rows.map((row) => [row.id, row.needsReview])).toEqual([
       // Nothing set since: every listed review but csam comes back.
       [81, 'poi'],
@@ -599,8 +674,6 @@ describe('a restore and the recorded review flag, on the real statement', () => 
       [88, null],
       [89, null],
       [90, null],
-      // A current csam is never overwritten.
-      [91, 'csam'],
       // Otherwise the higher of the two stays.
       [92, 'minor'],
       [93, 'minor'],
@@ -623,7 +696,6 @@ describe('a restore and the recorded review flag, on the real statement', () => 
       .filter((entry) => entry.message === 'kept the higher of two competing review flags')
       .flatMap((entry) => entry.payload?.reviews ?? []);
     expect(logged.sort((a, b) => a.imageId - b.imageId)).toEqual([
-      { imageId: 91, kept: 'csam', dropped: 'minor' },
       { imageId: 92, kept: 'minor', dropped: 'poi' },
       { imageId: 93, kept: 'minor', dropped: 'newUser' },
       { imageId: 94, kept: 'poi', dropped: 'newUser' },
@@ -647,6 +719,33 @@ describe('a restore and the recorded review flag, on the real statement', () => 
     await holder.db.exec(`UPDATE "User" SET "deletedAt" = NULL WHERE id = ${OTHER_OWNER}`);
     await unblockAccountDeletionImages(OTHER_OWNER);
     expect(await reviewsOf([97])).toEqual([{ id: 97, needsReview: 'minor', ingestion: 'Scanned' }]);
+  });
+
+  it('leaves an image withheld from moderators blocked, and restores the rest', async () => {
+    await holder.db.exec(`
+      INSERT INTO "Image" (id, "userId", url, ingestion, "blockedFor", "nsfwLevel", metadata) VALUES
+        (110, ${OWNER}, 'plain', 'Blocked', 'moderated', 32, ${crumbs(null)}),
+        (111, ${OWNER}, 'shared', 'Blocked', 'moderated', 32, ${crumbs(null)}),
+        (112, ${OTHER_OWNER}, 'shared', 'Blocked', 'CSAM', 32, NULL);
+      -- In the CSAM queue, so withheld: its recorded review is never weighed against the csam one.
+      INSERT INTO "Image" (id, "userId", url, ingestion, "blockedFor", "nsfwLevel", "needsReview", metadata)
+        VALUES (113, ${OWNER}, 'queued', 'Blocked', 'moderated', 32, 'csam', ${crumbs('minor')});
+    `);
+
+    const result = await unblockAccountDeletionImages(OWNER);
+
+    const rows = await reviewsOf([110, 111, 113]);
+    expect(rows.map((row) => [row.id, row.ingestion, row.needsReview])).toEqual([
+      [110, 'Scanned', null],
+      // A url sibling of a CSAM block: withheld, so the restore leaves it as the block left it.
+      [111, 'Blocked', null],
+      [113, 'Blocked', 'csam'],
+    ]);
+    expect(result).toMatchObject({ unblocked: 1, withheld: 2 });
+    // Support finds an owner's withheld restore by this count.
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: OWNER, payload: expect.objectContaining({ withheld: 2 }) })
+    );
   });
 });
 
@@ -998,9 +1097,14 @@ describe('scan result writes', () => {
       ['4', W_AI_UNVERIFIED],
     ])('keeps the stored ingestion and counts the attempt (%s)', async (_label, id) => {
       const before = await imageRow(id);
-      await failScan(id);
+      const marked = await failScan(id);
       const after = await imageRow(id);
       expect(after.ingestion).toBe('Blocked');
+      // The owner's signal is sent from these, so they must be what was stored.
+      expect({ ingestion: marked.ingestion, blockedFor: marked.blockedFor }).toEqual({
+        ingestion: 'Blocked',
+        blockedFor: before.blockedFor,
+      });
       expect({ blockedFor: after.blockedFor, nsfwLevel: after.nsfwLevel }).toEqual({
         blockedFor: before.blockedFor,
         nsfwLevel: before.nsfwLevel,
@@ -1010,8 +1114,9 @@ describe('scan result writes', () => {
     });
 
     it('still writes as before for a plain row', async () => {
-      await failScan(W_PENDING);
+      const marked = await failScan(W_PENDING);
       expect(await imageRow(W_PENDING)).toMatchObject({ ingestion: 'Error' });
+      expect(marked).toMatchObject({ ingestion: 'Error', blockedFor: null });
     });
   });
 
@@ -1424,7 +1529,7 @@ describe('scan result writes', () => {
 
     describe('group 5', () => {
       const rescan = async (id: number) => {
-        await rescanImageById({ id });
+        await rescanImageById({ csamReview: true, id });
         expect(submitted()).toContain(id);
       };
 
@@ -1545,7 +1650,8 @@ describe('scan result writes', () => {
 
 describe('feed thumbnail fields', () => {
   const CREATOR = 5;
-  const marked = { url: 't', nsfwLevel: 16, blockMarked: true };
+  // Marked by a Blocked rating alone: its owner keeps it.
+  const marked = { url: 't', nsfwLevel: 16, blockMarked: true, ownerMediaAllowed: true };
   const viewers = {
     signedOut: {},
     other: { user: { id: 6 }, asOwner: true },
@@ -1583,6 +1689,17 @@ describe('feed thumbnail fields', () => {
       nsfwLevel: 16,
       thumbnailUrl: 't',
     });
+  });
+
+  it('a blocked thumbnail goes to a moderator only, its owner included', () => {
+    for (const blocked of [
+      { url: 't', nsfwLevel: 16, blockMarked: true, ownerMediaAllowed: false },
+      // Cached before the flag was read: counts as not allowed.
+      { url: 't', nsfwLevel: 16, blockMarked: true },
+    ]) {
+      expect(fields(viewers.owner, blocked).thumbnailUrl).toBeUndefined();
+      expect(fields(viewers.moderator, blocked).thumbnailUrl).toBe('t');
+    }
   });
 });
 
@@ -1627,16 +1744,7 @@ describe('a restore puts back the rating the grace block replaced', () => {
     );
     return rows[0].kept;
   };
-  /** The reset's own first statement, so a row it is handed loses its level and lock as in prod. */
-  const resetLikeProd = () =>
-    vi.mocked(resetBlockedNsfwLevel).mockImplementation(async (ids, options) => {
-      await holder.db.query(
-        `UPDATE "Image" SET "nsfwLevel" = 0, "nsfwLevelLocked" = false
-         WHERE id = ANY($1) AND "nsfwLevel" = 32 AND ($2 OR NOT "nsfwLevelLocked")`,
-        [Array.isArray(ids) ? ids : [ids], !options?.unlockedOnly]
-      );
-    });
-  const resetIds = () => vi.mocked(resetBlockedNsfwLevel).mock.calls.flatMap(([ids]) => ids);
+  const resetIds = () => vi.mocked(rerateLiftedImages).mock.calls.flatMap(([ids]) => ids);
 
   it.each([
     [
@@ -1648,7 +1756,6 @@ describe('a restore puts back the rating the grace block replaced', () => {
     ['the minor flag', 112, false, `UPDATE "Image" SET minor = true WHERE id = 112;`],
     ['a rating lock at Blocked', 113, true, ''],
   ])('an Error row kept at Blocked by %s comes back kept', async (_, id, locked, arm) => {
-    resetLikeProd();
     await holder.db.exec(`
         INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "nsfwLevelLocked", metadata) VALUES
           (${id}, ${OWNER}, 'Blocked', 'moderated', 32, ${locked}, ${graced({
@@ -1671,7 +1778,6 @@ describe('a restore puts back the rating the grace block replaced', () => {
   });
 
   it("brings a moderator's rating lock back locked at its level; an unlocked rating is re-rated with it as a floor", async () => {
-    resetLikeProd();
     await holder.db.exec(`
       INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "nsfwLevelLocked", metadata) VALUES
         (114, ${OWNER}, 'Blocked', 'moderated', 32, true, ${graced({
@@ -1716,14 +1822,9 @@ describe('a restore puts back the rating the grace block replaced', () => {
       .split('---')
       .find((part) => part.includes('FUNCTION update_nsfw_levels_new('));
     expect(recompute, 'update_nsfw_levels_new not found in its programmability file').toBeTruthy();
-    // resetBlockedNsfwLevel's own statements: the reset, then the recompute it runs.
-    vi.mocked(resetBlockedNsfwLevel).mockImplementation(async (ids) => {
-      const list = Array.isArray(ids) ? ids : [ids];
-      await holder.db.query(
-        `UPDATE "Image" SET "nsfwLevel" = 0, "nsfwLevelLocked" = false WHERE id = ANY($1) AND "nsfwLevel" = 32`,
-        [list]
-      );
-      await holder.db.query(`SELECT update_nsfw_levels_new($1::int[])`, [list]);
+    // rerateLiftedImages's recompute.
+    vi.mocked(rerateLiftedImages).mockImplementationOnce(async (ids) => {
+      await holder.db.query(`SELECT update_nsfw_levels_new($1::int[])`, [ids]);
     });
     await holder.db.exec(`
       CREATE TABLE IF NOT EXISTS "Tag" (id int PRIMARY KEY, "nsfwLevel" int NOT NULL);
@@ -1793,7 +1894,6 @@ describe('a restore puts back the rating the grace block replaced', () => {
   });
 
   it('re-rates a row whose rating changed during the window, keeping a moderator lock', async () => {
-    resetLikeProd();
     await holder.db.exec(`
       INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "nsfwLevelLocked", metadata) VALUES
         -- A moderator rated it X and locked it after the grace block.
@@ -1844,7 +1944,6 @@ describe('a restore puts back the rating the grace block replaced', () => {
   });
 
   it('re-rates a row whose recorded rating is not a whole level, or has no lock beside it', async () => {
-    resetLikeProd();
     const crumbs = (level: unknown, locked?: boolean) =>
       `'${JSON.stringify({
         accountDeletionPriorIngestion: 'Scanned',
@@ -1876,19 +1975,12 @@ describe('a restore puts back the rating the grace block replaced', () => {
     });
   });
 
-  it('keeps a Blocked rating a moderator lands between the restore and its reset', async () => {
-    vi.mocked(resetBlockedNsfwLevel).mockImplementation(async (ids, options) => {
-      const list = Array.isArray(ids) ? ids : [ids];
-      // The moderator's rating, committed after the restore statement and before the reset.
+  it('keeps a Blocked rating a moderator lands between the restore and its re-rate', async () => {
+    vi.mocked(rerateLiftedImages).mockImplementationOnce(async (ids) => {
+      // The moderator's rating, committed after the restore statement and before the re-rate.
       await holder.db.query(
         `UPDATE "Image" SET "nsfwLevel" = 32, "nsfwLevelLocked" = true WHERE id = ANY($1)`,
-        [list]
-      );
-      // The reset's own first statement.
-      await holder.db.query(
-        `UPDATE "Image" SET "nsfwLevel" = 0, "nsfwLevelLocked" = false
-         WHERE id = ANY($1) AND "nsfwLevel" = 32 AND ($2 OR NOT "nsfwLevelLocked")`,
-        [list, !options?.unlockedOnly]
+        [ids]
       );
     });
     await holder.db.exec(`
@@ -1910,7 +2002,6 @@ describe('a restore puts back the rating the grace block replaced', () => {
   });
 
   it("puts back a moderator's lock when the image was unblocked during the window", async () => {
-    resetLikeProd();
     await holder.db.exec(`
       INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "nsfwLevelLocked", metadata) VALUES
         (138, ${OWNER}, 'Blocked', 'moderated', 32, false, ${graced({
@@ -1959,7 +2050,6 @@ describe('a restore puts back the rating the grace block replaced', () => {
   });
 
   it('keeps a locked recorded rating off a row with a CSAM block, current or recorded', async () => {
-    resetLikeProd();
     await holder.db.exec(`
       INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "nsfwLevelLocked", metadata) VALUES
         (140, ${OWNER}, 'Blocked', 'CSAM', 32, true, ${graced({
@@ -1986,7 +2076,6 @@ describe('a restore puts back the rating the grace block replaced', () => {
   });
 
   it('keeps a lift-kept rating off a row CSAM-blocked after the lift', async () => {
-    resetLikeProd();
     await holder.db.exec(`
       INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "nsfwLevelLocked", metadata) VALUES
         (142, ${OWNER}, 'Blocked', 'moderated', 32, true, ${graced({
@@ -2021,7 +2110,6 @@ describe('a restore puts back the rating the grace block replaced', () => {
   });
 
   it('re-rates a row with no rating recorded, as before', async () => {
-    resetLikeProd();
     await holder.db.exec(`
       INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "nsfwLevelLocked", metadata) VALUES
         (116, ${OWNER}, 'Blocked', 'moderated', 32, true, ${graced({ ingestion: 'Scanned' })});
@@ -2037,8 +2125,31 @@ describe('a restore puts back the rating the grace block replaced', () => {
     });
   });
 
+  it('leaves a row fully restored when a step after the restore throws', async () => {
+    // A minor review outranks the recorded appeal, so the pending-appeal read runs after the write.
+    await holder.db.exec(`
+      INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "nsfwLevelLocked", "needsReview", metadata) VALUES
+        (139, ${OWNER}, 'Blocked', 'moderated', 32, true, 'minor', '${JSON.stringify({
+      accountDeletionPriorIngestion: 'Scanned',
+      accountDeletionPriorBlockedFor: null,
+      accountDeletionPriorNeedsReview: 'appeal',
+    })}');
+      INSERT INTO "Appeal" ("entityType", "entityId", status) VALUES ('Image', 139, 'Pending');
+    `);
+    dbMock.dbWrite.appeal.findMany.mockRejectedValueOnce(new Error('appeal read down'));
+
+    await expect(unblockAccountDeletionImages(OWNER)).rejects.toThrow('appeal read down');
+
+    expect(await rating(139)).toEqual({
+      ingestion: 'Scanned',
+      nsfwLevel: 0,
+      nsfwLevelLocked: false,
+    });
+    // Control: the read that threw is the one after the write.
+    expect(dbMock.dbWrite.appeal.findMany).toHaveBeenCalled();
+  });
+
   it('leaves a CSAM row Blocked at Blocked, whatever it recorded', async () => {
-    resetLikeProd();
     await holder.db.exec(`
       INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "nsfwLevelLocked", metadata) VALUES
         (117, ${OWNER}, 'Blocked', 'CSAM', 32, false, ${graced({
@@ -2095,6 +2206,37 @@ describe('a restore puts back the rating the grace block replaced', () => {
       { id: 119, needsReview: null },
       // Control: a row without a CSAM block gets its pending appeal's review back.
       { id: 120, needsReview: 'appeal' },
+    ]);
+  });
+});
+
+describe('an approved appeal on the real statement', () => {
+  const LIFTED_OWNER = 9901;
+  afterEach(async () => {
+    await holder.db.exec(`DELETE FROM "Image" WHERE "userId" = ${LIFTED_OWNER};
+      DELETE FROM "User" WHERE id = ${LIFTED_OWNER};`);
+  });
+
+  it('drops the hold rule keys and keeps the rest; a row with no object metadata is left as is', async () => {
+    await holder.db.exec(`
+      INSERT INTO "User" (id) VALUES (${LIFTED_OWNER});
+      INSERT INTO "Image" (id, "userId", ingestion, "needsReview", metadata) VALUES
+        (9901, ${LIFTED_OWNER}, 'Scanned', 'modRule',
+          '{"width": 1, "ruleId": "rule-csam-1", "ruleReason": "csam hold"}'),
+        (9902, ${LIFTED_OWNER}, 'Scanned', 'modRule', NULL),
+        (9903, ${LIFTED_OWNER}, 'Scanned', 'modRule', '"scalar"');
+    `);
+    const lift = Prisma.sql`UPDATE "Image" SET metadata = ${liftedMetadataSql}
+      WHERE "userId" = ${LIFTED_OWNER}`;
+    await holder.db.query(lift.text, lift.values as unknown[]);
+
+    const { rows } = await holder.db.query<{ id: number; metadata: unknown }>(
+      `SELECT id, metadata FROM "Image" WHERE "userId" = ${LIFTED_OWNER} ORDER BY id`
+    );
+    expect(rows).toEqual([
+      { id: 9901, metadata: { width: 1 } },
+      { id: 9902, metadata: null },
+      { id: 9903, metadata: 'scalar' },
     ]);
   });
 });

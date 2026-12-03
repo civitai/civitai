@@ -9,6 +9,7 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
 
 // withItem is r as a collection page returns it: joined to an item with this status, adder and note.
@@ -92,7 +93,38 @@ func TestCollectionReadable(t *testing.T) {
 		{"private to a moderator", private(), Viewer{ID: 9, IsModerator: true}, false, "collection-moderator"},
 		{"an unknown read setting to another viewer", &hydrate.CollectionPermission{Read: "Hidden", OwnerID: 7}, Viewer{ID: 9}, false, ""},
 	} {
-		read, err := collectionReadable(c.p, c.viewer)
+		read, err := collectionReadable(c.p, c.viewer, false)
+		if read != c.read || fallback.Reason(err) != c.reason || (c.reason == "" && err != nil) {
+			t.Errorf("%s: read %v err %v (reason %q), want read %v reason %q", c.name, read, err, fallback.Reason(err), c.read, c.reason)
+		}
+	}
+}
+
+// With FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR on, a contributor row holding VIEW is Node's
+// `read = true` (getUserCollectionPermissionsByIds: `contributorPermissions.includes(VIEW)`), answered
+// here; every other case decides exactly as with it off: a row without VIEW reads nothing, and a
+// moderator who is not the owner still falls back even when a VIEW row is theirs too (Node's
+// moderator branch, whose page drops the acceptableMinor clause, is not this port).
+func TestCollectionReadableContributorPort(t *testing.T) {
+	private := func(contrib ...string) *hydrate.CollectionPermission {
+		return &hydrate.CollectionPermission{Read: "Private", OwnerID: 7, Contributor: contrib}
+	}
+	for _, c := range []struct {
+		name   string
+		p      *hydrate.CollectionPermission
+		viewer Viewer
+		read   bool
+		reason string
+	}{
+		{"private to a contributor with VIEW", private("ADD", "VIEW"), Viewer{ID: 9}, true, ""},
+		{"private to a contributor with VIEW only", private("VIEW"), Viewer{ID: 9}, true, ""},
+		{"private to a contributor without VIEW", private("ADD", "ADD_REVIEW", "MANAGE"), Viewer{ID: 9}, false, ""},
+		{"private to a moderator holding VIEW", private("VIEW"), Viewer{ID: 9, IsModerator: true}, false, "collection-moderator"},
+		{"private to a VIEW row signed out", private("VIEW"), Viewer{}, false, ""},
+		{"private to another viewer", private(), Viewer{ID: 9}, false, ""},
+		{"missing", nil, Viewer{ID: 9}, false, ""},
+	} {
+		read, err := collectionReadable(c.p, c.viewer, true)
 		if read != c.read || fallback.Reason(err) != c.reason || (c.reason == "" && err != nil) {
 			t.Errorf("%s: read %v err %v (reason %q), want read %v reason %q", c.name, read, err, fallback.Reason(err), c.read, c.reason)
 		}
@@ -100,38 +132,64 @@ func TestCollectionReadable(t *testing.T) {
 }
 
 // parseJudgeScore is null for no note, a note JSON.parse rejects, a JSON value that is not an object,
-// and an object without a score or with a null one; any other score is not null.
-func TestJudgeScoreNull(t *testing.T) {
+// and an object without a score or with a null one; any other score is the parsed value, as superjson
+// writes it (JS property order: integer keys ascending first; a repeated key keeps its first position
+// and its last value). A score superjson would annotate, a `__proto__` key, or a note escaping a
+// surrogate half is not rebuilt (ok false).
+func TestJudgeScore(t *testing.T) {
 	str := func(s string) *string { return &s }
+	type O = superjson.Object
+	type F = superjson.Field
 	for _, c := range []struct {
 		note *string
-		null bool
+		want any
+		ok   bool
 	}{
-		{nil, true},
-		{str(""), true},
-		{str("not json"), true},
-		{str(`{"score":`), true},
-		{str(`{"score":1} trailing`), true},
-		{str(`[{"score":1}]`), true},
-		{str(`"score"`), true},
-		{str(`7`), true},
-		{str(`null`), true},
-		{str(`{}`), true},
-		{str(`{"comment":"no score"}`), true},
-		{str(` {"score": null }`), true},
-		{str(`{"score":1,"score":null}`), true},
-		{str(`{"score":{"theme":7}}`), false},
-		{str(`{"score":0}`), false},
-		{str(`{"score":false}`), false},
-		{str(`{"score":"7"}`), false},
-		{str(`{"score":null,"score":[1]}`), false},
+		{nil, nil, true},
+		{str(""), nil, true},
+		{str("not json"), nil, true},
+		{str(`{"score":`), nil, true},
+		{str(`{"score":1} trailing`), nil, true},
+		{str(`[{"score":1}]`), nil, true},
+		{str(`"score"`), nil, true},
+		{str(`7`), nil, true},
+		{str(`null`), nil, true},
+		{str(`{}`), nil, true},
+		{str(`{"comment":"no score"}`), nil, true},
+		{str(` {"score": null }`), nil, true},
+		{str(`{"score":1,"score":null}`), nil, true},
+		{str(`{"score":{"theme":7}}`), O{F{Key: "theme", Val: 7.0}}, true},
+		{str(`{"score":0}`), 0.0, true},
+		{str(`{"score":false}`), false, true},
+		{str(`{"score":"7"}`), "7", true},
+		{str(`{"score":null,"score":[1]}`), []any{1.0}, true},
+		{str(`{"score":{}}`), O{}, true},
+		{str(`{"score":{"theme":7.50,"wittiness":1e2,"humor":-3}}`), O{F{Key: "theme", Val: 7.5}, F{Key: "wittiness", Val: 100.0}, F{Key: "humor", Val: -3.0}}, true},
+		{str(`{"score":{"b":1,"10":2,"a":3,"2":4}}`), O{F{Key: "2", Val: 4.0}, F{Key: "10", Val: 2.0}, F{Key: "b", Val: 1.0}, F{Key: "a", Val: 3.0}}, true},
+		{str(`{"score":{"x":1,"y":2,"x":3}}`), O{F{Key: "x", Val: 3.0}, F{Key: "y", Val: 2.0}}, true},
+		{str(`{"summary":"ok","score":{"theme":7,"notes":["a",null,true]},"judgeId":4}`), O{F{Key: "theme", Val: 7.0}, F{Key: "notes", Val: []any{"a", nil, true}}}, true},
+		{str(`{"score":"caf\u00e9"}`), "café", true},
+		// Not rebuilt here.
+		{str(`{"score":-0}`), nil, false},
+		{str(`{"score":{"theme":-0.0}}`), nil, false},
+		{str(`{"score":1e999}`), nil, false},
+		{str(`{"score":[1,-1e999]}`), nil, false},
+		{str(`{"score":{"__proto__":{"a":1}}}`), nil, false},
+		{str(`{"score":{"constructor":1}}`), nil, false},
+		{str(`{"score":[{"prototype":{"x":1}}]}`), nil, false},
+		{str(`{"score":"\ud800"}`), nil, false},
+		{str(`{"note":"\uDC00","score":1}`), nil, false},
+		// A surrogate escape beside a null or absent score: null, as before the port.
+		{str(`{"note":"\uDC00","score":null}`), nil, true},
+		{str(`{"comment":"\ud83d"}`), nil, true},
 	} {
-		if got := judgeScoreNull(c.note); got != c.null {
-			note := "<nil>"
-			if c.note != nil {
-				note = *c.note
-			}
-			t.Errorf("judgeScoreNull(%s) = %v, want %v", note, got, c.null)
+		got, ok := judgeScore(c.note)
+		note := "<nil>"
+		if c.note != nil {
+			note = *c.note
+		}
+		if ok != c.ok || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("judgeScore(%s) = %#v, %v; want %#v, %v", note, got, ok, c.want, c.ok)
 		}
 	}
 }
@@ -260,6 +318,86 @@ func TestServeInfiniteCollectionPublic(t *testing.T) {
 		}
 		if _, leaked := it["collectionItemNote"]; leaked {
 			t.Errorf("item %d carries the note (Node destructures it out)", i)
+		}
+	}
+}
+
+// With FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR on, a contributor whose row holds VIEW gets the
+// page of a private collection, computed as for the owner but bound to the contributor (Node's
+// getAllImagesUncaptured uses the permissions only for `read`, then `ownerId` is the session user):
+// the CTE keeps ACCEPTED items plus the contributor's own non-rejected ones, the acceptableMinor
+// exemption is the contributor's. Off, the same request is the `collection-contributor` fallback
+// with no page query (TestServeInfiniteCollectionFallsBack).
+func TestServeInfiniteCollectionContributorPort(t *testing.T) {
+	f := newInfFixture(t)
+	f.deps.Ports.CollectionContributor = true
+	src := f.deps.Sources.(*fakeV1Sources)
+	src.collections = map[int]hydrate.CollectionPermission{9102: {Read: "Private", OwnerID: 7}}
+	src.contributors = map[int]map[int][]string{9102: {9: {"ADD", "VIEW"}}}
+	f.rows = []RawImage{
+		withItem(infRow(22, 100), "REVIEW", intp(9), nil),
+		withItem(infRow(21, 100), "ACCEPTED", intp(7), nil),
+	}
+	j, _, ans, err := serveInf(t, f, map[string]any{"collectionId": num("9102")}, InfiniteRequest{Cap: 1, Viewer: &Viewer{ID: 9}})
+	if err != nil {
+		t.Fatalf("serve: %v (reason %q)", err, fallback.Reason(err))
+	}
+	if !reflect.DeepEqual(src.collectionsAsked, [][2]int{{9102, 9}}) {
+		t.Fatalf("permission reads %v, want one for 9102 as viewer 9", src.collectionsAsked)
+	}
+	if got := itemIDs(j); !reflect.DeepEqual(got, []float64{22, 21}) || len(f.sql) != 1 || j["source"] != "db" || ans.Trivial {
+		t.Fatalf("items %v, page queries %d, source %v, trivial %v; want [22 21] from one Postgres page", got, len(f.sql), j["source"], ans.Trivial)
+	}
+	for _, want := range []string{
+		`AND (ci."status" = 'ACCEPTED' OR (ci."status" <> 'REJECTED' AND ci."addedById" = $2))`,
+		`(i."acceptableMinor" = FALSE OR i."userId" = $`,
+	} {
+		if !strings.Contains(f.sql[0], want) {
+			t.Errorf("page SQL lacks\n%s\nin\n%s", want, f.sql[0])
+		}
+	}
+	if f.sqlArgs[0][0] != 9102 || f.sqlArgs[0][1] != 9 {
+		t.Errorf("args %v, want the collection 9102 and the contributor 9 first", f.sqlArgs[0])
+	}
+	items, _ := j["items"].([]any)
+	for i, want := range []map[string]any{
+		{"collectionItemStatus": "REVIEW", "collectionItemAddedById": float64(9), "judgeScore": nil},
+		{"collectionItemStatus": "ACCEPTED", "collectionItemAddedById": float64(7), "judgeScore": nil},
+	} {
+		it := items[i].(map[string]any)
+		for k, v := range want {
+			if got, present := it[k]; !present || got != v {
+				t.Errorf("item %d: %s = %v (present %v), want %v", i, k, got, present, v)
+			}
+		}
+	}
+
+	// The port changes no other read: a contributor without VIEW is still the empty page, and a
+	// moderator is still the fallback.
+	for _, c := range []struct {
+		name   string
+		viewer Viewer
+		perms  []string
+		reason string
+	}{
+		{"a contributor without VIEW", Viewer{ID: 9}, []string{"ADD", "MANAGE"}, ""},
+		{"a moderator", Viewer{ID: 4, IsModerator: true}, []string{"VIEW"}, "collection-moderator"},
+	} {
+		f := newInfFixture(t)
+		f.deps.Ports.CollectionContributor = true
+		src := f.deps.Sources.(*fakeV1Sources)
+		src.collections = map[int]hydrate.CollectionPermission{9102: {Read: "Private", OwnerID: 7}}
+		src.contributors = map[int]map[int][]string{9102: {c.viewer.ID: c.perms}}
+		f.rows = []RawImage{withItem(infRow(21, 100), "ACCEPTED", nil, nil)}
+		j, _, ans, err := serveInf(t, f, map[string]any{"collectionId": num("9102")}, InfiniteRequest{Cap: 1, Viewer: &c.viewer})
+		if fallback.Reason(err) != c.reason || len(f.sql) != 0 {
+			t.Fatalf("%s: reason %q (%v), page queries %d; want %q and none", c.name, fallback.Reason(err), err, len(f.sql), c.reason)
+		}
+		if c.reason == "" {
+			items, _ := j["items"].([]any)
+			if items == nil || len(items) != 0 || !ans.Trivial {
+				t.Fatalf("%s: answer %v, want the empty page", c.name, j)
+			}
 		}
 	}
 }

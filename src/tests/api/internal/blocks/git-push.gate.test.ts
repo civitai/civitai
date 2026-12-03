@@ -116,7 +116,10 @@ vi.mock('~/env/server', () => ({
 vi.mock('~/server/flipt/client', () => ({
   // The permission-hook cohort gate reads its flag key from this table. (The real module cannot be
   // spread here: it loads `~/env/server`, whose mock above reads a constant not yet initialised.)
-  FLIPT_FEATURE_FLAGS: { APP_BLOCKS_STORAGE_HOOKS: 'app-blocks-storage-hooks' },
+  FLIPT_FEATURE_FLAGS: {
+    APP_BLOCKS_STORAGE_HOOKS: 'app-blocks-storage-hooks',
+    APP_BLOCKS_STORAGE_EXTENSIONS: 'app-blocks-storage-extensions',
+  },
   isFlipt: vi.fn(async (flag: string) =>
     flag === 'app-blocks-pipeline-enabled'
       ? mockFlag.enabled
@@ -124,6 +127,12 @@ vi.mock('~/server/flipt/client', () => ({
       ? state.autodeployEnabled
       : false
   ),
+}));
+// The push ledger's raw SQL (app-block-push-ledger.service): the insert, and the pusher check,
+// which returns only problems.
+const ledger = vi.hoisted(() => ({
+  executeRaw: vi.fn<(...args: unknown[]) => Promise<number>>(async () => 1),
+  queryRaw: vi.fn<(...args: unknown[]) => Promise<unknown[]>>(async () => []),
 }));
 vi.mock('~/server/db/client', () => ({
   dbRead: {
@@ -133,7 +142,10 @@ vi.mock('~/server/db/client', () => ({
     user: { findUnique: async () => ({ username: 'author' }) },
   },
   dbWrite: {
-    appBlock: { update: mockAppBlockUpdate },
+    $executeRaw: ledger.executeRaw,
+    $queryRaw: ledger.queryRaw,
+    // `findFirst`: the storage baseline read (no approved storage here).
+    appBlock: { update: mockAppBlockUpdate, findFirst: async () => null },
     appBlockPublishRequest: {
       findFirst: mockPubReqFindFirst,
       create: mockPubReqCreate,
@@ -260,6 +272,8 @@ const flush = () => new Promise((r) => setTimeout(r, 10));
 describe('git-push webhook — no-trust-on-push gate', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    ledger.executeRaw.mockReset().mockResolvedValue(1);
+    ledger.queryRaw.mockReset().mockResolvedValue([]);
     vi.stubGlobal('fetch', mockFetch);
     state.flagEnabled = true;
     state.autodeployEnabled = false;
@@ -623,6 +637,56 @@ describe('git-push webhook — no-trust-on-push gate', () => {
     expect(mockedIsFlipt).not.toHaveBeenCalledWith('app-blocks-enabled');
   });
 
+  // ---- the push ledger -----------------------------------------------------
+  // A refused push leaves its commit on main; the ledger is what lets the next request see it.
+
+  it('records every push, with its pusher, before refusing it', async () => {
+    state.validation = { valid: false, errors: ['scopes: forbidden'] };
+    const body = {
+      ...pushBody({ after: NEW_SHA }),
+      pusher: { login: 'dev-42', username: 'dev-42' },
+    };
+    const res = makeRes();
+    await invoke(signedReq(body), res);
+    expect(res._status).toBe(400);
+    expect(ledger.executeRaw).toHaveBeenCalledTimes(1);
+    expect(ledger.executeRaw.mock.calls[0].slice(1)).toEqual([SLUG, '0'.repeat(40), NEW_SHA, 42]);
+  });
+
+  it('a pusher problem since the approved commit refuses the push: 403, a failure status, nothing parked', async () => {
+    const { UNACCEPTED_PUSHER_REFUSAL } = await import(
+      '~/server/services/blocks/app-block-push-ledger.service'
+    );
+    ledger.queryRaw.mockResolvedValueOnce([{ problem: 'unaccepted', approvedSha: APPROVED_SHA }]);
+    const res = makeRes();
+    await invoke(signedReq(pushBody({ after: NEW_SHA })), res);
+    expect(res._status).toBe(403);
+    expect(mockSetCommitStatus).toHaveBeenCalledWith(
+      expect.objectContaining({ state: 'failure', description: UNACCEPTED_PUSHER_REFUSAL })
+    );
+    expect(mockPubReqUpdateMany).not.toHaveBeenCalled();
+    expect(mockPubReqCreate).not.toHaveBeenCalled();
+  });
+
+  it('before the ledger migration is applied, the push is logged and still parked (202)', async () => {
+    const missing = new Error('relation "app_block_pushes" does not exist');
+    ledger.executeRaw.mockRejectedValueOnce(missing);
+    ledger.queryRaw.mockRejectedValueOnce(missing);
+    const res = makeRes();
+    await invoke(signedReq(pushBody({ after: NEW_SHA })), res);
+    expect(res._status).toBe(202);
+    expect(mockPubReqCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('a push the ledger cannot record is a 500 and parks nothing', async () => {
+    ledger.executeRaw.mockRejectedValueOnce(new Error('connection terminated'));
+    const res = makeRes();
+    await invoke(signedReq(pushBody({ after: NEW_SHA })), res);
+    expect(res._status).toBe(500);
+    expect(ledger.queryRaw).not.toHaveBeenCalled();
+    expect(mockPubReqCreate).not.toHaveBeenCalled();
+  });
+
   it('rejects an invalid manifest (400) — no pending row, no build (manifest validation preserved)', async () => {
     state.validation = { valid: false, errors: ['scopes: forbidden'] };
     const res = makeRes();
@@ -652,7 +716,9 @@ describe('git-push webhook — no-trust-on-push gate', () => {
     expect(res._status).toBe(400);
     expect(res._body).toEqual({
       error: 'Storage hook refused',
-      storageHookErrors: [{ collection: 'cards', file: 'hooks/cards.js', reason: 'not_in_cohort' }],
+      storageHookErrors: [
+        { collection: 'cards', file: 'hooks/cards.js', kind: 'write', reason: 'not_in_cohort' },
+      ],
     });
     expect(mockSetCommitStatus).toHaveBeenCalledWith(
       expect.objectContaining({ state: 'failure', context: 'civitai/manifest-validation' })
@@ -694,9 +760,47 @@ describe('git-push webhook — no-trust-on-push gate', () => {
     expect(res._status).toBe(400);
     expect(res._body).toEqual({
       error: 'Storage hook refused',
-      storageHookErrors: [{ collection: 'cards', file: 'hooks/cards.js', reason: 'not_in_cohort' }],
+      storageHookErrors: [
+        { collection: 'cards', file: 'hooks/cards.js', kind: 'write', reason: 'not_in_cohort' },
+      ],
     });
     expect(mockPubReqCreate).not.toHaveBeenCalled();
+  });
+
+  // The same seam for EXTENSIONS, under the production switch (on): a pushed `extends` is gated on
+  // the pusher, and the refusal reaches the commit status and the response, not a 500.
+  it('🔴 a pushed extends is cohort-gated on the PUSHER: refused 400 + storageExtendsErrors, parks nothing', async () => {
+    state.manifest = {
+      ...validManifest(NEW_SHA),
+      storage: {
+        collections: {
+          notes: { visibility: 'private', extends: { from: 'notes-app', collection: 'records' } },
+        },
+        imports: [{ from: 'notes-app', collections: ['records'], access: 'read' }],
+      },
+    };
+    const body = {
+      ...pushBody({ after: NEW_SHA }),
+      pusher: { login: 'dev-42', username: 'dev-42' },
+    };
+    const res = makeRes();
+    await invoke(signedReq(body), res);
+    const cohortCalls = mockedIsFlipt.mock.calls.filter(
+      ([flag]) => flag === 'app-blocks-storage-extensions'
+    );
+    expect(cohortCalls.map(([, entityId]) => entityId)).toEqual(['42']);
+    expect(res._status).toBe(400);
+    expect(res._body).toEqual({
+      error: 'Storage extends refused',
+      storageExtendsErrors: [{ collection: 'notes', reason: 'extends_not_in_cohort' }],
+    });
+    expect(mockSetCommitStatus).toHaveBeenCalledWith(
+      expect.objectContaining({ state: 'failure', context: 'civitai/manifest-validation' })
+    );
+    expect(mockPubReqUpdateMany).not.toHaveBeenCalled();
+    expect(mockPubReqCreate).not.toHaveBeenCalled();
+    expect(mockTriggerBuild).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it('ignores non-main branch pushes (200 skipped)', async () => {

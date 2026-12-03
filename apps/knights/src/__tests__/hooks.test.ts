@@ -29,11 +29,12 @@ const page = (url: URL) => new Request(url, { headers: { 'sec-fetch-mode': 'navi
 async function run(path = '/', routeId: string | null = path.split('?')[0]) {
   const url = new URL(`https://knights.civitai.com${path}`);
   const resolve = vi.fn(async () => new Response('game', { status: 200 }));
+  const locals: Record<string, unknown> = {};
   const response = await (handle as unknown as (arg: unknown) => Promise<Response>)({
-    event: { url, request: page(url), locals: {}, route: { id: routeId } },
+    event: { url, request: page(url), locals, route: { id: routeId } },
     resolve,
   });
-  return { response, resolve };
+  return { response, resolve, locals };
 }
 
 const signedIn = (user: object) => ({ status: 'ok', user, setCookies: [] });
@@ -52,12 +53,29 @@ describe('knights access gate', () => {
     expect(resolve).toHaveBeenCalled();
   });
 
+  // civitai/civitai#10695: an elevated session whose revocation read failed gets a 503, not a sign-in.
+  it('answers 503 to an unconfirmed elevated session, with no redirect and no cookie change', async () => {
+    guardCheck.mockResolvedValue({ status: 'unavailable' });
+    const { response, resolve } = await run('/');
+    expect(response.status).toBe(503);
+    expect(response.headers.get('location')).toBeNull();
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
   it('lets a user through when the access decision allows them', async () => {
     accessFor.mockResolvedValue('allow');
     guardCheck.mockResolvedValue(signedIn({ id: 1, isModerator: true }));
     const { response, resolve } = await run();
     expect(resolve).toHaveBeenCalled();
     expect(await response.text()).toBe('game');
+  });
+
+  it('keeps the cookie slot that signed the user in, so their session is relayed from it', async () => {
+    accessFor.mockResolvedValue('allow');
+    guardCheck.mockResolvedValue({ ...signedIn({ id: 1, isModerator: true }), slot: 'host' });
+    const { locals } = await run('/play');
+    expect(locals.sessionSlot).toBe('host');
   });
 
   it('shows everyone else the not-open-yet page', async () => {

@@ -16,9 +16,9 @@ import {
   splitPassThroughStep,
   withEveryBlobSurfaceable,
 } from './steps';
-import { mediaSlotsFromBlobs, slotFromMedia } from './steps';
+import { isBlockedBlob, mediaSlotsFromBlobs, slotFromMedia } from './steps';
 import type { OrchestratorBlobLike, StepOutputSlot, TrainedEpoch } from './steps';
-import { isNeverRatedVideoStep } from '~/shared/orchestrator/workflow-data';
+import { isNeverRatedVideoStep, isUnratedOutput } from '~/shared/orchestrator/workflow-data';
 import { maxNsfwLevel } from '~/shared/constants/orchestrator.constants';
 import { classifyBlockOutput, isUnrestrictedOutput } from './block-output-restriction';
 import type { BlockOutputWorkflowFacts } from './block-output-restriction';
@@ -31,6 +31,11 @@ import {
   type BlockOutputView,
 } from './block-output-mint';
 import { hasRecasedTwin, isRepeatStepType } from './workflow-graph';
+import {
+  BLOCK_STEP_NAME,
+  readBlockWorkflowSteps,
+  resolveBlockWorkflowStep,
+} from './block-workflow-steps';
 import { APP_BLOCK_TAG_PREFIX } from '~/shared/utils/app-block-tags';
 import { safeQuoteReason } from './pass-through-quote-failure';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
@@ -399,13 +404,20 @@ export function isBlockNeverRatedVideoStep(
   return NEVER_RATED_VIDEO_ENGINES.some((n) => e === n || e.startsWith(`${n}-`));
 }
 
+type MeshLevel = NonNullable<Parameters<typeof maxNsfwLevel>[0][number]>;
+
 type MeshRating =
   /** Every source has rated: the most severe of them. */
-  | { kind: 'rated'; rating: NonNullable<Parameters<typeof maxNsfwLevel>[0][number]> }
-  /** A source exists that has not rated yet: hold. */
-  | { kind: 'pending' }
+  | { kind: 'rated'; rating: MeshLevel }
+  /**
+   * A source exists that has not rated yet. `landed`: the verdict of the sources that HAVE
+   * rated, by the same rule as `rated`; absent when none has.
+   */
+  | { kind: 'pending'; landed?: MeshLevel }
   /** No source exists and none can come (the step is finished): no rating will arrive. */
-  | { kind: 'never' };
+  | { kind: 'never' }
+  /** A source was BLOCKED by the orchestrator: the mesh takes that block, whatever else. */
+  | { kind: 'blocked'; blockedReason: string };
 
 const FINISHED_STEP_STATUSES: ReadonlySet<string> = new Set([
   'succeeded',
@@ -422,48 +434,79 @@ const FINISHED_STEP_STATUSES: ReadonlySet<string> = new Set([
  * whatever has rated so far would hand a mesh `pg` from a `pg` thumbnail while a preview
  * render that will come back `x` is still running. So: a declared thumbnail without a
  * rating, a preview step that has not finished, or a finished preview with any unrated
- * image makes the mesh PENDING. Only when every source has rated is the max taken. A
- * preview step that finished with no image contributes nothing.
+ * image makes the mesh PENDING. Only when every source has rated is it `rated`. What HAS
+ * landed is still reported (`landed`), for the one mesh the site does not hold
+ * ({@link propagateMeshRating}). A preview step that finished with no image contributes
+ * nothing.
  */
 function meshRatingOf(
   step: { status?: string; output?: unknown },
   workflow: Pick<Workflow, 'steps'>
 ): MeshRating {
   const ratings: Array<Parameters<typeof maxNsfwLevel>[0][number]> = [];
-  let sources = 0;
+  let pending = false;
+  let blockedReason: string | null = null;
+  const read = (source: unknown) => {
+    if (source === null || typeof source !== 'object') {
+      pending = true;
+      return;
+    }
+    // 🔴 A BLOCKED SOURCE BLOCKS THE MESH. A thumbnail or render the orchestrator blocked
+    // (moderation, or `MatureContent`) is a verdict on the mesh's own content, whatever
+    // rating it carries — and it may carry none, which would otherwise read as "nothing
+    // landed" and hand a GLB out unrated.
+    if (isBlockedBlob(source as OrchestratorBlobLike)) {
+      blockedReason = strongerBlock(
+        blockedReason,
+        (source as { blockedReason: string }).blockedReason
+      );
+      return;
+    }
+    const level = (source as { nsfwLevel?: unknown }).nsfwLevel;
+    if (typeof level !== 'string' || level === '') pending = true;
+    else ratings.push(level as Parameters<typeof maxNsfwLevel>[0][number]);
+  };
   const thumbnail = (step.output as { thumbnail?: unknown } | undefined)?.thumbnail;
-  if (thumbnail && typeof thumbnail === 'object') {
-    sources += 1;
-    const level = (thumbnail as { nsfwLevel?: unknown }).nsfwLevel;
-    if (typeof level !== 'string' || level === '') return { kind: 'pending' };
-    ratings.push(level as Parameters<typeof maxNsfwLevel>[0][number]);
-  }
+  if (thumbnail && typeof thumbnail === 'object') read(thumbnail);
   for (const preview of workflow.steps ?? []) {
     if (preview?.$type !== 'model3DPreview') continue;
-    if (!FINISHED_STEP_STATUSES.has(preview.status)) return { kind: 'pending' };
-    const images =
-      (preview as { output?: { images?: Array<{ nsfwLevel?: unknown } | null> } }).output?.images ??
-      [];
-    for (const image of images) {
-      sources += 1;
-      const level = image?.nsfwLevel;
-      if (typeof level !== 'string' || level === '') return { kind: 'pending' };
-      ratings.push(level as Parameters<typeof maxNsfwLevel>[0][number]);
+    if (!FINISHED_STEP_STATUSES.has(preview.status)) {
+      pending = true;
+      continue;
     }
+    const images = (preview as { output?: { images?: unknown[] | null } }).output?.images ?? [];
+    for (const image of images) read(image);
   }
-  const rating = maxNsfwLevel(ratings);
-  if (rating) return { kind: 'rated', rating };
-  // Every source rated (any unrated one returned above) but none to a level: all
-  // `'na'` — the verdict with no level — or a value `maxNsfwLevel` does not know, which
-  // is passed on so the classifier fails closed on it.
-  if (sources > 0) {
-    const odd = ratings.find((r) => !isNaVerdict(r));
-    return {
-      kind: 'rated',
-      rating: (odd ?? 'na') as NonNullable<Parameters<typeof maxNsfwLevel>[0][number]>,
-    };
-  }
+  if (blockedReason !== null) return { kind: 'blocked', blockedReason };
+  const verdict = meshVerdict(ratings);
+  if (pending) return verdict ? { kind: 'pending', landed: verdict } : { kind: 'pending' };
+  if (verdict) return { kind: 'rated', rating: verdict };
   return FINISHED_STEP_STATUSES.has(step.status ?? '') ? { kind: 'never' } : { kind: 'pending' };
+}
+
+/**
+ * The most severe of these ratings; with none to a level, all `'na'` — the verdict with no
+ * level — or a value `maxNsfwLevel` does not know, which is passed on so the classifier
+ * fails closed on it. `undefined` for no rating at all.
+ */
+function meshVerdict(
+  ratings: Array<Parameters<typeof maxNsfwLevel>[0][number]>
+): MeshLevel | undefined {
+  if (ratings.length === 0) return undefined;
+  const rating = maxNsfwLevel(ratings);
+  if (rating) return rating;
+  const odd = ratings.find((r) => !isNaVerdict(r));
+  return (odd ?? 'na') as MeshLevel;
+}
+
+/**
+ * Of two block reasons, the one the classifier should report: a moderation block beats
+ * `MatureContent` (which rule 0 reports as a maturity restriction), so a moderation block
+ * is never relabelled as a maturity one. Neither is ever a url.
+ */
+function strongerBlock(a: string | null, b: string): string {
+  if (a === null) return b;
+  return a.trim().toLowerCase() === 'maturecontent' ? b : a;
 }
 
 /**
@@ -476,14 +519,54 @@ function isNaVerdict(value: unknown): boolean {
   return typeof value === 'string' && value.trim().toLowerCase() === 'na';
 }
 
+/** A mesh carrying `rating` as its own, the most severe real rating winning. */
+function meshWithRating(s: StepOutputSlot, rating: MeshLevel): StepOutputSlot {
+  return {
+    ...s,
+    nsfwLevel:
+      maxNsfwLevel([s.nsfwLevel as Parameters<typeof maxNsfwLevel>[0][number], rating]) ??
+      // A source value `maxNsfwLevel` does not know beats a mesh's own `'na'`, so
+      // it reaches the classifier and fails closed there.
+      (s.nsfwLevel && !isNaVerdict(s.nsfwLevel) ? s.nsfwLevel : rating),
+  };
+}
+
+/**
+ * Whether this mesh waits for its rating sources, by the SITE'S OWN predicate
+ * (`isUnratedOutput` in `workflow-data.ts`): a GLB does not, any other format does.
+ */
+function meshAwaitsRating(s: StepOutputSlot): boolean {
+  return isUnratedOutput(
+    {
+      type: 'model3d',
+      format: s.format ?? undefined,
+      available: true,
+      nsfwLevel: undefined,
+      blockedReason: undefined,
+    },
+    false
+  );
+}
+
 /**
  * 🔴 THE ORCHESTRATOR NEVER RATES A 3D MESH (`nsfwLevel: null` on every `model3d` blob —
  * `model`, `fbxModel`, rigged and animated variants alike). The on-site formatter
  * (`formatStepOutputs`) copies the most severe of the step's auto-`thumbnail` rating and
- * the workflow's `model3DPreview` render rating onto it; this is that rule for App
- * Blocks, made strict ({@link meshRatingOf}): every source must have rated, else the mesh
- * stays unrated and is held; with no source at all on a finished step it is marked
- * `neverRated`. Non-mesh slots are untouched.
+ * the workflow's `model3DPreview` render rating onto it; this is that rule for App Blocks.
+ *
+ * Whether a mesh WAITS for a source that has not rated is the site's rule, not a second
+ * one: `isUnratedOutput` ({@link meshAwaitsRating}).
+ *   - A GLB does not wait. It carries the most severe rating that HAS landed, exactly the
+ *     site's `maxNsfwLevel` over its sources, so a thumbnail already rated above the
+ *     viewer's ceiling still restricts it; with none landed it keeps its own value, which
+ *     the orchestrator never sets, so it is delivered unrated (`classifyBlockOutput`
+ *     rule 1a), as the site shows it.
+ *   - Any other mesh (an FBX) is strict ({@link meshRatingOf}): every source must have
+ *     rated, else it stays unrated and is held; with no source at all on a finished step
+ *     it is marked `neverRated`.
+ *   - Any mesh, GLB included, whose thumbnail or a render was BLOCKED by the orchestrator
+ *     takes that block (stricter than the site, which reads ratings only).
+ * Non-mesh slots — the thumbnail itself included — are untouched.
  */
 export function propagateMeshRating(
   slots: readonly StepOutputSlot[],
@@ -494,19 +577,18 @@ export function propagateMeshRating(
   const mesh = meshRatingOf(step, workflow);
   return slots.map((s) => {
     if (s.type !== 'model3d') return s;
-    if (mesh.kind === 'rated') {
-      // The most severe real rating wins; with none (all `'na'`), the verdict carries.
-      return {
-        ...s,
-        nsfwLevel:
-          maxNsfwLevel([s.nsfwLevel as Parameters<typeof maxNsfwLevel>[0][number], mesh.rating]) ??
-          // A source value `maxNsfwLevel` does not know beats a mesh's own `'na'`, so
-          // it reaches the classifier and fails closed there.
-          (s.nsfwLevel && !isNaVerdict(s.nsfwLevel) ? s.nsfwLevel : mesh.rating),
-      };
+    // A blocked source: the classifier's rule 0 decides (`MatureContent` → ceiling,
+    // anything else → blocked). Never a url.
+    if (mesh.kind === 'blocked') {
+      return { ...s, blockedReason: strongerBlock(s.blockedReason, mesh.blockedReason) };
     }
-    // A source that has not rated yet: hold the mesh, whatever it carries itself.
-    if (mesh.kind === 'pending') return { ...s, nsfwLevel: null };
+    if (mesh.kind === 'rated') return meshWithRating(s, mesh.rating);
+    if (mesh.kind === 'pending') {
+      // A GLB carries what has landed, else its own value (none: unrated, delivered by
+      // rule 1a). Any other mesh is held, whatever it carries itself.
+      if (meshAwaitsRating(s)) return { ...s, nsfwLevel: null };
+      return mesh.landed ? meshWithRating(s, mesh.landed) : s;
+    }
     // No source at all: a rating on the mesh itself is all there is; without one, none
     // will ever come.
     return s.nsfwLevel ? s : { ...s, nsfwLevel: null, neverRated: true as const };
@@ -634,7 +716,7 @@ function labelsFor(
   });
 }
 
-const TERMINAL_SNAPSHOT_STATUSES: ReadonlySet<BlockWorkflowSnapshot['status']> = new Set<
+export const TERMINAL_SNAPSHOT_STATUSES: ReadonlySet<BlockWorkflowSnapshot['status']> = new Set<
   BlockWorkflowSnapshot['status']
 >(['succeeded', 'failed', 'expired', 'canceled']);
 
@@ -758,18 +840,7 @@ function selectWorkflowEta(
   };
 }
 
-/**
- * Where a `kind:'workflow'` submit records the steps it named, on the
- * orchestrator workflow's own `metadata` (the same carrier
- * `WORKFLOW_METADATA_MODEL_SUBSTITUTIONS_KEY` uses, for the same reason: a poll
- * rebuilds the snapshot from a freshly fetched workflow and has no request
- * context). The single-step arms answer "did this bridge submit this step" with
- * one constant step name; N app-named steps cannot, so the list is recorded here.
- *
- * A block cannot write it: workflow metadata is set with the viewer's own
- * orchestrator token, which a block never holds.
- */
-export const WORKFLOW_METADATA_BLOCK_STEPS_KEY = 'blockWorkflowSteps';
+export { WORKFLOW_METADATA_BLOCK_STEPS_KEY } from './block-workflow-steps';
 
 /** One recorded step. `suppressOutput` is stored only when it is set. */
 export type BlockWorkflowStepRecord = { name: string; suppressOutput?: true };
@@ -782,45 +853,6 @@ export function buildBlockWorkflowStepsMetadata(
     name: step.name,
     ...(step.suppressOutput ? { suppressOutput: true as const } : {}),
   }));
-}
-
-/**
- * The recorded steps keyed by name, or `null` when the workflow carries no
- * well-formed record — which is every workflow another kind submitted.
- */
-function readBlockWorkflowSteps(
-  metadata: unknown
-): Map<string, { suppressOutput: boolean }> | null {
-  if (typeof metadata !== 'object' || metadata === null) return null;
-  const raw = (metadata as Record<string, unknown>)[WORKFLOW_METADATA_BLOCK_STEPS_KEY];
-  if (!Array.isArray(raw) || raw.length === 0) return null;
-  const steps = new Map<string, { suppressOutput: boolean }>();
-  for (const entry of raw) {
-    if (typeof entry !== 'object' || entry === null) return null;
-    const { name, suppressOutput } = entry as { name?: unknown; suppressOutput?: unknown };
-    if (typeof name !== 'string' || name.length === 0) return null;
-    steps.set(name, { suppressOutput: suppressOutput === true });
-  }
-  return steps;
-}
-
-/**
- * The recorded step an orchestrator step belongs to: itself, or — for a child a
- * `repeat` step generated, which the orchestrator names `<repeat name>.<n>` — its
- * recorded ancestor. `null` for a step this bridge did not submit.
- *
- * A recorded name can never contain a `.` (`resolveBlockWorkflowGraph` refuses
- * one), so a child name cannot collide with a recorded one.
- */
-function resolveBlockWorkflowStep(
-  submitted: Map<string, { suppressOutput: boolean }>,
-  stepName: unknown
-): { suppressOutput: boolean } | null {
-  if (typeof stepName !== 'string') return null;
-  const own = submitted.get(stepName);
-  if (own) return own;
-  const child = /^([^.]+)((?:\.\d+)+)$/.exec(stepName);
-  return child ? submitted.get(child[1]) ?? null : null;
 }
 
 /** Orchestrator step statuses for which a failure reason is worth reporting. */
@@ -2104,18 +2136,7 @@ export function buildCustomComfyWorkflowInput(
 /** The step name every block customComfy step carries (queue provenance). */
 export const BLOCK_CUSTOM_COMFY_STEP_NAME = 'block-custom-comfy';
 
-/**
- * Orchestrator step name stamped on BOTH `kind:'step'` arms' submissions.
- *
- * 🔴 IT LIVES HERE, NOT IN `blocks.router`, BECAUSE THE EXTRACTORS READ IT. The
- * pass-through branch of `extractSnapshotStep` / `projectAppWorkflow` keys on
- * it to tell "a step THIS BRIDGE submitted" from "some other step that ended up
- * on the workflow", and a second copy of that literal is how the stamp and the
- * read stop agreeing. `WorkflowStep.name` is a REQUIRED field on the
- * orchestrator's response type, so the value we submit is the value that comes
- * back.
- */
-export const BLOCK_STEP_NAME = 'block-step';
+export { BLOCK_STEP_NAME } from './block-workflow-steps';
 
 // Format a whole-second timeout as the orchestrator's `HH:MM:SS` step-timeout
 // string (WorkflowStep.timeout). 180 → '00:03:00'.

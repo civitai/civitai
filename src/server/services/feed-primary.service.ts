@@ -137,6 +137,11 @@ export type FeedPrimaryDeps<T extends { id: number }> = {
   fetchFeed: (query: string, timeoutMs: number) => Promise<FeedAnswer>;
   /** Loads the page's records in any order; the feed's order is restored here. */
   hydrate: (ids: number[]) => Promise<T[]>;
+  /**
+   * Drops the hydrated records this viewer may not see, as the hydrate's own checks do: a page it
+   * empties steps past on the feed's cursor, and a throw is a hydrate:error.
+   */
+  hold?: (rows: T[]) => Promise<T[]>;
   timeoutMs?: number;
   route?: FeedPrimaryRoute;
 };
@@ -323,14 +328,15 @@ export async function serveFromFeed<T extends { id: number }>(
   const endHydrate = hydrateDuration.startTimer();
   try {
     rows = await deps.hydrate(answer.ids);
+    if (deps.hold) rows = await deps.hold(rows);
   } catch {
     count('error', 'hydrate:error');
     return { ok: false, reason: 'hydrate:error' };
   } finally {
     endHydrate();
   }
-  // Every id was filtered out by the hydrate's own checks (its statement timeout is thrown, see
-  // feedHydrateQuery). That is not the end of the feed, so the feed's cursor travels with it.
+  // Every id was filtered out by the hydrate's own checks or the hold (its statement timeout is
+  // thrown, see feedHydrateQuery). That is not the end of the feed, so the feed's cursor travels with it.
   if (!rows.length) {
     count('error', 'hydrate:empty');
     return { ok: false, reason: 'hydrate:empty', nextCursor };

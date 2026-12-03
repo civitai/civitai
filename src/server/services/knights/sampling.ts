@@ -18,6 +18,7 @@ import {
   enqueueKnightsItems,
   type EnqueueOptions,
 } from '~/server/services/knights/enqueue.service';
+import { enqueueRestrictedReviewArrivals } from '~/server/services/knights/restricted-review';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { chunkIds } from '~/utils/array-helpers';
 
@@ -193,7 +194,8 @@ export function scopeFilter(scope: KnightsSampleScope) {
 
 /**
  * A scope as the ids its statements filter on. A model version's are its posts' ids, read once through the version's
- * index: filtering `Image` on `p.modelVersionId`, or paging `Post` by id, lets the planner walk a primary key.
+ * index, because filtering `Image` on `p.modelVersionId` instead, or paging `Post` by id, lets the planner walk a
+ * primary key.
  */
 async function byIds(
   db: Kysely<DB>,
@@ -208,7 +210,6 @@ async function byIds(
   return { postIds: posts.map((p) => p.id).sort((a, b) => a - b) };
 }
 
-/** `ids` in batches for one statement each: posts (a post holds a bounded number of images), or images by id. */
 const batches = ({ column, ids }: ReturnType<typeof scopeFilter>) =>
   chunkIds(ids, column === 'img.postId' ? SAMPLE_POST_PAGE : SAMPLE_IMAGE_PAGE);
 
@@ -248,7 +249,7 @@ export async function sampleImagesForKnights(
           knightsSampleDraw(imageId) < (nsfw ? config.nsfwRate : config.sfwRate)
       );
     if (drawn.length > 0) {
-      // `KnightsQueueItem_imageId_idx`: the overlap re-reads mostly images already asked about.
+      // `KnightsQueueItem_imageId_idx`: a sweep's overlap re-reads mostly images already asked about.
       const asked = new Set(
         (
           await db
@@ -297,9 +298,10 @@ export async function sampleImagesForKnights(
 }
 
 /**
- * For images whose post has just gone live or stopped being Private: queues the owner's own rating if the image never had
- * an item, whatever the rates and the cap, then samples the rest. An owner usually rates in the post editor before
- * publishing, when the owner-rating hook refuses the image as `unpublished`.
+ * For images whose post has just gone live or stopped being Private: queues restricted review
+ * (`enqueueRestrictedReviewArrivals`), then the owner's own rating if the image never had an item, both whatever the rates
+ * and the cap, then samples the rest. An owner usually rates in the post editor before publishing, when the owner-rating
+ * hook refuses the image as `unpublished`.
  */
 export async function offerImagesToKnights(
   db: Kysely<DB>,
@@ -309,6 +311,15 @@ export async function offerImagesToKnights(
     return { ownerRatings: 0, enqueued: 0, capped: false };
   const resolved = await byIds(db, scope);
   const filter = scopeFilter(resolved);
+
+  // First: restricted review is served before everything (priority 0), and the owner-rating half below then skips
+  // what it queued (`oncePerImage`); the owner's request is still actioned when the Knights rating is written.
+  for (const ids of batches(filter))
+    await enqueueRestrictedReviewArrivals(db, {
+      ...(filter.column === 'img.postId' ? { postIds: ids } : { imageIds: ids }),
+      now,
+      limit: SAMPLE_IMAGE_PAGE,
+    });
 
   let ownerRatings = 0;
   for (const ids of batches(filter)) {

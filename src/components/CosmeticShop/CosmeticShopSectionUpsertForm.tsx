@@ -1,14 +1,12 @@
 import { Button, Group, Stack } from '@mantine/core';
 import React from 'react';
 
-import {
-  Form,
-  InputCheckbox,
-  InputRTE,
-  InputSimpleImageUpload,
-  InputText,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputCheckbox } from '~/libs/form/inputs/InputCheckbox';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { InputSimpleImageUpload } from '~/libs/form/inputs/InputSimpleImageUpload';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { useForm } from '~/libs/form/hooks/useForm';
 import * as z from 'zod';
 import type { CosmeticShopSectionGetById } from '~/types/router';
 import { useMutateCosmeticShop } from '~/components/CosmeticShop/cosmetic-shop.util';

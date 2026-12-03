@@ -104,7 +104,7 @@ vi.mock('~/server/routers/apps-shared.router', async () => {
     incrementSharedCounter: fns.incrementSharedCounter,
     SHARED_KEY_MAX: 64,
     SHARED_PREFIX_MAX: 64,
-    SHARED_CURSOR_MAX: 200,
+    SHARED_CURSOR_MAX: 400,
     SHARED_LIST_LIMIT_MAX: 100,
     SHARED_LIST_LIMIT_DEFAULT: 50,
     SHARED_COUNTS_KEYS_MAX: 100,

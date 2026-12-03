@@ -6,9 +6,7 @@ import (
 )
 
 // A signed-out viewer's block token (`sub: anon`) is verified by CheckAnonymous with every check
-// Check makes, and answers its slug, its app block and its browsing levels. Fails on origin/main:
-// there is no CheckAnonymous (the test does not compile); behaviourally, every anonymous token is
-// refused there (`anonymous`).
+// Check makes, and answers its slug, its app block and its browsing levels.
 func TestASignedOutTokenVerifiesAndAnswersItsClaims(t *testing.T) {
 	testKeys(t)
 	s := newJWKS(t, jwk(&siteKey.PublicKey, siteKid))
@@ -61,6 +59,7 @@ func TestASignedOutTokenKeepsEveryOtherCheck(t *testing.T) {
 		"dev":                 {siteToken(t, with(map[string]any{"dev": true})), "dev token"},
 		"review":              {siteToken(t, with(map[string]any{"reviewRunForReal": true})), "review token"},
 		"private run":         {siteToken(t, with(map[string]any{"privateRun": true})), "private run"},
+		"runner":              {siteToken(t, with(map[string]any{"mintOrigin": "runner"})), "runner token"},
 		"too old":             {siteToken(t, with(map[string]any{"iat": verifyNow.Unix() - 2000, "exp": verifyNow.Unix() + 60})), "too old"},
 		"no blockId":          {siteToken(t, map[string]any{"sub": "anon"}), "claim shape"},
 		"bad max level":       {siteToken(t, with(map[string]any{"maxBrowsingLevel": -1})), "claim shape"},

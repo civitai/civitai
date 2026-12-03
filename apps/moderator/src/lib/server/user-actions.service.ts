@@ -18,7 +18,8 @@ import type {
   MembershipResyncResult,
 } from '$lib/membership-extend';
 import type { CompGiftPreview, CompGiftResult, CompGiftTier } from '$lib/membership-gift-comp';
-import { civitaiAppUrl } from './civitai-url';
+import { tryCivitaiInternalUrl } from './civitai-url';
+import { mainAppHostFetch } from './main-app-fetch';
 import { getRequestEvent } from '$app/server';
 import type { Transaction } from 'kysely';
 import { sql } from '@civitai/db/kysely';
@@ -49,6 +50,7 @@ import { recordModActivity } from './mod-activity';
 import { recordUserActivity } from './user-activity';
 import { responseMayHaveLanded, restErrorReason } from './rest-error-reason';
 import { invalidateUserSessions } from './sessions';
+import { songIds } from './songs';
 import { PROFILE_FIELD_KEYS, alwaysRemovesMedia, type ProfileField } from '$lib/enforcement';
 import type { HeldSummary } from './removal-hold';
 
@@ -74,6 +76,9 @@ export type ActionResult =
     }
   | { ok: false; error: string; retryAfterSeconds?: number };
 
+const INTERNAL_URL_UNSET =
+  'The main app is unreachable from here: CIVITAI_INTERNAL_URL is not set.';
+
 /** Main-app endpoints authenticated by `WEBHOOK_TOKEN` in the query string. The token must never reach
  *  the client, so every one of these is called from a form action, never proxied. */
 async function callMainApp(
@@ -84,10 +89,11 @@ async function callMainApp(
   const token = env.WEBHOOK_TOKEN;
   if (!token) return { ok: false, error: 'WEBHOOK_TOKEN is not configured.' };
 
-  const base = civitaiAppUrl();
+  const base = tryCivitaiInternalUrl();
+  if (base === null) return { ok: false, error: INTERNAL_URL_UNSET };
   const query = new URLSearchParams({ ...params, token });
   try {
-    const res = await fetch(`${base}${path}?${query}`, {
+    const res = await mainAppHostFetch(`${base}${path}?${query}`, {
       method: 'POST',
       signal: AbortSignal.timeout(15_000),
     });
@@ -155,7 +161,8 @@ async function postJson(opts: {
   /** `'session'` only: forward this cookie instead of the current request's. */
   cookie?: string;
 }): Promise<JsonResult> {
-  const base = civitaiAppUrl();
+  const base = tryCivitaiInternalUrl();
+  if (base === null) return { ok: false, error: INTERNAL_URL_UNSET, requestNeverSent: true };
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   let url = `${base}${opts.path}`;
 
@@ -204,7 +211,7 @@ async function postJson(opts: {
   }
 
   try {
-    const res = await fetch(url, {
+    const res = await mainAppHostFetch(url, {
       method: isGet ? 'GET' : 'POST',
       headers,
       ...(isGet ? {} : { body: JSON.stringify(opts.body) }),
@@ -262,6 +269,7 @@ export type ModEndpoint =
   | 'version-showcase/remove'
   | 'comment/bulk-delete'
   | 'comment/remove-as-tos'
+  | 'comment/fp-visibility'
   | 'comment/restore-from-tos'
   | 'cosmetic/holdings-removed'
   | 'feedback/ticket-bug'
@@ -323,6 +331,7 @@ export type ModEndpoint =
   | 'user/memorial-propose'
   | 'user/memorial-reverse'
   | 'user/message-as-civitai'
+  | 'user/participation-ban'
   | 'user/personal-data-export-release'
   | 'user/remove-link'
   | 'user/remove-reactions'
@@ -500,7 +509,7 @@ export async function bulkCommentAction(input: {
   commentIds: number[];
   userId: number;
   moderatorId: number;
-}): Promise<ActionResult & { affected?: number }> {
+}): Promise<ActionResult & { affected?: number; heldIds?: number[] }> {
   if (!input.commentIds.length) return { ok: false, error: 'Select at least one comment.' };
 
   const ENDPOINTS = {
@@ -525,6 +534,7 @@ export async function bulkCommentAction(input: {
 
   let affected = 0;
   let failed = 0;
+  const heldIds: number[] = [];
   for (let i = 0; i < input.commentIds.length; i += MOD_ENDPOINT_ID_BATCH) {
     const commentIds = input.commentIds.slice(i, i + MOD_ENDPOINT_ID_BATCH);
     const result = await callModEndpoint(path, { commentIds }, label);
@@ -543,10 +553,25 @@ export async function bulkCommentAction(input: {
     affected +=
       input.action === 'bulkDelete' ? countOf(result.body, ['deleted']) : countOf(tos, ['count']);
     failed += input.action === 'restoreFromTos' ? countOf(tos, ['failed']) : 0;
+    // Feature Pages comments the restore never shows again: they stay removed. The endpoint counts
+    // them only, so their ids are read back.
+    if (input.action === 'restoreFromTos' && countOf(tos, ['held']))
+      heldIds.push(
+        ...(
+          await dbWrite
+            .selectFrom('CommentV3')
+            .select('id')
+            .where('id', 'in', commentIds)
+            .where(sql<boolean>`"entityType"::text = 'featurePage'`)
+            .where('tosViolation', '=', true)
+            .where('deletedAt', 'is', null)
+            .execute()
+        ).map((r) => r.id)
+      );
   }
 
   // Reporting success on zero would write a ModActivity row attributing a deletion that did not happen.
-  if (affected === 0 && failed === 0)
+  if (affected === 0 && failed === 0 && !heldIds.length)
     return {
       ok: false,
       error:
@@ -563,7 +588,7 @@ export async function bulkCommentAction(input: {
       error: `${failed} could not be restored and stay hidden. Restored ${affected}.`,
     };
   // Both endpoints count rows they actually wrote, so a short count is real.
-  return { ok: true, affected };
+  return heldIds.length ? { ok: true, affected, heldIds } : { ok: true, affected };
 }
 
 // BULK REVIEW ACTIONS (Retool's DeleteReview / ExcludeOrIncludeReview).
@@ -1617,7 +1642,7 @@ async function inChunks(
   /** Attribution for the chunk that just landed. Runs INSIDE the loop on purpose: written after it,
    *  a later chunk's timeout returns early and the images already actioned end up with no record of
    *  who actioned them — the exact thing the per-image rows exist to prevent. */
-  onSent?: (chunk: number[]) => Promise<void>
+  onSent?: (chunk: number[], body: Record<string, unknown>) => Promise<void>
 ): Promise<CountResult> {
   let affected = 0;
   for (let i = 0; i < imageIds.length; i += CHUNK) {
@@ -1630,7 +1655,7 @@ async function inChunks(
     const count = countOf(result.body, ['images']);
     affected += count;
     // A chunk that matched nothing gets no attribution: those ids do not exist.
-    if (count > 0) await onSent?.(chunk);
+    if (count > 0) await onSent?.(chunk, result.body);
   }
   return { ok: true, count: affected };
 }
@@ -1736,9 +1761,28 @@ export async function removeAllImagesForUser(input: {
   return { ok: true, count: countOf(result.body, ['images']) };
 }
 
+/** The ids of `chunk` that `/api/mod/restore-images` restored. It skips one only the CSAM review may
+ *  restore and keeps one blocked while its owner is deleted; neither is a restore to log. A response
+ *  from before `restored` existed falls back to its `skipped` list. */
+export const restoredIdsOf = (chunk: number[], body: Record<string, unknown>) =>
+  writtenIdsOf(chunk, body, 'restored');
+
+/** The ids of `chunk` a main-app route wrote: its `key` list, else all but its `skipped`. */
+function writtenIdsOf(chunk: number[], body: Record<string, unknown>, key: string) {
+  const listed = body[key];
+  if (Array.isArray(listed)) {
+    const written = new Set(listed);
+    return chunk.filter((id) => written.has(id));
+  }
+  const skipped = new Set(Array.isArray(body.skipped) ? body.skipped : []);
+  return chunk.filter((id) => !skipped.has(id));
+}
+
 export async function restoreImages(input: {
   imageIds: number[];
   moderatorId: number;
+  /** The moderator's CSAM grant: the main app skips an image withheld from them without it. */
+  csamReview: boolean;
 }): Promise<CountResult> {
   if (!input.imageIds.length) return { ok: false, error: 'Select at least one image.' };
 
@@ -1749,12 +1793,12 @@ export async function restoreImages(input: {
         '/api/mod/restore-images',
         // `userId` is the ClickHouse actor on the Restore event; without it the restore is
         // unattributable on that side even though ModActivity records it locally.
-        { imageIds: chunk, userId: input.moderatorId },
+        { imageIds: chunk, userId: input.moderatorId, csamReview: input.csamReview },
         'Image restore'
       ),
-    (chunk) =>
+    (chunk, body) =>
       Promise.all(
-        chunk.map((id) =>
+        restoredIdsOf(chunk, body).map((id) =>
           recordModActivity({
             userId: input.moderatorId,
             entityType: 'image',
@@ -1774,41 +1818,70 @@ export async function restoreImages(input: {
 // IMAGE FLAGS (Retool's TogglePoIMakeSureToEdit — its name is a warning that it was edited in place
 // and easy to get wrong). The endpoint takes `flag=poi|minor`; Retool hardcoded poi and value=true, so
 // there was no way to UNSET one from the app. Both are parameters here.
+export const SONG_FLAG_REFUSED = 'Minor and POI do not apply to songs.';
+
 export async function setImageFlag(input: {
   imageIds: number[];
   flag: 'poi' | 'minor';
   value: boolean;
   moderatorId: number;
-}): Promise<ActionResult> {
+  /** The moderator's CSAM grant: the main app refuses clearing a flag on an image withheld from them. */
+  csamReview: boolean;
+}): Promise<CountResult> {
   if (!input.imageIds.length) return { ok: false, error: 'Select at least one image.' };
+  // A song shows no person, so neither flag may be set on one; clearing one stays possible.
+  if (input.value) {
+    const songs = await songIds(input.imageIds);
+    if (songs.length)
+      return {
+        ok: false,
+        error: `${SONG_FLAG_REFUSED} Nothing was changed: ${songs.join(', ')}.`,
+      };
+  }
 
   // Chunked like remove/restore, and for a harder reason: this endpoint reads `req.query`, so the ids
   // ride in the URL. 5,000 of them is a ~40 KB request line, which the server rejects outright — the
   // Select-all path was the one most likely to fail and the least likely to say so.
+  let applied = 0;
   for (let i = 0; i < input.imageIds.length; i += CHUNK) {
-    const result = await callMainApp(
-      '/api/mod/update-image-flag',
-      {
+    const chunk = input.imageIds.slice(i, i + CHUNK);
+    const result = await postJson({
+      path: '/api/mod/update-image-flag',
+      body: {},
+      query: {
         flag: input.flag,
         value: String(input.value),
-        ids: input.imageIds.slice(i, i + CHUNK).join(','),
+        csamReview: String(input.csamReview),
+        ids: chunk.join(','),
       },
-      'Image flag update'
+      label: 'Image flag update',
+      auth: 'webhook',
+      timeoutMs: 15_000,
+    });
+    if (!result.ok)
+      return applied > 0
+        ? {
+            ok: false,
+            error: `${result.error} ${applied} images were already updated — reload.`,
+          }
+        : { ok: false, error: result.error };
+    // Per chunk, so a later chunk's refusal leaves no unrecorded updates.
+    const written = writtenIdsOf(chunk, result.body, 'updated');
+    await Promise.all(
+      written.map((id) =>
+        recordModActivity({
+          userId: input.moderatorId,
+          entityType: 'image',
+          entityId: id,
+          activity: `${input.flag}:${input.value}`,
+        })
+      )
     );
-    if (!result.ok) return result;
+    applied += written.length;
   }
-
-  await Promise.all(
-    input.imageIds.map((id) =>
-      recordModActivity({
-        userId: input.moderatorId,
-        entityType: 'image',
-        entityId: id,
-        activity: `${input.flag}:${input.value}`,
-      })
-    )
-  );
-  return { ok: true };
+  if (applied === 0)
+    return { ok: false, error: 'Nothing changed — those images may already be gone. Reload.' };
+  return { ok: true, count: applied };
 }
 
 /** A purge whose answer was lost, most often to the timeout below while it keeps running. */
@@ -2555,11 +2628,18 @@ export async function confirmMemorial(userId: number, proposedAt: string): Promi
     MEMORIAL_CONFIRM_TIMEOUT_MS
   );
   if (!result.ok) return memorialFailure(result);
-  const { status, sessionsRevoked, keysRevoked, orchestratorConfirmed } = result.body;
+  const {
+    status,
+    sessionsRevoked,
+    keysRevoked,
+    runnerAuthorizationsRevoked,
+    orchestratorConfirmed,
+  } = result.body;
   if (status !== 'active') return { ok: false, error: MEMORIAL_MAY_HAVE_COMPLETED };
   const gaps = [
     sessionsRevoked === false && 'its sessions were not signed out (use Force logout)',
     keysRevoked === false && 'its API keys were not expired',
+    runnerAuthorizationsRevoked === false && 'its recipe runner authorizations were not revoked',
     keysRevoked !== false &&
       orchestratorConfirmed === false &&
       'the generation service did not confirm revoking its tokens',
@@ -2576,5 +2656,20 @@ export async function reverseMemorial(userId: number): Promise<ActionResult> {
   );
   if (!result.ok) return memorialFailure(result);
   if (result.body.memorialized !== false) return { ok: false, error: MEMORIAL_MAY_HAVE_COMPLETED };
+  return { ok: true };
+}
+
+const PARTICIPATION_BAN_MAY_HAVE_COMPLETED =
+  'Could not confirm the change. Reload the account to see whether it applied.';
+
+/** The endpoint writes its own ModActivity row with the reason, so no `logAction` here. */
+export async function setParticipationBan(input: {
+  userId: number;
+  action: 'set' | 'clear';
+  reason: string;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const result = await callModEndpoint('user/participation-ban', input, 'Participation ban');
+  if (!result.ok)
+    return { ok: false, error: writeFailureError(result, PARTICIPATION_BAN_MAY_HAVE_COMPLETED) };
   return { ok: true };
 }

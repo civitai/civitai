@@ -82,6 +82,9 @@ interpolate model output and are unbounded.
 
 ### Useful queries
 
+The auto-feature selector's audit shares this table as `model = 'mod-v3-head'`; add
+`AND model != 'mod-v3-head'` to keep it out of the queries below.
+
 ```sql
 -- decision mix for a collection
 SELECT decision, count() FROM collectionAiReviewEvents
@@ -105,13 +108,12 @@ FROM collectionAiReviewEvents WHERE collectionId = 3870938 AND applied = 0
 ORDER BY createdAt DESC LIMIT 100;
 ```
 
-## Contest collections only
+## Collection mode
 
-`updateCollectionItemsStatus` sends its accept/reject notification only when
-`collection.mode === CollectionMode.Contest`. Anywhere else the job would reject submissions
-silently — and on boards where a cron deletes rejected rows, the entry disappears with no
-explanation at all. `setCollectionAiReview` therefore refuses to enable AI review on a non-Contest
-collection. Lifting that restriction means fixing the notification path first.
+Moderators can enable AI review for both Contest and non-Contest collections. Acceptance and
+rejection notifications are supported in either mode. Enabling AI review does not change the
+collection's mode or write permissions. The job reviews image entries in `REVIEW` status, so
+configure the collection to send submissions for review.
 
 ## Operational notes
 

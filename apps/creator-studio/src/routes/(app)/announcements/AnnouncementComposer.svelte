@@ -30,12 +30,15 @@
     announcement = null,
     allowance,
     isMember,
+    postingAs,
     error = null,
     onDone,
   }: {
     announcement?: AnnouncementRow | null;
     allowance: AnnouncementAllowance | null;
     isMember: boolean;
+    /** The signed-in civitai.com account, which may not be the one the creator came from. */
+    postingAs: string | null;
     error?: string | null;
     onDone: () => void;
   } = $props();
@@ -286,5 +289,10 @@
       </Button>
       <Button type="button" variant="ghost" onclick={onDone}>Cancel</Button>
     </div>
+    <p class="text-sm text-dark-2" data-testid="announcement-posting-as">
+      Posting as
+      {#if postingAs}<span class="font-semibold text-white">@{postingAs}</span>,{/if}
+      the account signed in on civitai.com.
+    </p>
   </div>
 </form>

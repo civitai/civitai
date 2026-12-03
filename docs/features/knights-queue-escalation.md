@@ -20,7 +20,7 @@ An item that still has no counted vote at its current stage once its extension i
 
 An item at a stage nobody can serve is not extended. It is handed up as rule 1 says when a later stage is served, and expires when that hand-up would reach the Inquisitors with no counted vote at its stage.
 
-An expired item whose image's post has an availability Knights does not show (`postShownToKnights`) goes to the Inquisitors as `blocked` when the counted votes of the latest stage that has any (its current stage first) pick Blocked (ties go high), at any stage and vote count; every other item follows the rules above.
+An expired item whose image's post has an availability Knights does not show (`postShownToKnights`) goes to the Inquisitors as `blocked` when the counted votes of the latest stage that has any (its current stage first) pick Blocked (ties go high), at any stage and vote count; every other item follows the rules above. An item whose post is Private and whose `expiresAt` is null never expires (`escalateExpired` selects only `expiresAt <= now`), so this rule never applies to it, and nothing sweeps the ones already queued to close or re-route them.
 
 The tick response carries `escalated`, `toInquisitor`, `extended`, `expired` and `rerated`; each expiry also counts as `knights_escalations_total{reason="expired"}`. It also reports `reviewsOpened`, `reviewsClosed` and `reviewsExpired`, the [inquisitor reviews](knights-inquisitor.md) its sweeps opened, closed and expired. A moderator's "Send to Inquisitor" from a review opens a new `blocked` item here, source `inquisitor-review`.
 
@@ -56,7 +56,7 @@ When a moderator locks an image's level after its item was queued, the tick clos
 A settled rating is written by `main-app.ts` via the main app's `/api/mod/image/kono-set-nsfw-level` (activity
 `setNsfwLevelKono`; authenticated with `WEBHOOK_TOKEN` in the `x-webhook-token` header, env in `.env.example`) after the vote commits, with no lock held. That endpoint is the gate: it writes only onto an image
 that exists, has no block marker and is unlocked or Knights-locked, and answers 200 `applied` or `skipped`
-(`missing` | `blocked` | `locked`, with the image's current level). Until then the item is `Resolved` with `appliedAt`
+(`missing` | `blocked` | `locked` | `held`, with the image's current level). The request carries the settled item's `itemId`; a write that would unhide a restricted image ([NSFW license restrictions](../nsfw-license-restrictions.md)) is made only from that item's own consensus, and is refused as `held` when anything else also hides the image. Until then the item is `Resolved` with `appliedAt`
 null and `resolvedFromLevel` set; `POST /api/jobs/tick` retries every due one (and escalates expired items), so schedule it every few minutes.
 
 - Each try claims the item first (attempt count + two-minute lease). A throw (5xx, network, unintelligible answer) is
@@ -65,7 +65,7 @@ null and `resolvedFromLevel` set; `POST /api/jobs/tick` retries every due one (a
 - A retry that finds the image at the settled level under the Knights lock (`KNIGHTS_VOTE_NSFW_LEVEL_REASON`, in
   `@civitai/shared/new-order`) counts as written: an earlier try's answer was lost after the main app applied it.
 - A skip, or an image that is blocked, moderator-locked or at another level than `resolvedFromLevel`, is final and is
-  never retried. Blocked or moved: Inquisitor, votes pending again. Moderator-locked: `Closed` with votes graded against the
+  never retried. Blocked or moved: Inquisitor, votes pending again. Held (a restricted image that something other than the restriction also hides): Inquisitor as `held`, votes pending again, labelled "Held from unhiding" for moderators. Moderator-locked: `Closed` with votes graded against the
   moderator's current level (as v1 does when a moderator finalizes), or Inquisitor (`moderator-locked`) when that level
   is unknown. Gone: `Closed`, votes inconclusive. `reason` says which.
 - An `Open` or `Inquisitor` item whose image a moderator locks at a level before it settles is closed the same way by the

@@ -141,6 +141,50 @@ func TestDetailCredential(t *testing.T) {
 	}
 }
 
+// FEED_GO_V1_MODELS_ID_SERVE_BEARER_SPACE (DetailOptions.InnerSpace): a bearer with a space or tab inside
+// it is read on as any bearer, its hash looked up (getSessionFromBearerToken hashes the trimmed token as it
+// is): no issued key holds whitespace, so it is the unknown key's miss (`bearer-key-cache-miss`, one read),
+// which the route answers signed out with the unknown-key switch. `Bearer Bearer k-full` is not k-full.
+// Everything else is decided as without the option: a latin-1 byte (JS trims some, so it may name a real
+// key), a block JWT shape, a real key. Off, the space is `bearer-malformed` with no read, as before. Red
+// before the change: the space was `bearer-malformed` with the option on too.
+func TestDetailCredentialInnerSpace(t *testing.T) {
+	f, reads := restFixture(t)
+	on := DetailOptions{InnerSpace: true}
+	for _, c := range []struct {
+		name, header, on, off string
+		onReads               int32
+	}{
+		{"a space inside", "Bearer k full", "bearer-key-cache-miss", "bearer-malformed", 1},
+		{"Bearer twice", "Bearer Bearer k-full", "bearer-key-cache-miss", "bearer-malformed", 1},
+		{"a tab inside", "Bearer k\tfull", "bearer-key-cache-miss", "bearer-malformed", 1},
+		{"a space and a colon: no lookup", "Bearer gh: x", "", "bearer-malformed", 0},
+		{"a latin-1 byte", "Bearer k-f\xe9ll", "bearer-malformed", "bearer-malformed", 0},
+		{"a latin-1 byte and a space", "Bearer k f\xa0", "bearer-malformed", "bearer-malformed", 0},
+		{"a dotted token with a space", "Bearer a.b c", "v1-models-block-token", "v1-models-block-token", 0},
+		{"a cached key (control)", "Bearer k-full", "", "", 1},
+	} {
+		for _, opt := range []bool{true, false} {
+			reads.Store(0)
+			r := restRequest("/api/v1/models/1", authz(c.header))
+			want, wantReads, o := c.off, int32(0), DetailOptions{}
+			if c.off == "" {
+				wantReads = c.onReads
+			}
+			if opt {
+				want, wantReads, o = c.on, c.onReads, on
+			}
+			err := f.r.DetailCredentialWith(r.Context(), r, o)
+			if got := fallback.Reason(err); got != want || (err != nil && got == "") {
+				t.Errorf("%s (option %v): %v (%q), want %q", c.name, opt, err, got, want)
+			}
+			if n := reads.Load(); n != wantReads {
+				t.Errorf("%s (option %v): principal reads = %d, want %d", c.name, opt, n, wantReads)
+			}
+		}
+	}
+}
+
 // withBlockScope turns a hub OAuth token (an ApiKey row with a clientId: getSessionFromBearerToken's
 // `oauth` subject) into block claims, whose answer differs from PublicEndpoint's. Such a token is never
 // served on `[id]`: an entry with a clientId, of a type other than User or System, or with no clientId

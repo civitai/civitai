@@ -1,4 +1,5 @@
-import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL, sqlRef } from './held-media';
+import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL, LISTED_IMAGE_IDS_SQL, sqlRef } from './held-media';
+import { liveLyricsHoldSql } from './song-csam-hold';
 
 /**
  * When the image CDN must not retract a stored url: the url-level hold that the main app's
@@ -6,6 +7,12 @@ import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL, sqlRef } from './held-media';
  * reads the same answer. Each function takes column references only (`sqlRef`); ids stay bound
  * parameters in the caller's statement.
  */
+
+/**
+ * The first key of the CSAM hold decision's advisory lock (`pg_advisory_xact_lock(hashtext(key),
+ * entityId)`), for every writer that must not land between a decision's check and its write.
+ */
+export const csamHoldLockKey = (entityType: string) => `csam-hold:${entityType}`;
 
 /** `Post.metadata.unpublishedReason` written by a csam-hold removal of a post. */
 export const CSAM_HOLD_POST_UNPUBLISH_REASON = 'csam-text-hold';
@@ -60,6 +67,46 @@ export const BAN_REASONS_ALWAYS_REMOVING_MEDIA = [
   'SexualMinorGenerator',
   'SexualMinorTraining',
 ] as const;
+/**
+ * Whether the image's post was removed by a CSAM text hold; its post text, post, model or lyrics (a song) is under a
+ * live CSAM text hold; or its model or version was unpublished for a `MINOR_UNPUBLISH_REASONS` reason. Holds are read
+ * directly because a draft or republished post carries no unpublish reason. Unlike `heldUrlSql`, a covering report
+ * releases nothing. Never NULL.
+ */
+export function postHeldImageSql(image: string): string {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(image) || /^(ph_|h$)/i.test(image))
+    throw new Error(`Bad table alias: ${image}`);
+  const minorReasons = MINOR_UNPUBLISH_REASONS.map((reason) => `'${reason}'`).join(', ');
+  return `(EXISTS (SELECT 1 FROM "Post" ph_p
+    LEFT JOIN "ModelVersion" ph_mv ON ph_mv.id = ph_p."modelVersionId"
+    LEFT JOIN "Model" ph_mo ON ph_mo.id = ph_mv."modelId"
+    WHERE ph_p.id = ${image}."postId" AND (
+      ph_p.metadata ->> 'unpublishedReason' = '${CSAM_HOLD_POST_UNPUBLISH_REASON}'
+      OR ph_mv.meta ->> 'unpublishedReason' IN (${minorReasons})
+      OR ph_mo.meta ->> 'unpublishedReason' IN (${minorReasons})
+      OR EXISTS (SELECT 1 FROM "PostText" ph_t
+        WHERE ph_t."postId" = ph_p.id AND ${postTextCsamHeldText('ph_t')})
+      OR EXISTS (SELECT 1 FROM "TextScanHold" ph_h
+        WHERE ((ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
+          OR (ph_h."entityType" = 'Model' AND ph_h."entityId" = ph_mo.id))
+          AND ${liveCsamTextHoldText('ph_h')})
+    ))
+    OR ${liveLyricsHoldSql(image)})`;
+}
+
+/**
+ * Whether the owner of the "Image" row aliased `image` is banned for a reason in `BAN_REASONS_ALWAYS_REMOVING_MEDIA`,
+ * or for no readable reason. Never NULL.
+ */
+export function minorSafetyBannedOwnerSql(image: string): string {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(image) || /^mb_/i.test(image))
+    throw new Error(`Bad table alias: ${image}`);
+  const reasons = BAN_REASONS_ALWAYS_REMOVING_MEDIA.map((code) => `'${code}'`).join(', ');
+  return `EXISTS (SELECT 1 FROM "User" mb_u
+    WHERE mb_u.id = ${image}."userId" AND mb_u."bannedAt" IS NOT NULL
+      AND COALESCE(mb_u.meta -> 'banDetails' ->> 'reasonCode' IN (${reasons}), true))`;
+}
+
 /**
  * The `CsamReport.details` key written once a sent report's evidence copy has been verified. Absent
  * until that verification exists; `archivedAt` alone does not confirm a verified copy.
@@ -183,33 +230,52 @@ export function heldUrlSql(
   )`;
 }
 
-/** The ids `CSAM_REPORT_LISTED_IMAGE_IDS_SQL` lists, as bigints, so a join on "Image".id can use its
- *  primary key. An entry that is not a number lists nothing. */
-// The CASE, not a WHERE: Postgres may run the cast before a WHERE's pattern test.
-const LISTED_IMAGE_IDS_SQL = `SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$' THEN (rl_ids.id)::bigint END
-  FROM (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL}) rl_ids`;
-
 /**
  * Whether the url `url` (a column reference) carries reported bytes: an image row or moderator delete
  * on it is listed on any CsamReport, whatever the report's state, or an image row on it has the pHash
- * of a listed image. A copy under another url counts through its pHash only.
+ * of a listed image. A copy under another url counts through its pHash only. With `exceptImageId`, the
+ * listing of that image row does not count: neither as a row on the url nor as the image a pHash
+ * matches. A moderator delete of it still counts.
  */
-export function reportListedUrlSql(url: string): string {
+export function reportListedUrlSql(
+  url: string,
+  { exceptImageId }: { exceptImageId?: string } = {}
+): string {
   const u = sqlRef(url);
   if (/^rl_/.test(u)) throw new Error(`Alias taken inside reportListedUrlSql: ${u}`);
-  return `(
-    EXISTS (SELECT 1 FROM "Image" rl_i WHERE rl_i.url = ${u} AND rl_i.id IN (${LISTED_IMAGE_IDS_SQL}))
-    OR EXISTS (
-      SELECT 1 FROM "ImageCdnModeratorDelete" rl_d
-      WHERE rl_d.url = ${u} AND rl_d."imageId" IN (${LISTED_IMAGE_IDS_SQL})
-    )
-    OR EXISTS (
+  const except = exceptImageId == null ? null : sqlRef(exceptImageId);
+  if (except != null && /^rl_/.test(except))
+    throw new Error(`Alias taken inside reportListedUrlSql: ${except}`);
+  const pHashLeg =
+    except == null
+      ? `EXISTS (
       SELECT 1 FROM "Image" rl_p
       -- ARRAY(...) is uncorrelated, so it is computed once per statement, not per outer row.
       WHERE rl_p.url = ${u} AND rl_p."pHash" = ANY(ARRAY(
         SELECT rl_x."pHash" FROM "Image" rl_x
         WHERE rl_x.id IN (${LISTED_IMAGE_IDS_SQL}) AND rl_x."pHash" IS NOT NULL
       ))
+    )`
+      : // Pairs, not ANY(ARRAY(...)): the listed id must be compared, and the list stays uncorrelated.
+        `EXISTS (
+      SELECT 1 FROM "Image" rl_p
+      CROSS JOIN LATERAL jsonb_array_elements(COALESCE((
+        SELECT jsonb_agg(jsonb_build_array(rl_x.id, rl_x."pHash")) FROM "Image" rl_x
+        WHERE rl_x.id IN (${LISTED_IMAGE_IDS_SQL}) AND rl_x."pHash" IS NOT NULL
+      ), '[]'::jsonb)) rl_e
+      WHERE rl_p.url = ${u}
+        AND (rl_e ->> 1)::bigint = rl_p."pHash" AND (rl_e ->> 0)::bigint <> ${except}
+    )`;
+  // ANY(ARRAY(...)), not IN (...): the uncorrelated id list is built once per statement, so each
+  // outer row costs only its url probe.
+  return `(
+    EXISTS (SELECT 1 FROM "Image" rl_i WHERE rl_i.url = ${u}${
+    except == null ? '' : ` AND rl_i.id <> ${except}`
+  } AND rl_i.id = ANY(ARRAY(${LISTED_IMAGE_IDS_SQL})))
+    OR EXISTS (
+      SELECT 1 FROM "ImageCdnModeratorDelete" rl_d
+      WHERE rl_d.url = ${u} AND rl_d."imageId" = ANY(ARRAY(${LISTED_IMAGE_IDS_SQL}))
     )
+    OR ${pHashLeg}
   )`;
 }

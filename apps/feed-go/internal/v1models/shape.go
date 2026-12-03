@@ -13,6 +13,9 @@ import (
 // shapeOptions are what differs between the two.
 type shapeOptions struct {
 	level int
+	// unicodeNames: a file name over a non-ASCII model or version name is computed (nameModel.unicode)
+	// instead of falling back; missServe.filename.
+	unicodeNames bool
 	// detail: the `[id]` shaper (removeEmpty per version, removeEmpty file metadata, pinned per-file
 	// download URLs, images without `id`, includeImages by TakenDown only).
 	detail bool
@@ -23,9 +26,14 @@ type shapeOptions struct {
 	// primaryFileOnly: the list's file trim.
 	primaryFileOnly bool
 	imageLocation   string
+	// supportsGeneration: the list's `supportsGeneration` filter, which keeps only covered versions.
+	supportsGeneration bool
 	// listing is the list's trainingDataListing (`file.visibility === Public && listed(file)`); `[id]`
 	// applies its own to the shaped body (withListableTrainingData), so it lists every Public file here.
 	listing *trainingDataFilter
+	// filePreferences is the list viewer's merged file preferences (ListViewer.FilePreferences), which
+	// pick each version's primary file; nil for the defaults (`[id]`, and a signed-out list caller).
+	filePreferences map[string]string
 }
 
 // creatorObject is `{ username, image: publicAvatarUrl(user, level) }`.
@@ -66,10 +74,14 @@ func shapeModel(it *item, o shapeOptions) (superjson.Object, error) {
 	}
 	versions := make([]any, 0, len(it.versions))
 	name, _ := getVal(it.base, "name").(string)
-	model := nameModel{name: name, typ: it.typ}
+	model := nameModel{name: name, typ: it.typ, unicode: o.unicodeNames}
 	for _, v := range it.versions {
-		// The list's `supportsGeneration` filter is a fallback upstream, so only the status filters.
+		// `x.status === 'Published' && (!data.supportsGeneration || x.covered)`: the version's own
+		// `covered`, whatever CoverageNext says (the `[id]` shaper filters on the status alone).
 		if s, _ := getVal(v, "status").(string); s != "Published" {
+			continue
+		}
+		if o.supportsGeneration && !truthyAny(getVal(v, "covered")) {
 			continue
 		}
 		sv, err := shapeVersion(v, model, mode, o)
@@ -119,14 +131,28 @@ func (f fileView) nameFile() nameFile {
 // primaryFile is getPrimaryFile with the default preferences (format SafeTensor, size pruned, fp
 // fp16, quantType Q4_K_M): the highest score, ties broken by serving precision within one type.
 func primaryFile(files []fileView) int {
+	return primaryFileFor(files, nil)
+}
+
+// defaultFilePreferences is defaultFilePreferences.metadata (src/server/utils/model-helpers.ts).
+var defaultFilePreferences = map[string]string{"format": "SafeTensor", "size": "pruned", "fp": "fp16", "quantType": "Q4_K_M"}
+
+// preferenceWeights is preferenceWeight: the only metadata keys getPrimaryFile scores.
+var preferenceWeights = []struct {
+	key string
+	w   float64
+}{{"format", 100}, {"size", 10}, {"fp", 1}, {"quantType", 0.5}}
+
+// primaryFileFor is getPrimaryFile(files, { metadata: preferred }): preferred is the merged
+// preferences (FilePreferences), nil for the defaults (a signed-out caller's `user?.filePreferences`).
+func primaryFileFor(files []fileView, preferred map[string]string) int {
 	if len(files) == 0 {
 		return -1
 	}
-	preferred := map[string]string{"format": "SafeTensor", "size": "pruned", "fp": "fp16", "quantType": "Q4_K_M"}
-	weights := []struct {
-		key string
-		w   float64
-	}{{"format", 100}, {"size", 10}, {"fp", 1}, {"quantType", 0.5}}
+	if preferred == nil {
+		preferred = defaultFilePreferences
+	}
+	weights := preferenceWeights
 	score := func(f fileView) float64 {
 		s := 1000.0
 		// Object.entries(metadata): every published key toApiModelFile set, undefined ones included
@@ -283,7 +309,7 @@ func shapeVersion(v superjson.Object, model nameModel, mode string, o shapeOptio
 			files = append(files, viewFile(obj))
 		}
 	}
-	pi := primaryFile(files)
+	pi := primaryFileFor(files, o.filePreferences)
 	if pi < 0 {
 		return nil, nil
 	}

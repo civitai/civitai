@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -46,14 +47,30 @@ type fakeRegistry struct {
 	wide       atomic.Int32 // subscriptions whose token holds more than AppDataRead
 	notPrivate map[string]bool
 	schemas    sync.Map // token → schema last asked
+	asked      sync.Map // "<token> <schema>" → true, for every schema a token's stream was asked for
 	// heads is the head a token's Live names in its meta, as the adapter's private feed does.
 	heads map[string]int64
+	// current is the major a token's Live names as the collection's current one (`currentMajor`, as
+	// the adapter's private feed does); a token absent names 1, and one in noCurrent names none.
+	current   map[string]int
+	noCurrent map[string]bool
+	// recordsAt, when set for a token, is the one schema whose stream holds its records; every
+	// other schema's stream of it is empty (a body the adapter claims for one major only).
+	recordsAt map[string]string
+	// regions are the region headers each of a token's subscriptions carried, in order, as
+	// "cf-ipcountry,cf-region-code,x-isuk".
+	regions map[string][]string
+	// endWith, when set for a token, ends its stream after its records with an `end` naming that
+	// reason, in place of Live (as the adapter ends a read-hooked collection's stream).
+	endWith map[string]string
 }
 
 func newFakeRegistry(t *testing.T) *fakeRegistry {
 	t.Helper()
 	f := &fakeRegistry{records: map[string][]registry.Entity{}, stall: map[string]bool{},
-		revokes: map[string][]chan string{}, notPrivate: map[string]bool{}, heads: map[string]int64{}}
+		revokes: map[string][]chan string{}, notPrivate: map[string]bool{}, heads: map[string]int64{},
+		regions: map[string][]string{}, current: map[string]int{}, noCurrent: map[string]bool{},
+		recordsAt: map[string]string{}, endWith: map[string]string{}}
 	t.Cleanup(func() {
 		if n := f.raw.Load(); n != 0 {
 			t.Errorf("🔴 the adapter was shown %d tokens the hub did not issue", n)
@@ -78,16 +95,33 @@ func newFakeRegistry(t *testing.T) *fakeRegistry {
 			_, _ = io.WriteString(w, `{"error":"invalid_token"}`)
 			return
 		}
-		f.schemas.Store(tok, r.URL.Query().Get("schema"))
+		schema := r.URL.Query().Get("schema")
+		f.schemas.Store(tok, schema)
+		f.asked.Store(tok+" "+schema, true)
 		ch := make(chan string, 16)
 		f.mu.Lock()
 		// The adapter's wire form: every cursor wrapped as b1.<24 hex binding>.<inner>.
 		recs, stall, cursor := f.records[tok], f.stall[tok], "b1.0a1b2c3d4e5f60718293a4b5.p1.empty"
-		head, hasHead := f.heads[tok]
+		if at, ok := f.recordsAt[tok]; ok && at != schema {
+			recs = nil
+		}
+		meta := map[string]any{}
+		if head, ok := f.heads[tok]; ok {
+			meta["head"] = map[string]int64{"seq": head}
+		}
+		if !f.noCurrent[tok] && !f.notPrivate[tok] {
+			current, ok := f.current[tok]
+			if !ok {
+				current = 1
+			}
+			meta["currentMajor"] = current
+		}
 		if f.notPrivate[tok] {
 			cursor = "b1.0a1b2c3d4e5f60718293a4b5.f1.0123456789abcdef0123456789abcdef"
 		}
 		f.revokes[tok] = append(f.revokes[tok], ch)
+		f.regions[tok] = append(f.regions[tok], r.Header.Get("cf-ipcountry")+","+r.Header.Get("cf-region-code")+","+r.Header.Get("x-isuk"))
+		endWith, ends := f.endWith[tok]
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
 		fl := w.(http.Flusher)
@@ -95,10 +129,16 @@ func newFakeRegistry(t *testing.T) *fakeRegistry {
 			raw, _ := json.Marshal(map[string]any{"entity": e, "cursor": ""})
 			_, _ = fmt.Fprintf(w, "event: upsert\ndata: %s\n\n", raw)
 		}
+		if ends {
+			_, _ = fmt.Fprintf(w, "event: end\ndata: {\"meta\":{\"reason\":%q}}\n\n", endWith)
+			fl.Flush()
+			return
+		}
 		switch {
 		case stall:
-		case hasHead:
-			_, _ = fmt.Fprintf(w, "event: live\ndata: {\"cursor\":%q,\"meta\":{\"head\":{\"seq\":%d}}}\n\n", cursor, head)
+		case len(meta) > 0:
+			raw, _ := json.Marshal(meta)
+			_, _ = fmt.Fprintf(w, "event: live\ndata: {\"cursor\":%q,\"meta\":%s}\n\n", cursor, raw)
 		default:
 			_, _ = fmt.Fprintf(w, "event: live\ndata: {\"cursor\":%q}\n\n", cursor)
 		}
@@ -308,7 +348,7 @@ func newStackWith(t *testing.T, registryOn, blockOn bool, opts session.Options) 
 	if blockOn {
 		router.Blocks = &exchange.BlockCache{Hub: ex.ExchangeBlock, Margin: opts.ExpiryMargin,
 			Observe: func(outcome, code string) {
-				s.m.ObserveBlockExchange(slog.New(slog.DiscardHandler))(outcome, code)
+				s.m.ObserveBlockExchange(slog.New(slog.DiscardHandler), s.srv.Writes != nil)(outcome, code)
 			}}
 	}
 	opts.Exchange = router.Exchange
@@ -622,6 +662,36 @@ func TestAStreamShortOfLiveIsGivenUpAndRESTAnswersInTime(t *testing.T) {
 	}
 }
 
+// A STALLED STREAM MAKES A READ WITH NO FALLBACK WAIT, AND ONE WITH A FALLBACK NOT. With
+// APP_DATA_WRITES on, a read is cut over (no REST): after the stall its next read waits out its own
+// live wait (`not_live`) rather than being refused at once (`stalled`), so a stream slower to warm up
+// than one live wait can still answer it. The site's shadow read (RegistryOnlyHeader) has its own
+// answer, `source: none`, and is still refused at once.
+func TestAStalledStreamMakesACutOverReadWaitAndTheShadowReadNot(t *testing.T) {
+	s := newStack(t, true, session.Options{StallWaiters: 4})
+	base, _ := url.Parse(newFakeWriteSite(t, 0).srv.URL)
+	s.srv.Writes = &writes.Forwarder{Site: base, Key: []byte("api-test-signing-key-0123456789-abc"), Timeout: 2 * time.Second, Metrics: s.m}
+	s.h = s.srv.Handler()
+	s.reg.stall["civitai_slowwarm"] = true
+
+	for i, what := range []string{"the read that stalls the stream", "the read after the stall"} {
+		start := time.Now()
+		g := s.get(t, notesPath, "civitai_slowwarm")
+		took := time.Since(start)
+		if g.status != 503 || !strings.Contains(g.body, `"not_live"`) {
+			t.Fatalf("%s: %d %s, want 503 not_live", what, g.status, g.body)
+		}
+		if took < 300*time.Millisecond {
+			t.Fatalf("🔴 %s (%d) answered after %v, before its live wait (300ms): it did not wait", what, i, took)
+		}
+	}
+	start := time.Now()
+	g := s.getRegistryOnly(t, notesPath, "civitai_slowwarm", "1")
+	if took := time.Since(start); g.status != 200 || g.ans.Source != "none" || g.ans.Reason != "stalled" || took >= 300*time.Millisecond {
+		t.Fatalf("the shadow read: %d %s after %v, want source none, reason stalled, at once", g.status, g.body, took)
+	}
+}
+
 func TestARequestDeadlineEndsAStuckRESTRead(t *testing.T) {
 	s := newStack(t, false, session.Options{})
 	s.srv.Deadline = 50 * time.Millisecond
@@ -832,6 +902,11 @@ func TestEveryStreamErrorHasAFallbackReason(t *testing.T) {
 		session.ErrBlockSpent:    "block_spent",
 		session.ErrBlockFull:     "block_cache_full",
 		session.ErrCursorExpired: "cursor_expired",
+		// The adapter's read-hooked end; any other reason is a plain end, as before.
+		&session.EndedError{Reason: "read_hooked"}:                                      "read_hooked",
+		&session.EndedError{Reason: "levels_on"}:                                        "ended",
+		&session.EndedError{Reason: "some_future_reason"}:                               "ended",
+		errors.Join(session.ErrCoolingDown, &session.EndedError{Reason: "read_hooked"}): "read_hooked",
 	} {
 		got := fallbackReason(err)
 		if got != want {
@@ -1152,9 +1227,6 @@ var writePaths = []struct{ method, path, body string }{
 
 // 7. With APP_DATA_WRITES off every write route and `info` is the mux's 404, and the read route
 // answers as before, its preflight unchanged.
-// On origin/main the POST to the collection path is the mux's 405 (only GET and OPTIONS are
-// registered there), so `rec.Code != 404` fails for it; the key and info paths are 404 there too, so
-// for those this is an invariant guard.
 func TestWithWritesOffEveryWriteRouteIs404AndReadsAreUnchanged(t *testing.T) {
 	s := newStack(t, false, session.Options{})
 	s.store.by["civitai_writes_off"] = restAnswer{200, `{"items":[],"nextCursor":null}`}
@@ -1176,7 +1248,6 @@ func TestWithWritesOffEveryWriteRouteIs404AndReadsAreUnchanged(t *testing.T) {
 
 // With writes on, each route reaches the forwarder (a fake site counts it), the read route is
 // unchanged, and the collection path's preflight allows the create.
-// Fails on origin/main: Server has no Writes field there (the test does not compile).
 func TestWithWritesOnTheWriteRoutesAreServed(t *testing.T) {
 	s := newStack(t, false, session.Options{})
 	s.store.by["civitai_writes_on"] = restAnswer{200, `{"items":[],"nextCursor":null}`}
@@ -1213,5 +1284,75 @@ func TestWithWritesOnTheWriteRoutesAreServed(t *testing.T) {
 	if rec := s.call(t, "OPTIONS", notesPath, "", ""); rec.Code != 204 || !strings.Contains(rec.Header().Get("Access-Control-Allow-Methods"), "POST") ||
 		!strings.Contains(rec.Header().Get("Access-Control-Allow-Headers"), "Content-Type") {
 		t.Fatalf("the collection path's preflight: %d %v", rec.Code, rec.Header())
+	}
+}
+
+// READ-HOOKED: the adapter ends a read-hooked collection's private stream `read_hooked` (only the site
+// runs a read hook). A list goes to the site's REST read, with writes off AND cut over, and never
+// serves a record the stream sent before its end; the shadow gets its `source: none`; the keyed get,
+// which has no REST path, is refused 503 read_hooked.
+func TestAReadHookedEndIsTheSitesRESTRead(t *testing.T) {
+	const tok = "civitai_hooked"
+	restBody := `{"items":[{"key":"h-1","data":{"text":"REST-HOOKED-VIEW"},"version":4}],"nextCursor":null}`
+	for _, cutover := range []bool{false, true} {
+		s := newStack(t, true, session.Options{})
+		if cutover {
+			base, _ := url.Parse(newFakeWriteSite(t, 0).srv.URL)
+			s.srv.Writes = &writes.Forwarder{Site: base, Key: []byte("api-test-signing-key-0123456789-abc"), Timeout: 2 * time.Second, Metrics: s.m}
+			s.h = s.srv.Handler()
+		}
+		// What the stream sent before it ended must never be answered.
+		s.reg.records[tok] = []registry.Entity{ent("urn:apps.civitai.com:todo-app/notes/r-h", "UNHOOKED-RAW")}
+		s.reg.endWith[tok] = "read_hooked"
+		s.store.by[tok] = restAnswer{200, restBody}
+		for i := range 2 {
+			g := s.get(t, notesPath, tok)
+			if g.status != 200 || g.ans.Source != "rest" || !strings.Contains(g.body, "REST-HOOKED-VIEW") || strings.Contains(g.body, "UNHOOKED-RAW") {
+				t.Fatalf("cutover=%v read %d: %d %s, want the site's REST answer", cutover, i, g.status, g.body)
+			}
+		}
+		// Both reads: the end itself, then its cooldown, which still names read_hooked.
+		if n := fallbacks(s, "read_hooked"); n != 2 {
+			t.Fatalf("cutover=%v: %v read_hooked fallbacks, want 2", cutover, n)
+		}
+		if n := fallbacks(s, "ended") + fallbacks(s, "cooling_down"); n != 0 {
+			t.Fatalf("cutover=%v: %v counted as ended or cooling_down", cutover, n)
+		}
+		g := s.getRegistryOnly(t, notesPath, tok, "1")
+		if g.status != 200 || g.ans.Source != "none" || g.ans.Reason != "read_hooked" || len(g.ans.Items) != 0 {
+			t.Fatalf("cutover=%v shadow: %d %s, want source none, reason read_hooked", cutover, g.status, g.body)
+		}
+		if cutover {
+			k := s.get(t, notesPath+"/r-h", tok)
+			if k.status != 503 || !strings.Contains(k.body, `"read_hooked"`) || strings.Contains(k.body, "UNHOOKED-RAW") {
+				t.Fatalf("keyed get: %d %s, want 503 read_hooked", k.status, k.body)
+			}
+		}
+	}
+}
+
+// Control: an end naming any other reason is what it was before this reason existed: a plain
+// `ended`, which goes to REST with writes off and is refused 503 cut over.
+func TestAnUnknownEndReasonIsStillEnded(t *testing.T) {
+	const tok = "civitai_otherend"
+	for _, cutover := range []bool{false, true} {
+		s := newStack(t, true, session.Options{})
+		if cutover {
+			base, _ := url.Parse(newFakeWriteSite(t, 0).srv.URL)
+			s.srv.Writes = &writes.Forwarder{Site: base, Key: []byte("api-test-signing-key-0123456789-abc"), Timeout: 2 * time.Second, Metrics: s.m}
+			s.h = s.srv.Handler()
+		}
+		s.reg.endWith[tok] = "read_hooked_v2"
+		s.store.by[tok] = restAnswer{200, `{"items":[],"nextCursor":null}`}
+		g := s.get(t, notesPath, tok)
+		switch {
+		case cutover && (g.status != 503 || !strings.Contains(g.body, `"ended"`)):
+			t.Fatalf("cut over: %d %s, want 503 ended", g.status, g.body)
+		case !cutover && (g.status != 200 || g.ans.Source != "rest" || fallbacks(s, "ended") != 1):
+			t.Fatalf("writes off: %d %s, ended %v; want REST, counted ended", g.status, g.body, fallbacks(s, "ended"))
+		}
+		if fallbacks(s, "read_hooked") != 0 {
+			t.Fatal("another end reason counted as read_hooked")
+		}
 	}
 }

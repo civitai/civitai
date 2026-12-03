@@ -52,6 +52,8 @@ import {
 
 /** The search service's collections of Image rows: stills and clips are embedded apart. */
 type MediaCollection = 'images' | 'videos';
+// A song is an Image row (`audio`); image search serves none, even to a viewer who may see songs.
+const IMAGE_SEARCH_TYPES = [MediaType.image, MediaType.video];
 
 type HydratedImage = Awaited<ReturnType<typeof getAllImages>>['items'][number];
 
@@ -72,7 +74,12 @@ async function withoutCsamFlaggedImages<T extends { id: number }>(items: T[]) {
   return items.filter((item) => !flaggedIds.has(item.id));
 }
 
-const emptyPage = () => ({ items: [], nextCursor: undefined, correctedQuery: undefined });
+const emptyPage = () => ({
+  items: [],
+  nextCursor: undefined,
+  correctedQuery: undefined,
+  refused: false as boolean,
+});
 
 export async function searchSemanticImages({
   input,
@@ -138,13 +145,12 @@ export async function searchSemanticImages({
   if (userIds && !userIds.length) return emptyPage();
   // As the image feed: a tag that cannot be browsed is dropped, and a filter of only such tags is empty.
   // A named tag that does not exist can match nothing.
-  if (namedTagIds && namedTagIds.length < new Set(input.tagNames).size)
-    return { items: [], nextCursor: undefined, correctedQuery: undefined };
+  if (namedTagIds && namedTagIds.length < new Set(input.tagNames).size) return emptyPage();
   const strip = stripBlockedTagIds(
     [...new Set([...(input.tagIds ?? []), ...(namedTagIds ?? [])])],
     blockedTags.map((t) => t.id)
   );
-  if (strip.emptyResult) return { items: [], nextCursor: undefined, correctedQuery: undefined };
+  if (strip.emptyResult) return emptyPage();
   const tagIds = strip.tagIds;
   // The feed applies these in the browser; here they are applied server-side.
   const addonsFor = (level: number) =>
@@ -207,7 +213,7 @@ export async function searchSemanticImages({
         sort: ImageSort.Newest,
         browsingLevel: level,
         ...feedFilters,
-        ...(collection === 'videos' && { types: [MediaType.video] }),
+        types: collection === 'videos' ? [MediaType.video] : IMAGE_SEARCH_TYPES,
         excludedUserIds: [...excludedUserIds, ...alsoExcludedUserIds],
         disablePoi: addons.disablePoi,
         disableMinor: addons.disableMinor,

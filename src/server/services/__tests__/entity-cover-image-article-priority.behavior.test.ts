@@ -1,3 +1,4 @@
+import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -72,6 +73,9 @@ beforeAll(async () => {
     CREATE TABLE "CollectionContributor" (
       "collectionId" int, "userId" int, permissions "CollectionContributorPermission"[]
     );
+    ${serverCopyTablesSql};
+    ${postModelTablesSql};
+    ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
   const raw = pgliteRaw(db);
   (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(raw.queryRaw);
@@ -194,5 +198,23 @@ describe('getEntityCoverImage, an Article with content images', () => {
       ['Article', 1, 20],
       ['Image', 60, 60],
     ]);
+  });
+});
+
+describe('getEntityCoverImage, a ToS-removed image with no blockedFor', () => {
+  it('is no cover for its owner', async () => {
+    await db.exec(`
+      INSERT INTO "Post" (id, "userId", "publishedAt") VALUES (2, 1, now() - interval '1 day');
+      INSERT INTO "Image" (id, url, "postId", ingestion, "blockedFor") VALUES
+        (60, 'removed', 2, 'Blocked', null), (61, 'kept', 2, 'Scanned', null);
+    `);
+    const covers = await getEntityCoverImage({
+      entities: [
+        { entityId: 60, entityType: 'Image' },
+        { entityId: 61, entityType: 'Image' },
+      ],
+      viewer: { id: 1 },
+    });
+    expect(covers.map((c) => c.id)).toEqual([61]);
   });
 });

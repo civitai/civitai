@@ -49,7 +49,7 @@ import type { TRPCDefaultErrorShape } from '@trpc/server';
 import clsx from 'clsx';
 import { useRouter } from 'next/router';
 import { forwardRef, useMemo, useRef, useState } from 'react';
-import { AdUnitSide_2 } from '~/components/Ads/AdUnit';
+import { AdSide, AdSideTallComOnly } from '~/components/Ads/AdPlacements';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { DsTooltip } from '~/components/AppLayout/ShellDs/ContentDs';
 import { ShellButton } from '~/components/AppLayout/ShellDs/ShellDs';
@@ -272,6 +272,7 @@ function ModelVersionDetailsContent({
 
   const { collection, setShowcaseCollection, settingShowcase } = useModelShowcaseCollection({
     modelId: model.id,
+    withModels: false,
   });
 
   const canDownload = version.canDownload || hasDownloadPermissions;
@@ -1114,6 +1115,7 @@ function ModelVersionDetailsContent({
               {downloadSection}
             </Stack>
           )}
+          {!model.poi && <AdSideTallComOnly />}
           {/* Outside the branch ternary on purpose: `publish-pending` is the branch a
               moderator reviewing an unpublished or draft model lands in. */}
           {user?.isModerator && (
@@ -1273,7 +1275,11 @@ function ModelVersionDetailsContent({
                 <Accordion.Panel>
                   {/* Collapsed by default, so deferring the body moves nothing on first paint. */}
                   {!deferBelowFold && (
-                    <CollectionShowcase modelId={model.id} loading={settingShowcase} />
+                    <CollectionShowcase
+                      modelId={model.id}
+                      loading={settingShowcase}
+                      open={detailAccordions.includes('collection-showcase')}
+                    />
                   )}
                 </Accordion.Panel>
               </Accordion.Item>
@@ -1806,7 +1812,7 @@ function ModelVersionDetailsContent({
                           controlRef={controlRef}
                           styles={{ control: { display: 'none' } }}
                         >
-                          <RenderHtml html={version.description} withMentions />
+                          <RenderHtml html={version.description} withMentions allowTables />
                         </ContentClamp>
                       </Box>
                     )}
@@ -2011,7 +2017,8 @@ function ModelVersionDetailsContent({
             </AlertWithIcon>
           )}
           {model.poi && <PoiAlert />}
-          {!model.poi && <AdUnitSide_2 />}
+          {/* .com has the tall ad under the download section instead. */}
+          {!model.poi && features.isRed && <AdSide />}
         </Stack>
       </VersionDetailsCol>
 
@@ -2029,7 +2036,7 @@ function ModelVersionDetailsContent({
           )}
           {model.description ? (
             <ContentClamp maxHeight={460}>
-              <RenderHtml html={model.description} withMentions />
+              <RenderHtml html={model.description} withMentions allowTables />
             </ContentClamp>
           ) : null}
         </Stack>
@@ -2053,7 +2060,7 @@ function VersionDescriptionModal({ description }: { description: string }) {
   const dialog = useDialogContext();
   return (
     <Modal {...dialog} title="About this version" size="lg" centered>
-      <RenderHtml html={description} withMentions />
+      <RenderHtml html={description} withMentions allowTables />
     </Modal>
   );
 }

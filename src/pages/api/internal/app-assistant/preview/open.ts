@@ -32,7 +32,7 @@ import { withDistributedLock } from '~/server/utils/distributed-lock';
  * host it mints for the Sandbox's preview id, and there is no tunnel, route or DNS record.
  *
  * Called only by the runner, with `Authorization: Bearer <ASSISTANT_RUNNER_SECRET>`. Body:
- *   { grant, blockId, previewId, declaredScopes?, declaredAuth? }
+ *   { grant, blockId, previewId, declaredScopes?, declaredAuth?, declaredBuzzBudget? }
  * `previewId` is the Sandbox's current preview id (32 lowercase hex), as the sandbox service
  * reports it.
  *
@@ -64,6 +64,7 @@ const body = z.object({
   previewId: z.string().regex(PREVIEW_ID_REGEX),
   declaredScopes: devTunnelStartFields.declaredScopes,
   declaredAuth: devTunnelStartFields.declaredAuth,
+  declaredBuzzBudget: devTunnelStartFields.declaredBuzzBudget,
 });
 
 const UNAVAILABLE = { error: 'Could not open the preview right now', code: 'unavailable' };
@@ -84,7 +85,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
   );
   if (!request) return;
   const { grant } = request;
-  const { blockId, previewId, declaredScopes, declaredAuth } = request.body;
+  const { blockId, previewId, declaredScopes, declaredAuth, declaredBuzzBudget } = request.body;
 
   try {
     const subject = await getRunnerDevTunnelUser(grant.userId);
@@ -113,6 +114,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
           previewId,
           declaredScopes,
           ...(declaredAuth ? { declaredAuth } : {}),
+          declaredBuzzBudget,
           claimStart: () => claimDevTunnelStart(grant.userId, gate.ephemeral),
           mintHost: (fields) => mintPreviewSessionHost(config, fields),
         })

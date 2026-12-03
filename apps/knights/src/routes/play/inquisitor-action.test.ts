@@ -1,7 +1,7 @@
 import type { PGlite } from '@electric-sql/pglite';
 import type { Kysely } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { sessionCookieName } from '@civitai/auth';
+import { hostSessionCookieName, sessionCookieName } from '@civitai/auth';
 import type { DB } from '@civitai/db-schema/kysely';
 import { KNIGHTS_VOTE_NSFW_LEVEL_REASON } from '@civitai/shared/new-order';
 import {
@@ -29,21 +29,35 @@ vi.mock('$lib/server/skill-check/runtime', async () => {
   return { skillChecks: async () => ({ ...DEFAULT_SKILL_CHECKS, enabled: true }) };
 });
 vi.mock('$lib/server/image-url', () => ({ imageUrl: (key: string) => key }));
+const skips = vi.hoisted(() => ({ current: undefined as unknown }));
+vi.mock('$lib/server/skip-runtime', () => ({
+  get skipStore() {
+    return skips.current;
+  },
+}));
 
 const { sealItem, sealReview } = await import('$lib/server/feed-token');
-const { inquisitorActions, inquisitorView } = await import('./inquisitor.server');
+const { memorySkipStore } = await import('$lib/server/skips');
+type Store = ReturnType<typeof memorySkipStore>;
+const { inquisitorActions, inquisitorLevel, inquisitorView } = await import('./inquisitor.server');
 
 let pg: PGlite;
 let db: Kysely<DB>;
 const fetchMock = vi.fn<typeof fetch>();
+// An https issuer, as in production, so the shared (`__Secure-`) and host-only (`__Host-`) slots have different names.
+process.env.AUTH_JWT_ISSUER = 'https://auth.example';
 const SESSION = `${sessionCookieName()}=mod-session`;
+const RELAYED = `${hostSessionCookieName()}=mod-session`;
 
 beforeAll(async () => {
-  ({ pg, db } = await createQueueDb());
+  // The view runs the review read and the stats read at once, each in its own transaction; in prod each has its own
+  // pool connection, so the harness hands its one connection to one transaction at a time.
+  ({ pg, db } = await createQueueDb({ serialize: true }));
   holder.db = db;
 });
 afterAll(() => pg.close());
 beforeEach(async () => {
+  skips.current = memorySkipStore();
   process.env.CIVITAI_APP_URL = 'https://main.example';
   vi.stubGlobal('fetch', fetchMock);
   await pg.exec(
@@ -80,7 +94,8 @@ async function review(votes: { moderatorId: number; answer: string }[] = []) {
 const call = (
   action: keyof typeof inquisitorActions,
   fields: Record<string, string>,
-  user: Record<string, unknown> = { id: MOD, isModerator: true }
+  user: Record<string, unknown> = { id: MOD, isModerator: true },
+  session: { cookie?: string; sessionSlot?: 'host' | 'shared' } = {}
 ) => {
   const body = new FormData();
   for (const [key, value] of Object.entries(fields)) body.set(key, value);
@@ -88,21 +103,24 @@ const call = (
     request: new Request('http://knights.test/play', {
       method: 'POST',
       body,
-      headers: { cookie: `theme=dark; ${SESSION}` },
+      headers: { cookie: session.cookie ?? `theme=dark; ${SESSION}` },
     }),
-    locals: { user },
+    locals: { user, sessionSlot: session.sessionSlot },
   } as never);
 };
-const counts = async () =>
-  (
-    await pg.query(
+const counts = async () => ({
+  ...(
+    await pg.query<{ votes: number; sent: number; open: number }>(
       `SELECT (SELECT count(*)::int FROM "KnightsInquisitorVote") AS votes,
-              (SELECT count(*)::int FROM "KnightsQueueItem" WHERE status='Inquisitor') AS sent`
+              (SELECT count(*)::int FROM "KnightsQueueItem" WHERE status='Inquisitor') AS sent,
+              (SELECT count(*)::int FROM "KnightsInquisitorReview" WHERE status='open') AS open`
     )
-  ).rows[0];
+  ).rows[0],
+  skips: (await (skips.current as Store).list(MOD)).length,
+});
 
 describe('inquisitor actions', () => {
-  it.each(['inquisitorVote', 'sendToInquisitor'] as const)(
+  it.each(['inquisitorVote', 'sendToInquisitor', 'inquisitorSkip', 'inquisitorDismiss'] as const)(
     'refuses a player who is not a moderator with 403 and writes nothing (%s)',
     async (action) => {
       const id = await review();
@@ -113,7 +131,7 @@ describe('inquisitor actions', () => {
           { id: MOD, isModerator: false }
         )
       ).rejects.toMatchObject({ status: 403 });
-      expect(await counts()).toEqual({ votes: 0, sent: 0 });
+      expect(await counts()).toEqual({ votes: 0, sent: 0, skips: 0, open: 1 });
     }
   );
 
@@ -126,7 +144,9 @@ describe('inquisitor actions', () => {
     expect(await call('inquisitorVote', { token: token(), answer: '4' })).toMatchObject({
       status: 400,
     });
-    expect(await counts()).toEqual({ votes: 0, sent: 0 });
+    expect(await call('inquisitorSkip', { token: token() })).toMatchObject({ status: 400 });
+    expect(await call('inquisitorDismiss', { token: token() })).toMatchObject({ status: 400 });
+    expect(await counts()).toEqual({ votes: 0, sent: 0, skips: 0, open: 1 });
   });
 
   it("writes an agreed new level through the main app with only the moderator's session, then confirms", async () => {
@@ -148,10 +168,25 @@ describe('inquisitor actions', () => {
     });
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toBe('https://main.example/api/mod/image/set-nsfw-level');
-    expect(new Headers(init?.headers).get('cookie')).toBe(SESSION);
+    expect(new Headers(init?.headers).get('cookie')).toBe(RELAYED);
     expect((await pg.query(`SELECT pool,source,answer FROM "KnightsReferenceImage"`)).rows).toEqual(
       [{ pool: 'skillCheck', source: 'inquisitor', answer: '8' }]
     );
+  });
+
+  it('relays the session that signed the moderator in, not a dead shared cookie beside it', async () => {
+    const id = await review([{ moderatorId: OTHER, answer: '8' }]);
+    fetchMock.mockResolvedValue(new Response('{}', { status: 403 }));
+    await call(
+      'inquisitorVote',
+      { token: sealReview('secret', MOD, id), answer: '8' },
+      { id: MOD, isModerator: true },
+      {
+        cookie: `${sessionCookieName()}=dead; ${hostSessionCookieName()}=mod-session`,
+        sessionSlot: 'host',
+      }
+    );
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('cookie')).toBe(RELAYED);
   });
 
   it("writes an agreed level that keeps the image out of the pool, and says it won't be a skill check", async () => {
@@ -266,11 +301,60 @@ describe('inquisitor actions', () => {
     expect(await call('sendToInquisitor', { token: sealReview('secret', MOD, id) })).toEqual({
       reviewed: 'sent',
     });
-    expect(await counts()).toEqual({ votes: 0, sent: 1 });
+    expect(await counts()).toEqual({ votes: 0, sent: 1, skips: 0, open: 0 });
   });
+
+  it('skips a sealed review for this moderator, leaving it open', async () => {
+    const id = await review();
+    expect(await call('inquisitorSkip', { token: sealReview('secret', MOD, id) })).toEqual({
+      reviewed: 'skipped',
+    });
+    expect(await counts()).toEqual({ votes: 0, sent: 0, skips: 1, open: 1 });
+    expect((await inquisitorView(MOD)).review).toBeFalsy();
+    expect((await inquisitorView(OTHER)).review).toMatchObject({ token: expect.any(String) });
+  });
+
+  it('rules a sealed review out as a skill check and says so', async () => {
+    const id = await review();
+    expect(await call('inquisitorDismiss', { token: sealReview('secret', MOD, id) })).toEqual({
+      reviewed: 'dismissed',
+      message: 'Kept out of the skill checks. Here is the next one.',
+    });
+    expect(await counts()).toEqual({ votes: 0, sent: 0, skips: 0, open: 0 });
+  });
+
+  it.each(['inquisitorSkip', 'inquisitorDismiss'] as const)(
+    'moves a moderator on to the next review when this one was closed meanwhile (%s)',
+    async (action) => {
+      const id = await review();
+      await pg.query(`UPDATE "KnightsInquisitorReview" SET status='split' WHERE id=$1`, [id]);
+      expect(await call(action, { token: sealReview('secret', MOD, id) })).toMatchObject({
+        status: 409,
+        data: { message: expect.stringContaining('closed'), next: true },
+      });
+    }
+  );
 });
 
 describe('inquisitorView', () => {
+  it('serves a review only at the level the moderator picked, and says what waits at each', async () => {
+    await review(); // settled at R
+    const atPg = await inquisitorView(MOD, '1');
+    expect(atPg.level).toBe('1');
+    expect(atPg.review).toBeFalsy();
+    expect(atPg.stats.waitingByLevel).toMatchObject({ '1': 0, '4': 1 });
+    expect((await inquisitorView(MOD, '4')).review).toMatchObject({ token: expect.any(String) });
+  });
+
+  it.each([
+    ['4', '4'],
+    ['32', null],
+    ['all', null],
+    [null, null],
+  ])('reads ?level=%s as %s: only a rating level filters', (value, level) => {
+    expect(inquisitorLevel(value)).toBe(level);
+  });
+
   it('serves a moderator a review by sealed token, never by its id', async () => {
     await review();
     const view = await inquisitorView(MOD);

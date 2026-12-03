@@ -76,6 +76,13 @@ import { getUserByUsername, getUsers } from './user.service';
 import { getBaseUrl } from '~/server/utils/url-helpers';
 import { parseBuzzTransactionDetails } from '~/utils/buzz';
 import { toCsv, toCsvRows } from '~/utils/csv';
+import {
+  WORKFLOW_ID_DETAILS_KEY,
+  WORKFLOW_REFUND_TYPE,
+  createWorkflowRefundMerger,
+  netReportBucket,
+} from '~/utils/buzz-transaction-display';
+import type { ReportBucketSums } from '~/utils/buzz-transaction-display';
 import { isDefined } from '~/utils/type-guards';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { grantCosmetics } from '~/server/services/cosmetic.service';
@@ -84,6 +91,7 @@ import { toPascalCase } from '~/utils/string-helpers';
 import { redactTransactionCounterparty } from '~/server/services/buzz-transaction-redaction';
 import { createBalanceDisplayReader } from '~/server/services/buzz-balance-display';
 import { buzzService } from '~/server/services/buzz-client';
+import { bankableMarkSql, type BankableMark } from '~/server/services/creator-program-bankable';
 import {
   createBuzzTransactionMany,
   getMultipliersForUser,
@@ -285,6 +293,7 @@ type ClickhouseBuzzTransaction = {
   description: string;
   details: string;
   externalTransactionId: string;
+  bankable?: BankableMark | '';
 };
 
 // Each direction is its own query. Wrapping both in a UNION ALL defeats
@@ -301,6 +310,7 @@ function buildBranchQuery({
   cursor,
   limit,
   ordered = true,
+  withBankable,
 }: TransactionQueryParams & { direction: 'from' | 'to' }) {
   const types = accountTypes.map((t) => `'${t}'`).join(',');
   const clauses = [
@@ -313,7 +323,9 @@ function buildBranchQuery({
   ].filter(isDefined);
 
   return `
-    SELECT transactionId, date, type, amount, fromAccountId, fromAccountType, toAccountId, toAccountType, description, details, externalTransactionId
+    SELECT transactionId, date, type, amount, fromAccountId, fromAccountType, toAccountId, toAccountType, description, details, externalTransactionId${
+      withBankable ? `, ${bankableMarkSql(accountId, withBankable)} AS bankable` : ''
+    }
     FROM buzzTransactions
     WHERE ${clauses.join(' AND ')}
     ${ordered ? 'ORDER BY date DESC, toString(transactionId) DESC' : ''}
@@ -343,6 +355,7 @@ type TransactionQueryParams = {
   // projections — measured at 13M rows read versus 92K for the same slice. Paths
   // that already bound the row count sort in-process instead.
   ordered?: boolean;
+  withBankable?: { boughtBankable: boolean };
 };
 
 // The cost budget is what actually bounds a wide request, but it fails OPEN on a
@@ -437,27 +450,32 @@ async function hydrateTransactions(rows: ClickhouseBuzzTransaction[], accountId:
   const users = counterpartyIds.size ? await getUsers({ ids: [...counterpartyIds] }) : [];
   const usersById = new Map(users.map((u) => [u.id, u]));
 
-  return rows.map((row) => {
-    const details = parseDetails(row.details);
-    const type = fromClickhouseTransactionType(row.type);
-
-    return redactTransactionCounterparty({
-      date: new Date(`${row.date.replace(' ', 'T')}Z`),
-      type,
-      // ClickHouse stores every amount as a positive magnitude; the direction
-      // lives in which side of the transaction the account is on.
-      amount: row.fromAccountId === accountId ? -row.amount : row.amount,
-      fromAccountId: row.fromAccountId,
-      toAccountId: row.toAccountId,
-      fromAccountType: row.fromAccountType as BuzzAccountType,
-      toAccountType: row.toAccountType as BuzzAccountType,
-      description: row.description || null,
-      details,
-      externalTransactionId: row.externalTransactionId || null,
+  return rows.map((row) =>
+    redactTransactionCounterparty({
+      ...toSignedTransaction(row, accountId),
+      bankable: row.bankable || null,
       fromUser: usersById.get(row.fromAccountId),
       toUser: usersById.get(row.toAccountId),
-    });
-  });
+    })
+  );
+}
+
+// A ClickHouse row as the account sees it: the list and the CSV export both start here.
+function toSignedTransaction(row: ClickhouseBuzzTransaction, accountId: number) {
+  return {
+    date: new Date(`${row.date.replace(' ', 'T')}Z`),
+    type: fromClickhouseTransactionType(row.type),
+    // ClickHouse stores every amount as a positive magnitude; the direction
+    // lives in which side of the transaction the account is on.
+    amount: row.fromAccountId === accountId ? -row.amount : row.amount,
+    fromAccountId: row.fromAccountId,
+    toAccountId: row.toAccountId,
+    fromAccountType: row.fromAccountType as BuzzAccountType,
+    toAccountType: row.toAccountType as BuzzAccountType,
+    description: row.description || null,
+    details: parseDetails(row.details),
+    externalTransactionId: row.externalTransactionId || null,
+  };
 }
 
 // The busiest real account-month is ~575K rows (account 4882089, 2025-02, of
@@ -562,8 +580,9 @@ async function* walkTransactionSlices(params: TransactionQueryParams) {
 export async function getUserBuzzTransactionsMulti({
   accountId,
   limit = 100,
+  boughtBankable = false,
   ...input
-}: GetUserBuzzTransactionsMultiSchema & { accountId: number }) {
+}: GetUserBuzzTransactionsMultiSchema & { accountId: number; boughtBankable?: boolean }) {
   if (!clickhouse) throw throwBadRequestError('Transaction history is temporarily unavailable');
 
   assertValidTransactionRange(input);
@@ -572,7 +591,11 @@ export async function getUserBuzzTransactionsMulti({
   // ~54K — so pages are assembled from unordered slices instead. One extra row
   // tells us whether another page exists.
   const rows: ClickhouseBuzzTransaction[] = [];
-  for await (const slice of walkTransactionSlices({ accountId, ...input })) {
+  for await (const slice of walkTransactionSlices({
+    accountId,
+    ...input,
+    withBankable: { boughtBankable },
+  })) {
     for (const row of slice) rows.push(row);
     if (rows.length > limit) break;
   }
@@ -599,10 +622,14 @@ const EXPORT_COLUMNS = [
   'externalTransactionId',
 ];
 
+// The export's row is the signed transaction, which `createWorkflowRefundMerger` folds so a workflow's
+// charge and refund leave as one net row, exactly as the transaction list shows them.
+type ExportRow = ReturnType<typeof toSignedTransaction>;
+
 // Resolved usernames carry across slices — a heavy account has orders of
 // magnitude fewer counterparties than rows.
 async function formatExportBatch(
-  rows: ClickhouseBuzzTransaction[],
+  rows: ExportRow[],
   accountId: number,
   usernames: Map<number, string>
 ) {
@@ -622,15 +649,15 @@ async function formatExportBatch(
   return toCsvRows(
     rows.map((row) => {
       const isDebit = row.fromAccountId === accountId;
-      const details = parseDetails(row.details);
-      const type = fromClickhouseTransactionType(row.type);
-      const { url } = parseBuzzTransactionDetails(details, type);
+      const { type } = row;
+      const { url } = parseBuzzTransactionDetails(row.details, type);
       const entityUrl = !url ? '' : url.startsWith('http') ? url : `${baseUrl}${url}`;
 
       return [
-        new Date(`${row.date.replace(' ', 'T')}Z`).toISOString(),
+        row.date.toISOString(),
         TransactionType[type],
-        isDebit ? -row.amount : row.amount,
+        // Signed in `toSignedTransaction`; a folded workflow row carries its net here.
+        row.amount,
         isDebit ? row.fromAccountType : row.toAccountType,
         counterpartyName(row.fromAccountId, usernames.get(row.fromAccountId)),
         counterpartyName(row.toAccountId, usernames.get(row.toAccountId)),
@@ -665,15 +692,23 @@ export async function* streamUserBuzzTransactionsCsv({
   const header = `${toCsv(EXPORT_COLUMNS, [])}\r\n`;
   const usernames = new Map<number, string>();
   let started = false;
+  // A workflow's refund lands just after its charge, so the two can fall in different slices; the
+  // merger holds the slice's oldest rows back until the next slice has been seen.
+  const merger = createWorkflowRefundMerger<ExportRow>();
 
   for await (const rows of walkTransactionSlices({ ...input, accountId })) {
-    const body = await formatExportBatch(rows, accountId, usernames);
+    const ready = merger.push(rows.map((row) => toSignedTransaction(row, accountId)));
+    const body = ready.length ? await formatExportBatch(ready, accountId, usernames) : undefined;
     if (!started) {
       started = true;
       yield header;
     }
-    yield `${body}\r\n`;
+    if (body) yield `${body}\r\n`;
   }
+
+  const rest = merger.flush();
+  // Only a slice can fill the merger, so the header is already out when anything is left.
+  if (rest.length) yield `${await formatExportBatch(rest, accountId, usernames)}\r\n`;
 
   // A range with no transactions still gets a well-formed, header-only file.
   if (!started) yield header;
@@ -1678,6 +1713,19 @@ const REPORT_BUCKET_SQL: Record<TransactionsReportWindow, string> = {
   month: 'toStartOfMonth(date)',
 };
 
+// The ClickHouse form of how `buzz-transaction-display.ts` recognises a workflow refund, built from
+// its constants: a Refund credit whose `details.workflowId` is a non-empty STRING, as
+// `detailsWorkflowId` requires. The JSONType test is load-bearing: JSONExtractString alone answers
+// '123' for `{"workflowId":123}` and 'true' for a boolean, which the row pairing rejects. A missing
+// key and unparseable details both read as JSONType 'Null'. The branch this is used in already pins
+// the account and currency.
+//
+// Cheap conditions first, so ClickHouse's short-circuit evaluation of AND can skip parsing `details` on
+// every credit that is not a positive refund. Debits never reach it.
+const REPORT_WORKFLOW_REFUND_SQL = `(${clickhouseTransactionTypePredicate(
+  WORKFLOW_REFUND_TYPE
+)} AND amount > 0 AND JSONType(details, '${WORKFLOW_ID_DETAILS_KEY}') = 'String' AND JSONExtractString(details, '${WORKFLOW_ID_DETAILS_KEY}') != '')`;
+
 // Buckets are UTC on both sides: the `date` column is written UTC and `toClickhouseDate` compares in
 // UTC, so a local-calendar bucket sequence would key off by the host's offset and every bucket would
 // read zero.
@@ -1695,6 +1743,10 @@ function reportBucketStart(value: Dayjs, window: TransactionsReportWindow) {
   }
 }
 
+// The query returns raw per-bucket sums: credits split into workflow refunds and everything else, and
+// debits. `netReportBucket` turns them into the chart's spent and gained, so a workflow refund is
+// netted against spending on its own date and neither bar goes negative. Refunds are not re-dated onto
+// their charge's bucket: that costs far more memory in this query. Credits are read once.
 function buildTransactionsReportQuery({
   userId,
   accountType,
@@ -1713,14 +1765,16 @@ function buildTransactionsReportQuery({
   const range = `date >= '${toClickhouseDate(start)}' AND date < '${toClickhouseDate(end)}'`;
 
   return `
-    SELECT bucket, sum(gained) AS gained, sum(spent) AS spent
+    SELECT bucket, sum(other) AS other, sum(refunds) AS refunds, sum(debits) AS debits
     FROM (
-      SELECT ${bucket} AS bucket, amount AS gained, 0 AS spent
+      SELECT ${bucket} AS bucket, ${REPORT_WORKFLOW_REFUND_SQL} AS workflowRefund,
+        if(workflowRefund, 0, amount) AS other, if(workflowRefund, amount, 0) AS refunds,
+        0 AS debits
       FROM buzzTransactions
       WHERE toAccountId = ${userId} AND toAccountType = '${accountType}' AND ${range}
         AND ${excluded}
       UNION ALL
-      SELECT ${bucket} AS bucket, 0 AS gained, amount AS spent
+      SELECT ${bucket} AS bucket, 0 AS workflowRefund, 0 AS other, 0 AS refunds, amount AS debits
       FROM buzzTransactions
       WHERE fromAccountId = ${userId} AND fromAccountType = '${accountType}' AND ${range}
         AND ${excluded}
@@ -1729,7 +1783,8 @@ function buildTransactionsReportQuery({
   `;
 }
 
-type ClickhouseReportBucket = { bucket: string; gained: number | string; spent: number | string };
+// ClickHouse answers 64-bit sums as strings; `netReportBucket` reads either.
+type ClickhouseReportBucket = ReportBucketSums & { bucket: string };
 
 export async function getTransactionsReport({
   userId,
@@ -1823,8 +1878,7 @@ export async function getTransactionsReport({
       accounts: [
         {
           accountType,
-          gained: Number(row?.gained ?? 0),
-          spent: Number(row?.spent ?? 0),
+          ...netReportBucket(row ?? { other: 0, refunds: 0, debits: 0 }),
         },
       ],
     });

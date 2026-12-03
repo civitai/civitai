@@ -40,6 +40,7 @@ vi.mock('../db', () => ({
 const {
   claimNext,
   castVote,
+  countBlockedOpen,
   getCounters,
   getOpenFlaggerVersions,
   getVotedItemOwner,
@@ -47,6 +48,7 @@ const {
   itemForToken,
   itemWithheld,
   mediaForToken,
+  skipCard,
   sourceOrder,
 } = await import('../scan-label.service');
 
@@ -59,6 +61,8 @@ const MIGRATIONS = [
   '20261022140000_scan_label_outcomes',
   '20261023130000_scan_label_reasons_copy',
   '20261128120000_scan_label_claim_token',
+  '20271208120000_scan_label_claim_released',
+  '20271231210600_scan_label_claim_release_reason',
 ].map((name) =>
   readFileSync(
     join(
@@ -82,7 +86,7 @@ beforeEach(async () => {
     CREATE TABLE "Image" (
       "id" INTEGER PRIMARY KEY, "url" TEXT NOT NULL DEFAULT 'u', "type" TEXT NOT NULL DEFAULT 'image',
       "name" TEXT, "width" INTEGER, "height" INTEGER, "pHash" BIGINT,
-      "userId" INTEGER NOT NULL DEFAULT 0
+      "userId" INTEGER NOT NULL DEFAULT 0, "ingestion" TEXT NOT NULL DEFAULT 'Scanned'
     );
     CREATE TABLE "User" ("id" INTEGER PRIMARY KEY, "username" TEXT);
   `);
@@ -329,12 +333,13 @@ describe('claimNext source mix', { timeout: 60_000 }, () => {
   }
 
   it('serves exactly the mix over every hundred draws', async () => {
-    const sourceOf = await seedMany({ upload: 20, prompt: 20, control: 5 });
-    expect(await pull(sourceOf, 100, everyHundredth())).toEqual({
-      upload: 45,
-      prompt: 45,
-      control: 10,
-    });
+    const sourceOf = await seedMany({ upload: 30, control: 5 });
+    expect(await pull(sourceOf, 100, everyHundredth())).toEqual({ upload: 90, control: 10 });
+  });
+
+  it('never serves an item only the prompt scan flagged', async () => {
+    const sourceOf = await seedMany({ upload: 1, prompt: 5, control: 1 });
+    expect(await pull(sourceOf, 10, everyHundredth())).toEqual({ upload: 3, control: 3, none: 4 });
   });
 
   it('the seeded draw converges on the mix', () => {
@@ -344,59 +349,47 @@ describe('claimNext source mix', { timeout: 60_000 }, () => {
       const [first] = sourceOrder(rng);
       drawn[first] = (drawn[first] ?? 0) + 1;
     }
-    expect(drawn).toEqual({ upload: 44_987, prompt: 44_972, control: 10_041 });
+    expect(drawn).toEqual({ upload: 89_959, control: 10_041 });
   });
 
   it('serves the drawn source on every claim of a seeded run', async () => {
-    const sourceOf = await seedMany({ upload: 60, prompt: 60, control: 20 });
+    const sourceOf = await seedMany({ upload: 100, control: 20 });
     const replay = seeded(7);
     const expected: Record<string, number> = {};
     for (let n = 0; n < 300; n++) {
       const [first] = sourceOrder(replay);
       expected[first] = (expected[first] ?? 0) + 1;
     }
-    expect(expected).toEqual({ upload: 122, prompt: 141, control: 37 });
+    expect(expected).toEqual({ upload: 263, control: 37 });
     expect(await pull(sourceOf, 300, seeded(7))).toEqual(expected);
   });
 
-  it('passes an empty source’s draws to the heaviest source left', async () => {
-    const sourceOf = await seedMany({ upload: 20, prompt: 20 });
-    expect(await pull(sourceOf, 100, everyHundredth())).toEqual({ upload: 55, prompt: 45 });
-  });
-
-  it('never passes an empty scan source’s draws to the control lane while the other has items', async () => {
-    const sourceOf = await seedMany({ prompt: 30, control: 5 });
-    expect(await pull(sourceOf, 100, everyHundredth())).toEqual({ prompt: 90, control: 10 });
-  });
-
-  it('serves whatever is left when only one source has items', async () => {
-    const sourceOf = await seedMany({ prompt: 10 });
-    expect(await pull(sourceOf, 30, everyHundredth())).toEqual({ prompt: 30 });
+  it('passes an empty source’s draws to the source left', async () => {
+    const sourceOf = await seedMany({ upload: 34 });
+    expect(await pull(sourceOf, 100, everyHundredth())).toEqual({ upload: 100 });
   });
 
   it('falls back when the drawn source holds only items the voter already voted on', async () => {
     const voted = await seedItem(1, { ...UPLOAD, votes: 1 });
-    const prompt = await seedItem(2, PROMPT);
+    const control = await seedItem(2, CONTROL);
     const card = await claimNext(granted(900), {}, NOW, () => 0);
-    expect(card!.itemId).toBe(prompt);
+    expect(card!.itemId).toBe(control);
     expect(card!.itemId).not.toBe(voted);
   });
 
   it('files an item with both scan flags under upload, and a control item under control only', async () => {
-    const prompt = await seedItem(1, { ...PROMPT, flaggedAt: '2026-10-13T07:00:00Z' });
-    const both = await seedItem(2, {
+    const both = await seedItem(1, {
       sources: ['xguard-prompt', 'orchestrator-scan'],
       flaggedAt: '2026-10-13T08:00:00Z',
     });
     // A scanner can flag an image after it was sampled; the item stays in the control lane.
-    const control = await seedItem(3, {
+    const control = await seedItem(2, {
       sources: ['control-sample', 'orchestrator-scan'],
       flaggedAt: '2026-10-13T09:00:00Z',
     });
-    // 0.1, 0.5 and 0.95 fall in the upload, prompt and control bands of QUEUE_MIX.
+    // 0.1 and 0.95 fall in the upload and control bands of QUEUE_MIX.
     expect((await claimNext(granted(1), {}, NOW, () => 0.1))!.itemId).toBe(both);
-    expect((await claimNext(granted(2), {}, NOW, () => 0.5))!.itemId).toBe(prompt);
-    expect((await claimNext(granted(3), {}, NOW, () => 0.95))!.itemId).toBe(control);
+    expect((await claimNext(granted(2), {}, NOW, () => 0.95))!.itemId).toBe(control);
   });
 
   it('serves a filtered view in queue order, without drawing', async () => {
@@ -413,7 +406,7 @@ describe('claimNext source mix', { timeout: 60_000 }, () => {
   });
 
   it('draws once per new claim, not when handing back a held lease', async () => {
-    await seedMany({ upload: 2, prompt: 2 });
+    await seedMany({ upload: 2 });
     let draws = 0;
     const counted = () => (draws++, 0.1);
     await claimNext(granted(1), {}, NOW, counted);
@@ -834,7 +827,7 @@ describe('an item whose image is withheld from the claimer', () => {
   beforeEach(async () => {
     // The shared withhold rule's tables, beside the queue's own.
     await pg.exec(`
-      ALTER TABLE "Image" ADD COLUMN "mimeType" TEXT, ADD COLUMN ingestion TEXT NOT NULL DEFAULT 'Scanned',
+      ALTER TABLE "Image" ADD COLUMN "mimeType" TEXT,
         ADD COLUMN "needsReview" TEXT, ADD COLUMN "blockedFor" TEXT,
         ADD COLUMN minor BOOLEAN NOT NULL DEFAULT false,
         ADD COLUMN "acceptableMinor" BOOLEAN NOT NULL DEFAULT false,
@@ -893,15 +886,16 @@ describe('an item whose image is withheld from the claimer', () => {
       name: null,
     });
     await pg.query(`INSERT INTO "Image" (id, url, "blockedFor") VALUES (99, 'key-1', 'CSAM')`);
-    expect(await mediaForToken(token, WITHOUT_GRANT, NOW)).toBeNull();
+    // The grant first: the refusal below drops the card from the holder's queue.
     expect(await mediaForToken(token, granted(1), NOW)).toMatchObject({ url: 'key-1' });
+    expect(await mediaForToken(token, WITHOUT_GRANT, NOW)).toBeNull();
   });
 });
 
 describe('itemWithheld', () => {
   beforeEach(async () => {
     await pg.exec(`
-      ALTER TABLE "Image" ADD COLUMN "mimeType" TEXT, ADD COLUMN ingestion TEXT NOT NULL DEFAULT 'Scanned',
+      ALTER TABLE "Image" ADD COLUMN "mimeType" TEXT,
         ADD COLUMN "needsReview" TEXT, ADD COLUMN "blockedFor" TEXT,
         ADD COLUMN minor BOOLEAN NOT NULL DEFAULT false,
         ADD COLUMN "acceptableMinor" BOOLEAN NOT NULL DEFAULT false,
@@ -918,5 +912,170 @@ describe('itemWithheld', () => {
     await pg.query(`INSERT INTO "Image" (id, url, "blockedFor") VALUES (99, 'key-1', 'CSAM')`);
     expect(await itemWithheld(item, false)).toBe(true);
     expect(await itemWithheld(item, true)).toBe(false);
+  });
+});
+
+describe('a card its moderator cannot use', () => {
+  const claimRow = async (itemId: number, userId: number) =>
+    (
+      await pg.query<{ expiresAt: Date; releasedAt: Date | null }>(
+        `SELECT "expiresAt", "releasedAt" FROM "ScanLabelClaim" WHERE "itemId" = $1 AND "userId" = $2`,
+        [itemId, userId]
+      )
+    ).rows[0];
+
+  const reasonOf = async (itemId: number, userId: number) =>
+    (
+      await pg.query<{ releaseReason: string | null }>(
+        `SELECT "releaseReason" FROM "ScanLabelClaim" WHERE "itemId" = $1 AND "userId" = $2`,
+        [itemId, userId]
+      )
+    ).rows[0]?.releaseReason;
+
+  it('skipped: records nothing, goes to another moderator next, and never back to the skipper', async () => {
+    const skipped = await seedItem(1, { flaggedAt: '2026-10-13T09:00:00Z' });
+    const other = await seedItem(2, { flaggedAt: '2026-10-13T07:00:00Z' });
+    const card = (await claimNext(granted(1), {}, NOW))!;
+    expect(card.itemId).toBe(skipped);
+
+    expect(await skipCard(card.token, 1, 'skip', later(1000))).toBe(true);
+    expect(await item(skipped)).toMatchObject({ votes: 0, blockVotes: 0, status: 'open' });
+    const { rows: votes } = await pg.query(`SELECT 1 FROM "ScanLabelVote"`);
+    expect(votes).toHaveLength(0);
+
+    expect((await claimNext(granted(1), {}, later(2000)))!.itemId).toBe(other);
+    expect((await claimNext(granted(2), {}, later(2000)))!.itemId).toBe(skipped);
+    // Long after every lease has run out, it still never comes back to the skipper.
+    await castVote({ itemId: other, userId: 1, choice: KEEP, msOnItem: 1 }, later(3000));
+    expect(await claimNext(granted(1), {}, later(10 * LEASE_MS))).toBeNull();
+  });
+
+  // Another tab still showing the card, or a server whose clock runs behind the one that took the
+  // skip: neither may vote on it, load it, or get it back as a held lease.
+  it('skipped: its token no longer votes or loads, even on a clock behind the skip', async () => {
+    const skipped = await seedItem(1, { flaggedAt: '2026-10-13T09:00:00Z' });
+    const other = await seedItem(2, { flaggedAt: '2026-10-13T07:00:00Z' });
+    const card = (await claimNext(granted(1), {}, NOW))!;
+    await skipCard(card.token, 1, 'skip', later(2000));
+    expect((await claimNext(granted(1), {}, later(1000)))!.itemId).toBe(other);
+    expect(await mediaForToken(card.token, granted(1), later(1000))).toBeNull();
+    expect(
+      await castVote(
+        { itemId: skipped, userId: 1, choice: KEEP, msOnItem: 1, claimToken: card.token },
+        later(3000)
+      )
+    ).toEqual({ ok: false, reason: 'released' });
+  });
+
+  it('skipped: records why, the plain skip apart from one on media that failed to load', async () => {
+    await seedItem(1, { flaggedAt: '2026-10-13T09:00:00Z' });
+    await seedItem(2, { flaggedAt: '2026-10-13T07:00:00Z' });
+    const plain = (await claimNext(granted(1), {}, NOW))!;
+    await skipCard(plain.token, 1, 'skip', later(1000));
+    const failed = (await claimNext(granted(1), {}, later(2000)))!;
+    await skipCard(failed.token, 1, 'media-error', later(3000));
+    expect(await reasonOf(plain.itemId, 1)).toBe('skip');
+    expect(await reasonOf(failed.itemId, 1)).toBe('media-error');
+  });
+
+  it('skip releases nothing for a token that is not the moderator’s own claim', async () => {
+    await seedItem(1);
+    const card = (await claimNext(granted(1), {}, NOW))!;
+    expect(await skipCard(card.token, 2, 'skip', later(1000))).toBe(false);
+    expect((await claimRow(card.itemId, 1)).releasedAt).toBeNull();
+  });
+
+  // Blocked outside the queue: the queue's own blocks decide their item. Control: the Scanned item.
+  it('whose image is blocked is never claimed, nor counted as open', async () => {
+    await seedItem(1, { votes: 1, flaggedAt: '2026-10-13T09:00:00Z' });
+    await pg.query(`UPDATE "Image" SET ingestion = 'Blocked' WHERE id = 1`);
+    const scanned = await seedItem(2, { flaggedAt: '2026-10-13T07:00:00Z' });
+    await seedItem(3, { flaggedAt: '2026-10-13T06:00:00Z' });
+    expect((await claimNext(granted(1), {}, NOW))!.itemId).toBe(scanned);
+    expect(await claimNext(granted(2), { day: '2026-10-13' }, NOW)).toMatchObject({
+      itemId: scanned,
+    });
+    // What the cached open count subtracts, by the same rule the claim applies.
+    expect(await countBlockedOpen({})).toBe(1);
+    expect(await countBlockedOpen({ day: '2026-10-12' })).toBe(0);
+    // Waiting for the blocked count, which a page load never does. A filter no other test counts:
+    // the slow count's rate limit is per instance.
+    const day = { day: '2026-10-13' };
+    expect(await getCounters(3, day, NOW, undefined, 10_000)).toMatchObject({ openInFilter: 2 });
+    // No redis here, so nothing was stored: a second load inside the TTL must not start another
+    // slow count, and shows the plain count instead.
+    expect(await getCounters(3, day, NOW, undefined, 10_000)).toMatchObject({ openInFilter: 3 });
+  });
+
+  describe('whose media is refused to its holder', () => {
+    const WITHOUT_GRANT = { userId: 1, csamReview: false };
+    beforeEach(async () => {
+      await pg.exec(`
+        ALTER TABLE "Image" ADD COLUMN "mimeType" TEXT,
+          ADD COLUMN "needsReview" TEXT, ADD COLUMN "blockedFor" TEXT,
+          ADD COLUMN minor BOOLEAN NOT NULL DEFAULT false,
+          ADD COLUMN "acceptableMinor" BOOLEAN NOT NULL DEFAULT false,
+          ADD COLUMN "nsfwLevel" INTEGER NOT NULL DEFAULT 0,
+          ADD COLUMN "nsfwLevelLocked" BOOLEAN NOT NULL DEFAULT false, ADD COLUMN "postId" INTEGER;
+        ALTER TABLE "User" ADD COLUMN meta JSONB;
+        ${WITHHOLD_TABLES}
+      `);
+    });
+
+    // The drop is what frees the slot: without it the refused holder's lease keeps the last slot
+    // until it runs out, and no one can vote the item in the meantime.
+    it('is dropped: its slot frees at once and it never comes back to the holder', async () => {
+      const refused = await seedItem(1, { votes: 2 });
+      const next = await seedItem(2, { flaggedAt: '2026-10-13T07:00:00Z' });
+      const card = (await claimNext(WITHOUT_GRANT, {}, NOW))!;
+      expect(card.itemId).toBe(refused);
+      expect(await claimNext(granted(2), {}, later(1000))).toMatchObject({ itemId: next });
+
+      await pg.query(`INSERT INTO "Image" (id, url, "blockedFor") VALUES (99, 'key-1', 'CSAM')`);
+      expect(await mediaForToken(card.token, WITHOUT_GRANT, later(2000))).toBeNull();
+      expect(await claimRow(refused, 1)).toMatchObject({ releasedAt: later(2000) });
+      // A drop is the server's, never counted as the holder's skip.
+      expect(await reasonOf(refused, 1)).toBe('withheld');
+      expect(await claimNext(granted(3), {}, later(3000))).toMatchObject({ itemId: refused });
+
+      // Even once nothing withholds it and its slot is free again, the holder is not served it.
+      await pg.query(`DELETE FROM "Image" WHERE id = 99`);
+      expect((await claimNext(WITHOUT_GRANT, {}, later(4000 + LEASE_MS)))?.itemId).toBe(next);
+    });
+
+    // The dropped card's media fails in the browser, which then offers a skip: that skip must not
+    // rewrite the server's drop as the moderator's own skip.
+    it.each(['skip', 'media-error'] as const)(
+      'is dropped: a %s afterwards leaves the drop as recorded, and the page moves on',
+      async (reason) => {
+        const dropped = await seedItem(1);
+        const card = (await claimNext(WITHOUT_GRANT, {}, NOW))!;
+        await pg.query(`INSERT INTO "Image" (id, url, "blockedFor") VALUES (99, 'key-1', 'CSAM')`);
+        expect(await mediaForToken(card.token, WITHOUT_GRANT, later(1000))).toBeNull();
+        expect(await skipCard(card.token, 1, reason, later(2000))).toBe(true);
+        expect(await reasonOf(dropped, 1)).toBe('withheld');
+        expect(await claimRow(dropped, 1)).toMatchObject({ releasedAt: later(1000) });
+      }
+    );
+
+    // A failed read is likely transient: dropping on it would empty a moderator's queue in an outage.
+    it('is not dropped when the withheld read fails', async () => {
+      await seedItem(1);
+      const card = (await claimNext(WITHOUT_GRANT, {}, NOW))!;
+      await pg.query(`ALTER TABLE "Image" RENAME COLUMN "blockedFor" TO "blockedForGone"`);
+      expect(await mediaForToken(card.token, WITHOUT_GRANT, later(1000))).toBeNull();
+      expect((await claimRow(card.itemId, 1)).releasedAt).toBeNull();
+    });
+
+    it('is not dropped when the refusal is only a lost slot, which a reload can win back', async () => {
+      await seedItem(1, { votes: 2 });
+      const card = (await claimNext(WITHOUT_GRANT, {}, NOW))!;
+      // The lease runs out and another moderator takes the last slot.
+      expect(await claimNext(granted(2), {}, later(LEASE_MS + 1))).toMatchObject({
+        itemId: card.itemId,
+      });
+      expect(await mediaForToken(card.token, WITHOUT_GRANT, later(LEASE_MS + 2))).toBeNull();
+      expect((await claimRow(card.itemId, 1)).releasedAt).toBeNull();
+    });
   });
 });

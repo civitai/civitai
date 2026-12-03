@@ -219,6 +219,16 @@ export const appUsageLimitDefs = [
     message: 'You have submitted a lot of feedback — give it a little while.',
   },
   {
+    // Replies on an app review thread (`appListings.postReviewMessage`).
+    id: 'apps.review-replies',
+    area: 'apps',
+    kind: 'abuse',
+    label: 'App review replies per hour',
+    window: rolling(HOUR),
+    base: 20,
+    message: 'Too many replies — slow down.',
+  },
+  {
     // The sleeping-apps page's wake-seed reads, and the App Assistant runner's sleeping-app routes.
     id: 'apps.sleeping-reads',
     area: 'apps',
@@ -351,6 +361,16 @@ export const appUsageLimitDefs = [
     window: rolling(60),
     base: 60,
     message: MARKETPLACE_READS_MESSAGE,
+  },
+  {
+    // Zip downloads of an app's published source view (each a full archive of the commit).
+    id: 'apps.source-downloads',
+    area: 'apps',
+    kind: 'abuse',
+    label: 'App source downloads per hour',
+    window: rolling(HOUR),
+    base: 20,
+    message: 'Too many source downloads — try again later.',
   },
   {
     id: 'apps.hidden-apps',

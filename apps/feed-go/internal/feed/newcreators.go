@@ -8,6 +8,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 )
@@ -29,8 +30,17 @@ func NewCreatorBoardID(boardColor string) string {
 	return "images-new"
 }
 
-// NewCreatorBoards reads getNewCreatorUserIds' cached board for image.getInfinite's `newCreators`
-// (no maxFollowers: the procedure never sets it). Only a fresh entry is answered: Node rebuilds a
+// NewCreatorModelBoardID is getNewCreatorBoardId('models', domain), model.getAll's `newCreators`
+// board: red has its own; every other color, or none, reads the SFW one.
+func NewCreatorModelBoardID(boardColor string) string {
+	if boardColor == "red" {
+		return "new_creators-red"
+	}
+	return "new_creators"
+}
+
+// NewCreatorBoards reads getNewCreatorUserIds' cached board for image.getInfinite's and model.getAll's
+// `newCreators` (no maxFollowers: neither procedure sets it). Only a fresh entry is answered: Node rebuilds a
 // missing one from the database and refreshes an expired one (or serves it stale while another
 // caller holds the lock, which this service cannot tell), so those fall back (`new-creators-miss`,
 // `new-creators-stale`), as does a read error (`new-creators-read-failed`: Node fails open to the
@@ -38,7 +48,8 @@ func NewCreatorBoardID(boardColor string) string {
 type NewCreatorBoards struct {
 	Cache  redis.UniversalClient
 	Prefix string
-	// Now is the staleness clock (nil = time.Now; tests replace it).
+	// Now is the staleness clock (nil = clock.Now, eval mode's frozen instant or the wall clock; tests
+	// replace it).
 	Now func() time.Time
 }
 
@@ -54,7 +65,7 @@ func (b *NewCreatorBoards) UserIDs(ctx context.Context, boardID string) ([]int, 
 	if err != nil {
 		return nil, fallback.Wrap("new-creators-read-failed", err)
 	}
-	now := time.Now
+	now := clock.Now
 	if b.Now != nil {
 		now = b.Now
 	}

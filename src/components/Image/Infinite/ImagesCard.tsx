@@ -1,3 +1,4 @@
+import dynamic from 'next/dynamic';
 import { imageStatsToReactionMetrics } from '~/components/Reaction/image-reaction-metrics';
 import { Alert, Anchor, Badge, Loader, Text, ThemeIcon } from '@mantine/core';
 import { Tooltip } from '~/components/MantineOverlays';
@@ -54,7 +55,11 @@ import {
   getImagesCardFooterHeight,
   isImagesCardFooterOneRow,
 } from '~/components/Image/Infinite/images-card-footer';
+import { isImageShownBlocked } from '~/shared/utils/image-blocked';
 import classes from './ImagesCard.module.scss';
+
+// Only feeds with songs, behind the music flag, load the Song Card and the player store it uses.
+const SongCard = dynamic(() => import('~/components/Music/SongCard').then((m) => m.SongCard));
 
 function getDialogState<T extends { id?: number }>(imageId: number, images: T[] = []) {
   const index = images.findIndex((x) => x.id === imageId);
@@ -72,6 +77,9 @@ export function ImagesCard({
   height: number;
   width?: number;
 }) {
+  const features = useFeatureFlags();
+  if (features.music && data.type === MediaType.audio)
+    return <SongCard data={data} height={height} />;
   return (
     <HatTurfCardProvider>
       <ImagesCardContent data={data} height={height} width={width} />
@@ -96,7 +104,7 @@ function ImagesCardContent({
   const image = useImageStore(data);
   const storyline = useStorylineForPost(image.postId);
 
-  const isBlocked = image.ingestion === ImageIngestionStatus.Blocked || !!image.blockedFor;
+  const isBlocked = isImageShownBlocked(image);
   const isPending = image.ingestion === ImageIngestionStatus.Pending;
   const isScanned = image.ingestion === ImageIngestionStatus.Scanned;
   const isModerator = currentUser?.isModerator;
@@ -152,6 +160,7 @@ function ImagesCardContent({
         component={TwCard}
         style={twCardStyle}
         className="border"
+        data-images-card
         impressions={[{ entityType: 'Image', entityId: image.id }]}
       >
         <ImageGuard2 image={image}>

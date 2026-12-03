@@ -138,7 +138,10 @@ import {
 import { anyTipEligible } from '~/shared/utils/creator-tip';
 import { randomInt, randomUUID } from 'crypto';
 import { MAX_RANDOM_SEED } from '~/shared/constants/generation.constants';
-import { auditPromptServer } from '~/server/services/orchestrator/promptAuditing';
+import {
+  auditPromptServer,
+  type AuditPromptOptions,
+} from '~/server/services/orchestrator/promptAuditing';
 import { isPromptCheckUnavailable } from '~/server/services/orchestrator/prompt-check-unavailable';
 import { createXGuardModerationRequest } from '~/server/services/orchestrator/orchestrator.service';
 import { submitSourceForSurface } from '~/server/services/orchestrator/orchestrator-submit-metrics';
@@ -212,6 +215,8 @@ export type GenerationContext = {
   acknowledgedSoftBlock?: boolean;
   /** Stored as `metadata.remixRun`; user-writable afterwards, like the rest of the metadata. */
   remixRun?: Record<string, unknown>;
+  /** The caller's verdict on the prompt, for the prompt audit. See `AuditPromptOptions.classified`. */
+  classified?: AuditPromptOptions['classified'];
 };
 
 /** Options for submitting a generation */
@@ -338,6 +343,8 @@ export type GenerationHandlerCtx = {
    * what-if cost estimation, where refs aren't resolved).
    */
   baseStepIndex: number;
+  /** The requester holds the `music` flag, so a song may stay audio instead of becoming a video. */
+  canUseMusic: boolean;
 };
 
 // =============================================================================
@@ -1304,6 +1311,7 @@ export async function createWorkflowStepsFromGraph({
   isGreen,
   orchestratorToken,
   acceptBoostRequired = false,
+  canUseMusic = false,
 }: {
   data: GenerationData;
   /**
@@ -1339,6 +1347,8 @@ export async function createWorkflowStepsFromGraph({
   orchestratorToken?: string;
   /** The generator's opt-in to boost-to-load. See `coverageAudience`. */
   acceptBoostRequired?: boolean;
+  /** The requester's `music` flag (`GenerationHandlerCtx.canUseMusic`). */
+  canUseMusic?: boolean;
 }): Promise<{
   steps: WorkflowStepTemplate[];
   workflowMetadata?: Record<string, unknown>;
@@ -1416,6 +1426,7 @@ export async function createWorkflowStepsFromGraph({
     user: { id: user?.id ?? 0, isModerator: !!user?.isModerator },
     // Updated per variant inside the snippets-overlay loop below.
     baseStepIndex: 0,
+    canUseMusic,
   };
 
   // Resolve seed before creating step input and metadata so both use the same value.
@@ -1683,6 +1694,7 @@ export async function createWorkflowStepsFromGraphInput({
     isWhatIf,
     sourceImageIds,
     isGreen,
+    canUseMusic: !!externalCtx.flags?.music,
   });
   return { steps, workflowMetadata, capOutput };
 }
@@ -1927,6 +1939,7 @@ export async function generateFromGraph({
   acceptBoostRequired,
   inputGate,
   remixRun,
+  classified,
 }: GenerateOptions) {
   const { data, computedKeys } = validateInput(input, externalCtx);
   await assertGraphInputsUsable(data, userId, inputGate);
@@ -1973,6 +1986,7 @@ export async function generateFromGraph({
         sourceImageIds,
         orchestratorToken: token,
         acknowledgedSoftBlock,
+        classified,
         // Observability only — see `~/server/prom/external-moderation.metrics`. Reuses the ONE
         // surface→source mapping that already exists for the submit metric rather than inventing a
         // parallel vocabulary, so the two families can never disagree about which requests are
@@ -2060,6 +2074,7 @@ export async function generateFromGraph({
     isGreen,
     orchestratorToken: token,
     acceptBoostRequired,
+    canUseMusic: !!externalCtx.flags?.music,
   });
   if (boostRequired && downloadPriority !== 'high')
     throw throwBadRequestError(BOOST_REQUIRED_MESSAGE);
@@ -2281,6 +2296,7 @@ export async function whatIfFromGraph({
     user: userId ? { id: userId, isModerator, tier: externalCtx.user.tier } : undefined,
     orchestratorToken: token,
     acceptBoostRequired,
+    canUseMusic: !!externalCtx.flags?.music,
   });
 
   // Submit what-if request to orchestrator
@@ -2833,6 +2849,13 @@ export function normalizeStepOutput(step: StepWithOutput): NormalizedBlobItem[] 
     case 'yuE2':
     case 'soniloAudioGen':
       return output.blob ? [{ ...(output.blob as AudioBlob), type: 'audio' as const }] : [];
+    case 'seedAudioGen':
+      return (
+        (output.blobs as AudioBlob[] | undefined)?.map((blob) => ({
+          ...blob,
+          type: 'audio' as const,
+        })) ?? []
+      );
     case 'polyGen': {
       // Bundle every PolyGen sibling onto a single item — the format step
       // turns this into one NormalizedModel3DOutput per generated mesh

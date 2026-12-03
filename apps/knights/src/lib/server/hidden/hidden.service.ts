@@ -10,7 +10,8 @@ import { payOutVotes } from '../progression/progression';
 import { BUCKET_LEVELS } from '../queue/feed';
 import { canVote } from '../queue/ranks';
 import {
-  notHiddenCreator,
+  servedTo,
+  paceLimits,
   pacingGate,
   type CastVoteResult,
   type QuestionOption,
@@ -24,7 +25,7 @@ import { answeredImageServable, failClosed } from '../skill-check/eligible';
 import { activeSmiteCount, resetNow, type ResetDeps } from '../smites/smites.service';
 import type { HiddenCheckSettings } from './config';
 import { gradeHiddenVotes, type CheckOutcome } from './settle';
-import { closeNotice, SMITE_NOTICE, warningNotice, type Notice } from './notices';
+import { closeNotice, SHIELD_NOTICE, SMITE_NOTICE, warningNotice, type Notice } from './notices';
 
 type Executor = Kysely<DB> | Transaction<DB>;
 
@@ -107,7 +108,7 @@ function eligibleReferences(
     .where('r.questionKey', '=', questionKey)
     .where('q.active', '=', true)
     .where('img.userId', 'is distinct from', userId)
-    .where(notHiddenCreator(userId))
+    .where(servedTo(userId))
     .$if(exclude.length > 0, (qb) => qb.where('r.id', 'not in', exclude))
     .where((eb) =>
       eb.or([
@@ -341,8 +342,9 @@ export async function answerHiddenCheck(
   const now = deps.now();
   let graded: { outcome: CheckOutcome; xp: XpDelta[]; reset: boolean } | null = null;
   let ungraded = false;
+  const limits = await paceLimits(input, deps);
   const result = await db.transaction().execute(async (trx): Promise<HiddenCheckResult> => {
-    const until = await pacingGate(trx, input, now, deps);
+    const until = await pacingGate(trx, input.userId, now, limits);
     if (until) return { status: 'limited', until };
 
     const ref = await readWithoutJit(trx, async (trx) => {
@@ -351,7 +353,7 @@ export async function answerHiddenCheck(
           .innerJoin('KnightsQuestion as q', 'q.key', 'r.questionKey')
           .select(['r.id', 'r.imageId', 'r.questionKey', 'r.status', 'r.pool', 'q.options'])
           .where('r.id', '=', input.referenceId)
-          .where(notHiddenCreator(input.userId))
+          .where(servedTo(input.userId))
           .executeTakeFirst();
       // The mod-confirmed pool's safety reads fail closed: unreadable, only the other pool is open to an answer.
       return input.skillChecks
@@ -467,7 +469,7 @@ async function settleUngraded(
 export type CheckNotice = Notice & {
   /** Unique per check: the vote's item id and time. */
   key: string;
-  consequence: 'warning' | 'smite' | 'close';
+  consequence: 'warning' | 'smite' | 'shielded' | 'close';
   /** Null when the image is no longer one the public feeds would show. */
   imageKey: string | null;
   answerLabel: string;
@@ -515,12 +517,16 @@ export async function readHiddenNotices(db: Executor, playerId: number): Promise
     const options = (row.options ?? []) as QuestionOption[];
     const labelOf = (value: string) => options.find((o) => o.value === value)?.label ?? value;
     const consequence =
-      row.consequence === 'smite' ? 'smite' : row.consequence === 'close' ? 'close' : 'warning';
+      row.consequence === 'smite' || row.consequence === 'shielded' || row.consequence === 'close'
+        ? row.consequence
+        : 'warning';
     const answerLabel = labelOf(row.answer);
     const correctLabel = row.correct ? labelOf(row.correct) : null;
     return {
       ...(consequence === 'smite'
         ? SMITE_NOTICE
+        : consequence === 'shielded'
+        ? SHIELD_NOTICE
         : consequence === 'close'
         ? closeNotice(correctLabel)
         : warningNotice(correctLabel, answerLabel)),

@@ -21,6 +21,8 @@ import {
   type ImageUploadRelayProducer,
 } from '~/utils/image-upload-relay-producer';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { sniffUploadMediaMimeType } from '~/shared/utils/image-magic-bytes';
+import { logUploadContentType } from '~/server/utils/upload-content-type';
 
 // FALLBACK upload path, for clients that cannot reach the storage host directly.
 //
@@ -374,10 +376,24 @@ async function runRelay(
     const contentTypeHeader = req.headers['content-type'];
     const contentType = Array.isArray(contentTypeHeader) ? contentTypeHeader[0] : contentTypeHeader;
 
+    // The object is stored under what its bytes are, never the declared header.
+    const sniffed = sniffUploadMediaMimeType(body);
+    const storedType = sniffed ?? 'application/octet-stream';
+
     try {
       // `uploadImageBufferToStore` returns { key, backend }; the direct presign route
       // calls the same value `id` in its response, so keep the wire shape identical.
-      const { key } = await uploadImageBufferToStore(body, { contentType });
+      const { key } = await uploadImageBufferToStore(body, { contentType: storedType });
+      if (sniffed !== contentType)
+        logUploadContentType({
+          route: 'relay',
+          reason: sniffed ? 'mismatch' : 'unrecognised-bytes',
+          userId,
+          key,
+          declared: contentType,
+          derived: sniffed ?? undefined,
+          stored: storedType,
+        });
       // After the store write: the store mints the key. A refusal (when on) wastes at most one
       // relay body, which is capped small.
       if (withholdUnrecordedUploadKey(res, await recordUploadKeyOwner(key, userId)))

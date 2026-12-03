@@ -29,6 +29,7 @@ import { setVideoThumbnailSchema } from '~/server/schema/image.schema';
 import { createPostWithImagesSchema, postAddImageInput } from '~/server/schema/post.schema';
 import { purchasableRewardUpsertSchema } from '~/server/schema/purchasable-reward.schema';
 import { userProfileUpdateSchema } from '~/server/schema/user-profile.schema';
+import { profilePictureSchema } from '~/server/schema/user.schema';
 import {
   COVER_IMAGE_UNAVAILABLE_MESSAGE,
   resolveCoverImageId,
@@ -42,7 +43,12 @@ import {
   updateEntityImages,
   type AssertPostOwnedBy,
 } from '~/server/services/image.service';
-import { CLIENT_IMAGE_COLUMNS, pickClientImageColumns } from '~/server/utils/image-columns';
+import {
+  CLIENT_IMAGE_COLUMNS,
+  pickClientImageColumns,
+  pickClientStillImageColumns,
+} from '~/server/utils/image-columns';
+import { dealCopyCheckFor } from '~/server/services/__tests__/deal-file-copy.fake';
 
 const URL_KEY = '3f6c2b91-0d84-4a15-9e70-c2b8a4d15e33';
 const OWNER = 7;
@@ -204,6 +210,28 @@ describe('route inputs: server-owned image columns', () => {
     expect(parsed.index).toBe(3);
     expect(postAddImageInput.safeParse(withServerColumns({ index: -1 })).success).toBe(false);
     expect(postAddImageInput.safeParse(withServerColumns({ index: 0.5 })).success).toBe(false);
+  });
+});
+
+describe('a song in a cover or profile picture field', () => {
+  const song = { url: URL_KEY, type: 'audio' };
+
+  it.each(ROUTE_IMAGE_FIELDS.filter(([, , o]) => o.keepsId))('%s refuses it', (_route, schema) => {
+    expect(schema.safeParse(song).success).toBe(false);
+  });
+
+  it('user.update profilePicture refuses it', () => {
+    expect(profilePictureSchema.safeParse(song).success).toBe(false);
+  });
+
+  it('the insert these fields share refuses it, whoever calls it', () => {
+    expect(() => pickClientStillImageColumns(song)).toThrow(
+      expect.objectContaining({ code: 'BAD_REQUEST' })
+    );
+    expect(pickClientStillImageColumns({ url: URL_KEY, type: 'video' })).toEqual({
+      url: URL_KEY,
+      type: 'video',
+    });
   });
 });
 
@@ -461,6 +489,27 @@ describe('entity image writers', () => {
     });
   });
 
+  it("updateEntityImages refuses to link the caller's own image when it is a deal file's scan copy", async () => {
+    dbMock.dbWrite.imageConnection.findMany.mockResolvedValue([] as never);
+    dbMock.dbWrite.image.count.mockResolvedValue(1 as never);
+    const prior = dbMock.dbWrite.$queryRaw.getMockImplementation();
+    dbMock.dbWrite.$queryRaw.mockImplementation(dealCopyCheckFor(555));
+    try {
+      await expect(
+        updateEntityImages({
+          images: [{ id: 555, url: URL_KEY, type: 'image' }],
+          userId: OWNER,
+          entityType: 'Bounty',
+          entityId: 1,
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(dbMock.dbWrite.imageConnection.createMany).not.toHaveBeenCalled();
+    } finally {
+      if (prior) dbMock.dbWrite.$queryRaw.mockImplementation(prior);
+      else dbMock.dbWrite.$queryRaw.mockReset();
+    }
+  });
+
   describe('links the edit form was not shown', () => {
     let linked: number[];
     // Applies each deleteMany to `linked`, so a test reads which links survive the save.
@@ -660,7 +709,8 @@ describe('resolveCoverImageId', () => {
       assertUrlUsable: vi.fn().mockResolvedValue(undefined),
       createImage: createImageDep,
       logExistenceUnknown: vi.fn(),
-      assertNotRestricted: vi.fn().mockResolvedValue(undefined),
+      assertUsableAsCover: vi.fn().mockResolvedValue(undefined),
+      computeBlurhash: vi.fn().mockResolvedValue(null),
     };
     const { id: _id, ...cover } = withServerColumns();
 

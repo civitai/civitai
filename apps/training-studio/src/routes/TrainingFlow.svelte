@@ -2,7 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import { IconCheck, IconArrowLeft, IconHistory } from '@tabler/icons-svelte';
   import { backend, hostConfig, navigate } from '$lib/host';
-  import { isMatureNsfwLevel, ratingBreakdown } from '$lib/nsfw-rating';
+  import { higherNsfwRating, isMatureNsfwLevel, ratingBreakdown } from '$lib/nsfw-rating';
   import { submitNotice } from '$lib/submit-notice.svelte';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import SelectStep from './SelectStep.svelte';
@@ -20,8 +20,12 @@
     buildTrainingRuns,
     stampMature,
     defaultRunParams,
+    reseedRunParams,
+    type StepSeed,
     isLabeled,
+    isImgMature,
     isTrainable,
+    applyRatingAnswer,
     expandedCount,
     repeatsOf,
     selectionTakesRepeats,
@@ -96,8 +100,9 @@
   let excludeTags = $state<string[]>([...JUNK_TAGS]);
   let excludeCharacter = $state(true);
   let excludeSource = $state(true);
-  // Review-step fields, owned here for the same reason. Name and prompts remember what they were seeded
-  // from: while unedited they follow a changed trigger / dataset, once edited they're kept. Empty
+  // Review-step fields (the name is also asked on Select), owned here for the same reason. Name and
+  // prompts remember what they were seeded from: while unedited they follow a changed trigger /
+  // dataset, once edited they're kept. Empty
   // `samplePrompts` means unseeded — Review never lets the list reach zero.
   let reviewName = $state('');
   let reviewNameSeed: string | null = null;
@@ -107,6 +112,8 @@
   // The trigger and LoRA type the current Review params were seeded with.
   let paramsSeedTrigger = '';
   let paramsSeedLoraType = '';
+  // What the last Review seed counted, so untouched steps can follow a later image-count change.
+  let paramsSeedAt: StepSeed | undefined;
   let presetType = $state('');
   let openAdvanced = $state('');
   let acknowledgedAdvanced = $state<Record<string, boolean>>({});
@@ -203,6 +210,7 @@
           promptsSeed,
           paramsSeedTrigger,
           paramsSeedLoraType,
+          paramsSeedAt,
           submitKey,
         },
         entries
@@ -230,6 +238,7 @@
     runParams = s.runParams;
     paramsSeedTrigger = s.paramsSeedTrigger;
     paramsSeedLoraType = s.paramsSeedLoraType;
+    paramsSeedAt = s.paramsSeedAt;
     presetType = s.presetType;
     if (s.submitKey) submitKey = s.submitKey;
     images = draft.images;
@@ -270,16 +279,10 @@
   });
   const matureCount = $derived(
     trainsPairs
-      ? readyPairs.filter(
-          (p) => isMatureNsfwLevel(p.before.nsfwLevel) || isMatureNsfwLevel(p.after?.nsfwLevel)
+      ? readyPairs.filter((p) =>
+          isMatureNsfwLevel(higherNsfwRating(p.before.nsfwLevel, p.after?.nsfwLevel))
         ).length
-      : images.filter((i) => isTrainable(i) && isMatureNsfwLevel(i.nsfwLevel)).length
-  );
-  // A pair counts once whatever its two sides were rated, so pairs get no breakdown.
-  const matureRatings = $derived(
-    trainsPairs
-      ? []
-      : ratingBreakdown(images.filter(isTrainable).map((i) => i.nsfwLevel)).filter((r) => r.mature)
+      : images.filter(isImgMature).length
   );
 
   // The blobs the submit sends (buildTrainingRuns / pairItems), keyed order-free.
@@ -292,29 +295,40 @@
   // The server's count under the v2 rating, for the dataset it was made for. Until it answers, or when
   // the rating is off for this user, Review counts from the upload rating as before.
   let ratedMature = $state<{ key: string; count: number } | null>(null);
+  // Whether the server answered with the v2 rating on, so the Data step offers its filters.
+  let ratingV2 = $state(false);
   const RATING_POLLS = 6;
   const RATING_POLL_MS = 5000;
+  // On the Data step, after uploads stop landing, so new images are rated before Review.
+  const RATING_SETTLE_MS = 3000;
   $effect(() => {
-    // After the readiness wait, so Review never reads every file for both at once.
-    if (step !== 3 || !readinessSettled) return;
+    const onData = step === 2 && !trainsPairs;
+    // On Review, after the readiness wait, so Review never reads every file for both at once.
+    if (!onData && (step !== 3 || !readinessSettled)) return;
     const be = backend();
     if (!be.datasetRating) return;
-    const ids = datasetBlobIds;
+    // Keyed on the dataset: setting verdicts re-derives the array, and must not ask again.
     const key = datasetKey;
+    const ids = untrack(() => datasetBlobIds);
+    if (ids.length === 0) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const ask = async (poll: number) => {
       try {
         const res = await be.datasetRating!(ids);
         if (stopped || !res.enabled) return;
-        ratedMature = { key, count: res.matureCount };
+        ratingV2 = true;
+        // The letter chips go away under the v2 rating: a letter filter left on would hide images.
+        if (untrack(() => dataFilter).startsWith('rating:')) dataFilter = 'all';
+        const count = applyRatingAnswer(untrack(() => images), res);
+        if (count !== undefined) ratedMature = { key, count };
         if (res.unrated > 0 && poll < RATING_POLLS)
           timer = setTimeout(() => void ask(poll + 1), RATING_POLL_MS);
       } catch {
         // the upload rating's count stands
       }
     };
-    void ask(1);
+    timer = setTimeout(() => void ask(1), onData ? RATING_SETTLE_MS : 0);
     return () => {
       stopped = true;
       clearTimeout(timer);
@@ -322,6 +336,20 @@
   });
   const reviewMatureCount = $derived(
     ratedMature?.key === datasetKey ? ratedMature.count : matureCount
+  );
+  // A pair counts once, at the higher of its two ratings. A dataset counted by v2 verdict (the
+  // server's count for pairs, each image's for singles) gets no breakdown: the letters may disagree.
+  const matureRatings = $derived(
+    (trainsPairs
+      ? ratedMature?.key === datasetKey
+        ? []
+        : ratingBreakdown(
+            readyPairs.map((p) => higherNsfwRating(p.before.nsfwLevel, p.after?.nsfwLevel))
+          )
+      : images.some((i) => i.v2Mature !== undefined)
+      ? []
+      : ratingBreakdown(images.filter(isTrainable).map((i) => i.nsfwLevel))
+    ).filter((r) => r.mature)
   );
 
   // Review holds Start until the orchestrator would take every dataset file, for the dataset it was made for.
@@ -361,8 +389,8 @@
     readinessView.kind === 'ready' || readinessView.kind === 'off'
   );
   // An edit pair goes as a whole, so Remove counts the pairs it takes out.
-  const readinessUnusableCount = $derived.by(() => {
-    if (readinessView.kind !== 'unusable') return undefined;
+  const readinessRemoveCount = $derived.by(() => {
+    if (readinessView.kind !== 'unusable' && readinessView.kind !== 'slow') return undefined;
     const gone = new Set(readinessView.blobIds);
     if (!trainsPairs) return gone.size;
     return pairs.filter((p) => gone.has(p.before.blobId ?? '') || gone.has(p.after?.blobId ?? ''))
@@ -436,7 +464,8 @@
   function enterReview() {
     if (!selection) return;
     const t = runTrigger.trim();
-    if (reviewNameSeed === null || reviewName === reviewNameSeed) {
+    // A name typed on Select counts as edited: only a blank or still-seeded name follows the trigger.
+    if (!reviewName.trim() || reviewName === reviewNameSeed) {
       reviewName = t;
       reviewNameSeed = t;
     }
@@ -452,21 +481,24 @@
       promptsSeed = { labels, prompts: JSON.stringify(samplePrompts) };
     }
     const { loraType } = selection;
+    const seed = trainsPairs ? undefined : { imageCount: trainableCount, media: selection.media };
     runParams = Object.fromEntries(
       selection.runs.map((run) => {
         const key = runParamsKey(run);
-        const existing = runParams[key];
-        // Params still at the previous seed's defaults follow a trigger change (shuffle/keep) or a
-        // LoRA type change (network size).
-        const untouched =
-          existing &&
-          JSON.stringify(existing) ===
-            JSON.stringify(defaultRunParams(run, paramsSeedTrigger, paramsSeedLoraType));
-        return [key, existing && !untouched ? { ...defaultRunParams(run, t, loraType), ...existing } : defaultRunParams(run, t, loraType)];
+        return [
+          key,
+          reseedRunParams(
+            run,
+            runParams[key],
+            { trigger: paramsSeedTrigger, loraType: paramsSeedLoraType, seed: paramsSeedAt },
+            { trigger: t, loraType, seed }
+          ),
+        ];
       })
     );
     paramsSeedTrigger = t;
     paramsSeedLoraType = loraType;
+    paramsSeedAt = seed;
     leaveData();
     step = 3;
   }
@@ -596,6 +628,7 @@
 
   {#if step === 1}
     <Select
+      bind:name={reviewName}
       {prices}
       {enabledModelFlags}
       initial={selection}
@@ -628,10 +661,12 @@
     <Data
       {selection}
       {prices}
+      {ratingV2}
       findReplace={enabledModelFlags.includes(TAG_FIND_REPLACE_FLAG_KEY)}
       {reuseItems}
       bind:images
       bind:trigger
+      name={reviewName}
       bind:labelMode
       bind:autoLabel
       bind:filter={dataFilter}
@@ -661,7 +696,7 @@
       matureCount={reviewMatureCount}
       {matureRatings}
       readiness={readinessView}
-      {readinessUnusableCount}
+      {readinessRemoveCount}
       onCheckReadinessAgain={() => readinessRound++}
       onRemoveFiles={removeDatasetFiles}
       onStart={start}

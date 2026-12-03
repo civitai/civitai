@@ -82,8 +82,21 @@ CREATE TABLE "Image" (
   poi                 boolean NOT NULL DEFAULT false,
   "acceptableMinor"   boolean NOT NULL DEFAULT false,
   "modelRestricted"   boolean NOT NULL DEFAULT false,
-  "tosViolation"      boolean NOT NULL DEFAULT false
+  "tosViolation"      boolean NOT NULL DEFAULT false,
+  "firstVisibleAt"    timestamp(3)
 );
+
+-- source: packages/civitai-db-schema/prisma/programmability/image_post_triggers.sql
+CREATE FUNCTION image_sort_at(
+  published_at timestamp, scanned_at timestamp, created_at timestamp, first_visible_at timestamp
+) RETURNS timestamp
+  LANGUAGE sql IMMUTABLE AS
+$$
+SELECT GREATEST(
+  published_at, scanned_at, created_at,
+  CASE WHEN first_visible_at <= published_at + interval '7 days' THEN first_visible_at END
+)
+$$;
 
 CREATE TABLE "ImageResourceNew" (
   "imageId"        integer NOT NULL,
@@ -240,7 +253,20 @@ CREATE TABLE "ResourceReview" (
   recommended      boolean NOT NULL DEFAULT true,
   details          text,
   "userId"         integer NOT NULL,
-  "postId"         integer
+  "postId"         integer,
+  exclude          boolean NOT NULL DEFAULT false,
+  "tosViolation"   boolean NOT NULL DEFAULT false,
+  "createdAt"      timestamp(3) NOT NULL DEFAULT now()
+);
+
+-- listModelStake's engagements (the personal Hot lead, internal/modelfeed).
+CREATE TYPE "ModelEngagementType" AS ENUM ('Favorite', 'Hide', 'Mute', 'Notify');
+CREATE TABLE "ModelEngagement" (
+  "userId"    integer NOT NULL,
+  "modelId"   integer NOT NULL,
+  type        "ModelEngagementType" NOT NULL,
+  "createdAt" timestamp(3) NOT NULL DEFAULT now(),
+  PRIMARY KEY ("userId", "modelId")
 );
 
 CREATE TABLE "Placement" (

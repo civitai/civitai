@@ -4,12 +4,13 @@ import { db } from '$lib/server/db';
 import { joinOrder } from '$lib/server/join.service';
 import { moderatorStats } from '$lib/server/inquisitor/context';
 import { inquisitorQueueOpen } from '$lib/server/inquisitor/mode';
-import { getPlayerStatus } from '$lib/server/player-status';
+import { requestPlayerStatus } from '$lib/server/request-reads';
 import { queueDeps } from '$lib/server/queue/runtime';
 import { railFor } from '$lib/server/rail-runtime';
 import { consented, requireMember } from '$lib/server/membership';
 import { dismissWhatsNew, readNotices, recordConsent } from '$lib/server/seen';
 import { seenStore } from '$lib/server/seen-runtime';
+import { skillChecks } from '$lib/server/skill-check/runtime';
 import { isReturningPlayer, whatsNewCopy } from '$lib/whats-new';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -34,8 +35,12 @@ export const load: PageServerLoad = async ({ locals }) => {
       whatsNew: null,
       needsConsent: false,
       inquisitor: {
-        stats: await optional('inquisitor stats', () =>
-          moderatorStats(db, { moderatorId: locals.user.id, now: queueDeps.now() })
+        stats: await optional('inquisitor stats', async () =>
+          moderatorStats(db, {
+            moderatorId: locals.user.id,
+            now: queueDeps.now(),
+            poolCap: (await skillChecks()).poolCap,
+          })
         ),
       },
     };
@@ -48,7 +53,7 @@ export const load: PageServerLoad = async ({ locals }) => {
     .executeTakeFirst();
 
   // The status and the Watch streak also feed the header's stat pills through page data.
-  const status = player ? await getPlayerStatus(db, locals.user.id) : null;
+  const status = player ? await requestPlayerStatus(db, locals) : null;
   const now = queueDeps.now();
   const playerId = locals.user.id;
   // The recap card replaces the daily popup: yesterday's verdicts, read whether or not they were already seen. The page marks

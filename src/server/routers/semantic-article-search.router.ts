@@ -4,6 +4,7 @@ import { refuseProfaneSearch } from '~/server/utils/refuse-profane-search';
 import { semanticArticleSearchSchema } from '~/server/schema/semantic-article-search.schema';
 import { searchSemanticArticles } from '~/server/services/semantic-article-search.service';
 import { isFlagProtected, publicProcedure, router } from '~/server/trpc';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 
 export const semanticArticleSearchRouter = router({
   search: publicProcedure
@@ -20,7 +21,12 @@ export const semanticArticleSearchRouter = router({
     .use(refuseProfaneSearch)
     .query(async ({ input, ctx }) => {
       const started = Date.now();
-      const result = await searchSemanticArticles({ input, user: ctx.user, track: ctx.track });
+      const result = await searchSemanticArticles({
+        input,
+        user: ctx.user,
+        asModerator: actsAsModerator(ctx),
+        track: ctx.track,
+      });
       const latencyMs = Date.now() - started;
 
       if (!input.cursor) {

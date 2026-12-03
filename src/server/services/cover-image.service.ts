@@ -2,6 +2,7 @@ import { TRPCError } from '@trpc/server';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import type { ImageReferenceInput, ImageSchema } from '~/server/schema/image.schema';
+import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import { createImage } from '~/server/services/image.service';
 import {
   assertClientImageUrlsUsable,
@@ -9,6 +10,13 @@ import {
   COVER_IMAGE_UNAVAILABLE_MESSAGE,
 } from '~/server/services/image-url-ownership';
 import { pickClientImageColumns } from '~/server/utils/image-columns';
+import {
+  blurhashMetadata,
+  type ImageBlurhash,
+  tryComputeImageBlurhash,
+} from '~/server/utils/image-blurhash';
+import { maxImageFileSize } from '~/server/common/constants';
+import { MediaType } from '~/shared/utils/prisma/enums';
 import { isRestrictedImage, RESTRICTED_IMAGE_REASON } from '~/shared/utils/restricted-image';
 import { checkFileExists, getImageUploadBackend } from '~/utils/s3-utils';
 
@@ -127,8 +135,10 @@ export type CoverImageDeps = {
    * no-op measurable.
    */
   logExistenceUnknown: (args: { userId: number }) => void;
-  /** Throws {@link RESTRICTED_COVER_IMAGE_MESSAGE} for an image restricted by its base model. */
-  assertNotRestricted: (id: number) => Promise<void>;
+  /** Refuses an image no cover may use: one its base model restricts, or a deal file's scan copy. */
+  assertUsableAsCover: (id: number) => Promise<void>;
+  /** The blurhash placeholder read from the stored object, or `null` when it could not be computed. */
+  computeBlurhash: (url: string) => Promise<ImageBlurhash | null>;
 };
 
 export const RESTRICTED_COVER_IMAGE_MESSAGE = `This image can't be used as a cover: ${RESTRICTED_IMAGE_REASON}.`;
@@ -137,13 +147,14 @@ const restrictedCoverError = () =>
   new TRPCError({ code: 'BAD_REQUEST', message: RESTRICTED_COVER_IMAGE_MESSAGE });
 
 /** A missing id passes. */
-async function assertNotRestricted(id: number) {
+async function assertUsableAsCover(id: number) {
   // primary: guards the cover write, so a just-flagged image is seen.
   const image = await dbWrite.image.findUnique({
     where: { id },
     select: { nsfwLevel: true, modelRestricted: true },
   });
   if (image && isRestrictedImage(image)) throw restrictedCoverError();
+  await assertNotDealFileImages([id], 'used here');
 }
 
 /** Reused rows must belong to the caller — see `findReusableImageId` below for why. */
@@ -241,18 +252,49 @@ export const productionCoverImageDeps: CoverImageDeps = {
   findReusableImageId,
   objectExists: objectExistsInUploads,
   assertUrlUsable: async ({ url, userId, uploaderId }) => {
-    await assertClientImageUrlsUsable({ urls: [url], userId });
-    await assertClientKeysIssuedToCaller({ urls: [url], userId, alsoIssuedTo: uploaderId });
+    await assertClientImageUrlsUsable({ urls: [url], userId, site: 'cover-image' });
+    await assertClientKeysIssuedToCaller({
+      urls: [url],
+      userId,
+      alsoIssuedTo: uploaderId,
+      site: 'cover-image',
+    });
   },
   logExistenceUnknown,
-  assertNotRestricted,
+  assertUsableAsCover,
   // 🔴 Wrapped, not referenced directly. Reading `createImage` here would read it at MODULE
   // LOAD, and this module is now in the import graph of the article + challenge services —
   // so every existing test that wholesale-`vi.mock`s `image.service` without re-stubbing
   // `createImage` would fail to even import ("No 'createImage' export is defined on the mock"),
   // taking the whole test file down. Deferring the read to call time keeps those suites intact.
   createImage: (args) => createImage(args),
+  computeBlurhash: blurhashFromUploads,
 };
+
+/**
+ * Bounds the object read on the save path. It runs after the existence probe, so when the bucket
+ * is degraded the two stack; a timeout only loses the placeholder.
+ */
+export const COVER_IMAGE_BLURHASH_TIMEOUT_MS = 3000;
+
+async function blurhashFromUploads(url: string): Promise<ImageBlurhash | null> {
+  const { probeStoredImageWithBytes } = await import('~/server/utils/stored-image-probe');
+  try {
+    const { bytes } = await probeStoredImageWithBytes(url, {
+      maxBytes: maxImageFileSize,
+      timeoutMs: COVER_IMAGE_BLURHASH_TIMEOUT_MS,
+    });
+    return await tryComputeImageBlurhash(bytes, { source: 'cover-image' });
+  } catch (e) {
+    logToAxiom({
+      type: 'warning',
+      name: 'image-blurhash',
+      source: 'cover-image',
+      message: e instanceof Error ? e.message : String(e),
+    });
+    return null;
+  }
+}
 
 export async function resolveCoverImageId(
   {
@@ -280,13 +322,16 @@ export async function resolveCoverImageId(
   if (id != null) {
     await assertOwnership?.(id);
     // Keeping the cover already set (`currentCoverId`) is not choosing it, so a later flag doesn't block other edits.
-    if (id !== currentCoverId) await deps.assertNotRestricted(id);
+    if (id !== currentCoverId) await deps.assertUsableAsCover(id);
     return id;
   }
 
   const reusable = await deps.findReusableImageId({ url: image.url, userId, currentCoverId });
   if (reusable) {
-    if (reusable.restricted && reusable.id !== currentCoverId) throw restrictedCoverError();
+    if (reusable.id !== currentCoverId) {
+      if (reusable.restricted) throw restrictedCoverError();
+      await deps.assertUsableAsCover(reusable.id);
+    }
     return reusable.id;
   }
 
@@ -311,6 +356,21 @@ export async function resolveCoverImageId(
 
   // After the bucket check, so both refusals cost the same round-trip.
   await deps.assertUrlUsable({ url: image.url, userId, uploaderId });
-  const created = await deps.createImage({ ...pickClientImageColumns(image), userId });
+
+  // A key uploaded outside the main app's preprocessor (Creator Studio, the public API) arrives
+  // without a blurhash, and `MediaHash` draws nothing without one: a blurred cover would be an
+  // empty box rather than the blurred placeholder every other surface shows.
+  const isImage = (image.type ?? MediaType.image) === MediaType.image;
+  const blur = !image.hash && isImage ? await deps.computeBlurhash(image.url) : null;
+  const columns = blur
+    ? {
+        ...image,
+        hash: blur.hash,
+        width: image.width ?? blur.width,
+        height: image.height ?? blur.height,
+        metadata: { ...image.metadata, ...blurhashMetadata(blur) },
+      }
+    : image;
+  const created = await deps.createImage({ ...pickClientImageColumns(columns), userId });
   return created.id;
 }

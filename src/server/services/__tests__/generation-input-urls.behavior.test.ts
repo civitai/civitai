@@ -1,3 +1,4 @@
+import { serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { randomUUID } from 'crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { TRPCError } from '@trpc/server';
@@ -30,6 +31,12 @@ vi.mock('~/server/flipt/client', () => ({
     (flag === 'app-block-refuse-external-sources' && holder.refuseExternalApp === true),
   // The App Blocks source flags' read: null is a flag that could not be evaluated.
   isFliptSync: (flag: string) =>
+    flag === 'app-block-source-scanned-rows'
+      ? holder.scannedRows
+      : flag === 'app-block-refuse-external-sources'
+      ? holder.refuseExternalApp
+      : null,
+  readFliptBoolean: async (flag: string) =>
     flag === 'app-block-source-scanned-rows'
       ? holder.scannedRows
       : flag === 'app-block-refuse-external-sources'
@@ -117,12 +124,13 @@ beforeAll(async () => {
     CREATE TABLE "CsamReport" (id int PRIMARY KEY, "userId" int, images jsonb NOT NULL DEFAULT '[]');
     CREATE TABLE "Report" (id int PRIMARY KEY, reason text NOT NULL);
     CREATE TABLE "UserReport" ("userId" int NOT NULL, "reportId" int NOT NULL);
+    ${serverCopyTablesSql};
   `);
 });
 
 beforeEach(async () => {
   await holder.db.exec(`
-    TRUNCATE "Post", "Image", "CsamReport", "Report", "UserReport";
+    TRUNCATE "Post", "Image", "CsamReport", "Report", "UserReport", "ServiceDealReviewImage", "ServiceDealFileEntry", "ServiceDealFile";
     INSERT INTO "Post" (id, "publishedAt") VALUES (1, now() - interval '1 day');
   `);
   redis.clear();
@@ -170,6 +178,12 @@ describe('assertGenerationInputUrlsUsable', () => {
   it("accepts the caller's own image, whatever its post", async () => {
     await givenImage({ userId: CALLER, postId: null });
     expect(await outcome()).toBe('accepted');
+  });
+
+  it("refuses a service review's copy, its buyer's own image included", async () => {
+    await givenImage({ userId: CALLER, postId: null });
+    await holder.db.exec(`INSERT INTO "ServiceDealReviewImage" VALUES (1, 100)`);
+    expect(await outcome()).toBe('refused');
   });
 
   it.each([

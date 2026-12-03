@@ -2,6 +2,7 @@ import { useShowEventCosmetics } from '~/providers/BrowserSettingsProvider';
 import { useLocalStorage } from '@mantine/hooks';
 import { useState, useEffect, useRef, createContext, useContext } from 'react';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
+import { WithheldMedia } from '~/components/EdgeMedia/WithheldMedia';
 import { useOptionalCivitaiSessionContext } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import { RetractedMedia } from '~/components/RetractedMedia/RetractedMedia';
 import { useRetractedMedia } from '~/components/RetractedMedia/retracted-media';
@@ -31,6 +32,7 @@ import type { MediaType } from '~/shared/utils/prisma/enums';
 import type { ImageMetadata, VideoMetadata } from '~/server/schema/media.schema';
 import type { EmblaCarouselType } from 'embla-carousel';
 import { Embla } from '~/components/EmblaCarousel/EmblaCarousel';
+import { isSongDetail, SongDetailStage } from '~/components/Music/SongDetail/SongDetailStage';
 import type { DetailText } from '~/components/Image/Detail/detail-items';
 import { TextSlide } from '~/components/Image/DetailV2/TextSlide';
 import { allowNativeDragStart, watchTouchDrag } from '~/components/EmblaCarousel/watchTouchDrag';
@@ -42,14 +44,18 @@ type ImageDetailCarouselProps = {
 type ImageProps = {
   id: number;
   nsfwLevel: number;
-  url: string;
+  /** Null when the server withholds the media (a block, to its owner). */
+  url: string | null;
   height: number | null;
   width: number | null;
   type: MediaType;
   name: string | null;
   metadata?: MixedObject | ImageMetadata | VideoMetadata | null;
   eventDecoration?: WornDecoration;
+  user?: { id: number; username?: string | null };
   ingestion?: string | null;
+  /** `image.get`'s: the owner loads this blocked image from the owner retracted-media route. */
+  ownerRetractedMedia?: boolean;
 };
 type CarouselItem =
   | { type: 'image'; key: string; image: ImageProps }
@@ -258,8 +264,8 @@ export function ImageDetailCarousel({
     <div ref={ref} className="relative flex min-h-0 flex-1 items-stretch justify-stretch">
       <Embla
         withControls={canNavigate}
-        // min-w-0 here and on each slide: a text slide's words are not allowed to widen the
-        // carousel or the slide past the stage, which clips the slide on the right.
+        // min-w-0 here and on each slide: a slide's content (a text slide's words, a song stage)
+        // must not widen the carousel or the slide past the stage.
         className="min-w-0 flex-1"
         onSlideChange={handleSlideChange}
         setEmbla={handleSetEmbla}
@@ -372,6 +378,18 @@ function ImageContent({
     });
   };
 
+  // A song withheld from its owner has no url: it shows as withheld media below.
+  const song =
+    isSongDetail(image, features) && image.user && image.url
+      ? { ...image, user: image.user, url: image.url }
+      : null;
+  if (song)
+    return (
+      <ImageGuardContent image={image} {...connect}>
+        {(safe) => <SongDetailStage image={song} revealed={safe} />}
+      </ImageGuardContent>
+    );
+
   return (
     <ImageGuardContent image={image} {...connect}>
       {(safe) => (
@@ -402,12 +420,14 @@ function ImageContent({
               className="max-h-full w-auto max-w-full"
               controls={active}
             />
+          ) : !image.url ? (
+            <WithheldMedia />
           ) : (
             <EdgeMedia
               // `src`, `name`, `type`, `anim` and `original`: the props that shape the request,
               // shared with the shell's preload of this image (see `image-detail-main-media`) so
               // the two cannot ask for different URLs.
-              {...imageDetailMediaProps(image)}
+              {...imageDetailMediaProps({ ...image, url: image.url })}
               alt={image.name ?? undefined}
               imageId={image.id}
               className="max-h-full w-auto max-w-full"
@@ -463,6 +483,7 @@ function ImageContent({
             <ImageStickerOverlay
               imageId={image.id}
               wearsHat={showEventCosmetics && !!image.eventDecoration}
+              isVideo={image.type === 'video'}
             />
           )}
           {safe && active && takesHats(image) && <HatTurfDetailLayer imageId={image.id} />}

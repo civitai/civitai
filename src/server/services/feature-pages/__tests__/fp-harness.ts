@@ -108,7 +108,7 @@ export const platform = {
   /** Per comment: the newest `at` applied, and the site verdict each token was posted with. */
   lastAt: new Map<number, string>(),
   tokenSite: new Map<string, string>(),
-  readback: null as null | ((items: unknown[]) => unknown[]),
+  readback: null as null | ((items: unknown[], url: URL) => unknown[]),
   /** Called as a post is received, before it is applied: to land a change mid-send. */
   onPost: null as null | ((body: Record<string, any>) => Promise<void> | void),
   /** Drop the next reply after applying it, post or verdict (a lost response). */
@@ -285,8 +285,16 @@ export async function platformReply(url: URL, init: RequestInit): Promise<Respon
           stale: true,
         });
       if (!subjectKnown(body.subject)) return json(404, { code: 'unknown_subject' });
-      if (/^\d*$/.test(String(body.authorName ?? '')))
-        return json(400, { code: 'bad_request', message: 'authorName' });
+      // As the platform: a display name of 1 to 60 characters, digits included.
+      if (
+        typeof body.authorName !== 'string' ||
+        body.authorName.length < 1 ||
+        body.authorName.length > 60
+      )
+        return json(400, {
+          code: 'bad_request',
+          message: 'authorName is required: a display name of 1 to 60 characters',
+        });
       if (body.text !== null && !(body.text.length >= 1 && body.text.length <= 4000))
         return json(400, { code: 'bad_request', message: 'text' });
       if (platform.erasedUids.has(body.uid)) return json(409, { code: 'erased' });
@@ -414,15 +422,32 @@ export async function platformReply(url: URL, init: RequestInit): Promise<Respon
           removed: platform.removed.has(p.sourceId as number) || undefined,
           verdict: decidingStepOf(p.sourceId as number),
         });
-      const items = [...latest.values()];
-      return json(200, { items: platform.readback ? platform.readback(items) : items, next: null });
+      // In key order from after the cursor, as the platform pages.
+      const keyOf = (i: unknown) =>
+        String((i as { urn: string }).urn)
+          .split('/')
+          .pop()!;
+      const cursor = url.searchParams.get('cursor');
+      const limit = Number(url.searchParams.get('limit') ?? 0);
+      let items = [...latest.values()];
+      if (cursor !== null)
+        items = items
+          .filter((i) => keyOf(i) > cursor)
+          .sort((a, b) => (keyOf(a) < keyOf(b) ? -1 : 1));
+      if (limit) items = items.slice(0, limit);
+      return json(200, {
+        items: platform.readback ? platform.readback(items, url) : items,
+        next: null,
+      });
     }
   }
   return json(404, { code: 'not_found' });
 }
 
 export const fetchFake = vi.fn(async (input: string, init: RequestInit = {}) => {
-  if (input === `${HUB}/api/auth/oauth/token`) return json(200, { access_token: 'token' });
+  // The hub's service-token answer always carries `expires_in`, and mintServiceToken refuses one without it.
+  if (input === `${HUB}/api/auth/oauth/token`)
+    return json(200, { access_token: 'token', expires_in: 900 });
   if (input.startsWith(SIGNER)) {
     if (
       platform.failNext[0] === 'timeout' &&
@@ -451,6 +476,7 @@ export const COMMENT_V3_MIGRATIONS = [
   '20261210120000_comment_v3_mirror_changed_columns',
   '20270101120000_comment_v3_old_table_triggers_off',
   '20270102120000_comment_v3_teardown',
+  '20271114120000_comment_v3_metadata',
   '20271125130000_comment_v3_hidden_at',
 ];
 
@@ -470,6 +496,7 @@ export async function bootFpDatabase(holder: { kysely: unknown }) {
     const [value, rest] = migration('20271125140000_feature_page_comments').split('\n-- 2.');
     await pg.db.exec(value);
     await pg.db.exec(`-- 2.${rest}`);
+    await pg.db.exec(migration('20271129120000_feature_page_mirror_lift'));
   }
   holder.kysely = new Kysely({ dialect: dialect(pg.db) });
   vi.stubEnv('AUTH_JWT_ISSUER', HUB);

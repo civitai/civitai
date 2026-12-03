@@ -1,5 +1,10 @@
 import type { Handle, HandleServerError, ServerInit } from '@sveltejs/kit';
-import { isNavigationRequest, spokeReauthResponse, withSetCookies } from '@civitai/auth';
+import {
+  isNavigationRequest,
+  spokeReauthResponse,
+  spokeUnavailableResponse,
+  withSetCookies,
+} from '@civitai/auth';
 import { guard } from '$lib/server/auth';
 import { accessFor } from '$lib/server/access';
 import { logToAxiom } from '$lib/server/axiom';
@@ -75,6 +80,7 @@ export const handle: Handle = async ({ event, resolve }) => {
     navigation,
   });
 
+  if (result.status === 'unavailable') return spokeUnavailableResponse();
   // A signed-in user must fall through to the checks below (ban, access); only signed-out visitors get the page.
   if (onWelcome && (result.status === 'login' || result.status === 'reauth')) {
     event.locals.signInUrl = result.status === 'login' ? result.redirect : result.authorize;
@@ -103,11 +109,14 @@ export const handle: Handle = async ({ event, resolve }) => {
   }
 
   // Read from the database, not the session: a ban lands at once. Moderators are not exempt.
-  if ((await getStanding(db, result.user.id)).banned) {
+  const standing = getStanding(db, result.user.id);
+  event.locals.standing = standing;
+  if ((await standing).banned) {
     return withSetCookies(closedPage(result.user, 'banned'), result.setCookies);
   }
 
   event.locals.user = result.user;
+  event.locals.sessionSlot = result.slot;
   return withSetCookies(await resolve(event), result.setCookies);
 };
 

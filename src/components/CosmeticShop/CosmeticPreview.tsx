@@ -4,9 +4,11 @@ import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLe
 import { CreatorCardV2 } from '~/components/CreatorCard/CreatorCard';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { PreviewCard } from '~/components/Modals/CardDecorationModal';
+import { SidebarBackgroundPreview } from '~/components/Profile/SidebarBackgroundPreview';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import type {
   ContentDecorationCosmetic,
+  SidebarBackgroundCosmetic,
   StickerCosmetic,
 } from '~/server/selectors/cosmetic.selector';
 import { CosmeticType } from '~/shared/utils/prisma/enums';
@@ -100,6 +102,18 @@ export const CosmeticPreview = ({
             cosmeticOverwrites={[cosmetic]}
             style={{ width: '100%', maxWidth: 450 }}
           />
+          {descriptionBox}
+        </Stack>
+      );
+    case CosmeticType.SidebarBackground:
+      return (
+        <Stack gap="xl" align="center">
+          {!hideHeader && (
+            <Text fw="bold" align="center">
+              Preview
+            </Text>
+          )}
+          <SidebarBackgroundPreview data={cosmetic.data as SidebarBackgroundCosmetic['data']} />
           {descriptionBox}
         </Stack>
       );

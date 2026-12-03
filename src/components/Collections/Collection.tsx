@@ -102,7 +102,7 @@ import {
 } from '~/components/HatTurf/FlagRace/FlagRowProviders';
 import { useHiddenPreferencesData } from '~/hooks/hidden-preferences';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { useIsContestBanned } from '~/hooks/useIsContestBanned';
+import { useIsParticipationBanned } from '~/hooks/useIsParticipationBanned';
 import { constants } from '~/server/common/constants';
 import type { ImageSort } from '~/server/common/enums';
 import { ArticleSort, ModelSort, PostSort } from '~/server/common/enums';
@@ -404,7 +404,14 @@ const ImageCollection = ({
                 filters={filters}
                 disableStoreFilters
                 collectionId={collection.id}
+                songListName={collection.name}
                 hideHatTurf={collectionHidesHatTurf(collection)}
+                emptyMessage={
+                  collection.type === CollectionType.Music &&
+                  collection.mode === CollectionMode.Bookmark
+                    ? 'Songs you like will appear here. Tap the heart on a song to add it.'
+                    : undefined
+                }
               />
             </FlagRowProviders>
           </ReactionSettingsProvider>
@@ -561,7 +568,7 @@ export function Collection({
   const router = useRouter();
   const theme = useMantineTheme();
   const currentUser = useCurrentUser();
-  const isContestBanned = useIsContestBanned();
+  const isParticipationBanned = useIsParticipationBanned();
   const { userBrowsingLevel } = useBrowsingLevelContext();
   const { collection, permissions, collaborators, pendingReviewCount, isLoading } =
     useCollection(collectionId);
@@ -840,16 +847,21 @@ export function Collection({
                         [CollectionType.Image, CollectionType.Post].some(
                           (x) => x === collection.type
                         ) ? (
-                          <HoverCard width={300} disabled={!isContestBanned} withArrow withinPortal>
+                          <HoverCard
+                            width={300}
+                            disabled={!isParticipationBanned}
+                            withArrow
+                            withinPortal
+                          >
                             <HoverCard.Target>
                               {/* Required div to display hovercard even when button is disabled */}
                               <div>
                                 <Button
                                   color="blue"
                                   radius="xl"
-                                  disabled={isContestBanned}
+                                  disabled={isParticipationBanned}
                                   onClick={() => {
-                                    if (isContestBanned) {
+                                    if (isParticipationBanned) {
                                       return;
                                     }
 
@@ -875,7 +887,7 @@ export function Collection({
                               </div>
                             </HoverCard.Target>
                             <HoverCard.Dropdown px="md" py={8}>
-                              {isContestBanned && (
+                              {isParticipationBanned && (
                                 <Text>
                                   Due to breaking the rules in the past, you are ineligible for
                                   participation in this event.
@@ -1073,9 +1085,12 @@ export function Collection({
                     {collection && collectionType === CollectionType.Model && (
                       <ModelCollection collection={collection} permissions={permissions} />
                     )}
-                    {collection && collectionType === CollectionType.Image && (
-                      <ImageCollection collection={collection} permissions={permissions} />
-                    )}
+                    {/* A playlist's songs are images: the same feed, which plays them as a list. */}
+                    {collection &&
+                      (collectionType === CollectionType.Image ||
+                        collectionType === CollectionType.Music) && (
+                        <ImageCollection collection={collection} permissions={permissions} />
+                      )}
                     {collection && collectionType === CollectionType.Post && (
                       <PostCollection collection={collection} />
                     )}

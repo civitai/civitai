@@ -60,8 +60,9 @@
 // `doc-store-schema.ts`. Every write of a body also
 // stamps the schema major the caller passes (`DocCollection.schemaMajor`) into
 // `doc.schema_major`, once that manual-apply column exists (`stampWrittenDoc`). It is read only by
-// a read path that migrates a body on serve (a caller of `applyMajorChain` in
-// `storage-schema-majors.ts`, which takes the stamped major as `from`); any other read ignores it.
+// a served read (`DocCollection.serve`), which migrates a body on serve through
+// `storage-serve-time.ts` (the caller of `applyMajorChain`, which takes the stamped major as
+// `from`); any other read ignores it.
 //
 // Deliberately not supported yet, refused with `invalid_request` so a
 // declaration that uses them fails loudly: `write: 'anyone'`, `ttlSeconds`,
@@ -114,6 +115,12 @@ import { escapeLiteral } from 'pg';
 import { POOLER_TRANSIENT_08P01_MESSAGE } from '@civitai/db/db-errors';
 import type { AugmentedPool } from '~/server/db/db-helpers';
 import { logToAxiom } from '~/server/logging/client';
+import { noteSharedMediaRedaction } from '~/server/prom/shared-media-redaction.metrics';
+import {
+  mayOrderNearPrivateMediaUrl,
+  privateMediaRedactor,
+  type PrivateMediaRedactor,
+} from '~/server/services/apps/shared-private-media-urls';
 import { newUlid } from '~/server/utils/app-block-ids';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { validateDocAgainstCollectionSchema } from '~/server/services/apps/doc-store-schema';
@@ -136,6 +143,7 @@ import type {
   DocRating,
   DocRatingStatus,
   DocRecord,
+  DocServe,
   DocStoreContext,
   DocStoreLimits,
   DocStoreUsage,
@@ -415,6 +423,15 @@ export function classifyPublish(
   return copy.hash === source.hash ? 'unchanged' : 'update';
 }
 
+/**
+ * THE size a document body is bounded by (`DOC_STORE_BOUNDS.docBytes`), of its JSON text: what a
+ * write refuses over the cap (`serializeData`), and what the serve-time reader warns over
+ * (`storage-serve-time.ts`).
+ */
+export function docJsonBytes(json: string): number {
+  return Buffer.byteLength(json, 'utf8');
+}
+
 /** Serialise and bound `data`. Returns the JSON text handed to Postgres. */
 function serializeData(data: unknown): string {
   if (data === null || typeof data !== 'object' || Array.isArray(data)) {
@@ -431,7 +448,7 @@ function serializeData(data: unknown): string {
   // text is at least as long (jsonb adds separator spaces and never shortens a
   // number JS printed), so refusing an over-cap wire size here only saves
   // Postgres the parse; it can never refuse a document the CHECK would admit.
-  if (Buffer.byteLength(json, 'utf8') > B.docBytes) {
+  if (docJsonBytes(json) > B.docBytes) {
     throw new DocStoreError('too_large', `document exceeds ${B.docBytes} bytes`, {
       limit: B.docBytes,
     });
@@ -546,19 +563,57 @@ function indexValue(type: DocIndexType, raw: unknown, index: string): IndexValue
  * present value of the wrong type, or an over-long string, refuses the write —
  * silently skipping it would make the document vanish from filtered lists.
  */
+/** One index row from a normalised value. */
+function toIndexRow(name: string, type: DocIndexType, v: IndexValue): IndexRow {
+  return v.column === 'v_text'
+    ? { name, type, vText: v.value as string, vNum: null }
+    : { name, type, vText: null, vNum: v.value as number };
+}
+
 function indexRowsFor(coll: DocCollection, data: Record<string, unknown>): IndexRow[] {
   const rows: IndexRow[] = [];
   for (const [name, type] of declaredIndexes(coll)) {
     const raw = readPath(data, name);
     if (raw === undefined || raw === null) continue;
-    const v = indexValue(type, raw, name);
-    rows.push(
-      v.column === 'v_text'
-        ? { name, type, vText: v.value as string, vNum: null }
-        : { name, type, vText: null, vNum: v.value as number }
-    );
+    rows.push(toIndexRow(name, type, indexValue(type, raw, name)));
   }
   return rows;
+}
+
+/**
+ * The index rows a STORED document produces for a reindex run: `indexRowsFor`, except that a value
+ * the declared type refuses produces no row and is reported, since the document is already stored
+ * and nothing can refuse it now. A write refuses the same value, and a document without a row is
+ * absent from lists on that index, as one without the field is.
+ */
+function indexRowsForStored(
+  coll: DocCollection,
+  data: Record<string, unknown>
+): { rows: IndexRow[]; refused: string[] } {
+  const rows: IndexRow[] = [];
+  const refused: string[] = [];
+  for (const [name, type] of declaredIndexes(coll)) {
+    const raw = readPath(data, name);
+    if (raw === undefined || raw === null) continue;
+    try {
+      rows.push(toIndexRow(name, type, indexValue(type, raw, name)));
+    } catch {
+      refused.push(name);
+    }
+  }
+  return { rows, refused };
+}
+
+/** SQL_SYNC_INDEX's row arrays ($6-$9) for `rows`. */
+function indexRowParams(
+  rows: IndexRow[]
+): [string[], (string | null)[], (number | null)[], string[]] {
+  return [
+    rows.map((r) => r.name),
+    rows.map((r) => r.vText),
+    rows.map((r) => r.vNum),
+    rows.map((r) => r.type),
+  ];
 }
 
 // ---------------------------------------------------------------------------
@@ -678,6 +733,28 @@ const SQL_GET_MANY_LEVELS = `SELECT ${docColumns(true)}
   WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = $4::int
     AND d.key = ANY($6::text[]) AND ${VISIBLE}
     AND ${sharedDocLevelVisible('$5::int', '$7::int', '$8::int')}`;
+
+/**
+ * The stamp a served read selects beside `docColumns` (`DocCollection.serve`): the major the body
+ * was written under. Named only once the manual migration added the column.
+ */
+const SCHEMA_MAJOR_COLUMN = `, d.schema_major`;
+
+// SQL_GET_MANY and its levels twin, with the stamp (a served read, `DocCollection.serve`).
+const SQL_GET_MANY_MAJOR = `SELECT ${docColumns()}${SCHEMA_MAJOR_COLUMN}
+  FROM appdata.doc d
+  WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = $4::int
+    AND d.key = ANY($5::text[]) AND ${VISIBLE}`;
+const SQL_GET_MANY_MAJOR_LEVELS = `SELECT ${docColumns(true)}${SCHEMA_MAJOR_COLUMN}
+  FROM appdata.doc d
+  WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = $4::int
+    AND d.key = ANY($6::text[]) AND ${VISIBLE}
+    AND ${sharedDocLevelVisible('$5::int', '$7::int', '$8::int')}`;
+
+// One document's stamp, for an unchanged put (`putIfUnchanged`). Never its body.
+// $1 app, $2 ns, $3 coll, $4 scope_uid, $5 key
+const SQL_DOC_STAMP = `SELECT d.schema_major FROM appdata.doc d
+  WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = $4::int AND d.key = $5`;
 
 // $1 app, $2 ns, $3 coll, $4 scope_uid, $5 key
 const SQL_LOCK_DOC = `SELECT d.version, d.author_uid, d.author_kind, d.size_bytes,
@@ -1170,9 +1247,46 @@ const SQL_MIGRATE_PAGE = `SELECT d.scope_uid, d.key, d.author_uid, d.author_kind
   WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3
     AND (d.scope_uid, d.key) > ($4::int, $5::text COLLATE "C")
   ORDER BY d.scope_uid, d.key LIMIT $6::int`;
+// THE STAMP BACKFILL (`stampUnstampedDocuments`): a page of a collection's unstamped production
+// documents, with the body and the last write each is stamped by inference from. `updated_at` is also read as
+// text, so the stamp statement compares the exact stored value (microseconds), not a JS Date.
+// $1 app, $2 ns, $3 coll, $4 scope_uid, $5 key (the cursor), $6 limit
+const SQL_UNSTAMPED_PAGE = `SELECT d.scope_uid, d.key, d.data, d.updated_at,
+    d.updated_at::text AS updated_at_text
+  FROM appdata.doc d
+  WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.schema_major IS NULL
+    AND (d.scope_uid, d.key) > ($4::int, $5::text COLLATE "C")
+  ORDER BY d.scope_uid, d.key LIMIT $6::int`;
+// Stamp ONE document, only while it is still unstamped and unwritten since the page read it (a
+// write stamps itself, and a body written since is not the one the stamp was inferred for). The
+// body, version, seq and `updated_at` are left as they are. $1 app, $2 ns, $3 coll, $4 scope_uid,
+// $5 key, $6 the major, $7 `updated_at` as the page read it (text)
+const SQL_STAMP_UNSTAMPED = `UPDATE appdata.doc d SET schema_major = $6::int
+  WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = $4::int AND d.key = $5
+    AND d.schema_major IS NULL AND d.updated_at = $7::timestamptz
+  RETURNING 1`;
+// Whether a collection still holds an unstamped production document (the serve-time approve
+// guard and the stamp sweep's check). An index probe once the hand-applied partial index
+// `doc_unstamped_idx` exists (`20261130120000_appdata_doc_unstamped_idx.sql`), a scan of the
+// collection's rows before; the answer is the same. $1 app, $2 ns, $3 coll
+const SQL_HAS_UNSTAMPED = `SELECT EXISTS (SELECT 1 FROM appdata.doc d
+  WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.schema_major IS NULL) AS unstamped`;
+// The same before the `schema_major` column exists: no document is stamped, so any document is.
+const SQL_HAS_ANY_DOC = `SELECT EXISTS (SELECT 1 FROM appdata.doc d
+  WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3) AS unstamped`;
+
 // One document with what its migration needs, locked (LOCK ORDER (1)).
 // $1 app, $2 ns, $3 coll, $4 scope_uid, $5 key
 const SQL_MIGRATE_LOCK_DOC = `SELECT d.data, d.size_bytes, d.author_uid, d.author_kind
+  FROM appdata.doc d
+  WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = $4::int AND d.key = $5
+  FOR UPDATE`;
+// The same, also reading the major the body was written under and when it was last written, for a
+// run whose transform decides per document from them (`migrateDocuments`' `stamped`: the erase
+// purge). Only once the manual migration added `schema_major` (`hasSchemaMajorColumn`).
+// $1 app, $2 ns, $3 coll, $4 scope_uid, $5 key
+const SQL_MIGRATE_LOCK_DOC_STAMPED = `SELECT d.data, d.size_bytes, d.author_uid, d.author_kind,
+    d.schema_major, d.updated_at
   FROM appdata.doc d
   WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = $4::int AND d.key = $5
   FOR UPDATE`;
@@ -1341,6 +1455,23 @@ const listEqualityJoin = (
 ) => `JOIN appdata.doc_index ix
     ON ix.app_id = $1 AND ix.ns = $2 AND ix.coll = d.coll AND ix.scope_uid = d.scope_uid
     AND ix.key = d.key AND ix.name = ${name} AND ix.v_type = ${type} AND ix.${col} = ${value}`;
+/**
+ * The string sort value one key's index row holds now, for a by-key cursor (`CURSOR_BY_KEY`): only
+ * while its document is one this list could return (`visible`, written against `d`), so a cursor
+ * naming a hidden document's key bounds nothing.
+ */
+const cursorByKeyValue = (
+  name: string,
+  type: string,
+  key: string,
+  visible: string
+) => `(SELECT cx.v_text
+    FROM appdata.doc d
+    JOIN appdata.doc_index cx
+      ON cx.app_id = $1 AND cx.ns = $2 AND cx.coll = d.coll AND cx.scope_uid = d.scope_uid
+      AND cx.key = d.key AND cx.name = ${name} AND cx.v_type = ${type}
+    WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = $4::int
+      AND d.key = ${key}::text AND ${visible})`;
 const listSortIndexJoin = (name: string, type: string) => `JOIN appdata.doc_index sx
     ON sx.app_id = $1 AND sx.ns = $2 AND sx.coll = d.coll AND sx.scope_uid = d.scope_uid
     AND sx.key = d.key AND sx.name = ${name} AND sx.v_type = ${type}`;
@@ -1371,10 +1502,80 @@ function rowAuthor(row: Record<string, unknown>, viewerUid: number | null): DocA
   return { kind: 'user', uid: authorUid, isViewer: authorUid === viewerUid };
 }
 
-function toDocRecord(row: Record<string, unknown>, ctx: DocStoreContext): DocRecord {
+/**
+ * A shared document's data as a reader who is not its user author may see it: orchestrator media
+ * links taken out (`redactPrivateMediaUrls`), counted by app. That media is its uploader's, not
+ * for an app's other readers. An app-authored document has no user author, so every reader gets
+ * the redacted copy.
+ */
+export function redactSharedData(
+  appId: string,
+  data: Record<string, unknown>,
+  redact: PrivateMediaRedactor
+): Record<string, unknown> {
+  const out = redact(data);
+  if (out.redacted) noteSharedMediaRedaction(appId);
+  return out.value;
+}
+
+/**
+ * The body a served read returns in place of the stored one (`DocCollection.serve`), given the
+ * stamp the row was read with; the stored body when the read is not served.
+ */
+function servedData(row: Record<string, unknown>, serve: DocServe | undefined) {
+  const data = row.data as Record<string, unknown>;
+  if (!serve) return data;
+  const stamp = row.schema_major;
+  return serve.body(data, stamp === null || stamp === undefined ? null : Number(stamp));
+}
+
+/**
+ * 🔴 Every read that hands a shared document's `data` to a reader goes through this (or
+ * `redactSharedData` where no viewer exists, as in the registry feeds): a mapper that returns
+ * `r.data` directly serves orchestrator media links to readers who are not the author.
+ *
+ * The data a store read answers: raw for a private document (only its owner's key space reads
+ * it), for its user author, and in a review namespace (the reviewing moderator's own test data);
+ * otherwise {@link redactSharedData}.
+ */
+function readerData(
+  row: Record<string, unknown>,
+  ctx: DocStoreContext,
+  shared: boolean,
+  redact: PrivateMediaRedactor,
+  serve?: DocServe
+): Record<string, unknown> {
+  // Served first, redacted after: a step can move a value, and the redactor reads the served body.
+  const data = servedData(row, serve);
+  if (!readerGetsRedactedData(ctx, shared, rowAuthor(row, ctx.viewerUid))) return data;
+  return redactSharedData(ctx.appId, data, redact);
+}
+
+/**
+ * THE rule for whose read of a document is redacted ({@link redactSharedData}): a shared
+ * document, outside a review namespace, read by anyone but its user author. One rule for the
+ * store's reads (`readerData`) and for a read hook's output (`doc-store-read-hook.ts`), which
+ * re-runs the redactor over what the hook returned.
+ */
+export function readerGetsRedactedData(
+  ctx: Pick<DocStoreContext, 'ns'>,
+  shared: boolean,
+  author: DocAuthor
+): boolean {
+  if (!shared || REVIEW_NS.test(ctx.ns)) return false;
+  return !(author.kind === 'user' && author.isViewer);
+}
+
+function toDocRecord(
+  row: Record<string, unknown>,
+  ctx: DocStoreContext,
+  shared: boolean,
+  redact: PrivateMediaRedactor = privateMediaRedactor(),
+  serve?: DocServe
+): DocRecord {
   return {
     key: row.key as string,
-    data: row.data as Record<string, unknown>,
+    data: readerData(row, ctx, shared, redact, serve),
     version: Number(row.version),
     createdAt: new Date(row.created_at as string | Date),
     updatedAt: new Date(row.updated_at as string | Date),
@@ -1384,9 +1585,13 @@ function toDocRecord(row: Record<string, unknown>, ctx: DocStoreContext): DocRec
 }
 
 /** A row a write returned its document from (`WRITTEN_COLUMNS`), as the write answers it. */
-function toWrittenDocRecord(row: Record<string, unknown>, ctx: DocStoreContext): WrittenDocRecord {
+function toWrittenDocRecord(
+  row: Record<string, unknown>,
+  ctx: DocStoreContext,
+  shared: boolean
+): WrittenDocRecord {
   return {
-    ...toDocRecord(row, ctx),
+    ...toDocRecord(row, ctx, shared),
     seq: Number(row.seq),
     recordId: row.record_id === null || row.record_id === undefined ? null : String(row.record_id),
   };
@@ -1432,6 +1637,8 @@ function parseSort(coll: DocCollection, raw: string | undefined): SortSpec {
 }
 
 const CURSOR_SEP = '~';
+/** A string-sort cursor payload meaning "the sort value of the cursor's key"; not base64url. */
+const CURSOR_BY_KEY = '.';
 
 function sortTag(sort: SortSpec): string {
   const dir = sort.desc ? 'd' : 'a';
@@ -1455,11 +1662,17 @@ function sortTag(sort: SortSpec): string {
  * otherwise, empty for `key`; the key is raw (ASCII, ≤128, and `~` is not in its
  * alphabet). Worst case 2+1+171+1+128 = 303 chars, under the 512 the server
  * accepts — so the server can never issue a cursor it would itself refuse.
+ *
+ * A string sort value that could name orchestrator media (`mayOrderNearPrivateMediaUrl`) is never put in
+ * the cursor: the payload is {@link CURSOR_BY_KEY} instead, and the next page resumes from the
+ * value the key's index row holds now (`cursorByKeyValue`).
  */
 function encodeCursor(sort: SortSpec, value: string, key: string): string {
   const payload =
     sort.kind === 'index' && sort.type === 'string'
-      ? Buffer.from(value, 'utf8').toString('base64url')
+      ? mayOrderNearPrivateMediaUrl(value)
+        ? CURSOR_BY_KEY
+        : Buffer.from(value, 'utf8').toString('base64url')
       : value;
   const cursor = `${sortTag(sort)}${CURSOR_SEP}${payload}${CURSOR_SEP}${key}`;
   if (cursor.length > B.cursorChars) {
@@ -1470,7 +1683,9 @@ function encodeCursor(sort: SortSpec, value: string, key: string): string {
   return cursor;
 }
 
-function decodeCursor(sort: SortSpec, cursor: string): { value: string; key: string } {
+type DecodedCursor = { value: string; key: string; byKey?: true };
+
+function decodeCursor(sort: SortSpec, cursor: string): DecodedCursor {
   const bad = () => invalid('invalid cursor');
   if (typeof cursor !== 'string' || cursor.length > B.cursorChars) throw bad();
   const first = cursor.indexOf(CURSOR_SEP);
@@ -1483,8 +1698,11 @@ function decodeCursor(sort: SortSpec, cursor: string): { value: string; key: str
   if (!B.key.test(key)) throw bad();
   let value = payload;
   if (sort.kind === 'index' && sort.type === 'string') {
+    if (payload === CURSOR_BY_KEY) return { value: '', key, byKey: true };
     if (!/^[A-Za-z0-9_-]*$/.test(payload)) throw bad();
     value = Buffer.from(payload, 'base64url').toString('utf8');
+    // Never issued in the clear (`encodeCursor`), so never accepted that way either.
+    if (mayOrderNearPrivateMediaUrl(value)) throw bad();
   } else if (sort.kind === 'index') {
     // float8 text, as Postgres printed it.
     if (!/^-?[0-9.eE+-]{1,32}$/.test(payload) || !Number.isFinite(Number(payload))) throw bad();
@@ -1700,6 +1918,19 @@ export type ViewerRecordRow = {
 /** Where a schema migration's page of documents ends: the last (key space, key) it read. */
 export type MigrationCursor = { scopeUid: number; key: string };
 
+/**
+ * What a `stamped` migration's transform is told about the document it is handed, read under the
+ * same lock as its body.
+ */
+export type MigrationDocStamp = {
+  scopeUid: number;
+  key: string;
+  /** The major the body was written under; null when not known (`schema_major` is NULL). */
+  schemaMajor: number | null;
+  /** The document's last write. */
+  updatedAt: Date;
+};
+
 /** Failures sampled per page by `migrateDocuments` (the count is always exact). */
 const MIGRATION_FAILURE_SAMPLES = 5;
 
@@ -1715,9 +1946,30 @@ export type MigrateDocumentsResult = {
   failed: number;
   /** Changed or not, still not matching the collection's schema afterwards. */
   invalid: number;
-  /** Up to {@link MIGRATION_FAILURE_SAMPLES} failed documents, with the refusal's code. */
+  /**
+   * Up to {@link MIGRATION_FAILURE_SAMPLES} failed documents, with the refusal's code, and (a
+   * reindex) documents whose stored value the declared index type refuses (`index_value`, not
+   * counted in `failed`).
+   */
   failures: { scopeUid: number; key: string; code: string }[];
   /** The cursor of the next page, or null when there is none. */
+  next: MigrationCursor | null;
+};
+
+/** How the stamp backfill decides one unstamped document: a major, or why it is left NULL. */
+export type StampDecision = { major: number } | { skip: string };
+
+/** What one `stampUnstampedDocuments` page did. */
+export type StampUnstampedResult = {
+  /** Unstamped documents the page read. */
+  scanned: number;
+  /** Stamped with the decided major. */
+  stamped: number;
+  /** Left NULL by the decision (sampled in `failures` with its reason). */
+  skipped: number;
+  /** Written or stamped by someone else since the page read it: left as it now is. */
+  raced: number;
+  failures: { scopeUid: number; key: string; code: string }[];
   next: MigrationCursor | null;
 };
 
@@ -1768,6 +2020,8 @@ export const PURGE_DUMP_RETENTION_DAYS = 30;
 /** The production namespace: published data, never a developer's dev or a moderator's review namespace. */
 export const PUBLISHED_NS = 'prod';
 
+/** The manual migration that adds `schema_major`. */
+const SCHEMA_MAJOR_MIGRATION = '20261106130000_appdata_doc_schema_major.sql';
 /** Postgres `undefined_column`: what a statement naming `schema_major` gets before the migration. */
 const PG_UNDEFINED_COLUMN = '42703';
 /** How long a store trusts "no `schema_major` column" before probing again. */
@@ -1889,6 +2143,30 @@ function buildDocStore(deps: DocStoreDeps) {
       return true;
     });
     return found === true;
+  }
+
+  /**
+   * Whether this read is served (`coll.serve`) AND can read the stamps: the `schema_major` column
+   * exists (probed as a write probes it). Without the column no document is stamped, so the read
+   * serves every body as stored, as it would an unstamped one.
+   */
+  async function servesStamps(
+    c: DocStoreClient,
+    ctx: DocStoreContext,
+    coll: DocCollection
+  ): Promise<boolean> {
+    return coll.serve !== undefined && (await hasSchemaMajorColumn(c, ctx));
+  }
+
+  /** A read that names `schema_major` when `stamped`: a missing-column failure forgets it. */
+  async function withStampRead<T>(stamped: boolean, read: () => Promise<T>): Promise<T> {
+    if (!stamped) return read();
+    try {
+      return await read();
+    } catch (err) {
+      schemaMajorColumn.forgetIfMissing(err);
+      throw err;
+    }
   }
 
   /**
@@ -2310,14 +2588,11 @@ function buildDocStore(deps: DocStoreDeps) {
       coll.name,
       scope,
       key,
-      indexRows.map((r) => r.name),
-      indexRows.map((r) => r.vText),
-      indexRows.map((r) => r.vNum),
-      indexRows.map((r) => r.type),
+      ...indexRowParams(indexRows),
     ]);
     const seq = await charge(c, ctx, usage.app, usage.user);
     const res = await stampWrittenDoc(c, ctx, coll, scope, key, seq);
-    return toWrittenDocRecord(res.rows[0], ctx);
+    return toWrittenDocRecord(res.rows[0], ctx, scope === 0);
   }
 
   async function getMany(
@@ -2334,21 +2609,26 @@ function buildDocStore(deps: DocStoreDeps) {
     const scope = scopeUid(ctx, coll);
     const base = [ctx.appId, ctx.ns, coll.name, scope];
     const unique = [...new Set(keys)];
-    const rows = await withTx(
-      ctx,
-      async (c) =>
-        (ctx.levels
-          ? await c.query(SQL_GET_MANY_LEVELS, [
+    const { rows, serve } = await withTx(ctx, async (c) => {
+      const stamped = await servesStamps(c, ctx, coll);
+      const levelsSql = stamped ? SQL_GET_MANY_MAJOR_LEVELS : SQL_GET_MANY_LEVELS;
+      const res = await withStampRead(stamped, () =>
+        ctx.levels
+          ? c.query(levelsSql, [
               ...base,
               ctx.viewerUid,
               unique,
               ctx.levels.viewerLevel,
               ctx.levels.domainLevel ?? ctx.levels.viewerLevel,
             ])
-          : await c.query(SQL_GET_MANY, [...base, unique])
-        ).rows
+          : c.query(stamped ? SQL_GET_MANY_MAJOR : SQL_GET_MANY, [...base, unique])
+      );
+      return { rows: res.rows, serve: stamped ? coll.serve : undefined };
+    });
+    const redact = privateMediaRedactor();
+    const byKey = new Map(
+      rows.map((r) => [r.key as string, toDocRecord(r, ctx, scope === 0, redact, serve)])
     );
-    const byKey = new Map(rows.map((r) => [r.key as string, toDocRecord(r, ctx)]));
     return keys.map((k) => byKey.get(k) ?? null);
   }
 
@@ -2406,9 +2686,14 @@ function buildDocStore(deps: DocStoreDeps) {
    *
    * ONE unlocked read (SQL_UNCHANGED_PROBE), no lock: nothing is written on its answer, so a
    * concurrent write is simply before or after it, and a body that differs from what the read saw
-   * always goes to the ordinary write. Not refreshed here: the schema-major stamp
-   * (`coll.schemaMajor`), which an ordinary write would re-stamp; revisit if a read path starts
-   * migrating bodies on serve.
+   * always goes to the ordinary write.
+   *
+   * THE STAMP. With `coll.schemaMajor` given (the caller passes it while serve-time reads are on for
+   * the app) and the `schema_major` column present, the put is unchanged only when the document is
+   * already stamped with that major: an ordinary write would re-stamp it, and a body served through
+   * the chain from an older stamp is not the body this put asserts (an unconditional `remove`
+   * step would drop a field it sent). Read in a second statement of the same transaction; a write
+   * between the two re-stamps the document with the current major itself.
    */
   async function putIfUnchanged(
     ctx: DocStoreContext,
@@ -2435,31 +2720,39 @@ function buildDocStore(deps: DocStoreDeps) {
       // `writeDoc` refuses it, after the caller's budget and scan, as it always has.
       return null;
     }
-    const row = await withTx(
-      ctx,
-      async (c) =>
-        (
-          await c.query(ctx.levels ? SQL_UNCHANGED_PROBE_LEVELS : SQL_UNCHANGED_PROBE, [
-            ctx.appId,
-            ctx.ns,
-            coll.name,
-            0,
-            key,
-            json,
-            indexRows.map((r) => r.name),
-            indexRows.map((r) => r.vText),
-            indexRows.map((r) => r.vNum),
-            indexRows.map((r) => r.type),
-          ])
-        ).rows[0]
-    );
+    const { row, stampSame } = await withTx(ctx, async (c) => {
+      const probed = (
+        await c.query(ctx.levels ? SQL_UNCHANGED_PROBE_LEVELS : SQL_UNCHANGED_PROBE, [
+          ctx.appId,
+          ctx.ns,
+          coll.name,
+          0,
+          key,
+          json,
+          indexRows.map((r) => r.name),
+          indexRows.map((r) => r.vText),
+          indexRows.map((r) => r.vNum),
+          indexRows.map((r) => r.type),
+        ])
+      ).rows[0];
+      if (!probed || coll.schemaMajor === undefined || !(await hasSchemaMajorColumn(c, ctx))) {
+        return { row: probed, stampSame: true };
+      }
+      const stamp = await withStampRead(true, () =>
+        c.query(SQL_DOC_STAMP, [ctx.appId, ctx.ns, coll.name, 0, key])
+      );
+      const stored = stamp.rows[0]?.schema_major;
+      const storedMajor = stored === null || stored === undefined ? null : Number(stored);
+      return { row: probed, stampSame: storedMajor === coll.schemaMajor };
+    });
     if (!row) return null;
+    if (!stampSame) return null;
     if (classifyPublish(viewer, { hash: String(row.written_hash) }, row) !== 'unchanged') {
       return null;
     }
     if (row.index_same !== true) return null;
     if (opts.ifVersion !== undefined && opts.ifVersion !== Number(row.version)) return null;
-    return toWrittenDocRecord(row, ctx);
+    return toWrittenDocRecord(row, ctx, true);
   }
 
   async function remove(
@@ -2555,6 +2848,20 @@ function buildDocStore(deps: DocStoreDeps) {
     }
     const scope = scopeUid(ctx, coll);
     const sort = parseSort(coll, q.sort);
+    // An index still being built over the existing documents would list only those written since
+    // it was declared: refused, never served partial. Undeclared fields are refused below first.
+    for (const field of [
+      ...(sort.kind === 'index' ? [sort.name] : []),
+      ...Object.keys(q.where ?? {}),
+    ]) {
+      if (coll.buildingIndexes?.has(field) && declaredIndexType(coll, field)) {
+        throw new DocStoreError(
+          'index_building',
+          `index ${field} is still being built over the collection's existing documents`,
+          { index: field, retryAfter: 30 }
+        );
+      }
+    }
 
     const params: unknown[] = [ctx.appId, ctx.ns, coll.name, scope];
     const p = (v: unknown) => {
@@ -2565,6 +2872,7 @@ function buildDocStore(deps: DocStoreDeps) {
     const conds: string[] = [];
     // The levels gate, next to `VISIBLE` (in `listBase`). The viewer is a parameter only there:
     // an unreferenced parameter is an untyped one, which Postgres refuses (42P18).
+    let levelGate: string | null = null;
     if (ctx.levels) {
       conds.push(
         sharedDocLevelVisible(
@@ -2573,6 +2881,7 @@ function buildDocStore(deps: DocStoreDeps) {
           `${p(ctx.levels.domainLevel ?? ctx.levels.viewerLevel)}::int`
         )
       );
+      levelGate = conds[conds.length - 1];
     }
 
     const where = Object.entries(q.where ?? {});
@@ -2640,26 +2949,45 @@ function buildDocStore(deps: DocStoreDeps) {
       if (sort.kind === 'key') {
         conds.push(`d.key ${op} ${p(cur.key)}::text`);
       } else {
-        const v = cursorCast.replace('PARAM', p(cur.value));
+        // A by-key cursor resumes from the key's index row as it stands; once that document is
+        // gone the bound is NULL and the page is empty, which ends the listing.
+        const v =
+          cur.byKey && sort.kind === 'index'
+            ? cursorByKeyValue(
+                `${p(sort.name)}::text`,
+                `${p(sort.type)}::text`,
+                p(cur.key),
+                levelGate ? `${VISIBLE} AND ${levelGate}` : VISIBLE
+              )
+            : cursorCast.replace('PARAM', p(cur.value));
         conds.push(`(${sortExpr}, ${keyExpr}) ${op} (${v}, ${p(cur.key)}::text)`);
       }
     }
 
     const dir = sort.desc ? 'DESC' : 'ASC';
     const orderBy = sortExpr ? `${sortExpr} ${dir}, ${keyExpr} ${dir}` : `d.key ${dir}`;
-    const sql = [
-      `SELECT ${docColumns(ctx.levels !== undefined)}, ${sortValueExpr} AS sort_value`,
-      listBase(joins.join('\n')),
-      ...conds.map((cnd) => `AND ${cnd}`),
-      `ORDER BY ${orderBy}`,
-      `LIMIT ${p(limit + 1)}::int`,
-    ].join('\n');
+    // `stamped`: a served read (`DocCollection.serve`) selects each document's stamp too.
+    const sqlFor = (stamped: boolean) =>
+      [
+        `SELECT ${docColumns(ctx.levels !== undefined)}${
+          stamped ? SCHEMA_MAJOR_COLUMN : ''
+        }, ${sortValueExpr} AS sort_value`,
+        listBase(joins.join('\n')),
+        ...conds.map((cnd) => `AND ${cnd}`),
+        `ORDER BY ${orderBy}`,
+        `LIMIT ${p(limit + 1)}::int`,
+      ].join('\n');
 
-    const rows = await withTx(ctx, async (c) => (await c.query(sql, params)).rows);
+    const { rows, serve } = await withTx(ctx, async (c) => {
+      const stamped = await servesStamps(c, ctx, coll);
+      const res = await withStampRead(stamped, () => c.query(sqlFor(stamped), params));
+      return { rows: res.rows, serve: stamped ? coll.serve : undefined };
+    });
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
+    const redact = privateMediaRedactor();
     return {
-      items: page.map((r) => toDocRecord(r, ctx)),
+      items: page.map((r) => toDocRecord(r, ctx, scope === 0, redact, serve)),
       nextCursor:
         rows.length > limit && last
           ? encodeCursor(sort, String(last.sort_value), last.key as string)
@@ -2973,6 +3301,14 @@ function buildDocStore(deps: DocStoreDeps) {
     return { ...result, done: true };
   }
 
+  /** Whose per-user usage a migrated document's size change is charged to; null for none. */
+  function migrationOwner(scope: number, row: Record<string, unknown>): number | null {
+    if (scope !== 0) return scope;
+    return row.author_kind === 'user' && row.author_uid !== null && row.author_uid !== undefined
+      ? Number(row.author_uid)
+      : null;
+  }
+
   /**
    * SCHEMA MIGRATION (`storage-migration-run.service.ts`): run `transform` over ONE PAGE of one
    * collection's PRODUCTION documents — every key space, hidden documents included — after
@@ -2993,20 +3329,51 @@ function buildDocStore(deps: DocStoreDeps) {
    * `invalid` counts the documents (changed or not) that still do not match the collection's
    * schema afterwards — what an `acknowledge` op accepted. `next` is the cursor of the next page,
    * or null when this one was the last.
+   *
+   * `opts.reindex` (the reindex run, planned when a later version adds or re-types an index): a
+   * document the transform leaves unchanged still gets its index rows re-derived from its stored
+   * body under the collection's CURRENT declared indexes, in the same locked transaction, with no
+   * new version, seq or charge; so the added index gains its rows and any index no longer declared
+   * loses them in the same pass. Without it an unchanged document's index rows are left as they
+   * were. A stored value the declared type refuses gets no row for that index (its other rows are
+   * still written, as a write that refused it would have left none): the document counts as
+   * unchanged and is sampled in `failures` with code `index_value`, but NOT counted in `failed`,
+   * so `failed` is exactly the documents whose transaction rolled back.
+   *
+   * `opts.stamped` (the erase purge, `storage-erase-run.service.ts`): the transform is also handed
+   * the document's stamp ({@link MigrationDocStamp}: the major its body was written under, and its
+   * last write), read under the same lock. It needs the hand-applied `schema_major` column: without
+   * it the page refuses with {@link DocStoreMigrationPendingError} before any document is read.
+   * Pass `coll` without a `schemaMajor` to leave each rewritten document's stamp as it was.
+   *
+   * `opts.served` (a serve-time app, `storage-serve-time.ts`): every document's index rows, an
+   * unchanged one's (with `opts.reindex`) and a rewritten one's (the erase purge), are derived from
+   * its SERVED body (`served.body` of the body and its stamp, read under the same lock), so an index
+   * on a renamed or defaulted field finds a document stored in the old shape; `invalid` counts the
+   * served bodies that do not match the schema. Without the `schema_major` column there are no
+   * stamps, and every body is served as stored.
    */
-  /** Whose per-user usage a migrated document's size change is charged to; null for none. */
-  function migrationOwner(scope: number, row: Record<string, unknown>): number | null {
-    if (scope !== 0) return scope;
-    return row.author_kind === 'user' && row.author_uid !== null && row.author_uid !== undefined
-      ? Number(row.author_uid)
-      : null;
-  }
-
   async function migrateDocuments(
     appId: string,
     coll: DocCollection,
-    transform: (data: Record<string, unknown>) => Record<string, unknown> | null,
-    opts: { after?: MigrationCursor | null; limit?: number } = {}
+    transform: (
+      data: Record<string, unknown>,
+      stamp?: MigrationDocStamp
+    ) => Record<string, unknown> | null,
+    opts: {
+      after?: MigrationCursor | null;
+      limit?: number;
+      reindex?: boolean;
+      stamped?: boolean;
+      served?: DocServe;
+      /**
+       * (with `stamped`) The major a rewritten document that has NO stamp is stamped with, from its
+       * stamp and body as they were before the rewrite; null leaves it unstamped. The erase purge:
+       * its rewrite moves `updated_at` to now, after which the time of the write the body came from
+       * is gone.
+       */
+      restamp?: (stamp: MigrationDocStamp, before: Record<string, unknown>) => number | null;
+    } = {}
   ): Promise<MigrateDocumentsResult> {
     assertCollection(coll);
     const limit = opts.limit ?? 100;
@@ -3015,6 +3382,16 @@ function buildDocStore(deps: DocStoreDeps) {
     }
     const ctx: DocStoreContext = { appId, ns: PUBLISHED_NS, viewerUid: null };
     const after = opts.after ?? { scopeUid: -1, key: '' };
+    if (opts.stamped && !(await withTx(ctx, (c) => hasSchemaMajorColumn(c, ctx)))) {
+      throw new DocStoreMigrationPendingError(
+        SCHEMA_MAJOR_MIGRATION,
+        `doc-store: a stamped migration needs the schema_major column (apply migration ${SCHEMA_MAJOR_MIGRATION})`
+      );
+    }
+    // A served reindex reads each stamp under the lock, once the column exists.
+    const lockStamped =
+      opts.stamped === true ||
+      (opts.served !== undefined && (await withTx(ctx, (c) => hasSchemaMajorColumn(c, ctx))));
     const page = await withTx(ctx, async (c) =>
       (
         await c.query(SQL_MIGRATE_PAGE, [
@@ -3062,27 +3439,73 @@ function buildDocStore(deps: DocStoreDeps) {
       try {
         const migrateOne = () =>
           withTx(ctx, async (c) => {
-            const row = (await c.query(SQL_MIGRATE_LOCK_DOC, base)).rows[0];
+            const row = (
+              await c.query(lockStamped ? SQL_MIGRATE_LOCK_DOC_STAMPED : SQL_MIGRATE_LOCK_DOC, base)
+            ).rows[0];
             if (!row) return null; // deleted since the page was read
             const before = row.data as Record<string, unknown>;
-            const next = transform(before);
-            if (next === null) return { changed: false, invalid: stillInvalid(before) };
+            const next = opts.stamped
+              ? transform(before, {
+                  scopeUid: scope,
+                  key,
+                  schemaMajor:
+                    row.schema_major === null || row.schema_major === undefined
+                      ? null
+                      : Number(row.schema_major),
+                  updatedAt: new Date(row.updated_at as string | Date),
+                })
+              : transform(before);
+            if (next === null) {
+              if (!opts.reindex) return { changed: false, invalid: stillInvalid(before) };
+              // REINDEX: the body stays as it is (no new version, seq or charge: index rows are
+              // not part of what any reader or feed is sent); its index rows are re-derived
+              // under the declared indexes, so an added index gains them and a removed one
+              // loses them.
+              const indexed = opts.served ? servedData(row, opts.served) : before;
+              const stored = indexRowsForStored(coll, indexed);
+              await c.query(SQL_SYNC_INDEX, [...base, ...indexRowParams(stored.rows)]);
+              return {
+                changed: false,
+                invalid: stillInvalid(indexed),
+                refusedIndex: stored.refused[0],
+              };
+            }
             const json = serializeData(next);
-            const indexRows = indexRowsFor(coll, next);
+            // Served (a serve-time app): the rewritten body's index rows are its SERVED body's, at
+            // the stamp it keeps (or the major this rewrite stamps), as the served reindex built
+            // them; a value the declared type refuses gets no row rather than failing the rewrite.
+            const restamped =
+              opts.restamp && (row.schema_major === null || row.schema_major === undefined)
+                ? opts.restamp(
+                    {
+                      scopeUid: scope,
+                      key,
+                      schemaMajor: null,
+                      updatedAt: new Date(row.updated_at as string | Date),
+                    },
+                    before
+                  )
+                : null;
+            // The rewritten body is served from the stamp it will carry: the one the restamp gives
+            // an unstamped document, else the major this rewrite stamps, else the one it keeps.
+            const servedNext = opts.served
+              ? servedData(
+                  {
+                    data: next,
+                    schema_major:
+                      restamped ??
+                      (coll.schemaMajor !== undefined ? coll.schemaMajor : row.schema_major),
+                  },
+                  opts.served
+                )
+              : next;
+            const indexRows = opts.served
+              ? indexRowsForStored(coll, servedNext).rows
+              : indexRowsFor(coll, next);
             const res = await c.query(SQL_MIGRATE_DOC, [...base, json]);
             const delta = Number(res.rows[0].size_bytes) - Number(row.size_bytes);
             const owner = migrationOwner(scope, row);
-            await c.query(SQL_SYNC_INDEX, [
-              appId,
-              ctx.ns,
-              coll.name,
-              scope,
-              key,
-              indexRows.map((r) => r.name),
-              indexRows.map((r) => r.vText),
-              indexRows.map((r) => r.vNum),
-              indexRows.map((r) => r.type),
-            ]);
+            await c.query(SQL_SYNC_INDEX, [...base, ...indexRowParams(indexRows)]);
             const seq = await charge(
               c,
               ctx,
@@ -3096,8 +3519,15 @@ function buildDocStore(deps: DocStoreDeps) {
                     ceiling: scope !== 0 ? 'viewer' : 'author',
                   }
             );
-            await stampWrittenDoc(c, ctx, coll, scope, key, seq);
-            return { changed: true, invalid: stillInvalid(next) };
+            await stampWrittenDoc(
+              c,
+              ctx,
+              restamped !== null ? { ...coll, schemaMajor: restamped } : coll,
+              scope,
+              key,
+              seq
+            );
+            return { changed: true, invalid: stillInvalid(servedNext) };
           });
         // A lock wait that timed out (a burst of writes to this app) is retried once; the
         // transform is idempotent, so a second pass over a document is safe.
@@ -3107,9 +3537,17 @@ function buildDocStore(deps: DocStoreDeps) {
         });
         result.scanned += 1;
         if (outcome === null) continue;
+        if (outcome.invalid) result.invalid += 1;
+        if (
+          'refusedIndex' in outcome &&
+          outcome.refusedIndex !== undefined &&
+          result.failures.length < MIGRATION_FAILURE_SAMPLES
+        ) {
+          // Reindexed, but a value the declared type refuses got no row: sampled, not failed.
+          result.failures.push({ scopeUid: scope, key, code: 'index_value' });
+        }
         if (outcome.changed) result.migrated += 1;
         else result.unchanged += 1;
-        if (outcome.invalid) result.invalid += 1;
       } catch (err) {
         // A disabled or unreachable store fails every document alike: stop the page.
         if (
@@ -3130,6 +3568,116 @@ function buildDocStore(deps: DocStoreDeps) {
       }
     }
     return result;
+  }
+
+  /**
+   * THE STAMP BACKFILL (`storage-stamp-backfill.service.ts`): one page of a collection's production
+   * documents with no `schema_major`, each stamped with `decide`'s major from its last write, or
+   * left NULL. A stamp never touches the body, version, seq or `updated_at`, and lands only while
+   * the document is still unstamped and unwritten since the page read it (a concurrent write
+   * stamps itself). Needs the hand-applied column: without it the page refuses with
+   * {@link DocStoreMigrationPendingError}. Every key space and hidden documents included.
+   */
+  async function stampUnstampedDocuments(
+    appId: string,
+    collection: string,
+    decide: (doc: {
+      scopeUid: number;
+      key: string;
+      updatedAt: Date;
+      data: Record<string, unknown>;
+    }) => StampDecision | Promise<StampDecision>,
+    opts: { after?: MigrationCursor | null; limit?: number } = {}
+  ): Promise<StampUnstampedResult> {
+    const limit = opts.limit ?? 100;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) {
+      throw new Error('doc-store: limit must be 1–1000');
+    }
+    const ctx: DocStoreContext = { appId, ns: PUBLISHED_NS, viewerUid: null };
+    const after = opts.after ?? { scopeUid: -1, key: '' };
+    if (!(await withTx(ctx, (c) => hasSchemaMajorColumn(c, ctx)))) {
+      throw new DocStoreMigrationPendingError(
+        SCHEMA_MAJOR_MIGRATION,
+        `doc-store: the stamp backfill needs the schema_major column (apply migration ${SCHEMA_MAJOR_MIGRATION})`
+      );
+    }
+    const page = await withTx(
+      ctx,
+      async (c) =>
+        (
+          await withStampRead(true, () =>
+            c.query(SQL_UNSTAMPED_PAGE, [
+              appId,
+              ctx.ns,
+              collection,
+              after.scopeUid,
+              after.key,
+              limit,
+            ])
+          )
+        ).rows
+    );
+    const result: StampUnstampedResult = {
+      scanned: page.length,
+      stamped: 0,
+      skipped: 0,
+      raced: 0,
+      failures: [],
+      next:
+        page.length < limit
+          ? null
+          : {
+              scopeUid: Number(page[page.length - 1].scope_uid),
+              key: page[page.length - 1].key as string,
+            },
+    };
+    for (const row of page) {
+      const scopeUid = Number(row.scope_uid);
+      const key = row.key as string;
+      const decision = await decide({
+        scopeUid,
+        key,
+        updatedAt: new Date(row.updated_at as string | Date),
+        data: row.data as Record<string, unknown>,
+      });
+      if ('skip' in decision) {
+        result.skipped += 1;
+        if (result.failures.length < MIGRATION_FAILURE_SAMPLES) {
+          result.failures.push({ scopeUid, key, code: decision.skip });
+        }
+        continue;
+      }
+      const res = await withTx(ctx, (c) =>
+        c.query(SQL_STAMP_UNSTAMPED, [
+          appId,
+          ctx.ns,
+          collection,
+          scopeUid,
+          key,
+          decision.major,
+          row.updated_at_text,
+        ])
+      );
+      if (res.rows.length > 0) result.stamped += 1;
+      else result.raced += 1;
+    }
+    return result;
+  }
+
+  /**
+   * Whether a collection still holds a production document with no `schema_major` (the
+   * serve-time approve guard). Before the column exists no document is stamped, so any document
+   * counts.
+   */
+  async function hasUnstampedDocuments(appId: string, coll: string): Promise<boolean> {
+    const ctx: DocStoreContext = { appId, ns: PUBLISHED_NS, viewerUid: null };
+    return withTx(ctx, async (c) => {
+      const column = await hasSchemaMajorColumn(c, ctx);
+      const res = await withStampRead(column, () =>
+        c.query(column ? SQL_HAS_UNSTAMPED : SQL_HAS_ANY_DOC, [appId, ctx.ns, coll])
+      );
+      return res.rows[0]?.unstamped === true;
+    });
   }
 
   // MAINTENANCE RUNS (`appdata.maint_run`): what is left of the rollout step 4 tooling, run in the
@@ -3528,10 +4076,11 @@ function buildDocStore(deps: DocStoreDeps) {
           : await c.query(SQL_FEED_DOCS_SINCE, params)
       ).rows;
       const tombs = (await c.query(SQL_FEED_TOMBS_SINCE, params)).rows;
+      const redact = privateMediaRedactor();
       return {
         docs: docs.map((r) => ({
           key: r.key as string,
-          data: r.data as Record<string, unknown>,
+          data: redactSharedData(appId, r.data as Record<string, unknown>, redact),
           version: Number(r.version),
           seq: seqOf(r.seq),
           hidden: r.hidden === true,
@@ -3561,9 +4110,10 @@ function buildDocStore(deps: DocStoreDeps) {
           : await c.query(SQL_FEED_DOCS_ALL, params)
         ).rows
     );
+    const redact = privateMediaRedactor();
     return rows.map((r) => ({
       key: r.key as string,
-      data: r.data as Record<string, unknown>,
+      data: redactSharedData(appId, r.data as Record<string, unknown>, redact),
       version: Number(r.version),
       seq: seqOf(r.seq),
     }));
@@ -3597,9 +4147,17 @@ function buildDocStore(deps: DocStoreDeps) {
   };
   const levelSql = (selector: LevelSelector, bit: string, none: string) =>
     selector === 'none' ? none : bit;
-  const levelRow = (r: Record<string, unknown>): LevelStreamDocument => ({
+  /** `'reader'`: the stream is its reader's own documents (`viewerDocuments`), so they stay raw. */
+  const levelRow = (
+    appId: string,
+    r: Record<string, unknown>,
+    redact: PrivateMediaRedactor | 'reader'
+  ): LevelStreamDocument => ({
     key: r.key as string,
-    data: r.data as Record<string, unknown>,
+    data:
+      redact === 'reader'
+        ? (r.data as Record<string, unknown>)
+        : redactSharedData(appId, r.data as Record<string, unknown>, redact),
     version: Number(r.version),
     seq: seqOf(r.seq),
     createdAt: new Date(r.created_at as string | Date).toISOString(),
@@ -3626,8 +4184,12 @@ function buildDocStore(deps: DocStoreDeps) {
       const sql = levelSql(selector, SQL_LEVEL_DOCS_SINCE_BIT, SQL_LEVEL_DOCS_SINCE_NONE);
       const docs = (await c.query(sql, bit === null ? params : [...params, bit])).rows;
       const tombs = (await c.query(SQL_FEED_TOMBS_SINCE, params)).rows;
+      const redact = privateMediaRedactor();
       return {
-        docs: docs.map((r) => ({ ...levelRow(r), onStream: r.on_stream === true })),
+        docs: docs.map((r) => ({
+          ...levelRow(appId, r, redact),
+          onStream: r.on_stream === true,
+        })),
         tombs: tombs.map((r) => ({ key: r.key as string, seq: seqOf(r.seq) })),
       };
     });
@@ -3654,7 +4216,8 @@ function buildDocStore(deps: DocStoreDeps) {
       ctx,
       async (c) => (await c.query(sql, bit === null ? params : [...params, bit])).rows
     );
-    return rows.map(levelRow);
+    const redact = privateMediaRedactor();
+    return rows.map((r) => levelRow(appId, r, redact));
   }
 
   /** The private feed's bound values, checked before any of them reaches SQL. */
@@ -3769,7 +4332,7 @@ function buildDocStore(deps: DocStoreDeps) {
   ): Promise<LevelStreamDocument[]> {
     const { ctx, params } = viewerFeedParams(appId, coll, userId, domain, afterKey, limit);
     const rows = await withTx(ctx, async (c) => (await c.query(SQL_VIEWER_FEED_DOCS, params)).rows);
-    return rows.map(levelRow);
+    return rows.map((r) => levelRow(appId, r, 'reader'));
   }
 
   return {
@@ -3793,6 +4356,8 @@ function buildDocStore(deps: DocStoreDeps) {
       wipeAccount,
       purgeApp,
       migrateDocuments,
+      stampUnstampedDocuments,
+      hasUnstampedDocuments,
       listMaintRuns,
       purgeDump,
       expireMaintDumps,

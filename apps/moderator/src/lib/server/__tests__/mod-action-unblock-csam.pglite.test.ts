@@ -1,3 +1,4 @@
+import { TEXT_SCAN_HOLD_TABLE_SQL } from '../../../test/held-image-tables';
 import type { PGlite } from '@electric-sql/pglite';
 import { MOD_ACTION } from '@civitai/moderation';
 import { Kysely } from 'kysely';
@@ -20,6 +21,10 @@ const { dbHandle, replicaHandle } = vi.hoisted(() => ({
 }));
 
 vi.mock('$env/dynamic/private', () => ({ env: {} }));
+vi.mock('../redis', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../redis')>()),
+  getSysRedis: () => ({ get: async () => '{}', set: async () => 'OK' }),
+}));
 vi.mock('../db', () => ({
   get dbRead() {
     if (!dbHandle.current) throw new Error('the pglite client was not installed for this test');
@@ -51,12 +56,13 @@ const { modActions } = await import('../mod-actions/registry');
 const { trackImageRestore } = await import('../image-moderation-effects');
 
 const SCHEMA = `
+${TEXT_SCAN_HOLD_TABLE_SQL}
 CREATE TYPE "EntityType" AS ENUM ('Image', 'Post', 'Model');
 CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
 CREATE DOMAIN "ImageIngestionStatus" AS TEXT;
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY,
-  "type" TEXT,
+  "type" TEXT NOT NULL DEFAULT 'image',
   "needsReview" TEXT,
   "blockedFor" TEXT,
   "ingestion" TEXT,
@@ -72,6 +78,9 @@ CREATE TABLE "Image" (
   "scanJobs" JSONB
 );
 CREATE TABLE "ImageTagForReview" ("imageId" INTEGER, "tagId" INTEGER);
+-- The acting moderator holds the super role, so no image is withheld from them.
+CREATE TABLE "UserRole" ("userId" INTEGER, "role" TEXT);
+INSERT INTO "UserRole" VALUES (2, 'moderator:admin');
 CREATE TABLE "TagsOnImageDetails" ("imageId" INTEGER, "tagId" INTEGER, "disabled" BOOLEAN);
 CREATE TABLE "ModActivity" ("entityType" TEXT, "entityId" INTEGER, "activity" TEXT);
 CREATE TABLE "JobQueue" ("type" TEXT, "entityType" TEXT, "entityId" INTEGER, "data" JSONB,
@@ -91,7 +100,8 @@ CREATE TABLE "Appeal" (
   "buzzTransactionId" TEXT,
   "entityRemovedAt" TIMESTAMP(3)
 );
-CREATE TABLE "User" ("id" INTEGER PRIMARY KEY, "deletedAt" TIMESTAMP(3), "email" TEXT, "username" TEXT);
+CREATE TABLE "User" ("id" INTEGER PRIMARY KEY, "deletedAt" TIMESTAMP(3), "email" TEXT, "username" TEXT,
+  "isModerator" BOOLEAN, "bannedAt" TIMESTAMP(3));
 -- Rates a restored image as its tags would: an untagged one would go back to the scanner.
 CREATE FUNCTION update_nsfw_levels_new(ids INTEGER[]) RETURNS VOID LANGUAGE SQL AS $$
   UPDATE "Image" SET "nsfwLevel" = 1
@@ -116,6 +126,8 @@ beforeAll(async () => {
 beforeEach(async () => {
   await db.exec(`
     TRUNCATE "Image", "ImageTagForReview", "User", "JobQueue";
+    -- The acting moderator: moderatorById refuses an id that is not a moderator now.
+    INSERT INTO "User" ("id", "isModerator") VALUES (2, true);
     INSERT INTO "Image" ("id", "userId", "ingestion", "blockedFor", "nsfwLevel", "needsReview") VALUES
       (${CSAM}, 7, 'Blocked', 'CSAM', 32, 'csam'),
       (${MODERATED}, 8, 'Blocked', 'moderated', 32, NULL);

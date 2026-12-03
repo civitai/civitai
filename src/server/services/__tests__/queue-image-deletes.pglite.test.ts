@@ -2,6 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import {
   deleteImageRows,
   IMAGE_USES,
+  IMAGE_USES_WITHOUT_RELATION,
   imageNotUsed,
   queueImageDeletes,
   queueImageStorageDelete,
@@ -52,7 +53,11 @@ beforeEach(async () => {
     'CosmeticShopItem',
     'ItemDefinition',
     'ImageCdnShopTakedown',
-    ...new Set(Object.values(IMAGE_USES).map(([table]) => table)),
+    ...new Set(
+      [...Object.values(IMAGE_USES), ...Object.values(IMAGE_USES_WITHOUT_RELATION)].map(
+        ([table]) => table
+      )
+    ),
   ];
   await pg.exec(`TRUNCATE ${tables.map((t) => `"${t}"`).join(', ')}`);
 });
@@ -117,7 +122,7 @@ describe('queueImageDeletes', () => {
     ]);
   });
 
-  it.each(Object.entries(IMAGE_USES))(
+  it.each(Object.entries({ ...IMAGE_USES, ...IMAGE_USES_WITHOUT_RELATION }))(
     'skips an image still used by %s',
     async (_, [table, column]) => {
       await addImage(1);
@@ -351,6 +356,8 @@ const NOT_A_USE: Record<string, string> = {
   imageResourceNew: 'resources detected in it',
   imageTagsForReview: 'tags queued for review on it',
   caption: 'its storyline caption',
+  trackLyrics: 'its lyrics, when it is a song',
+  track: 'its cover and genre, when it is a song',
 };
 
 describe('IMAGE_USES', () => {

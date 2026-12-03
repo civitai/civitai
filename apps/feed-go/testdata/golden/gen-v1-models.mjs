@@ -24,6 +24,8 @@ const OUT = join(HERE, 'v1-models');
 const NOW = '2026-06-15T12:00:00.000Z';
 const NOW_MS = Date.parse(NOW);
 const CACHED_AT = { $date: '2026-06-15T11:55:00.000Z' };
+// Past a day-TTL cache's day at NOW: a stale entry.
+const STALE_AT = { $date: '2026-06-13T12:00:00.000Z' };
 const date = (iso) => ({ $date: iso });
 const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const CONFIG = {
@@ -853,13 +855,14 @@ fx(
   });
 }
 
-// 16. A text `query`: the search index answers the page's ids (`world.search.hits`, in its order),
-// then the statement reads those ids. The answer keeps the search's order, leaves out a hit the
-// statement did not return and a row the search did not name, and pages by the search's offset.
+// 16. A text `query`: the search index answers the page's ids (`world.search.hits`, in its order, from
+// the request's offset on), then the statement reads those ids. The answer keeps the search's order,
+// leaves out a hit the statement did not return and a row the search did not name, and pages by the
+// search's offset. A page left short while hits remain is refilled from the next offset.
 {
   const w = baseWorld();
   // Statement order (by the sort) is 5951, 5952, 5953; the search's is 5952, 5999 (no row), 5951,
-  // then the lookahead 5953.
+  // then the lookahead 5953, which refills the page 5999 left short.
   w.search = { hits: [5952, 5999, 5951, 5953] };
   addModel(w, modelRow(5951, { cursorId: '9|9|5951' }), [version(6951)], {
     files: { 6951: [file(7951, 6951)] },
@@ -896,7 +899,8 @@ fx(
   fx('list-query-search-no-hits', list('query=zzzq&limit=5'), w);
 }
 {
-  // A blocked tag empties the page after the search: the search's cursor is kept.
+  // A blocked tag empties the page after the search, so each refill round (up to three searches)
+  // finds it empty too.
   const w = baseWorld();
   w.search = { hits: [5971, 5972] };
   w.tagIdsByName = { 'Blocked Thing': 14 };
@@ -905,6 +909,26 @@ fx(
     files: { 6971: [file(7971, 6971)] },
   });
   fx('list-query-search-tag-blocked', list('query=golden&tag=blocked%20THING&limit=1'), w);
+}
+{
+  // A page the statement emptied is refilled from the next hit, not answered empty with a cursor
+  // (civitai/civitai#1848): 5981 has no row.
+  const w = baseWorld();
+  w.search = { hits: [5981, 5982, 5983] };
+  addModel(w, modelRow(5982, { cursorId: '1|1|5982' }), [version(6982)], {
+    files: { 6982: [file(7982, 6982)] },
+  });
+  addModel(w, modelRow(5983, { cursorId: '1|1|5983' }), [version(6983)], {
+    files: { 6983: [file(7983, 6983)] },
+  });
+  fx('list-query-search-refill', list('query=golden&limit=1'), w);
+}
+{
+  // The refill stops at three searches: no hit has a row, so the page is empty with the third
+  // search's cursor.
+  const w = baseWorld();
+  w.search = { hits: [5991, 5992, 5993, 5994, 5995] };
+  fx('list-query-search-refill-capped', list('query=golden&limit=1'), w);
 }
 {
   const w = baseWorld();
@@ -961,7 +985,126 @@ fx('fallback-list-favorites', list('favorites=false'), baseWorld(), {
   fx('list-data-miss-computed', list('limit=5'), w, { config: { serveDataMiss: true } });
 }
 
+// The same world with the other cache misses the v1 models routes compute (FEED_GO_V1_MODELS_SERVE_*
+// with the miss computation on): model 5981's model-tags entry is absent too (`coldModelTags`, computed
+// with modelTagCache's lookup over the TagsOnModels rows the Go harness builds from
+// `world.modelTags`), and tag 12's basic-tags entry is past its day (`staleTags`, named by tagCache's
+// lookup over `world.tags`, as the Node reader that wins the revalidate lock names it). Node's answer
+// is the same world's: its fetches answer the records whatever the cache holds.
+{
+  const w = baseWorld();
+  addModel(
+    w,
+    modelRow(5981, { cursorId: '9|9|5981' }),
+    [version(6981, { trainedWords: ['cold'] })],
+    {
+      files: { 6981: [file(7981, 6981)] },
+      images: { 6981: [image(8981, 6981)] },
+    }
+  );
+  addModel(w, modelRow(5982, { cursorId: '8|8|5982' }), [version(6982)], {
+    files: { 6982: [file(7982, 6982)] },
+  });
+  w.coldModelData = [5981];
+  w.coldModelTags = [5981];
+  w.staleTags = [12];
+  fx('list-cache-misses-computed', list('limit=5'), w, { config: { serveDataMiss: true } });
+}
+
+// The same world with version 6981's files entry absent (`coldFiles`, computed with
+// filesForModelVersionCache's lookup over the ModelFile / ModelFileHash rows the Go harness builds
+// from `world.files`) and version 6982's past its day (`staleFiles`, revalidated by the same lookup).
+// Node's answer is the same world's.
+{
+  const w = baseWorld();
+  addModel(
+    w,
+    modelRow(5981, { cursorId: '9|9|5981' }),
+    [version(6981, { trainedWords: ['cold'] })],
+    {
+      files: { 6981: [file(7981, 6981)] },
+      images: { 6981: [image(8981, 6981)] },
+    }
+  );
+  addModel(w, modelRow(5982, { cursorId: '8|8|5982' }), [version(6982)], {
+    files: { 6982: [file(7982, 6982)] },
+  });
+  w.coldModelData = [5981];
+  w.coldFiles = [6981];
+  w.staleFiles = [6982];
+  fx('list-files-misses-computed', list('limit=5'), w, { config: { serveDataMiss: true } });
+}
+
 // --- writing -------------------------------------------------------------------------------------
+
+// 17. The list filters served behind FEED_GO_V1_MODELS_SERVE_FILTERS, _SERVE_AVAILABILITY and
+// _SERVE_USER. Every model here is an existing fixture's, byte for byte (5401 of fixture 10, 5801 of
+// fixture 14), so the cache records it packs add nothing to the corpus the msgpack benchmarks decode.
+const userModel = (w) =>
+  addModel(
+    w,
+    modelRow(5401, { type: 'Checkpoint', userId: 1002, cursorId: '1|1|5401' }),
+    [version(6401), version(6402, { index: 1, availability: 'EarlyAccess' })],
+    {
+      files: {
+        6401: [
+          file(7401, 6401, {
+            name: 'model.safetensors',
+            metadata: { format: 'SafeTensor', size: 'full', fp: 'fp16' },
+          }),
+          file(7402, 6401, {
+            name: 'model.safetensors',
+            metadata: { format: 'SafeTensor', size: 'pruned', fp: 'fp16' },
+          }),
+        ],
+        6402: [file(7403, 6402)],
+      },
+    }
+  );
+const tagModel = (w) =>
+  addModel(w, modelRow(5801, { cursorId: '1|1|5801' }), [version(6801)], {
+    files: { 6801: [file(7801, 6801)] },
+  });
+// `user` (not slugified) with `hidePaid`: the user lookup of `username || user`, hidePrivateModels off
+// (the EarlyAccess version stays, and Hide Paid's free version is not held to Public), the gated
+// version left off the card (`world.paidAccessGateVersions`: getModelPaidAccessGates' versionIds) and
+// the paid chip unset.
+{
+  const w = baseWorld();
+  userModel(w);
+  w.paidAccessGates = [5401];
+  w.paidAccessGateVersions = { 5401: [6401] };
+  w.usernames['Artist Two'] = 1002;
+  fx('list-filter-user-hide-paid', list('user=Artist%20Two&hidePaid=true&limit=5'), w);
+}
+// `checkpointType` with other types (its OR of literal types), `onSale`, a repeated `fileFormats`
+// (interpolated), and a `rating` (parsed, never read by getModelsRaw).
+{
+  const w = baseWorld();
+  tagModel(w);
+  fx(
+    'list-filter-checkpoint-onsale-formats',
+    list(
+      'checkpointType=Trained&types=Checkpoint&types=LORA&onSale=true&fileFormats=SafeTensor&fileFormats=GGUF&rating=3&limit=5'
+    ),
+    w
+  );
+}
+// `modelVersionIds`: the EXISTS clause and the card's versions narrowed to the listed ones (an empty
+// part is Number('') = 0); `user` keeps both versions visible otherwise.
+{
+  const w = baseWorld();
+  userModel(w);
+  w.usernames['Artist Two'] = 1002;
+  fx('list-filter-model-version-ids', list('user=Artist%20Two&modelVersionIds=6402,,99&limit=5'), w);
+}
+// `availability` other than Private: its clause in place of `!= 'Private'`.
+{
+  const w = baseWorld();
+  tagModel(w);
+  fx('list-filter-availability', list('availability=Unsearchable&limit=5'), w);
+}
+
 
 /** The world's cache values under their real keys, as the Node app writes them. */
 function redisEntries(w) {
@@ -979,8 +1122,14 @@ function redisEntries(w) {
   for (const [id, v] of Object.entries(w.modelData))
     if (!(w.coldModelData ?? []).includes(Number(id)))
       record('packed:caches:data-for-model-2', id, v);
-  for (const [id, v] of Object.entries(w.modelTags)) record('packed:caches:model-tags', id, v);
-  for (const [id, v] of Object.entries(w.tags)) record('packed:caches:basic-tags', id, v);
+  for (const [id, v] of Object.entries(w.modelTags))
+    if (!(w.coldModelTags ?? []).includes(Number(id))) record('packed:caches:model-tags', id, v);
+  for (const [id, v] of Object.entries(w.tags)) {
+    record('packed:caches:basic-tags', id, v);
+    // A stale entry: cachedAt past tagCache's day (CacheTTL.day) before the request.
+    if ((w.staleTags ?? []).includes(Number(id)))
+      out[`packed:caches:basic-tags:${id}`].value.cachedAt = STALE_AT;
+  }
   for (const [id, v] of Object.entries(w.users)) record('packed:caches:basic-users', id, v);
   for (const [id, v] of Object.entries(w.profilePictures))
     record('packed:caches:profile-pictures:v4', id, v);
@@ -988,8 +1137,13 @@ function redisEntries(w) {
     record('packed:caches:paid-access:ModelVersion', id, v);
   for (const [id, v] of Object.entries(w.images))
     record('packed:caches:images-for-model-version-2', id, v);
-  for (const [id, v] of Object.entries(w.files))
+  for (const [id, v] of Object.entries(w.files)) {
+    if ((w.coldFiles ?? []).includes(Number(id))) continue;
     record('packed:caches:files-for-model-version-2', id, v);
+    // A stale entry: cachedAt past filesForModelVersionCache's day (CacheTTL.day) before the request.
+    if ((w.staleFiles ?? []).includes(Number(id)))
+      out[`packed:caches:files-for-model-version-2:${id}`].value.cachedAt = STALE_AT;
+  }
   for (const [id, v] of Object.entries(w.imageTags))
     record('packed:caches:tag-ids-for-images', id, v);
   for (const [id, v] of Object.entries(w.metricPrivacy))

@@ -595,6 +595,46 @@ export function GoodsSalesCard({
 }
 
 /**
+ * Whether a `getMyRevenue` payload shows the caller has earned anything: `true` for a
+ * recorded author fee (pending or paid) or a digital-goods sale, `false` only when BOTH
+ * rails were read and both are empty, and `undefined` when that cannot be told — the
+ * payload is a placeholder (`unavailable`), or a rail is unreadable and the other is empty.
+ *
+ * 🔴 `undefined` IS NOT `false`. The Apps Dashboard opens on Analytics for `false` only; an
+ * unmeasured payload keeps the Revenue tab, whose own copy says the figures could not be
+ * read, instead of steering the creator away from that notice as if they had earned nothing.
+ *
+ * Bounded by what the payload carries: `settled` covers only the last `paidWindowDays`
+ * when no range is asked for, so earnings paid out before that window, with nothing
+ * pending since, read as `false`.
+ */
+export function revenueHasEarnings(raw: unknown): boolean | undefined {
+  const data = raw as RevenueData | undefined;
+  if (!data || data.unavailable) return undefined;
+  const fees = data.authorFees;
+  const goods = data.goods && !data.goods.unavailable ? data.goods : undefined;
+  if (fees && (fees.accrued.count > 0 || fees.settled.count > 0)) return true;
+  if (goods && goods.sales.count > 0) return true;
+  return fees && goods ? false : undefined;
+}
+
+/**
+ * The unscoped `getMyRevenue` read the Apps Dashboard uses to choose its opening tab.
+ *
+ * Same input and options as the unscoped `RevenuePanel`, so both share ONE cached query:
+ * no extra request when the Revenue tab then mounts. Lives in this file because the
+ * wiring guard (`revenue-panel-wiring.test.ts`) pins this module as the only reader of
+ * the proc, and the `unavailable` branch above is what keeps this reader honest.
+ *
+ * `settled` is false while the answer is still on its way, so a caller can hold its
+ * render instead of showing one tab and then switching.
+ */
+export function useMyRevenueHasEarnings({ enabled = true }: { enabled?: boolean } = {}) {
+  const { data, error } = trpc.blocks.getMyRevenue.useQuery({}, { enabled });
+  return { settled: data !== undefined || !!error, hasEarnings: revenueHasEarnings(data) };
+}
+
+/**
  * Publisher earnings dashboard for `blocks.getMyRevenue`: author fees first, then
  * digital-goods sales.
  *

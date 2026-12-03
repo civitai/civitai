@@ -62,6 +62,8 @@ let levelsOn: boolean;
 let reads: string[];
 /** Run once, right after the next `changes` read returns: a write that commits mid-poll. */
 let afterChangesRead: (() => void) | null;
+/** The app's approved manifests, oldest first; the enforced one is `manifest`. */
+let approved: unknown[];
 
 const onStream = (d: Doc, sel: LevelSelector) =>
   !d.hidden && !d.counter && (sel === 'none' || (d.level !== null && (d.level & sel.bit) !== 0));
@@ -156,6 +158,23 @@ const manifest = {
     },
   },
 };
+/** The block's enforced (approved) manifest: `manifest` unless a case approves another. */
+let blockManifest: unknown;
+/** Every `read_hooked` end the level feed reported. */
+let readHookedEnds: string[];
+/** `manifest` with a `readHook` declared on `collection`. */
+const hookedOn = (collection: 'records' | 'kv') => ({
+  ...manifest,
+  storage: {
+    collections: {
+      ...manifest.storage.collections,
+      [collection]: {
+        ...manifest.storage.collections[collection],
+        readHook: { file: 'hooks/board-view.mjs', sha256: '9e'.repeat(32) },
+      },
+    },
+  },
+});
 const catalog = (): CatalogApp[] => [
   {
     listing: {
@@ -177,9 +196,17 @@ const catalog = (): CatalogApp[] => [
       version: '1.0.0',
       status: 'approved',
       contentRating: 'pg13',
-      manifest,
+      manifest: blockManifest,
     },
-    approved: [],
+    approved: approved.map((m, i) => ({
+      id: `pr-${i + 1}`,
+      version: `0.${i + 1}.0`,
+      manifest: m,
+      bundleSha256: null,
+      commitSha: null,
+      sourceCommit: null,
+      reviewedAt: new Date(Date.UTC(2026, 9, i + 1)),
+    })),
   },
 ];
 
@@ -209,6 +236,7 @@ const levelFeed = () =>
     sleep,
     maxRecords: BOUND,
     fill,
+    onReadHooked: (feed) => void readHookedEnds.push(feed),
   });
 
 /** The public feed, as today: it serves this collection nothing (not exported). */
@@ -316,12 +344,15 @@ const cursorOf = (events: StreamEvent[]) =>
   [...events].reverse().find((e) => 'cursor' in e && e.cursor !== '') as { cursor: string };
 
 beforeEach(() => {
+  blockManifest = manifest;
+  readHookedEnds = [];
   docs = new Map();
   tombs = new Map();
   head = 0;
   levelsOn = true;
   reads = [];
   afterChangesRead = null;
+  approved = [];
   wakers = [];
   store = createMemorySnapshotStore();
   fill = createLevelStreamFill();
@@ -458,19 +489,60 @@ describe('the gRPC binding refuses a level subscription', () => {
   });
 });
 
+/** An approved manifest whose `records` declared `t` a number: the enforced string `t` is a new major. */
+const numberT = {
+  ...manifest,
+  storage: {
+    collections: {
+      ...manifest.storage.collections,
+      records: {
+        ...manifest.storage.collections.records,
+        schema: { type: 'object', properties: { t: { type: 'number' } } },
+      },
+    },
+  },
+};
+
+describe('the current major: every level stream names it, and a newly minted one is sent', () => {
+  it('🔴 a collection at its second major names currentMajor 2 on live, the @v1 stream included', async () => {
+    seedBoard();
+    approved = [numberT];
+    const run = await open(2);
+    expect(metaOf(run.events, 'live')).toEqual([
+      { head: { seq: 10 }, levels: 'on', block: APP_ID, truncated: false, currentMajor: 2 },
+    ]);
+    await close(run);
+  });
+
+  it('🔴 a major minted while a stream is open is sent in a progress', async () => {
+    seedBoard();
+    const run = await open(2);
+    expect(metaOf(run.events, 'live')).toEqual([
+      { head: { seq: 10 }, levels: 'on', block: APP_ID, truncated: false, currentMajor: 1 },
+    ]);
+    // The enforced manifest is unchanged; an older approval that differs mints @v2 for it.
+    approved = [numberT];
+    const batch = await poll(run);
+    expect(metaOf(batch, 'progress')).toEqual([
+      { head: { seq: 10 }, levels: 'on', block: APP_ID, truncated: false, currentMajor: 2 },
+    ]);
+    await close(run);
+  });
+});
+
 describe('levels mode: every level stream names it, and a stream that cannot be served in it ends', () => {
   it('🔴 every live and progress names levels, the one seq head and the approved block', async () => {
     seedBoard();
     const run = await open(2);
     expect(metaOf(run.events, 'live')).toEqual([
-      { head: { seq: 10 }, levels: 'on', block: APP_ID, truncated: false },
+      { head: { seq: 10 }, levels: 'on', block: APP_ID, truncated: false, currentMajor: 1 },
     ]);
     // A write on another bit moves the head: the progress names it, and nothing else.
     put('01KC0R', { t: 'r-doc-2' }, 4);
     const batch = await poll(run);
     expect(keysOf(batch)).toEqual([]);
     expect(metaOf(batch, 'progress')).toEqual([
-      { head: { seq: 11 }, levels: 'on', block: APP_ID, truncated: false },
+      { head: { seq: 11 }, levels: 'on', block: APP_ID, truncated: false, currentMajor: 1 },
     ]);
     await close(run);
   });
@@ -498,7 +570,7 @@ describe('levels mode: every level stream names it, and a stream that cannot be 
     ]);
     // The mode is derived from the level: `none` is only ever served with levels off.
     expect(metaOf(run.events, 'live')).toEqual([
-      { head: { seq: 10 }, levels: 'off', block: APP_ID, truncated: false },
+      { head: { seq: 10 }, levels: 'off', block: APP_ID, truncated: false, currentMajor: 1 },
     ]);
     levelsOn = true;
     const batch = await poll(run);
@@ -548,7 +620,7 @@ describe('changes on a level stream', () => {
     ]);
     expect(after.seq).toBeGreaterThan(before.seq ?? 0);
     expect(metaOf(batch, 'progress')).toEqual([
-      { head: { seq: 11 }, levels: 'on', block: APP_ID, truncated: false },
+      { head: { seq: 11 }, levels: 'on', block: APP_ID, truncated: false, currentMajor: 1 },
     ]);
     await close(run);
   });
@@ -594,13 +666,13 @@ describe('changes on a level stream', () => {
     // What the head names is exactly what was read: seq 11, never the later write.
     expect(keysOf(batch)).toEqual(['01KAXXX']);
     expect(metaOf(batch, 'progress')).toEqual([
-      { head: { seq: 11 }, levels: 'on', block: APP_ID, truncated: false },
+      { head: { seq: 11 }, levels: 'on', block: APP_ID, truncated: false, currentMajor: 1 },
     ]);
     // For every head sent, each write at or below it was sent.
     const next = await poll(run);
     expect(keysOf(next)).toEqual(['01KBXXX']);
     expect(metaOf(next, 'progress')).toEqual([
-      { head: { seq: 12 }, levels: 'on', block: APP_ID, truncated: false },
+      { head: { seq: 12 }, levels: 'on', block: APP_ID, truncated: false, currentMajor: 1 },
     ]);
     await close(run);
   });
@@ -742,7 +814,7 @@ describe('the bound: a board past it keeps each stream’s newest documents by k
     const run = await open(4);
     // head = BOUND + 1 writes; key(0) lies beyond the window.
     expect(metaOf(run.events, 'live')).toEqual([
-      { head: { seq: BOUND + 1 }, levels: 'on', block: APP_ID, truncated: true },
+      { head: { seq: BOUND + 1 }, levels: 'on', block: APP_ID, truncated: true, currentMajor: 1 },
     ]);
     // Two deletes inside the window: the backfill takes key(0) and reaches the bottom of the board.
     remove(key(BOUND));
@@ -750,7 +822,7 @@ describe('the bound: a board past it keeps each stream’s newest documents by k
     const batch = await poll(run);
     expect(keysOf(batch)).toEqual([key(0)]);
     expect(metaOf(batch, 'progress')).toEqual([
-      { head: { seq: BOUND + 3 }, levels: 'on', block: APP_ID, truncated: false },
+      { head: { seq: BOUND + 3 }, levels: 'on', block: APP_ID, truncated: false, currentMajor: 1 },
     ]);
     await close(run);
   });
@@ -762,5 +834,60 @@ describe('the bound: a board past it keeps each stream’s newest documents by k
     const ratio = fill.byLevel().get('4')?.ratio ?? 0;
     expect(ratio).toBeCloseTo((BOUND - 1003) / BOUND, 6);
     await close(run);
+  });
+});
+
+describe('🔴 READ-HOOKED: a level stream of a read-hooked collection is never served', () => {
+  const READ_HOOKED_END = { type: 'end', meta: { reason: 'read_hooked' } };
+
+  it('a snapshot is an end naming read_hooked, with no document and no read of the store', async () => {
+    seedBoard();
+    blockManifest = hookedOn('records');
+    const run = await open(4);
+    await run.done;
+    expect(run.events).toEqual([READ_HOOKED_END]);
+    expect(reads).toEqual([]);
+    expect(readHookedEnds).toEqual(['level']);
+  });
+
+  it('with levels off too (level none): read_hooked wins over the mode', async () => {
+    seedBoard();
+    levelsOn = false;
+    blockManifest = hookedOn('records');
+    const run = await open('none');
+    await run.done;
+    expect(run.events).toEqual([READ_HOOKED_END]);
+  });
+
+  it('control: a readHook on another collection of the app leaves this stream served', async () => {
+    seedBoard();
+    blockManifest = hookedOn('kv');
+    const run = await open(4);
+    expect(keysOf(run.events)).toEqual(['01K2R']);
+    expect(readHookedEnds).toEqual([]);
+    await close(run);
+  });
+
+  it('🔴 a LIVE stream ends read_hooked on the first poll after an approval adds a hook, with no write of that poll sent', async () => {
+    seedBoard();
+    const run = await open(4);
+    expect(keysOf(run.events)).toEqual(['01K2R']);
+    put('01K9R2', { t: 'r-doc-after-hook' }, 4);
+    blockManifest = hookedOn('records');
+    const batch = await poll(run);
+    await run.done;
+    expect(batch).toEqual([READ_HOOKED_END]);
+    expect(JSON.stringify(run.events)).not.toContain('r-doc-after-hook');
+  });
+
+  it('a resume after a hook was approved: the end alone, before live', async () => {
+    seedBoard();
+    const run = await open(4);
+    const { cursor } = cursorOf(run.events);
+    await close(run);
+    blockManifest = hookedOn('records');
+    const resumed = subscribe(composed(), servicePrincipal(LEVEL_CLIENT), { level: 4 }, cursor);
+    await resumed.done;
+    expect(resumed.events).toEqual([READ_HOOKED_END]);
   });
 });

@@ -8,6 +8,7 @@ import { signalClient } from '~/utils/signal-client';
 import type * as ClickhouseClient from '~/server/clickhouse/client';
 import { TagSource, ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 import type * as BlocklistService from '~/server/services/blocklist.service';
+import type * as FliptClient from '~/server/flipt/client';
 
 const {
   mockDbWrite,
@@ -142,6 +143,17 @@ vi.mock('~/server/services/post.service', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   bustCachesForPosts: mockBustPosts,
 }));
+// Flags a test turns on; every other flag reads as the real client answers.
+const { fliptOn } = vi.hoisted(() => ({ fliptOn: new Set<string>() }));
+vi.mock('~/server/flipt/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof FliptClient>();
+  return {
+    ...actual,
+    isFlipt: (flag: string, ...rest: unknown[]) =>
+      fliptOn.has(flag) ? Promise.resolve(true) : (actual.isFlipt as any)(flag, ...rest),
+  };
+});
+
 vi.mock('~/server/db/client', () => ({
   dbWrite: mockDbWrite,
   dbRead: mockDbWrite,
@@ -550,7 +562,7 @@ describe('image-scan-result webhook - pipeline tests', () => {
         )
         .find(
           (sql: any) =>
-            /"blockedFor" = CASE WHEN "blockedFor" = \$\d+ OR/.test(sql.text) &&
+            /"blockedFor" = CASE WHEN EXISTS \([^$]*?'csam'\s*\) OR/.test(sql.text) &&
             sql.params.at(-1) === 13
         );
       expect(blocked?.params).toContain(ImageIngestionStatus.Blocked);
@@ -561,6 +573,15 @@ describe('image-scan-result webhook - pipeline tests', () => {
       });
       expect(errorFlips).toHaveLength(0);
       expect(mockRefreshPicturesForImages).toHaveBeenCalledWith([13]);
+
+      // The owner's card stops pending: it hears Blocked, and no reason.
+      const sent = vi
+        .mocked(signalClient.send)
+        .mock.calls.map(([message]: any) => message.data)
+        .filter((data: any) => data.imageId === 13);
+      expect(sent).toEqual([
+        expect.objectContaining({ ingestion: ImageIngestionStatus.Blocked, blockedFor: undefined }),
+      ]);
     });
 
     it('signals the Error state so the editor stops showing "Analyzing image"', async () => {
@@ -570,7 +591,15 @@ describe('image-scan-result webhook - pipeline tests', () => {
         const text = strings.join('');
         if (text.includes('INSERT INTO "Tag"')) throw new Error('Raw query failed. Code: `23502`.');
         if (text.includes('UPDATE "Image"') && text.includes("'{retryCount}'"))
-          return [{ retryCount: 1, mediaType: 'image', userId: 55 }];
+          return [
+            {
+              retryCount: 1,
+              mediaType: 'image',
+              userId: 55,
+              ingestion: ImageIngestionStatus.Error,
+              blockedFor: null,
+            },
+          ];
         return passthrough(query, ...values);
       });
 
@@ -585,10 +614,69 @@ describe('image-scan-result webhook - pipeline tests', () => {
       expect(vi.mocked(signalClient.send)).toHaveBeenCalledWith(
         expect.objectContaining({
           userId: 55,
-          data: expect.objectContaining({ imageId: 14, ingestion: ImageIngestionStatus.Error }),
+          data: expect.objectContaining({
+            imageId: 14,
+            ingestion: ImageIngestionStatus.Error,
+          }),
         })
       );
     });
+
+    // A scan error keeps a Blocked row Blocked; signalling Error would show the owner an
+    // unblocked, failed image until a reload.
+    it.each([
+      ['a failed workflow', 'failed', [] as any[]],
+      ['a succeeded workflow with no usable result', 'succeeded', [] as any[]],
+      ['a processing failure', 'succeeded', null],
+    ])(
+      'signals the state the error write stored when it kept the block: %s',
+      async (_, status, steps) => {
+        const passthrough = mockDbWrite.$queryRaw.getMockImplementation();
+        mockDbWrite.$queryRaw.mockImplementation(async (query: any, ...values: any[]) => {
+          const strings = Array.isArray(query) ? query : query.strings;
+          const text = strings.join('');
+          if (text.includes('INSERT INTO "Tag"'))
+            throw new Error('Raw query failed. Code: `23502`.');
+          if (text.includes('UPDATE "Image"') && text.includes("'{retryCount}'"))
+            return [
+              {
+                retryCount: 1,
+                mediaType: 'image',
+                userId: 55,
+                ingestion: ImageIngestionStatus.Blocked,
+                blockedFor: 'CSAM',
+              },
+            ];
+          return passthrough(query, ...values);
+        });
+
+        await processImageScanWorkflow({
+          workflowId: 'workflow-whose-scan-errors',
+          status,
+          imageId: 15,
+          steps: steps ?? scanSteps('a third tag that cannot be created'),
+        });
+
+        expect(vi.mocked(signalClient.send)).toHaveBeenCalledTimes(1);
+
+        expect(vi.mocked(signalClient.send)).toHaveBeenCalledWith(
+          expect.objectContaining({
+            userId: 55,
+            data: expect.objectContaining({
+              imageId: 15,
+              ingestion: ImageIngestionStatus.Blocked,
+            }),
+          })
+        );
+        // The owner is never told a safety block reason.
+        expect(JSON.stringify(vi.mocked(signalClient.send).mock.calls)).not.toContain('CSAM');
+        expect(vi.mocked(signalClient.send)).not.toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({ imageId: 15, ingestion: ImageIngestionStatus.Error }),
+          })
+        );
+      }
+    );
 
     it('still surfaces a deleted image so the webhook can ACK it as skipped', async () => {
       mockDbWrite.image.findUnique.mockResolvedValue(null);
@@ -653,6 +741,13 @@ describe('image-scan-result webhook - pipeline tests', () => {
     expect(
       homeBlockLookupsFor(mockDbWrite.$queryRaw.mock.calls, '"CollectionItem"')
     ).toContainEqual([12]);
+    // The owner hears Blocked, never a safety block reason.
+    expect(vi.mocked(signalClient.send)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ imageId: 12, ingestion: ImageIngestionStatus.Blocked }),
+      })
+    );
+    expect(JSON.stringify(vi.mocked(signalClient.send).mock.calls)).not.toContain('CSAM');
   });
 
   it('refreshes the home blocks of a blocked image when an earlier side effect throws', async () => {
@@ -746,6 +841,117 @@ describe('image-scan-result webhook - pipeline tests', () => {
     expect(errorFlips).toHaveLength(0);
   });
 
+  describe('a video with more than one frame extraction', () => {
+    const tagFrame = (output?: unknown) => ({ $type: 'wdTagging', output });
+    const rateFrame = (output?: unknown) => ({ $type: 'mediaRating', output });
+    const repeatOf = (...frames: unknown[]) => ({ $type: 'repeat', output: { steps: frames } });
+    const tags = { tags: { 'some-tag': 0.9 }, rating: { general: 0.9 } };
+    const pass = { nsfwLevel: 'pg', isBlocked: false };
+    const blocked = { nsfwLevel: 'xxx', isBlocked: true, blockedReason: 'CSAM' };
+    const ingestionSignalsFor = (imageId: number) =>
+      vi
+        .mocked(signalClient.send)
+        .mock.calls.map(([message]: any) => message.data)
+        .filter((data: any) => data.imageId === imageId)
+        .map((data: any) => data.ingestion);
+    const errorFlips = () =>
+      mockDbWrite.$queryRaw.mock.calls.filter((call: any) => {
+        const strings = Array.isArray(call[0]) ? call[0] : call[0]?.strings ?? [];
+        return strings.join('').includes("'{retryCount}'");
+      });
+
+    it.each([
+      ['the second extraction', [pass, pass], [blocked]],
+      ['the first extraction', [blocked, pass], [pass]],
+    ])('blocks the video when a frame of %s is blocked', async (_, first, second) => {
+      await processImageScanWorkflow({
+        workflowId: 'workflow-video-two-extractions',
+        status: 'succeeded',
+        imageId: 60,
+        steps: [
+          repeatOf(tagFrame(tags), tagFrame(tags)),
+          repeatOf(...first.map(rateFrame)),
+          repeatOf(...second.map(() => tagFrame(tags))),
+          repeatOf(...second.map(rateFrame)),
+        ] as any,
+      });
+
+      expect(ingestionSignalsFor(60)).toEqual([ImageIngestionStatus.Blocked]);
+    });
+
+    it.each([
+      ['tagging', [tagFrame(tags), tagFrame()], [rateFrame(pass), rateFrame(pass)]],
+      ['rating', [tagFrame(tags), tagFrame(tags)], [rateFrame(pass), rateFrame()]],
+    ])(
+      'records an Error when a %s frame of the second extraction has no output',
+      async (_, secondTags, secondRatings) => {
+        await processImageScanWorkflow({
+          workflowId: 'workflow-video-second-extraction-incomplete',
+          status: 'succeeded',
+          imageId: 61,
+          steps: [
+            repeatOf(tagFrame(tags)),
+            repeatOf(rateFrame(pass)),
+            repeatOf(...secondTags),
+            repeatOf(...secondRatings),
+          ] as any,
+        });
+
+        expect(errorFlips()).toHaveLength(1);
+        expect(ingestionSignalsFor(61)).not.toContain(ImageIngestionStatus.Scanned);
+      }
+    );
+
+    it('records an Error when an extraction has no frame repeat of its own in the result', async () => {
+      await processImageScanWorkflow({
+        workflowId: 'workflow-video-extraction-without-repeats',
+        status: 'succeeded',
+        imageId: 63,
+        steps: [
+          { $type: 'videoFrameExtraction', name: 'videoFrames', output: {} },
+          { $type: 'repeat' },
+          { $type: 'repeat' },
+          { $type: 'videoFrameExtraction', name: 'videoFramesSpread', output: {} },
+          repeatOf(tagFrame(tags)),
+          repeatOf(rateFrame(pass)),
+        ] as any,
+      });
+
+      expect(errorFlips()).toHaveLength(1);
+      expect(ingestionSignalsFor(63)).not.toContain(ImageIngestionStatus.Scanned);
+    });
+
+    it.each(['wdTagging', 'mediaRating'])(
+      'records an Error when the second extraction returns no %s frames',
+      async (emptyType) => {
+        const submittedEmpty = (frameType: string) => ({
+          $type: 'repeat',
+          input: { template: { $type: frameType } },
+          output: {
+            steps:
+              frameType === emptyType
+                ? []
+                : [frameType === 'wdTagging' ? tagFrame(tags) : rateFrame(pass)],
+          },
+        });
+        await processImageScanWorkflow({
+          workflowId: 'workflow-video-second-extraction-empty',
+          status: 'succeeded',
+          imageId: 62,
+          steps: [
+            repeatOf(tagFrame(tags)),
+            repeatOf(rateFrame(pass)),
+            submittedEmpty('wdTagging'),
+            submittedEmpty('mediaRating'),
+          ] as any,
+        });
+
+        expect(errorFlips()).toHaveLength(1);
+        expect(ingestionSignalsFor(62)).not.toContain(ImageIngestionStatus.Scanned);
+      }
+    );
+  });
+
   // The imageScanning pipeline through the real shared stages; only the database, ClickHouse
   // and signals are faked. Scan outputs follow the shape the orchestrator returned on 2026-09-17.
   describe('imageScanning workflows through the shared pipeline', () => {
@@ -826,13 +1032,13 @@ describe('image-scan-result webhook - pipeline tests', () => {
         nsfwLevel: param(
           'nsfwLevel',
           // The scan's value is the ELSE arm, after the CSAM and locked-rating arms.
-          `CASE WHEN "blockedFor" = 'CSAM' THEN \\d+[\\s\\S]*?ELSE \\$(\\d+)`
+          `CASE WHEN EXISTS \\([^$]*?'csam'\\s*\\) THEN \\d+[\\s\\S]*?ELSE \\$(\\d+)`
         ),
         // The key the scan sets, which reviewKeyAfterSql weighs against the stored one: the ELSE
         // arm of the stored-CSAM guard.
         needsReview: param(
           'needsReview',
-          `CASE WHEN "blockedFor" = 'CSAM' THEN[\\s\\S]*?ELSE[\\s\\S]*?WHEN \\$(\\d+)::text = 'appeal'`
+          `CASE WHEN EXISTS \\([^$]*?'csam'\\s*\\) THEN[\\s\\S]*?ELSE[\\s\\S]*?WHEN \\$(\\d+)::text = 'appeal'`
         ),
         // What the scan ORs into the stored flag.
         minor: param('minor', `"minor" OR \\$(\\d+)`),
@@ -960,6 +1166,28 @@ describe('image-scan-result webhook - pipeline tests', () => {
       expect(rows.every((row: any) => row.version === '2' && row.entityIds[0] === '42')).toBe(true);
     });
 
+    it('tells the owner of a rule-blocked image Blocked, without the reason', async () => {
+      vi.spyOn(notificationService, 'createNotification').mockResolvedValueOnce(undefined as never);
+      vi.mocked(getImagesModRules).mockResolvedValueOnce([
+        {
+          id: 9,
+          definition: { type: 'tag', tags: ['teen'], match: 'any' },
+          action: 'Block',
+          reason: 'r',
+        },
+      ] as never);
+
+      await deliver(45, [scanStep(scanOutput()), hashStep]);
+
+      expect(verdictFor(45)?.ingestion).toBe(ImageIngestionStatus.Blocked);
+      const sent = vi
+        .mocked(signalClient.send)
+        .mock.calls.map(([message]: any) => message.data)
+        .filter((data: any) => data.imageId === 45);
+      expect(sent).toEqual([expect.objectContaining({ ingestion: ImageIngestionStatus.Blocked })]);
+      expect(sent[0].blockedFor).toBeUndefined();
+    });
+
     it('rates a video by its riskiest frame', async () => {
       await deliver(43, [
         { $type: 'videoFrameExtraction', name: 'videoFrames', status: 'succeeded', output: {} },
@@ -986,6 +1214,69 @@ describe('image-scan-result webhook - pipeline tests', () => {
       });
     });
 
+    const frameRepeat = (...frameSteps: unknown[]) => ({
+      $type: 'repeat',
+      status: 'succeeded',
+      input: { template: { $type: 'imageScanning' } },
+      output: { steps: frameSteps },
+    });
+
+    it.each([
+      ['the second extraction', 'pg', 'x'],
+      ['the first extraction', 'x', 'pg'],
+    ])('rates a video by its riskiest frame in %s', async (_, firstLevel, secondLevel) => {
+      await deliver(46, [
+        { $type: 'videoFrameExtraction', name: 'videoFrames', status: 'succeeded', output: {} },
+        frameRepeat(scanStep(scanOutput({ nsfwLevel: firstLevel }))),
+        {
+          $type: 'videoFrameExtraction',
+          name: 'videoFramesSpread',
+          status: 'succeeded',
+          output: {},
+        },
+        frameRepeat(scanStep(scanOutput({ nsfwLevel: secondLevel }))),
+      ]);
+
+      expect(verdictFor(46)).toMatchObject({
+        ingestion: ImageIngestionStatus.Scanned,
+        nsfwLevel: 8,
+      });
+    });
+
+    it('marks a video Error when an extraction has no frame repeat of its own in the result', async () => {
+      await deliver(49, [
+        { $type: 'videoFrameExtraction', name: 'videoFrames', status: 'succeeded', output: {} },
+        { $type: 'repeat', status: 'succeeded' },
+        {
+          $type: 'videoFrameExtraction',
+          name: 'videoFramesSpread',
+          status: 'succeeded',
+          output: {},
+        },
+        frameRepeat(scanStep(scanOutput({ nsfwLevel: 'pg' }))),
+      ]);
+
+      expect(errorFlipsFor(49)).toHaveLength(1);
+      expect(verdictFor(49)).toBeUndefined();
+    });
+
+    it('marks a video Error when the second extraction returns no frames', async () => {
+      await deliver(48, [frameRepeat(scanStep(scanOutput({ nsfwLevel: 'pg' }))), frameRepeat()]);
+
+      expect(errorFlipsFor(48)).toHaveLength(1);
+      expect(verdictFor(48)).toBeUndefined();
+    });
+
+    it('marks a video Error when a frame of the second extraction has no output', async () => {
+      await deliver(47, [
+        frameRepeat(scanStep(scanOutput({ nsfwLevel: 'pg' }))),
+        frameRepeat(scanStep(scanOutput({ nsfwLevel: 'pg' })), scanStep(undefined)),
+      ]);
+
+      expect(errorFlipsFor(47)).toHaveLength(1);
+      expect(verdictFor(47)).toBeUndefined();
+    });
+
     it.each([
       ['a failed workflow', [scanStep(undefined, 'failed')], 'failed', 'workflow-failed'],
       [
@@ -1002,6 +1293,89 @@ describe('image-scan-result webhook - pipeline tests', () => {
       expect(flips[0].params.join(' ')).toContain(failureType);
       expect(verdictFor(44)).toBeUndefined();
       expect(tagsWritten(44)).toHaveLength(0);
+    });
+
+    // A long video under the spread flag: the first extraction keeps up to 50 frames and the spread
+    // up to 99 more. However many frames are flagged, the video stays one review item.
+    it('writes one scan label item and one review verdict for a 149-frame video with flagged frames', async () => {
+      fliptOn.add('scan-label-queue-writer');
+      try {
+        const frame = (blockedReason?: string) => ({
+          $type: 'imageScanning',
+          status: 'succeeded',
+          output: scanOutput(blockedReason ? { blockedReason } : {}),
+        });
+        const repeatOf = (count: number, flagged: number[]) => ({
+          $type: 'repeat',
+          input: { template: { $type: 'imageScanning' } },
+          output: {
+            steps: Array.from({ length: count }, (_, i) =>
+              frame(flagged.includes(i) ? 'refused' : undefined)
+            ),
+          },
+        });
+        const video = (imageId: number, first: number, spread: number, flagFirst = true) =>
+          deliver(imageId, [
+            { $type: 'videoFrameExtraction', name: 'videoFrames', output: { frames: [] } },
+            repeatOf(first, flagFirst ? [0, first - 1] : []),
+            { $type: 'videoFrameExtraction', name: 'videoFramesSpread', output: { frames: [] } },
+            repeatOf(spread, [0, spread - 1]),
+            hashStep,
+          ]);
+        const writesFor = (imageId: number) =>
+          mockDbWrite.$executeRaw.mock.calls
+            .map(sqlOf)
+            .filter((sql: any) => sql.params.includes(imageId));
+
+        mockDbWrite.$executeRaw.mockClear();
+        await video(45, 50, 99);
+        const longWrites = writesFor(45);
+        mockDbWrite.$executeRaw.mockClear();
+        await video(46, 1, 1);
+        const shortWrites = writesFor(46);
+
+        const labelItems = longWrites.filter((sql: any) =>
+          sql.text.includes('INSERT INTO "ScanLabelItem"')
+        );
+        expect(labelItems).toHaveLength(1);
+        // needsReview is a column of the one Image row, so the review queue holds the video once;
+        // 149 frames, four of them flagged, write exactly what a two-frame video writes.
+        expect(
+          longWrites.filter((sql: any) => sql.text.includes('"needsReview"')).length
+        ).toBeGreaterThan(0);
+        expect(longWrites.map((sql: any) => sql.text)).toEqual(
+          shortWrites.map((sql: any) => sql.text)
+        );
+
+        // Flags only in the spread repeat still reach the label: the spread is read, not skipped.
+        mockDbWrite.$executeRaw.mockClear();
+        await video(47, 50, 99, false);
+        expect(
+          writesFor(47).filter((sql: any) => sql.text.includes('INSERT INTO "ScanLabelItem"'))
+        ).toHaveLength(1);
+
+        // A third, coverage extraction: flags only there still make exactly one label item, and the
+        // video writes what a two-frame video writes.
+        mockDbWrite.$executeRaw.mockClear();
+        await deliver(48, [
+          { $type: 'videoFrameExtraction', name: 'videoFrames', output: { frames: [] } },
+          repeatOf(50, []),
+          { $type: 'videoFrameExtraction', name: 'videoFramesSpread', output: { frames: [] } },
+          repeatOf(99, []),
+          { $type: 'videoFrameExtraction', name: 'videoFramesCoverage', output: { frames: [] } },
+          repeatOf(99, [3, 60]),
+          hashStep,
+        ]);
+        const threeStepWrites = writesFor(48);
+        expect(
+          threeStepWrites.filter((sql: any) => sql.text.includes('INSERT INTO "ScanLabelItem"'))
+        ).toHaveLength(1);
+        expect(threeStepWrites.map((sql: any) => sql.text)).toEqual(
+          shortWrites.map((sql: any) => sql.text)
+        );
+      } finally {
+        fliptOn.clear();
+      }
     });
   });
 });

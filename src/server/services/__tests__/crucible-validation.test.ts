@@ -749,8 +749,15 @@ describe('submitEntry — content type', () => {
     expect(afterPostPublish).not.toHaveBeenCalled();
   });
 
+  it('refuses an entry-draft image whose post holds other media, and says why', async () => {
+    draftOf({ images: 2 });
+
+    await expect(submit()).rejects.toThrow(/holds other media, and entering it would publish/);
+    expect(dbMock.dbWrite.crucibleEntry.create).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.post.updateMany).not.toHaveBeenCalled();
+  });
+
   it.each([
-    ['holds other images, which entering one would publish', { images: 2 }],
     [
       'was unpublished with its model, so it keeps its original date',
       { metadata: { crucibleEntryDraft: true, prevPublishedAt: '2026-01-01' } },
@@ -1715,7 +1722,9 @@ describe('submitEntry — who and what may enter', () => {
       meta: { contestBanDetails: { bannedAt: '2026-10-01T00:00:00.000Z' } },
     });
 
-    await expect(submit()).rejects.toThrow('You are banned from participating in contests');
+    await expect(submit()).rejects.toThrow(
+      "You can't take part in contests or events on this account."
+    );
     expect(dbMock.dbRead.user.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 42 } })
     );
@@ -1757,6 +1766,44 @@ describe('checkCrucibleEntryEligibility', () => {
       { imageId: 3, eligible: false, reasons: ['missing-required-resource'] },
       { imageId: 4, eligible: false, reasons: ['no-resources'] },
     ]);
+  });
+
+  it('refuses an entry-draft image whose post holds other media, as submission does', async () => {
+    const images = [
+      { id: 1, createdAt: after },
+      { id: 6, createdAt: after },
+    ];
+    fetchImageResources.mockResolvedValue({
+      1: { resources: [{ modelVersionId: 500 }] },
+      6: { resources: [{ modelVersionId: 500 }] },
+    });
+    dbMock.dbRead.image.findMany.mockImplementation((async (args: {
+      where: Record<string, unknown>;
+    }) =>
+      'post' in args.where
+        ? [
+            { id: 1, postId: 10 },
+            { id: 6, postId: 11 },
+          ]
+        : images) as never);
+    dbMock.dbRead.image.groupBy.mockResolvedValue([
+      { postId: 10, _count: { _all: 1 } },
+      { postId: 11, _count: { _all: 2 } },
+    ] as never);
+
+    await expect(check([1, 6])).resolves.toEqual([
+      { imageId: 1, eligible: true, reasons: [] },
+      { imageId: 6, eligible: false, reasons: ['shares-draft-post'] },
+    ]);
+    // Only unpublished posts the entry modal made: a published post is entered by itself.
+    expect(dbMock.dbRead.image.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: { in: [1, 6] },
+          post: { metadata: { path: ['crucibleEntryDraft'], equals: true }, publishedAt: null },
+        }),
+      })
+    );
   });
 
   describe('once a required model is held to PG and PG-13', () => {
@@ -2140,5 +2187,66 @@ describe('submitEntry — entries close before the end', () => {
       CRUCIBLE_ENTRIES_CLOSED_MESSAGE
     );
     expect(createPost).not.toHaveBeenCalled();
+  });
+});
+
+// Music crucibles are video crucibles; the entrant declares the music model on the post when the
+// video's metadata lost it. The first case pins that a hand-added (detected: false) resource counts.
+describe('submitEntry — a music model declared on the post', () => {
+  const ACE_STEP = 2727094;
+  const aceStepAddedByHand = {
+    modelVersionId: ACE_STEP,
+    detected: false,
+    modelType: 'Checkpoint',
+    baseModel: 'ACE Audio',
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    createNotification.mockResolvedValue(undefined);
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue({
+      ...crucibleRow(MediaType.video),
+      allowedResources: [ACE_STEP],
+      allowedBaseModels: ['ACE Audio'],
+    });
+    dbMock.dbWrite.crucibleEntry.count.mockResolvedValue(0);
+    dbMock.dbRead.crucibleEntry.findFirst.mockResolvedValue(null);
+    dbMock.dbRead.image.findUnique.mockResolvedValue({ ...imageRow(MediaType.video), meta: null });
+    dbMock.dbRead.image.count.mockResolvedValue(1);
+    dbMock.dbWrite.crucibleEntry.create.mockResolvedValue({ id: 5, user: { username: 'tester' } });
+  });
+
+  it('accepts a video whose music model was added by hand', async () => {
+    fetchImageResources.mockResolvedValue({ 7: { resources: [aceStepAddedByHand] } });
+
+    await expect(submit()).resolves.toMatchObject({ id: 5 });
+  });
+
+  it('refuses the same video without it, and says to add the model on the post', async () => {
+    fetchImageResources.mockResolvedValue({});
+
+    await expect(submit()).rejects.toThrow(/no detected resources.*add it to your post/);
+    expect(dbMock.dbWrite.crucibleEntry.create).not.toHaveBeenCalled();
+  });
+
+  it('gives no add-it hint for an on-site generation, which cannot take a resource by hand', async () => {
+    fetchImageResources.mockResolvedValue({});
+    dbMock.dbRead.image.findUnique.mockResolvedValue({
+      ...imageRow(MediaType.image),
+      meta: { civitaiResources: [{ modelVersionId: 1 }] },
+    });
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue({
+      ...crucibleRow(MediaType.image),
+      allowedResources: [12],
+    });
+
+    const error = await submit().catch((e: Error) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/no detected resources/);
+    expect((error as Error).message).not.toMatch(/\+ Resource/);
+    // The hint reads `meta` from this query; the mock ignores `select`, so pin it here.
+    expect(dbMock.dbRead.image.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ select: expect.objectContaining({ meta: true }) })
+    );
   });
 });

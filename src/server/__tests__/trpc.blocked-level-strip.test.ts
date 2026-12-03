@@ -27,7 +27,7 @@ const caller = (isModerator: boolean, signedIn = true) =>
       : undefined,
     apiKeyId: null,
     tokenScope: TokenScope.Full,
-    req: { headers: {} },
+    req: { headers: { host: 'example.test' } },
     res: { setHeader: () => undefined },
     cache: { edgeTTL: 0 },
     features: { canViewNsfw: true },
@@ -39,6 +39,7 @@ describe('getRequestBrowsingLevel, from the saved level', () => {
     getRequestBrowsingLevel({
       features: { canViewNsfw: true },
       user: { id: 7, isModerator, showNsfw: true, browsingLevel },
+      req: { headers: { host: 'example.test' } },
     } as never);
 
   it('keeps a saved level made of browsing bits (control)', () => {

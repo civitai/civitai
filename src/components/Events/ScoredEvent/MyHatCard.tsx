@@ -1,6 +1,6 @@
-import { Button, Stack, Text } from '@mantine/core';
+import { ActionIcon, Button, Group, Stack, Text } from '@mantine/core';
 import { Tooltip } from '~/components/MantineOverlays';
-import { IconArrowsMove, IconClock, IconHanger } from '@tabler/icons-react';
+import { IconArrowsMove, IconClock, IconHanger, IconX } from '@tabler/icons-react';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { EventContentThumb } from '~/components/Events/ScoredEvent/EventContentThumb';
 import { HatArt } from '~/components/Events/ScoredEvent/HatArt';
@@ -14,7 +14,11 @@ import { abbreviateNumber } from '~/utils/number-helpers';
 export type MyHat = RouterOutput['event']['getMyHats'][number];
 type PlacementStats = NonNullable<RouterOutput['event']['getMyHatPlacementStats']>[number];
 
-const ENTITY_NOUN: Record<string, string> = { Image: 'image', Model: 'model', Article: 'article' };
+export const ENTITY_NOUN: Record<string, string> = {
+  Image: 'image',
+  Model: 'model',
+  Article: 'article',
+};
 const plural = (n: number, word: string) => `${abbreviateNumber(n)} ${word}${n === 1 ? '' : 's'}`;
 
 // Not overflow-hidden: the worn hat sits on the picture's corner and reaches past the card, as on
@@ -22,12 +26,16 @@ const plural = (n: number, word: string) => `${abbreviateNumber(n)} ${word}${n =
 const CARD = `flex flex-col rounded-lg border border-solid border-gray-3 dark:border-dark-4 ${EVENT_CARD_SURFACE}`;
 const PICTURE_RADIUS = 'rounded-t-[7px]';
 
-/** One of your hats: where it is worn, its score, and Place it / Move. Without `onPlace` it shows no action. */
+/**
+ * One of your hats: where it is worn, its score, and Place it / Move / Remove. Each action shows only
+ * when its handler is given.
+ */
 export function MyHatCard({
   hat,
   color,
   minutesLeft,
   onPlace,
+  onRemove,
   placement,
 }: {
   hat: MyHat;
@@ -35,6 +43,7 @@ export function MyHatCard({
   /** Minutes until the move cooldown ends. */
   minutesLeft: number;
   onPlace?: () => void;
+  onRemove?: () => void;
   /** Views of what the hat is on now, since it went on. */
   placement?: PlacementStats;
 }) {
@@ -71,21 +80,49 @@ export function MyHatCard({
           </div>
         )}
         {/* Not gated on the event having ended: hats can still be moved afterwards. */}
-        {onPlace && (
+        {hat.placedOn && (onPlace || onRemove) && (
+          <Group gap={4} wrap="nowrap" className="absolute right-2 top-2">
+            {onPlace && (
+              <Button
+                size="compact-xs"
+                radius="xl"
+                variant="default"
+                leftSection={<IconArrowsMove size={14} />}
+                disabled={minutesLeft > 0}
+                onClick={onPlace}
+                className="shadow-md"
+              >
+                Move
+              </Button>
+            )}
+            {onRemove && (
+              <Tooltip label="Remove" withArrow>
+                <ActionIcon
+                  size="sm"
+                  radius="xl"
+                  variant="default"
+                  aria-label={`Remove ${hat.name}`}
+                  onClick={onRemove}
+                  className="shadow-md"
+                  data-testid="my-hat-remove"
+                >
+                  <IconX size={14} />
+                </ActionIcon>
+              </Tooltip>
+            )}
+          </Group>
+        )}
+        {!hat.placedOn && onPlace && (
           <Button
             size="compact-xs"
             radius="xl"
-            variant={hat.placedOn ? 'default' : 'filled'}
-            leftSection={hat.placedOn ? <IconArrowsMove size={14} /> : <IconHanger size={14} />}
+            variant="filled"
+            leftSection={<IconHanger size={14} />}
             disabled={minutesLeft > 0}
             onClick={onPlace}
-            className={
-              hat.placedOn
-                ? 'absolute right-2 top-2 shadow-md'
-                : 'absolute bottom-3 left-1/2 -translate-x-1/2 shadow-md'
-            }
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 shadow-md"
           >
-            {hat.placedOn ? 'Move' : 'Place it'}
+            Place it
           </Button>
         )}
       </div>

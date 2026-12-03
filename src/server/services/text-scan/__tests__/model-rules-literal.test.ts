@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import type * as ConfusableFold from '~/server/utils/confusable-fold';
+import type * as ConfusableFold from '@civitai/shared/confusable-fold';
 
 const { foldSpy } = vi.hoisted(() => ({ foldSpy: vi.fn() }));
-vi.mock('~/server/utils/confusable-fold', async (importOriginal) => {
+vi.mock('@civitai/shared/confusable-fold', async (importOriginal) => {
   const actual = await importOriginal<typeof ConfusableFold>();
   return {
     ...actual,
@@ -17,10 +17,7 @@ import { findLiteralMatchesInSubject } from '~/server/services/text-scan/model-r
 
 const rule = (id: number, subject: string, aliases: string[] = []) => ({ id, subject, aliases });
 
-const hitsIn = (
-  fields: (string | null)[],
-  rules: ReturnType<typeof rule>[]
-): number[] => {
+const hitsIn = (fields: (string | null)[], rules: ReturnType<typeof rule>[]): number[] => {
   const matched = new Set(
     findLiteralMatchesInSubject(
       { fields: fields.map((text, i) => ({ heading: `f${i}`, text })), declared: {} },
@@ -89,7 +86,9 @@ describe('rule normalization memo', () => {
   it('normalizes a rule set once, and again when a rule changes', () => {
     const rules = [rule(1, 'memo subject', ['memo alias'])];
     const termFolds = () =>
-      foldSpy.mock.calls.map(([v]) => v).filter((v) => /^(memo subject|memo alias|new alias)$/.test(v));
+      foldSpy.mock.calls
+        .map(([v]) => v)
+        .filter((v) => /^(memo subject|memo alias|new alias)$/.test(v));
     findLiteralModelRuleHits('x', rules);
     foldSpy.mockClear();
 

@@ -258,6 +258,8 @@ describe('getEntityCoverImage bounds the CONNECTIONS branch to one row per entit
         // `minorMatureImageVisibleSql`, for a signed-out viewer here; its rows are in
         // minor-mature-image-visibility.behavior.test.ts.
         'AND (NOT ((COALESCE(i."minor", FALSE)) AND (i."nsfwLevel" IS NULL OR i."nsfwLevel" = 0 OR i."nsfwLevel" >= ?))) ' +
+        // songsHiddenSql: this viewer holds no `music` flag.
+        'AND i."type" != \'audio\' ' +
         // `coverRated`: an unrated image is a cover for moderators only.
         'AND (i."nsfwLevel" NOT IN (0, ?) OR ?::boolean) ' +
         // `heldGalleryImageSql`, exempting the model owner and moderators; its rows are in
@@ -276,11 +278,11 @@ describe('getEntityCoverImage bounds the CONNECTIONS branch to one row per entit
         'AND (i."blockedFor" IS NULL) ' +
         // Only types with a visibility rule here, then canViewBounty or the article rule.
         `AND e."entityType" IN ('Bounty', 'BountyEntry', 'Article') ` +
-        // A bounty's own images follow the bounty search index's report-listed exclusion.
-        `AND (e."entityType" <> 'Bounty' OR ?::boolean OR ((i.id)::text NOT IN (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL.replace(
+        // Every cover type follows the bounty search index's report-listed exclusion.
+        `AND ((i.id)::text NOT IN (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL.replace(
           /\s+/g,
           ' '
-        ).trim()}))) ` +
+        ).trim()})) ` +
         'AND ( ?::boolean ' +
         `OR ( e."entityType" IN ('Bounty', 'BountyEntry') ` +
         `AND (b.availability <> 'Private' OR (?::boolean AND b."userId" = ?)) ) ` +

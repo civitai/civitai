@@ -13,8 +13,12 @@ export const KNIGHTS_WRITEBACK_REASONS = [
   'level-moved',
   'moderator-locked',
   'attempts-exhausted',
+  'held',
 ] as const;
 export type KnightsWritebackReason = (typeof KNIGHTS_WRITEBACK_REASONS)[number];
+
+/** `reason` of a rating item re-rated to its most-voted level because its last stage reached no consensus (`rerate`). */
+export const NO_CONSENSUS_RERATE_REASON = 'no-consensus-rerate';
 
 /** Ranks a queue item can wait at. Acolytes cannot judge and Inquisitors are the end of the path. */
 export const KNIGHTS_STAGE_RANKS = ['Knight', 'Templar', 'Paladin'] as const;
@@ -53,6 +57,20 @@ export const KNIGHTS_BLOCK_REASONS = [
   { value: 'Bestiality', label: 'Bestiality' },
   { value: 'Other', label: 'Other' },
 ] as const;
+
+/** Why a player reports a yes/no question, in the order the picker lists them. Stored as `KnightsQuestionReport.reason`. */
+export const KNIGHTS_REPORT_REASONS = [
+  { value: 'image', label: 'Problem with the image' },
+  { value: 'question', label: 'Problem with the question' },
+] as const;
+
+export type KnightsReportReason = (typeof KNIGHTS_REPORT_REASONS)[number]['value'];
+
+/** The reason whose majority also pulls the image. */
+export const KNIGHTS_IMAGE_REPORT_REASON: KnightsReportReason = KNIGHTS_REPORT_REASONS[0].value;
+
+export const isKnightsReportReason = (value: unknown): value is KnightsReportReason =>
+  KNIGHTS_REPORT_REASONS.some((reason) => reason.value === value);
 
 /**
  * The Knights v2 image sources switch, stored as JSON under `system:knights-v2-sources` in sysRedis.
@@ -137,6 +155,18 @@ export const KNIGHTS_GAME_SETTINGS = {
     label: 'Close unanswered after',
     range: 'greater than 0',
     valid: (n: number) => n > 0,
+  },
+  yesNoPlayerDefault: {
+    kind: 'toggle',
+    env: 'KNIGHTS_YESNO_PLAYER_DEFAULT',
+    label: 'Questions for players who have not chosen',
+  },
+  yesNoReportThreshold: {
+    kind: 'number',
+    env: 'KNIGHTS_YESNO_REPORT_THRESHOLD',
+    label: 'Reports to pull a question',
+    range: 'a whole number greater than 0',
+    valid: (n: number) => Number.isInteger(n) && n > 0,
   },
   apprenticeSmites: {
     kind: 'toggle',

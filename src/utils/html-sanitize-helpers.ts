@@ -1,4 +1,5 @@
 import { decode } from 'he';
+import { WITHHELD_HREF_ATTRIBUTE } from '~/shared/constants/withheld-media.constants';
 import type { Transformer } from 'sanitize-html';
 import sanitize from 'sanitize-html';
 import { removeTags } from '~/utils/string-helpers';
@@ -36,6 +37,12 @@ const DEFAULT_ALLOWED_TAGS = [
   'edge-media',
 ];
 
+const TABLE_TAGS = ['table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td'];
+const TABLE_CELL_ATTRIBUTES = [
+  'style',
+  { name: 'align', multiple: false, values: ['left', 'center', 'right'] },
+];
+
 // Must cover everything the comment editor's toolbar can produce: a tag missing
 // here is stripped at save with no error, so the markup just vanishes.
 export const COMMENT_ALLOWED_TAGS = [
@@ -64,13 +71,21 @@ const DEFAULT_ALLOWED_IFRAME_HOSTNAMES = [
 const IMAGE_WIDTH_ATTRIBUTE = { name: 'data-width', multiple: false, values: [...IMAGE_WIDTHS] };
 const IMAGE_ALIGN_ATTRIBUTE = { name: 'data-align', multiple: false, values: [...IMAGE_ALIGNS] };
 // `style` is allowed on these tags only because `allowedStyles` limits it to text-align left|center|right.
-const TEXT_ALIGN_TAGS = ['p', 'h1', 'h2', 'h3'];
+const TEXT_ALIGN_TAGS = ['p', 'h1', 'h2', 'h3', 'th', 'td'];
 const TEXT_ALIGN_STYLES = Object.fromEntries(
   TEXT_ALIGN_TAGS.map((tag) => [tag, { 'text-align': [/^(left|center|right)$/] }])
 );
 
 export const DEFAULT_ALLOWED_ATTRIBUTES = {
-  a: ['rel', 'href', 'target', 'data-entity', 'data-id', 'data-version-id'],
+  a: [
+    'rel',
+    'href',
+    'target',
+    'data-entity',
+    'data-id',
+    'data-version-id',
+    WITHHELD_HREF_ATTRIBUTE,
+  ],
   img: ['src', 'alt', 'width', 'height', IMAGE_WIDTH_ATTRIBUTE, IMAGE_ALIGN_ATTRIBUTE],
   iframe: [
     'src',
@@ -100,6 +115,8 @@ export const DEFAULT_ALLOWED_ATTRIBUTES = {
   ],
   span: ['class', 'data-type', 'data-id', 'data-label', 'style'],
   ...Object.fromEntries(TEXT_ALIGN_TAGS.map((tag) => [tag, ['style']])),
+  th: [...TABLE_CELL_ATTRIBUTES, { name: 'scope', multiple: false, values: ['col', 'row'] }],
+  td: TABLE_CELL_ATTRIBUTES,
   time: ['datetime', 'data-type', 'data-value', 'data-style'],
   '*': ['id'],
   'edge-media': [
@@ -249,6 +266,7 @@ const isBlurbAttribs = (attribs: Record<string, string>) =>
 
 export type santizeHtmlOptions = sanitize.IOptions & {
   stripEmpty?: boolean;
+  allowTables?: boolean;
   /** Opt-in for surfaces that gate sticker ownership (chat, comments). */
   allowStickers?: boolean;
   /** Opt-in for surfaces registered with the blurb fan-out. */
@@ -265,6 +283,8 @@ function isRefusedEmbedIframe(frame: sanitize.IFrame) {
 export function sanitizeHtml(html: string, args?: santizeHtmlOptions) {
   const {
     stripEmpty = false,
+    allowTables = false,
+    allowedTags = DEFAULT_ALLOWED_TAGS,
     allowStickers = false,
     allowBlurbs = false,
     transformTags,
@@ -313,7 +333,8 @@ export function sanitizeHtml(html: string, args?: santizeHtmlOptions) {
   };
 
   return sanitize(html, {
-    allowedTags: DEFAULT_ALLOWED_TAGS,
+    allowedTags:
+      allowTables && allowedTags !== false ? [...allowedTags, ...TABLE_TAGS] : allowedTags,
     exclusiveFilter: (frame) =>
       (!allowStickers && isStickerSpan(frame)) ||
       (stripEmpty && frame.tag === 'p' && !frame.text.trim()) ||
@@ -321,6 +342,9 @@ export function sanitizeHtml(html: string, args?: santizeHtmlOptions) {
       (exclusiveFilter?.(frame) ?? false),
     transformTags: {
       a: function (tagName, { href, ...attr }) {
+        // The edit form's stand-in for an href it may not show; the article save restores it.
+        if (!href && /^\d+$/.test(attr[WITHHELD_HREF_ATTRIBUTE] ?? ''))
+          return { tagName: 'a', attribs: { ...attr, rel: 'ugc' } };
         if (!href) return { tagName: 'span', attribs: {} };
         const updatedHref = href.startsWith('http') ? href : `http://${href}`;
         const hrefDomain = isValidURL(updatedHref) ? new URL(updatedHref).hostname : undefined;

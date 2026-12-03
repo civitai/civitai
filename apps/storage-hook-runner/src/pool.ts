@@ -8,6 +8,7 @@ import {
   RESPAWN_MAX_MS,
   defaultMaxPerApp,
 } from './limits.ts';
+import type { ReadArgs, ReadOutput } from './read.ts';
 import type { RemixArgs, RemixOutput } from './remix.ts';
 import type { EvaluateArgs, EvaluateOutput } from './sandbox.ts';
 import type { WorkerJob, WorkerRequest, WorkerResponse } from './worker.ts';
@@ -26,9 +27,25 @@ export class WorkerCrashedError extends Error {}
  * The backstop terminated the call's worker. For a hook, a RUNNER fault answered 500: the in-VM
  * interrupt is what bounds a hook's time, and the backstop firing means it did not (native work
  * that never polled it, or a worker starved of CPU), so the author is not blamed with `timeout`.
- * A remix call answers 423 `quarantined` instead (see app.ts).
+ * A remix call answers 423 `quarantined` instead (see app.ts), unless `starved`.
  */
-export class BackstopError extends Error {}
+export class BackstopError extends Error {
+  /**
+   * `cpuMs`: the worker thread's own CPU time on the call, null when it could not be read.
+   * `starved`: it used less CPU than the call's budget, so the wall clock ran out on a busy host,
+   * not on the app's code.
+   */
+  readonly cpuMs: number | null;
+  readonly starved: boolean;
+  constructor(cpuMs: number | null, starved: boolean) {
+    super('terminated by the worker backstop');
+    this.cpuMs = cpuMs;
+    this.starved = starved;
+  }
+}
+
+/** The call was still queued when its `admit` check refused it; it never reached a worker. */
+export class NotAdmittedError extends Error {}
 /** The pool is shutting down. */
 export class PoolClosedError extends Error {}
 
@@ -41,6 +58,16 @@ export type RemixRunArgs = RemixArgs & {
   appId: string;
   /** The call's time before the backstop's margin: the sum of its replays' budgets. */
   budgetMs: number;
+  /** Asked again just before dispatch: false refuses the call with NotAdmittedError. */
+  admit?: () => boolean;
+};
+
+export type ReadRunArgs = ReadArgs & {
+  appId: string;
+  /** The page's time before the backstop's margin (`readBudgetMs`). */
+  budgetMs: number;
+  /** Asked again just before dispatch: false refuses the call with NotAdmittedError. */
+  admit?: () => boolean;
 };
 
 type Answer = Exclude<WorkerResponse, { ready: true } | { crashed: string }>;
@@ -66,6 +93,7 @@ type Pending = {
   appId: string;
   budgetMs: number;
   job: WorkerJob;
+  admit?: () => boolean;
   resolve: (out: Answer) => void;
   reject: (err: Error) => void;
 };
@@ -73,7 +101,10 @@ type Pending = {
 type Slot = {
   worker: Worker;
   ready: boolean;
-  busy: (Pending & { id: number; timer: NodeJS.Timeout }) | null;
+  /** `cpuAtStart`: the worker thread's CPU time at dispatch, in microseconds. */
+  busy:
+    | (Pending & { id: number; timer: NodeJS.Timeout; cpuAtStart: Promise<number | null> })
+    | null;
 };
 
 // Under vitest this module is TypeScript source and the worker is loaded by Node's own type
@@ -143,17 +174,28 @@ export class HookPool {
 
   async run({ appId, ...args }: RunArgs): Promise<EvaluateOutput> {
     const out = await this.enqueue(appId, args.timeoutMs, { kind: 'hook', ...args });
-    if (!('result' in out)) throw new WorkerCrashedError('worker answered a remix call');
+    if (!('result' in out)) throw new WorkerCrashedError('worker answered another kind of call');
     return { result: out.result, elapsedMs: out.elapsedMs };
   }
 
-  async runRemix({ appId, budgetMs, ...args }: RemixRunArgs): Promise<RemixOutput> {
-    const out = await this.enqueue(appId, budgetMs, { kind: 'remix', ...args });
+  async runRemix({ appId, budgetMs, admit, ...args }: RemixRunArgs): Promise<RemixOutput> {
+    const out = await this.enqueue(appId, budgetMs, { kind: 'remix', ...args }, admit);
     if (!('remix' in out)) throw new WorkerCrashedError('worker answered a hook call');
     return out.remix;
   }
 
-  private enqueue(appId: string, budgetMs: number, job: WorkerJob): Promise<Answer> {
+  async runRead({ appId, budgetMs, admit, ...args }: ReadRunArgs): Promise<ReadOutput> {
+    const out = await this.enqueue(appId, budgetMs, { kind: 'read', ...args }, admit);
+    if (!('read' in out)) throw new WorkerCrashedError('worker answered another kind of call');
+    return out.read;
+  }
+
+  private enqueue(
+    appId: string,
+    budgetMs: number,
+    job: WorkerJob,
+    admit?: () => boolean
+  ): Promise<Answer> {
     if (this.closed) return Promise.reject(new PoolClosedError('pool is closed'));
     if (this.queue.length >= this.maxQueue) {
       return Promise.reject(new PoolOverloadedError('queue'));
@@ -171,6 +213,7 @@ export class HookPool {
         appId,
         budgetMs,
         job,
+        admit,
         resolve: (out) => {
           release();
           resolve(out);
@@ -305,9 +348,13 @@ export class HookPool {
       if (!slot.ready || slot.busy) continue;
       const next = this.queue.shift();
       if (!next) return;
+      if (next.admit && !next.admit()) {
+        next.reject(new NotAdmittedError('refused before dispatch'));
+        continue;
+      }
       const id = this.nextId++;
       const timer = setTimeout(() => this.backstop(slot, id), next.budgetMs + this.backstopMs);
-      slot.busy = { ...next, id, timer };
+      slot.busy = { ...next, id, timer, cpuAtStart: cpuMicros(slot.worker) };
       slot.worker.postMessage({ id, ...next.job } satisfies WorkerRequest);
     }
   }
@@ -320,11 +367,28 @@ export class HookPool {
     slot.ready = false;
     this.terminatedCount++;
     this.onBackstop(busy.appId);
+    // Read before the terminate: a dead thread has no CPU time to read.
+    const cpuNow = cpuMicros(slot.worker);
     // Replace first, so the dead worker's 'exit' finds the slot already taken.
     const old = slot.worker;
     if (index !== -1 && !this.closed) void this.spawnInto(index, 0).catch(() => undefined);
     this.noteReadyChange();
-    void old.terminate();
-    busy.reject(new BackstopError('terminated by the worker backstop'));
+    void Promise.all([busy.cpuAtStart, cpuNow]).then(([start, now]) => {
+      void old.terminate();
+      const cpuMs = start === null || now === null ? null : (now - start) / 1000;
+      busy.reject(new BackstopError(cpuMs, cpuMs !== null && cpuMs < busy.budgetMs));
+    });
   }
+}
+
+/**
+ * A worker thread's own CPU time (user + system), in microseconds; null when it cannot be read.
+ * The OS answers it from outside the thread, so it reads a worker stuck in native code too.
+ */
+function cpuMicros(worker: Worker): Promise<number | null> {
+  if (typeof worker.cpuUsage !== 'function') return Promise.resolve(null);
+  return worker.cpuUsage().then(
+    ({ user, system }) => user + system,
+    () => null
+  );
 }

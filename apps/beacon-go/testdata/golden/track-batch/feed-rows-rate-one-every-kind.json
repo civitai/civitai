@@ -1,0 +1,56 @@
+{
+  "name": "feed-rows-rate-one-every-kind",
+  "endpoint": "track-batch",
+  "request": {
+    "method": "POST",
+    "target": "/api/track/batch",
+    "headers": {
+      "host": "www.example.test",
+      "origin": "https://www.example.test",
+      "content-type": "application/json",
+      "user-agent": "Mozilla/5.0 (X11; Linux x86_64) ExampleBrowser/1.0",
+      "cf-connecting-ip": "203.0.113.7"
+    },
+    "body": "[{\"kind\":\"feed\",\"data\":{\"event\":\"load\",\"sessionKey\":\"k1\",\"feed\":\"models\",\"page\":\"/models\",\"sort\":\"Highest Rated\",\"pageIndex\":3,\"filters\":{\"types\":\"Checkpoint,LORA\",\"period\":\"Week\",\"query\":\"free text\",\"baseModels\":\"SDXL 1.0\",\"hidden\":\"a/b\",\"followed\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"},\"seenIds\":[9],\"entityType\":\"Model\",\"entityId\":4,\"position\":2}},{\"kind\":\"feed\",\"data\":{\"event\":\"seen\",\"sessionKey\":\"k1\",\"feed\":\"images\",\"page\":\"/images\",\"sort\":\"Newest!\",\"seenIds\":[11,12,2147483647],\"entityId\":3}},{\"kind\":\"feed\",\"data\":{\"event\":\"click\",\"sessionKey\":\"k1\",\"feed\":\"search\",\"page\":\"/search/models\",\"sort\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"filters\":{\"index\":\"models_v9\",\"category\":\"character\",\"hidePaid\":\"true\"},\"entityType\":\"Model\",\"entityId\":77,\"position\":5,\"seenIds\":[1]}},{\"kind\":\"feed\",\"data\":{\"event\":\"click\",\"sessionKey\":\"k1\",\"feed\":\"posts\",\"page\":\"/posts\",\"sort\":\"\"}}]"
+  },
+  "session": null,
+  "trackerEnabled": true,
+  "fallback": "",
+  "sinks": {
+    "impressions": true,
+    "feed": true,
+    "feedRows": true
+  },
+  "feedSampleRate": 1,
+  "now": 1780003600000,
+  "expect": {
+    "status": 200,
+    "headers": {
+      "vary": "Authorization",
+      "access-control-allow-origin": "*",
+      "access-control-allow-headers": "Authorization, Content-Type, *",
+      "access-control-allow-methods": "POST",
+      "cache-control": "public, s-maxage=300, stale-while-revalidate=150"
+    },
+    "body": "",
+    "writes": [
+      {
+        "table": "feedEvents",
+        "body": "{\"time\":\"2026-05-28 21:26:40.000\",\"event\":\"load\",\"userId\":0,\"memberType\":\"undefined\",\"sessionKey\":\"k1\",\"feed\":\"models\",\"page\":\"/models\",\"sort\":\"Highest Rated\",\"pageIndex\":3,\"filters\":{\"period\":\"Week\",\"types\":\"Checkpoint,LORA\",\"baseModels\":\"SDXL 1.0\"},\"entityType\":\"\",\"entityId\":0,\"position\":0,\"seenIds\":[],\"personalHotLead\":null}"
+      },
+      {
+        "table": "feedEvents",
+        "body": "{\"time\":\"2026-05-28 21:26:40.000\",\"event\":\"seen\",\"userId\":0,\"memberType\":\"undefined\",\"sessionKey\":\"k1\",\"feed\":\"images\",\"page\":\"/images\",\"sort\":\"other\",\"pageIndex\":0,\"filters\":{},\"entityType\":\"\",\"entityId\":0,\"position\":0,\"seenIds\":[11,12,2147483647],\"personalHotLead\":null}"
+      },
+      {
+        "table": "feedEvents",
+        "body": "{\"time\":\"2026-05-28 21:26:40.000\",\"event\":\"click\",\"userId\":0,\"memberType\":\"undefined\",\"sessionKey\":\"k1\",\"feed\":\"search\",\"page\":\"/search/models\",\"sort\":\"other\",\"pageIndex\":0,\"filters\":{\"index\":\"models_v9\",\"category\":\"character\",\"hidePaid\":\"true\"},\"entityType\":\"Model\",\"entityId\":77,\"position\":5,\"seenIds\":[],\"personalHotLead\":null}"
+      },
+      {
+        "table": "feedEvents",
+        "body": "{\"time\":\"2026-05-28 21:26:40.000\",\"event\":\"click\",\"userId\":0,\"memberType\":\"undefined\",\"sessionKey\":\"k1\",\"feed\":\"posts\",\"page\":\"/posts\",\"sort\":\"\",\"pageIndex\":0,\"filters\":{},\"entityType\":\"\",\"entityId\":0,\"position\":0,\"seenIds\":[],\"personalHotLead\":null}"
+      }
+    ]
+  },
+  "shadow": "{\"method\":\"POST\",\"target\":\"/api/track/batch\",\"query\":\"\",\"headers\":{\"host\":\"www.example.test\",\"origin\":\"https://www.example.test\",\"user-agent\":\"Mozilla/5.0 (X11; Linux x86_64) ExampleBrowser/1.0\",\"content-type\":\"application/json\",\"cf-connecting-ip\":\"203.0.113.7\"},\"body\":\"[{\\\"kind\\\":\\\"feed\\\",\\\"data\\\":{\\\"event\\\":\\\"load\\\",\\\"sessionKey\\\":\\\"k1\\\",\\\"feed\\\":\\\"models\\\",\\\"page\\\":\\\"/models\\\",\\\"sort\\\":\\\"Highest Rated\\\",\\\"pageIndex\\\":3,\\\"filters\\\":{\\\"types\\\":\\\"Checkpoint,LORA\\\",\\\"period\\\":\\\"Week\\\",\\\"query\\\":\\\"free text\\\",\\\"baseModels\\\":\\\"SDXL 1.0\\\",\\\"hidden\\\":\\\"a/b\\\",\\\"followed\\\":\\\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\\"},\\\"seenIds\\\":[9],\\\"entityType\\\":\\\"Model\\\",\\\"entityId\\\":4,\\\"position\\\":2}},{\\\"kind\\\":\\\"feed\\\",\\\"data\\\":{\\\"event\\\":\\\"seen\\\",\\\"sessionKey\\\":\\\"k1\\\",\\\"feed\\\":\\\"images\\\",\\\"page\\\":\\\"/images\\\",\\\"sort\\\":\\\"Newest!\\\",\\\"seenIds\\\":[11,12,2147483647],\\\"entityId\\\":3}},{\\\"kind\\\":\\\"feed\\\",\\\"data\\\":{\\\"event\\\":\\\"click\\\",\\\"sessionKey\\\":\\\"k1\\\",\\\"feed\\\":\\\"search\\\",\\\"page\\\":\\\"/search/models\\\",\\\"sort\\\":\\\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\\",\\\"filters\\\":{\\\"index\\\":\\\"models_v9\\\",\\\"category\\\":\\\"character\\\",\\\"hidePaid\\\":\\\"true\\\"},\\\"entityType\\\":\\\"Model\\\",\\\"entityId\\\":77,\\\"position\\\":5,\\\"seenIds\\\":[1]}},{\\\"kind\\\":\\\"feed\\\",\\\"data\\\":{\\\"event\\\":\\\"click\\\",\\\"sessionKey\\\":\\\"k1\\\",\\\"feed\\\":\\\"posts\\\",\\\"page\\\":\\\"/posts\\\",\\\"sort\\\":\\\"\\\"}}]\",\"bodyIsString\":false,\"node\":{\"status\":200,\"headers\":{\"access-control-allow-origin\":\"*\",\"access-control-allow-headers\":\"Authorization, Content-Type, *\",\"access-control-allow-methods\":\"POST\",\"vary\":\"Authorization\",\"cache-control\":\"public, s-maxage=300, stale-while-revalidate=150\"},\"body\":\"\",\"writes\":[{\"table\":\"feedEvents\",\"body\":\"{\\\"time\\\":\\\"2026-05-28 21:26:40.000\\\",\\\"event\\\":\\\"load\\\",\\\"userId\\\":0,\\\"memberType\\\":\\\"undefined\\\",\\\"sessionKey\\\":\\\"k1\\\",\\\"feed\\\":\\\"models\\\",\\\"page\\\":\\\"/models\\\",\\\"sort\\\":\\\"Highest Rated\\\",\\\"pageIndex\\\":3,\\\"filters\\\":{\\\"period\\\":\\\"Week\\\",\\\"types\\\":\\\"Checkpoint,LORA\\\",\\\"baseModels\\\":\\\"SDXL 1.0\\\"},\\\"entityType\\\":\\\"\\\",\\\"entityId\\\":0,\\\"position\\\":0,\\\"seenIds\\\":[],\\\"personalHotLead\\\":null}\"},{\"table\":\"feedEvents\",\"body\":\"{\\\"time\\\":\\\"2026-05-28 21:26:40.000\\\",\\\"event\\\":\\\"seen\\\",\\\"userId\\\":0,\\\"memberType\\\":\\\"undefined\\\",\\\"sessionKey\\\":\\\"k1\\\",\\\"feed\\\":\\\"images\\\",\\\"page\\\":\\\"/images\\\",\\\"sort\\\":\\\"other\\\",\\\"pageIndex\\\":0,\\\"filters\\\":{},\\\"entityType\\\":\\\"\\\",\\\"entityId\\\":0,\\\"position\\\":0,\\\"seenIds\\\":[11,12,2147483647],\\\"personalHotLead\\\":null}\"},{\"table\":\"feedEvents\",\"body\":\"{\\\"time\\\":\\\"2026-05-28 21:26:40.000\\\",\\\"event\\\":\\\"click\\\",\\\"userId\\\":0,\\\"memberType\\\":\\\"undefined\\\",\\\"sessionKey\\\":\\\"k1\\\",\\\"feed\\\":\\\"search\\\",\\\"page\\\":\\\"/search/models\\\",\\\"sort\\\":\\\"other\\\",\\\"pageIndex\\\":0,\\\"filters\\\":{\\\"index\\\":\\\"models_v9\\\",\\\"category\\\":\\\"character\\\",\\\"hidePaid\\\":\\\"true\\\"},\\\"entityType\\\":\\\"Model\\\",\\\"entityId\\\":77,\\\"position\\\":5,\\\"seenIds\\\":[],\\\"personalHotLead\\\":null}\"},{\"table\":\"feedEvents\",\"body\":\"{\\\"time\\\":\\\"2026-05-28 21:26:40.000\\\",\\\"event\\\":\\\"click\\\",\\\"userId\\\":0,\\\"memberType\\\":\\\"undefined\\\",\\\"sessionKey\\\":\\\"k1\\\",\\\"feed\\\":\\\"posts\\\",\\\"page\\\":\\\"/posts\\\",\\\"sort\\\":\\\"\\\",\\\"pageIndex\\\":0,\\\"filters\\\":{},\\\"entityType\\\":\\\"\\\",\\\"entityId\\\":0,\\\"position\\\":0,\\\"seenIds\\\":[],\\\"personalHotLead\\\":null}\"}]}}"
+}

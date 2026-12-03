@@ -71,6 +71,49 @@ func (s *Sources) imageResourcesFrom(ctx context.Context, imageIDs []int, got ma
 	return out, nil
 }
 
+// ImageResources is imageResourcesCache.fetch over a page's image ids, for image.getInfinite's
+// `includeBaseModel` (getAllImagesUncaptured reads it into each image's `modelVersionIds`,
+// `modelVersionIdsManual` and `baseModel`): one cache read, then imageResourcesFrom (an image the
+// lookup found none for is absent; a miss is computed as for the public images endpoint, else it falls
+// back as `image-resources-miss`).
+func (s *Sources) ImageResources(ctx context.Context, imageIDs []int) (map[int][]ImageResource, error) {
+	ids := Unique(imageIDs)
+	if len(ids) == 0 {
+		return map[int][]ImageResource{}, nil
+	}
+	b := NewBatch()
+	read := s.Packed.Queue(b, KeyImageResources, ids, 0)
+	b.Exec(ctx)
+	got, writable := read.read()
+	return s.imageResourcesFrom(ctx, ids, got, writable)
+}
+
+// HiddenImageIDs is getAllImagesUncaptured's `hidden` prefetch (dbRead.imageEngagement.findMany
+// where userId and type Hide, select imageId) on the replica: the ids of the images the viewer hid,
+// in no particular order (Node binds them into an IN list, so order does not change the page).
+func (s *Sources) HiddenImageIDs(ctx context.Context, userID int) ([]int, error) {
+	if s == nil || s.Replica == nil {
+		return nil, fallback.New("hidden-unconfigured")
+	}
+	rows, err := s.Replica.Query(ctx, `SELECT "imageId" FROM "ImageEngagement" WHERE "userId" = $1 AND type = 'Hide'`, userID)
+	if err != nil {
+		return nil, err
+	}
+	maps, err := rowsToMaps(rows)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]int, 0, len(maps))
+	for _, m := range maps {
+		id, ok := Int(m["imageId"])
+		if !ok {
+			return nil, fmt.Errorf("hidden images: imageId %v", m["imageId"])
+		}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
 // imageResourcesComputed reports whether s answers an image-resources miss itself: with the miss
 // computation and a replica, and only while the Node app's lookup reads the replica too, i.e. while
 // ImageResourceUseWriteFlag is known to be off (MissCompute.ImageResourcesFromReplica). An unread
@@ -80,16 +123,19 @@ func (s *Sources) imageResourcesComputed() bool {
 		s.Compute.ImageResourcesFromReplica()
 }
 
-// sqlImageResources is imageResourcesCache's lookupFn query (src/server/redis/caches.ts), its joins,
-// columns and filter unchanged (the IN list as `= ANY`, the enum and text columns as text), so the
-// replica plans it as Node's lookup is planned and returns each image's rows in the same order: the
-// query has no ORDER BY, and the order is the cached order (`modelVersionIds`, and the first
-// Checkpoint's `baseModel`).
+// sqlImageResources is imageResourcesCache's lookup query (imageResourcesQuery in
+// src/server/redis/image-resources.sql.ts), its joins, columns, filter and ORDER BY unchanged (the IN
+// list as `= ANY`, the enum and text columns as text). The row order is the cached order
+// (`modelVersionIds`, and the first Checkpoint's `baseModel`), and only the ORDER BY makes it agree
+// with Node's: without one, the two plans (`= ANY` here, an IN list there) returned the same rows in
+// different orders. The ORDER BY is the table's primary key, a total order.
+// src/server/redis/__tests__/image-resources.sql.behavior.test.ts pins the two ORDER BYs equal.
 const sqlImageResources = `SELECT ir."imageId", ir."modelVersionId", ir.strength, ir.detected, m.id AS "modelId", m.name AS "modelName", m.type::text AS "modelType", mv.name AS "versionName", mv."baseModel"::text AS "baseModel", m.poi, m.minor
 FROM "ImageResourceNew" ir
 JOIN "ModelVersion" mv ON ir."modelVersionId" = mv.id
 JOIN "Model" m ON mv."modelId" = m.id
-WHERE ir."imageId" = ANY($1::int[])`
+WHERE ir."imageId" = ANY($1::int[])
+ORDER BY ir."imageId", ir."modelVersionId"`
 
 // computeImageResources answers the image-resources misses miss into out as imageResourcesCache's
 // lookupFn answers them on a plain fetch (an image with no row is absent, as its notFound marker
@@ -140,7 +186,7 @@ func (s *Sources) computeImageResources(ctx context.Context, miss []int, writabl
 }
 
 // lookupImageResources runs sqlImageResources over ids on the replica: per image with a row, its
-// resources in row order.
+// resources in row order (by model version, the query's ORDER BY).
 func (s *Sources) lookupImageResources(ctx context.Context, ids []int) (map[int][]ImageResource, error) {
 	rows, err := s.Replica.Query(ctx, sqlImageResources, ids)
 	if err != nil {
@@ -242,7 +288,13 @@ func (s *Sources) idPairs(ctx context.Context, key string, ttl time.Duration, fi
 
 // UserIDByUsername is findUserIdByUsername's first read (`User.username = $1` on the replica).
 func (s *Sources) UserIDByUsername(ctx context.Context, username string) (int, bool, error) {
-	rows, err := s.Replica.Query(ctx, `SELECT id FROM "User" WHERE username = $1 LIMIT 1`, username)
+	return UserIDByUsername(ctx, s.Replica, username)
+}
+
+// UserIDByUsername is the user-by-username read (`dbRead.user.findUnique({ where: { username } })`) on
+// db: the replica, or the primary a replica miss is read on next.
+func UserIDByUsername(ctx context.Context, db Querier, username string) (int, bool, error) {
+	rows, err := db.Query(ctx, `SELECT id FROM "User" WHERE username = $1 LIMIT 1`, username)
 	if err != nil {
 		return 0, false, err
 	}

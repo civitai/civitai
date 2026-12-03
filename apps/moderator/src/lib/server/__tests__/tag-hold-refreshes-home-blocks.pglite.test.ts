@@ -38,7 +38,7 @@ const SCHEMA = `
 CREATE TYPE "TagSource" AS ENUM ('User', 'Computed');
 CREATE TABLE "Tag" ("id" INTEGER PRIMARY KEY, "nsfwLevel" INTEGER NOT NULL);
 CREATE TABLE "Image" (
-  "id" INTEGER PRIMARY KEY,
+  "id" INTEGER PRIMARY KEY, type text NOT NULL DEFAULT 'image',
   "needsReview" TEXT,
   "ingestion" TEXT NOT NULL DEFAULT 'Scanned',
   "blockedFor" TEXT,

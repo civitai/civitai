@@ -204,6 +204,19 @@ describe('mapTrainingBaseModelToBaseModel', () => {
     expect(mapped.baseModel).toBe(baseModel);
   });
 
+  // NoobAI's two official checkpoints, as Training Studio submits them on each engine.
+  it.each([
+    ['urn:air:sdxl:checkpoint:civitai:833294@1190596', 'kohya', 'noobai_vpred'],
+    ['urn:air:sdxl:checkpoint:civitai:833294@1116447', 'kohya', 'noobai_eps'],
+    ['urn:air:sdxl:checkpoint:civitai:833294@1116447', 'ai-toolkit', 'noobai_eps'],
+  ])('publishes a Training Studio run on %s (%s) as NoobAI', (model, engine, key) => {
+    const input = engine === 'kohya' ? { engine, model } : { engine, model, ecosystem: 'sdxl' };
+    const wf = studioWorkflow({ steps: [{ $type: 'training', input }] });
+    const mapped = mapTrainingBaseModelToBaseModel(wf);
+    expect(mapped.trainingKey).toBe(key);
+    expect(mapped.baseModel).toBe('NoobAI');
+  });
+
   it('throws for a base outside trainingModelInfo instead of writing a malformed version', () => {
     const wf = studioWorkflow({
       steps: [{ $type: 'training', input: { ecosystem: 'not-a-real-eco' } }],
@@ -627,6 +640,28 @@ describe('createDraftModelFromWorkflow', () => {
       });
       expect(mockUpsertModelVersion.mock.calls[0][0].baseModel).toBe('YuE2');
     });
+  });
+
+  it('writes a NoobAI Eps version whose trainingDetails base the schema accepts', async () => {
+    const base = studioWorkflow() as unknown as { steps: { input: Record<string, unknown> }[] };
+    base.steps[0].input = {
+      ...base.steps[0].input,
+      ecosystem: 'sdxl',
+      model: 'urn:air:sdxl:checkpoint:civitai:833294@1116447',
+    };
+    await createDraftModelFromWorkflow({
+      user: USER,
+      workflow: base as unknown as Workflow,
+      selectedEpochNumber: 1,
+    });
+    const version = mockUpsertModelVersion.mock.calls[0][0];
+    expect(version.baseModel).toBe('NoobAI');
+    const { baseModel, baseModelType } = version.trainingDetails;
+    expect(
+      trainingDetailsObj
+        .pick({ baseModel: true, baseModelType: true })
+        .parse({ baseModel, baseModelType })
+    ).toEqual({ baseModel: 'noobai_eps', baseModelType: 'sdxl' });
   });
 
   it('writes a MOSS Image version whose trainingDetails base the schema accepts', async () => {

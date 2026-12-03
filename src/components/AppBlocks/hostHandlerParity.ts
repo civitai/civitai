@@ -131,7 +131,9 @@ export interface MessageSpec {
    * Every error reply may also carry `rateLimit` (`UNIVERSAL_ERROR_KEYS`): a host spreads
    * `rateLimitReplyFields(err)` into each error built from a caught server error, so the key is
    * accepted on any type without being listed here. A list may still name it. The workflow
-   * family (`'none'`, below) reports a refusal inside its failure snapshot and carries no meta.
+   * family (`'none'`, below) reports a refusal inside its snapshot, so its meta rides there:
+   * `snapshot.rateLimit`, set by `failureSnapshot` / `pollFailureSnapshot` from the same
+   * `rateLimitReplyFields(err)`, and by the server on a shed poll or cancel.
    *
    * `'none'` means the host never sends a top-level `error` for this type. That covers two
    * cases. The workflow family reports failure INSIDE the success shape: a `snapshot` whose
@@ -980,6 +982,39 @@ export const INVENTORY = {
     // app ever gains a subqueue, this entry becomes `required` in the same change.
     IframeHost:
       'every eligible image comes from the app subqueue, which is a page-only affordance; a model-slot block has no source images to post',
+    PageBlockHost: 'required',
+    InlineHost: INLINE_STUB,
+  },
+  // The Remix App Creator's messages — see `remixCreatorGate.ts`. Bound to that app's id and the
+  // `remix-app-creator` flag; refused with an error reply for any other app. REQUEST-style; ahead
+  // of the published SDK dist union.
+  VALIDATE_REMIX_SPEC: {
+    request: true,
+    reply: 'REMIX_SPEC_RESULT',
+    replyKeys: ['on', 'validation'],
+    errorKeys: ['error'],
+    IframeHost:
+      'the Remix App Creator is a page app; the shared dispatcher NACKs it with a REMIX_SPEC_RESULT error',
+    PageBlockHost: 'required',
+    InlineHost: INLINE_STUB,
+  },
+  OPEN_REMIX_PREVIEW: {
+    request: true,
+    reply: 'REMIX_PREVIEW_RESULT',
+    replyKeys: ['opened'],
+    errorKeys: ['error'],
+    IframeHost:
+      'the Remix App Creator is a page app; the shared dispatcher NACKs it with a REMIX_PREVIEW_RESULT error',
+    PageBlockHost: 'required',
+    InlineHost: INLINE_STUB,
+  },
+  SUBMIT_REMIX_APP: {
+    request: true,
+    reply: 'REMIX_SUBMIT_RESULT',
+    replyKeys: ['result'],
+    errorKeys: ['error'],
+    IframeHost:
+      'the Remix App Creator is a page app; the shared dispatcher NACKs it with a REMIX_SUBMIT_RESULT error',
     PageBlockHost: 'required',
     InlineHost: INLINE_STUB,
   },

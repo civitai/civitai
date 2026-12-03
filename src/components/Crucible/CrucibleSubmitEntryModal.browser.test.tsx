@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { userEvent } from 'vitest/browser';
+import { PARTICIPATION_BANNED_MESSAGE } from '~/shared/constants/participation-ban.constants';
 import { CRUCIBLE_ENTRIES_CLOSED_MESSAGE } from '~/shared/constants/crucible.constants';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
@@ -330,13 +332,13 @@ describe('CrucibleSubmitEntryModal — contest ban', () => {
     await select(1);
 
     await vi.waitFor(() =>
-      expect(document.body.textContent).toContain('You are banned from participating in contests')
+      expect(document.body.textContent).toContain(PARTICIPATION_BANNED_MESSAGE)
     );
-    expect(document.body.textContent?.split('banned from participating').length).toBe(2);
+    expect(document.body.textContent?.split(PARTICIPATION_BANNED_MESSAGE).length).toBe(2);
     expect(plainSubmit()?.disabled).toBe(true);
   });
 
-  const BANNED_NOTICE = 'You are banned from participating in contests';
+  const BANNED_NOTICE = PARTICIPATION_BANNED_MESSAGE;
 
   test("shows the notice and will not submit on the session's ban alone, before any image is checked", async () => {
     mocks.user = { id: 42, muted: false, meta: { contestBanDetails: { bannedAt: 'x' } } };
@@ -376,6 +378,49 @@ describe('CrucibleSubmitEntryModal — base model requirement', () => {
 
     await vi.waitFor(() => expect(buzzButton()?.textContent).toContain('Submit 1 Entry'));
     expect(buzzButton()?.dataset.amount).toBe('50');
+  });
+});
+
+describe('CrucibleSubmitEntryModal — a draft post holding other media', () => {
+  test('marks the image and says why, rather than letting the server refuse it', async () => {
+    mocks.reasonsById = { 2: ['shares-draft-post'] };
+    renderWithProviders(
+      <CrucibleSubmitEntryModal
+        crucibleId={1}
+        crucibleName="Blind"
+        entryFee={50}
+        entryLimit={3}
+        nsfwLevel={1}
+        contentType={MediaType.image}
+        currentEntryCount={0}
+      />
+    );
+    await select(1, 2);
+
+    await vi.waitFor(() => expect(buzzButton()?.textContent).toContain('Submit 1 Entry'));
+    await userEvent.hover(
+      document
+        .querySelector<HTMLElement>('[data-testid="entry-media"][data-src="image-2"]')!
+        .closest<HTMLElement>('.group')!
+    );
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(
+        'Its post holds other media, which entering would publish too'
+      )
+    );
+    await userEvent.unhover(
+      document
+        .querySelector<HTMLElement>('[data-testid="entry-media"][data-src="image-2"]')!
+        .closest<HTMLElement>('.group')!
+    );
+    await userEvent.hover(
+      document
+        .querySelector<HTMLElement>('[data-testid="entry-media"][data-src="image-1"]')!
+        .closest<HTMLElement>('.group')!
+    );
+    await vi.waitFor(() =>
+      expect(document.body.textContent).not.toContain('Its post holds other media')
+    );
   });
 });
 

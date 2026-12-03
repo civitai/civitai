@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as Constants from '~/server/common/constants';
 
 /**
  * App Store Listings (W13) — P2a unified store READ PATH tests.
@@ -35,7 +36,10 @@ vi.mock('~/server/db/client', () => ({ dbRead: mockDbRead, dbWrite: mockDbRead }
 // getEdgeUrl → identity so URL fields assert against the stored key.
 vi.mock('~/client-utils/edge-url', () => ({ getEdgeUrl: (src: string) => src }));
 vi.mock('~/env/server', () => ({ env: { APPS_DOMAIN: 'civit.ai' } }));
-vi.mock('~/server/common/constants', () => ({ CacheTTL: { hour: 3600, sm: 180 } }));
+vi.mock('~/server/common/constants', async (importOriginal) => ({
+  ...(await importOriginal<typeof Constants>()),
+  CacheTTL: { hour: 3600, sm: 180 },
+}));
 // queryCache → passthrough to the mocked $queryRaw (no Redis in unit tests).
 vi.mock('~/server/utils/cache-helpers', () => ({
   // 🔴 BOTH EXPORTS. `app-listing.service` now imports `bustCacheTag` as well as
@@ -296,7 +300,7 @@ describe('cursor encode/decode', () => {
   });
 
   it('a current cursor carries the version and round-trips', () => {
-    const c = encodeListingCursor('0000000005', 'apl_9');
+    const c = encodeListingCursor('0000000005', 'apl_9') ?? '';
     expect(Buffer.from(c, 'base64url').toString('utf8').startsWith(VER)).toBe(true);
     expect(decodeListingCursor(c).cursorSortKey).toBe('0000000005');
   });
@@ -310,6 +314,8 @@ describe('projectListingCard — public allowlist (no internal leaks)', () => {
         'category',
         'contentRating',
         'coverUrl',
+        // A video cover's playable rendition; null for an image cover (the still is `coverUrl`).
+        'coverVideoUrl',
         'creator',
         'iconUrl',
         'id',
@@ -550,6 +556,7 @@ describe('projectListingDetail — public allowlist + gallery', () => {
         'connectScopes',
         'contentRating',
         'coverUrl',
+        'coverVideoUrl',
         'creator',
         'description',
         // Fork opt-in + provenance. `forkOf` is viewer-scoped: the parent's name/slug are

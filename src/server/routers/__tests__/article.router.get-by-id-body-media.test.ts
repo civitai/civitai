@@ -4,7 +4,7 @@ import { NsfwLevel } from '~/server/common/enums';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import type * as DbLagHelpers from '~/server/db/db-lag-helpers';
 import type * as SystemCache from '~/server/services/system-cache';
-import type * as UserService from '~/server/services/user.service';
+import type * as UserPreferencesService from '~/server/services/user-preferences.service';
 import type * as FileService from '~/server/services/file.service';
 
 /**
@@ -21,9 +21,9 @@ vi.mock('~/server/services/system-cache', async (importOriginal) => ({
   ...(await importOriginal<typeof SystemCache>()),
   getCategoryTags: vi.fn(async () => []),
 }));
-vi.mock('~/server/services/user.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof UserService>()),
-  amIBlockedByUser: vi.fn(async () => false),
+vi.mock('~/server/services/user-preferences.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof UserPreferencesService>()),
+  getUsersBlockingViewer: vi.fn(async () => new Set<number>()),
 }));
 vi.mock('~/server/services/file.service', async (importOriginal) => ({
   ...(await importOriginal<typeof FileService>()),
@@ -56,6 +56,14 @@ const CSAM_HELD = uuid(6);
 const ALL = [SERVABLE, ABOVE_LEVEL, PENDING, BLOCKED, VIOLATION, CSAM_HELD];
 /** In the body as a video, with no image row connected to the article. */
 const UNLINKED = uuid(7);
+/** In the body as an `img`: another user's row, rated above the article, not linked to it. */
+const OTHERS_ROW = uuid(8);
+/** In the body as an `img`, with no image row anywhere. */
+const ROWLESS = uuid(9);
+/** Another user's row, linked to the article. */
+const OTHERS_LINKED = 'aaaaaaaa-0000-4000-8000-00000000000a';
+/** Another user's row, in the body split by a newline a url parser drops. */
+const OTHERS_SPLIT = 'bbbbbbbb-0000-4000-8000-00000000000b';
 
 const imageUrl = (id: string) => `https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${id}/x.jpeg`;
 
@@ -90,7 +98,10 @@ async function getById(user?: unknown) {
     content:
       ALL.map((id) => `<p>${id.slice(0, 1)}</p><img src="${imageUrl(id)}">`).join('') +
       `<edge-media url="${UNLINKED}" type="video"></edge-media>` +
-      `<edge-media url="legacy-key" type="video"></edge-media>`,
+      `<edge-media url="legacy-key" type="video"></edge-media>` +
+      `<img src="${imageUrl(OTHERS_ROW)}"><img src="${imageUrl(ROWLESS)}">` +
+      `<img src="${imageUrl(OTHERS_LINKED)}">` +
+      `<img src="${imageUrl(`${OTHERS_SPLIT.slice(0, 20)}\n${OTHERS_SPLIT.slice(20)}`)}">`,
     tags: [],
     metadata: null,
     coverImage: null,
@@ -103,7 +114,12 @@ async function getById(user?: unknown) {
     image(4, BLOCKED, { ingestion: 'Blocked' }),
     image(5, VIOLATION, { tosViolation: true }),
     image(6, CSAM_HELD, { needsReview: 'csam' }),
+    image(10, OTHERS_LINKED, { userId: OWNER_ID + 1 }),
   ];
+  // Every image row by url, whoever owns it.
+  const rowUrls = [...rows.map(({ image }) => image.url), OTHERS_ROW, OTHERS_SPLIT];
+  dbMock.dbRead.image.findMany.mockImplementation((async ({ where }: any) =>
+    rowUrls.filter((url) => where.url.in.includes(url)).map((url) => ({ url }))) as never);
   // Only the fields the service selects come back, as from Prisma.
   dbMock.dbRead.imageConnection.findMany.mockImplementation((async (args: any) => {
     const fields = Object.keys(args.include.image.select);
@@ -154,11 +170,28 @@ describe('article.getById body media', () => {
     expect(sent(ABOVE_LEVEL)).toBe(true);
   });
 
-  it('🔴 the owner gets their own unscanned, blocked and violation media, but not csam-held', async () => {
+  it.each([
+    ['a signed-out reader', undefined],
+    ['a signed-in reader', member],
+  ])(
+    "🔴 %s gets no image row the article isn't linked to, at any article level",
+    async (_, user) => {
+      const sent = await getById(user);
+
+      for (const id of [OTHERS_ROW, OTHERS_LINKED, OTHERS_SPLIT.slice(20)])
+        expect(sent(id)).toBe(false);
+      // Content with no row at all is served as before.
+      expect(sent(ROWLESS)).toBe(true);
+    }
+  );
+
+  it('🔴 the owner gets their own unscanned and violation media, but not blocked or csam-held', async () => {
     const sent = await getById(owner);
 
-    for (const id of [SERVABLE, ABOVE_LEVEL, PENDING, BLOCKED, VIOLATION, UNLINKED])
+    for (const id of [SERVABLE, ABOVE_LEVEL, PENDING, VIOLATION, UNLINKED, OTHERS_ROW, ROWLESS])
       expect(sent(id)).toBe(true);
+    // A block refuses its owner the media (`ownerMediaAllowed`).
+    expect(sent(BLOCKED)).toBe(false);
     expect(sent(CSAM_HELD)).toBe(false);
   });
 

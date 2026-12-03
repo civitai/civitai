@@ -4,6 +4,7 @@ import { renderToString } from 'react-dom/server';
 import type { Root } from 'react-dom/client';
 import { hydrateRoot } from 'react-dom/client';
 import { DEFAULT_THEME, MantineProvider } from '@mantine/core';
+import { SignedOutSessionProvider } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type * as TrpcModule from '~/utils/trpc';
@@ -95,10 +96,6 @@ vi.mock('~/components/HatTurf/detail/HatTurfDetailControls', async (importOrigin
   HatTurfDetailControls: () => null,
   HatTurfDetailBadge: () => null,
 }));
-vi.mock('~/hooks/useCurrentUser', async (o) => ({
-  ...(await o<object>()),
-  useCurrentUser: () => null,
-}));
 vi.mock('~/providers/FeatureFlagsProvider', async (o) => ({
   ...(await o<object>()),
   useFeatureFlags: () => ({}),
@@ -128,14 +125,9 @@ vi.mock('~/components/Storyline/StorylineChapterRail', async (o) => ({
   StorylineChapterRail: stub,
 }));
 vi.mock('~/components/Ads/AdhesiveAd', async (o) => ({ ...(await o<object>()), AdhesiveAd: stub }));
-vi.mock('~/components/Ads/AdUnit', async (o) => ({
+vi.mock('~/components/Ads/AdPlacements', async (o) => ({
   ...(await o<object>()),
-  AdUnitSide_2: () => <div data-testid="ad-side" />,
-  AdUnitSide_3: stub,
-}));
-vi.mock('~/components/Ads/AdUnitOutstream', async (o) => ({
-  ...(await o<object>()),
-  AdUnitOutstream: stub,
+  AdSide: () => <div data-testid="ad-side" />,
 }));
 vi.mock('~/components/Buzz/InteractiveTipBuzzButton', async (o) => ({
   ...(await o<object>()),
@@ -315,15 +307,17 @@ const hydrationErrors = () => [
 
 function Tree({ client, deferredSsr }: { client: QueryClient; deferredSsr: boolean }) {
   return (
-    <QueryClientProvider client={client}>
-      <MantineProvider theme={{ colors: { accent: DEFAULT_THEME.colors.orange } }}>
-        <div style={{ width: 1280, height: 900 }}>
-          <ContainerProvider containerName="main">
-            <ImageDetail2 deferredSsr={deferredSsr} />
-          </ContainerProvider>
-        </div>
-      </MantineProvider>
-    </QueryClientProvider>
+    <SignedOutSessionProvider>
+      <QueryClientProvider client={client}>
+        <MantineProvider theme={{ colors: { accent: DEFAULT_THEME.colors.orange } }}>
+          <div style={{ width: 1280, height: 900 }}>
+            <ContainerProvider containerName="main">
+              <ImageDetail2 deferredSsr={deferredSsr} />
+            </ContainerProvider>
+          </div>
+        </MantineProvider>
+      </QueryClientProvider>
+    </SignedOutSessionProvider>
   );
 }
 

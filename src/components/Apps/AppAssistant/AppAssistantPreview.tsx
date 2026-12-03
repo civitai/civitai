@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Center, Group, Loader, Stack, Text } from '@mantine/core';
-import { IconPlayerPlay, IconRefresh } from '@tabler/icons-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ActionIcon, Alert, Button, Center, Group, Loader, Stack, Text } from '@mantine/core';
+import { IconInfoCircle, IconPlayerPlay, IconRefresh } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
+import { Popover } from '~/components/MantineOverlays';
 import { DevTunnelBlockHost } from '~/components/AppBlocks/DevTunnelBlockHost';
 import { DevTunnelDnsGate } from '~/components/AppBlocks/DevTunnelDnsGate';
+import { useIframeAwareMenu } from '~/components/AppBlocks/useIframeAwareMenu';
 import {
   fetchPreviewEntryUrl,
   fetchPreviewFrame,
@@ -44,14 +46,61 @@ export const PREVIEW_LIVE_CHECK_MS = 60_000;
 export const NO_LIVE_PREVIEW = 'The live preview isn’t running.';
 /** …and when the app's frame would not load. */
 export const PREVIEW_NOT_LOADING = 'The preview isn’t loading.';
-/** …and beside its caption while a preview is shown: what the app saves there does not last. */
+/** …and, in place of either, while a restart of it is under way. */
+export const PREVIEW_STARTING = 'Starting the preview…';
+/** The preview notes (`PreviewNotes`): a new preview's first load is slow… */
+export const PREVIEW_FIRST_LOAD = 'New previews can take a minute to appear.';
+/** …and what the app saves there does not last. */
 export const PREVIEW_DATA_RESETS = 'Data saved in the preview resets when it reloads.';
+
+/**
+ * Phones get 44px targets; the side-by-side layout (`md`, as the workspace's panes) the bar's own
+ * resting size. Unlayered utilities, so they win over Mantine's `--ai-size`.
+ */
+const TOOLBAR_TARGET = 'min-h-11 min-w-11 md:min-h-7 md:min-w-7';
+
+/**
+ * The preview's notes, behind an info button. Over the app's cross-origin frame, so `useIframeAwareMenu` closes it on a click into the app.
+ */
+function PreviewNotes() {
+  const menu = useIframeAwareMenu();
+  return (
+    <Popover
+      opened={menu.opened}
+      onChange={menu.onChange}
+      position="bottom-end"
+      width="min(320px, calc(100vw - 32px))"
+      shadow="md"
+      withinPortal
+    >
+      <Popover.Target>
+        <ActionIcon
+          variant="subtle"
+          color="gray"
+          size="md"
+          className={TOOLBAR_TARGET}
+          aria-label="About the preview"
+          onClick={() => menu.onChange(!menu.opened)}
+        >
+          <IconInfoCircle size={16} />
+        </ActionIcon>
+      </Popover.Target>
+      <Popover.Dropdown p="sm">
+        <Stack gap={4} data-testid="preview-notes">
+          <Text size="xs">{PREVIEW_FIRST_LOAD}</Text>
+          {/* The SDK keeps a preview's `app.storage` in memory in this tab (`local-preview`). */}
+          <Text size="xs">{PREVIEW_DATA_RESETS}</Text>
+        </Stack>
+      </Popover.Dropdown>
+    </Popover>
+  );
+}
 
 function RestartPreview({ restart, reason }: { restart: PreviewRestart; reason: string }) {
   return (
     <Stack gap="xs" align="center" p="md" data-testid="preview-restart">
       <Text size="sm" c="dimmed" ta="center">
-        {reason}
+        {restart.pending ? PREVIEW_STARTING : reason}
       </Text>
       <Button
         size="compact-sm"
@@ -92,6 +141,7 @@ export function AppAssistantPreview({
   devServerStatus,
   devServerUp = 0,
   onDirectFrame,
+  toolbarExtra,
 }: {
   canPreview: boolean;
   session: PreviewSession | null;
@@ -117,6 +167,8 @@ export function AppAssistantPreview({
    * direct preview's session host is a bearer credential, which the caller must not keep.
    */
   onDirectFrame?: (session: PreviewSession) => void;
+  /** The workspace's own controls for the preview's toolbar, after Reload (the app activity). */
+  toolbarExtra?: ReactNode;
 }) {
   const frame = useQuery({
     // A new start (the page's own tunnel id, or the runner's next start) fetches a fresh frame.
@@ -251,36 +303,49 @@ export function AppAssistantPreview({
   // The workspace shows the pane only with a preview, or with Restart preview for one that went.
   if (!session) return null;
 
+  // The preview's controls. They sit in the app's chrome bar (`chromeActions`), so the frame gets
+  // every row the pane has; while no bar is up (loading, an error, a host not resolvable yet) they
+  // take a slim row of their own, so Reload is always there.
+  const actions = (
+    <Group gap={2} wrap="nowrap" className="shrink-0" data-testid="preview-actions">
+      <PreviewNotes />
+      <ActionIcon
+        variant="subtle"
+        color="gray"
+        size="md"
+        className={TOOLBAR_TARGET}
+        aria-label="Reload preview"
+        loading={frame.isFetching}
+        onClick={() => frame.refetch()}
+      >
+        <IconRefresh size={16} />
+      </ActionIcon>
+      {toolbarExtra}
+    </Group>
+  );
+  const actionsRow = (
+    <Group justify="flex-end" px={4} wrap="nowrap" className="shrink-0">
+      {actions}
+    </Group>
+  );
+  const hostShown =
+    !frame.isLoading && !frame.error && !!frame.data && !('preparing' in frame.data);
+
   return (
     <div
       className="flex h-full min-h-0 flex-col"
       onPointerDownCapture={() => (askSandbox.current = true)}
       onFocusCapture={() => (askSandbox.current = true)}
     >
-      <Group justify="space-between" px="sm" py={6} wrap="nowrap" className="shrink-0">
-        <Stack gap={0} className="min-w-0">
-          <Text size="xs" c="dimmed" truncate>
-            New previews can take a minute to appear.
-          </Text>
-          {/* The SDK keeps a preview's `app.storage` in memory in this tab (`local-preview`). */}
-          <Text size="xs" c="dimmed" truncate>
-            {PREVIEW_DATA_RESETS}
-          </Text>
-        </Stack>
-        <Group gap={6} wrap="nowrap">
-          <Button
-            size="compact-xs"
-            variant="subtle"
-            leftSection={<IconRefresh size={14} />}
-            loading={frame.isFetching}
-            onClick={() => frame.refetch()}
-          >
-            Reload
-          </Button>
-        </Group>
-      </Group>
+      {!hostShown && actionsRow}
       {restart && failed && <RestartPreview restart={restart} reason={PREVIEW_NOT_LOADING} />}
-      <div className="flex min-h-0 flex-1 flex-col">
+      {/* 🔴 `overflow-y-auto` contains the frame: the page host never shrinks below
+          `FILL_MIN_HEIGHT_PX`, and its positioned frame wrapper would otherwise paint over the row
+          below. */}
+      <div
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto"
+        data-testid="preview-frame-region"
+      >
         {frame.isLoading ? (
           <Center className="h-full">
             <Loader size="sm" />
@@ -310,8 +375,10 @@ export function AppAssistantPreview({
             // this query, so the host keeps its mount (and its bounded auto-retry budget) and only
             // the frame reloads — on a URL whose entry token has not expired.
             refreshEntryUrl={() => fetchPreviewEntryUrl(session.blockId)}
+            chromeActions={actions}
             tokenErrorFallback={
               <Stack p="md">
+                {actionsRow}
                 <WhileShown flag={tokenFailed} />
                 <Alert color="red" variant="light">
                   The preview couldn’t sign in to your app. Reload, or ask the assistant to restart

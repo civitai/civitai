@@ -48,10 +48,10 @@ const (
 	goldenDir = "../../testdata/golden"
 	// The fixture counts gen.mjs writes: a glob that matches fewer fails, so a moved directory or a
 	// renamed extension cannot pass as zero fixtures.
-	goldenMinAsPosts  = 35
-	goldenMinV1       = 36
-	goldenMinInfinite = 150
-	goldenMinModels   = 53
+	goldenMinAsPosts  = 37
+	goldenMinV1       = 55
+	goldenMinInfinite = 177
+	goldenMinModels   = 70
 	goldenIssuer      = "https://auth.example.test"
 	goldenCookieName  = "__Secure-civ-token"
 )
@@ -110,8 +110,9 @@ type goldenFixture struct {
 		// ServeSortRandom is FEED_GO_INFINITE_SERVE_SORT_RANDOM (feed.InfinitePorts.SortRandom; absent:
 		// off, a collection's Random sort falls back).
 		ServeSortRandom bool `json:"serveSortRandom"`
-		// ServeGallerySettingsMiss is FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS (infinite/
-		// fixtures; absent: off, a gallery-settings miss falls back).
+		// ServeGallerySettingsMiss is FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS (infinite/ fixtures)
+		// or FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS (v1-images/ fixtures); absent: off, a
+		// gallery-settings miss falls back.
 		ServeGallerySettingsMiss bool `json:"serveGallerySettingsMiss"`
 		// ServeInputIDs / ServeInputFollowed are the model.getAll input ports' switches
 		// (FEED_GO_GETALL_SERVE_INPUT_IDS / _FOLLOWED; absent: off, the fixture's shape falls back).
@@ -119,6 +120,11 @@ type goldenFixture struct {
 		ServeInputFollowed bool `json:"serveInputFollowed"`
 		// ServeHidePaid is FEED_GO_GETALL_SERVE_HIDE_PAID (absent: off, Hide Paid falls back).
 		ServeHidePaid bool `json:"serveHidePaid"`
+		// ServeInputNewCreators and ServePublishedRange are FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS and
+		// FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE (model-getall/; absent: off, `newCreators` or a
+		// published range falls back).
+		ServeInputNewCreators bool `json:"serveInputNewCreators"`
+		ServePublishedRange   bool `json:"servePublishedRange"`
 		// ServeUserCosmeticsMiss is FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS (model-getall/; absent:
 		// off, an owner's user-cosmetics miss falls back).
 		ServeUserCosmeticsMiss bool `json:"serveUserCosmeticsMiss"`
@@ -134,6 +140,41 @@ type goldenFixture struct {
 		// ServeHubID is FEED_GO_INFINITE_SERVE_INPUT_HUB_ID (infinite/ fixtures; absent: off, the
 		// fixture's `hubId` falls back).
 		ServeHubID bool `json:"serveHubId"`
+		// ServeJudgeScore / ServeHatTurfIgnored are FEED_GO_INFINITE_SERVE_JUDGE_SCORE /
+		// _HAT_TURF_IGNORED (infinite/ fixtures; absent: off, a judged item / a hat key falls back).
+		ServeJudgeScore     bool `json:"serveJudgeScore"`
+		ServeHatTurfIgnored bool `json:"serveHatTurfIgnored"`
+		// ServeHatTurf is FEED_GO_INFINITE_SERVE_HAT_TURF (infinite/ fixtures; absent: off, a hat key on
+		// a signed-in main feed falls back whatever the instant).
+		ServeHatTurf bool `json:"serveHatTurf"`
+		// ServeShowcaseMiss is FEED_GO_INFINITE_SERVE_SHOWCASE_MISS (infinite/ fixtures; absent: off, a
+		// carousel version's debounced or lag-flagged showcase entry falls back).
+		ServeShowcaseMiss bool `json:"serveShowcaseMiss"`
+		// ServeCollectionContributor is FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR (infinite/
+		// fixtures; absent: off, a VIEW contributor's private collection page falls back).
+		ServeCollectionContributor bool `json:"serveCollectionContributor"`
+		// ServeIncludeMetaSelect is FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT (infinite/
+		// include-meta-select-*): an `include` holding 'metaSelect' served with each image's meta object.
+		ServeIncludeMetaSelect bool `json:"serveIncludeMetaSelect"`
+		// ServeNotPublished, ServeScheduled, ServeJumpTo, ServeIncludeBaseModel, ServeHidden, ServeImageID
+		// and ServeUnknownKey are FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED / _SCHEDULED / _JUMP_TO /
+		// _INCLUDE_BASE_MODEL / _HIDDEN / _IMAGE_ID / _UNKNOWN_KEY (infinite/ fixtures; absent: off, the
+		// fixture's input falls back).
+		ServeNotPublished     bool `json:"serveNotPublished"`
+		ServeScheduled        bool `json:"serveScheduled"`
+		ServeJumpTo           bool `json:"serveJumpTo"`
+		ServeIncludeBaseModel bool `json:"serveIncludeBaseModel"`
+		ServeHidden           bool `json:"serveHidden"`
+		ServeImageID          bool `json:"serveImageId"`
+		ServeUnknownKey       bool `json:"serveUnknownKey"`
+		// ServeNextCursor and ServeWithTags are FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR / _WITH_TAGS
+		// (infinite/ fixtures; absent: off, the fixture's `nextCursor` / `withTags` falls back).
+		ServeNextCursor bool `json:"serveNextCursor"`
+		ServeWithTags   bool `json:"serveWithTags"`
+		// ServeV1ImageID / ServeV1ModelOnly are FEED_GO_V1_IMAGES_SERVE_IMAGE_ID / _MODEL_ONLY
+		// (v1-images/ fixtures; absent: off, the fixture's `imageId` / model without a version falls back).
+		ServeV1ImageID   bool `json:"serveV1ImageId"`
+		ServeV1ModelOnly bool `json:"serveV1ModelOnly"`
 		// UserHubs is what the `user-hubs` flag reads for the fixture's viewer (Server.UserHubs): "on",
 		// "off" or "error" (a failed read); absent: no flag reader configured.
 		UserHubs string `json:"userHubs"`
@@ -165,7 +206,9 @@ type goldenFixture struct {
 // goldenWrite is one cache write Node makes on a miss.
 type goldenWrite struct {
 	Packed string `json:"packed"`
-	EX     int    `json:"ex"`
+	// Raw is a plain string value (the gallery settings' JSON, which Node SETs as text), instead of Packed.
+	Raw *string `json:"raw"`
+	EX  int     `json:"ex"`
 }
 
 type goldenFeedReply struct {
@@ -320,6 +363,7 @@ type goldenDB struct {
 		Mode         *string         `json:"mode"`
 		Minor        bool            `json:"minor"`
 		SfwOnly      bool            `json:"sfwOnly"`
+		Poi          bool            `json:"poi"`
 		GalleryLevel json.RawMessage `json:"galleryLevel"`
 	} `json:"models"`
 	Reviews []struct {
@@ -351,6 +395,13 @@ type goldenDB struct {
 		UserID  int `json:"userId"`
 		Vote    int `json:"vote"`
 	} `json:"tagVotes"`
+	// ImageEngagements are ImageEngagement rows (an infinite/ fixture whose signed-in request has
+	// `hidden`: the viewer's Hide engagements).
+	ImageEngagements []struct {
+		UserID  int    `json:"userId"`
+		ImageID int    `json:"imageId"`
+		Type    string `json:"type"`
+	} `json:"imageEngagements"`
 	Placements []struct {
 		ID         int             `json:"id"`
 		Surface    string          `json:"surface"`
@@ -389,6 +440,16 @@ type goldenDB struct {
 		// (`mm."userId" IN (…)`; absent: none), FollowedNone its `1 = 0` for a viewer who follows no one.
 		FollowedUserIDs []int `json:"followedUserIds"`
 		FollowedNone    bool  `json:"followedNone"`
+		// NewCreatorUserIDs is the "new & upcoming" board Node binds for `newCreators`
+		// (`mm."userId" IN (…)`; absent: none), NewCreatorsNone its `1 = 0` for an empty board.
+		NewCreatorUserIDs []int `json:"newCreatorUserIds"`
+		NewCreatorsNone   bool  `json:"newCreatorsNone"`
+		// Published is a published range's bounds Node binds (`m."publishedAt" >= gte` and `< lt`, and
+		// the same pair in the `ranged` CTE; absent: none).
+		Published *struct {
+			Gte goldenTime `json:"gte"`
+			Lt  goldenTime `json:"lt"`
+		} `json:"published"`
 	} `json:"modelPages"`
 	// UserFollows are the Follow rows of UserEngagement (userId, targetUserId) a model-getall fixture's
 	// `followed` read, and FollowsRead how many times Node read them (once per getModelsRaw call).
@@ -787,6 +848,7 @@ var (
 	goldenReIDs       = regexp.MustCompile(`i\."id" = ANY\(\$(\d+)::int\[\]\)`)
 	goldenRePostIDs   = regexp.MustCompile(`i\."postId" = ANY\(\$(\d+)::int\[\]\)`)
 	goldenRePostID    = regexp.MustCompile(`i\."postId" = \$(\d+)`)
+	goldenReImageID   = regexp.MustCompile(`i\.id = \$(\d+)`)
 	goldenReVersion   = regexp.MustCompile(`irr\."modelVersionId" = \$(\d+)`)
 	goldenReModel     = regexp.MustCompile(`mv\."modelId" = \$(\d+)`)
 	goldenReLevel     = regexp.MustCompile(`\(i\."nsfwLevel" & \$(\d+)\) != 0`)
@@ -818,7 +880,84 @@ var (
 	// The minor content rule (minorMatureImageVisibleSql): a minor-flagged image rated NULL, 0 or at
 	// least the captured level is kept only for the bound owner (none bound: for nobody).
 	goldenReMinorMature = regexp.MustCompile(`\(NOT \(\(COALESCE\(i\."minor", FALSE\)\) AND \(i\."nsfwLevel" IS NULL OR i\."nsfwLevel" = 0 OR i\."nsfwLevel" >= (\d+)\)\)(?: OR i\."userId" = \$(\d+))?\)`)
+	// The block clauses (blockedMediaListConditions, image-visibility.ts): the owner's exemption from
+	// a blockedFor reason where ownerMediaAllowed allows it, and the owner's own images held to
+	// ownerMediaAllowed (ownerMediaSql).
+	goldenReBlockedOwner = regexp.MustCompile(`\(i\."blockedFor" IS NULL OR \(i\."userId" = \$(\d+) AND ` + regexp.QuoteMeta(goldenOwnerMediaAllowed) + `\)\)`)
+	// The REST legacy path's `requiringMeta`: only images blocked for the bound reason.
+	goldenReBlockedReason = regexp.MustCompile(`i\."blockedFor" = \$(\d+)`)
+	goldenReOwnerMedia    = regexp.MustCompile(`\("i"\."userId" <> \$(\d+) OR ` + regexp.QuoteMeta(goldenOwnerMediaAllowed) + `\)`)
 )
+
+// goldenOwnerMediaAllowed is ownerMediaAllowedSql('i') as the image query spells it, with
+// OWNER_MEDIA_EXEMPT_BLOCKS (src/server/common/image-block-marker.ts) inlined: goldenBlockedFor
+// evaluates it with that list, so a query spelling another list is a clause the harness refuses.
+const goldenOwnerMediaAllowed = `(CASE WHEN "i"."blockedFor" IS NOT NULL THEN "i"."blockedFor" IN ('AiNotVerified') ELSE "i"."ingestion" <> 'Blocked'::"ImageIngestionStatus" END)`
+
+// goldenBlockedFor reads the image query's block clauses from sql and returns whether an image passes
+// all of them, each evaluated as Postgres would over the row: `(i."blockedFor" IS NULL)`, the owner's
+// exemption where ownerMediaAllowed allows it, and the owner's own images held to ownerMediaAllowed.
+// Any other mention of "blockedFor" outside the SELECT list (a bare owner exemption from any reason
+// included) is an error, so a block clause the harness does not evaluate never reads as passing.
+func goldenBlockedFor(args []any, sql string) (func(goldenImage) bool, error) {
+	ownerAllowed := func(img goldenImage) bool {
+		if img.BlockedFor != nil {
+			return *img.BlockedFor == "AiNotVerified"
+		}
+		return img.Ingestion != "Blocked"
+	}
+	var keeps []func(goldenImage) bool
+	rest := sql
+	take := func(re *regexp.Regexp, keep func(viewer int) func(goldenImage) bool) error {
+		for _, m := range re.FindAllStringSubmatch(rest, -1) {
+			n, _ := strconv.Atoi(m[1])
+			if n < 1 || n > len(args) || goldenInt(args[n-1]) == 0 {
+				return fmt.Errorf("golden: a block clause's viewer is not bound: %s", m[0])
+			}
+			keeps = append(keeps, keep(goldenInt(args[n-1])))
+			rest = strings.Replace(rest, m[0], "", 1)
+		}
+		return nil
+	}
+	if err := take(goldenReBlockedOwner, func(v int) func(goldenImage) bool {
+		return func(img goldenImage) bool { return img.BlockedFor == nil || (img.UserID == v && ownerAllowed(img)) }
+	}); err != nil {
+		return nil, err
+	}
+	if err := take(goldenReOwnerMedia, func(v int) func(goldenImage) bool {
+		return func(img goldenImage) bool { return img.UserID != v || ownerAllowed(img) }
+	}); err != nil {
+		return nil, err
+	}
+	for _, m := range goldenReBlockedReason.FindAllStringSubmatch(rest, -1) {
+		n, _ := strconv.Atoi(m[1])
+		reason, ok := "", n >= 1 && n <= len(args)
+		if ok {
+			reason, ok = args[n-1].(string)
+		}
+		if !ok || reason == "" {
+			return nil, fmt.Errorf("golden: a blockedFor reason clause without its reason: %s", m[0])
+		}
+		keeps = append(keeps, func(img goldenImage) bool { return img.BlockedFor != nil && *img.BlockedFor == reason })
+		rest = strings.Replace(rest, m[0], "", 1)
+	}
+	if n := strings.Count(rest, `(i."blockedFor" IS NULL)`); n > 0 {
+		keeps = append(keeps, func(img goldenImage) bool { return img.BlockedFor == nil })
+		rest = strings.ReplaceAll(rest, `(i."blockedFor" IS NULL)`, "")
+	}
+	rest = strings.ReplaceAll(rest, `i."blockedFor",`, "") // the SELECT column
+	if strings.Contains(rest, `blockedFor`) {
+		return nil, errors.New("golden: a blockedFor clause the harness does not evaluate")
+	}
+	return func(img goldenImage) bool {
+		for _, keep := range keeps {
+			if !keep(img) {
+				return false
+			}
+		}
+		return true
+	}, nil
+}
 
 // goldenMinorMature reads the minor content rule's clause from sql: present, the level it restricts
 // from, and the owner it exempts (0: none).
@@ -903,6 +1042,7 @@ func goldenImageRows(fx *goldenFixture, sql string, args []any) (*testkit.Rows, 
 	ids, hasIDs := goldenArg(args, goldenReIDs, sql)
 	postIDs, hasPostIDs := goldenArg(args, goldenRePostIDs, sql)
 	postID, hasPostID := goldenArg(args, goldenRePostID, sql)
+	imageID, hasImageID := goldenArg(args, goldenReImageID, sql)
 	version, hasVersion := goldenArg(args, goldenReVersion, sql)
 	model, hasModel := goldenArg(args, goldenReModel, sql)
 	level, hasLevel := goldenArg(args, goldenReLevel, sql)
@@ -946,8 +1086,14 @@ func goldenImageRows(fx *goldenFixture, sql string, args []any) (*testkit.Rows, 
 	collection, hasCollection := goldenArg(args, goldenReCollection, sql)
 	collTag, hasCollTag := goldenArg(args, goldenReCollTag, sql)
 	collOwner, hasCollOwner := goldenArg(args, goldenReCollOwner, sql)
-	if !hasLevel {
+	// getAllImages leaves the level and reviewed gates out only for `requiringMeta` on the red domain,
+	// which then binds its blockedFor reason: any other query without a level clause is refused.
+	if !hasLevel && !goldenReBlockedReason.MatchString(sql) {
 		return nil, errors.New("golden: image query without a level clause")
+	}
+	blockedKeeps, err := goldenBlockedFor(args, sql)
+	if err != nil {
+		return nil, err
 	}
 	if hasCollection != strings.Contains(sql, `JOIN ct ON ct."imageId" = i.id`) ||
 		(hasCollection && !strings.Contains(sql, `AND ci."imageId" IS NOT NULL`)) {
@@ -973,6 +1119,8 @@ func goldenImageRows(fx *goldenFixture, sql string, args []any) (*testkit.Rows, 
 	}
 	var out [][]any
 	var kept []goldenImage
+	// keptVersion[i] is the resource row's version kept[i] was read through (0: no model scope).
+	var keptVersion []int
 	itemOf := map[int]goldenCollectionItem{} // kept index -> its item (a collection page)
 	for _, img := range fx.DB.Images {
 		if hasIDs && !goldenHas(goldenInts(ids), img.ID) {
@@ -984,18 +1132,25 @@ func goldenImageRows(fx *goldenFixture, sql string, args []any) (*testkit.Rows, 
 		if hasPostID && img.PostID != goldenInt(postID) {
 			continue
 		}
+		if hasImageID && img.ID != goldenInt(imageID) {
+			continue
+		}
+		// FROM "ImageResourceNew" irr JOIN … (JOIN "ModelVersion" mv for a model): one row per matching
+		// resource row. A version matches at most one row of an image; a model, one per version of it the
+		// image used, so such an image is listed once per version.
+		copies := []int{0}
 		if hasVersion || hasModel {
-			ok := false
+			copies = nil
 			for _, r := range img.Resources {
 				if (hasVersion && r.ModelVersionID == goldenInt(version)) || (!hasVersion && versionModel[r.ModelVersionID] == goldenInt(model)) {
-					ok = true
+					copies = append(copies, r.ModelVersionID)
 				}
 			}
-			if !ok {
+			if len(copies) == 0 {
 				continue
 			}
 		}
-		if lv := goldenInt(level); img.NsfwLevel&lv == 0 || img.NsfwLevel == 0 {
+		if lv := goldenInt(level); hasLevel && (img.NsfwLevel&lv == 0 || img.NsfwLevel == 0) {
 			continue
 		}
 		if hasTarget && img.UserID != goldenInt(target) {
@@ -1088,6 +1243,9 @@ func goldenImageRows(fx *goldenFixture, sql string, args []any) (*testkit.Rows, 
 		if published && (img.PublishedAt.T == nil || !img.PublishedAt.T.Before(fx.Now)) {
 			continue
 		}
+		if !blockedKeeps(img) {
+			continue
+		}
 		if img.AcceptableMinor && (acceptableMinorAll || (hasAcceptableMinorOwner && img.UserID != goldenInt(acceptableMinorOwner))) {
 			continue
 		}
@@ -1099,11 +1257,19 @@ func goldenImageRows(fx *goldenFixture, sql string, args []any) (*testkit.Rows, 
 			}
 			continue
 		}
-		kept = append(kept, img)
+		for _, v := range copies {
+			kept = append(kept, img)
+			keptVersion = append(keptVersion, v)
+		}
 	}
 	if hasCollection {
 		// Carry each row's item through the sort and the paging below.
 		return goldenCollectionRows(sql, args, kept, itemOf)
+	}
+	if m := goldenRePerVersion.FindStringSubmatch(sql); m != nil {
+		return goldenPerVersionRows(sql, args, m, kept, keptVersion)
+	} else if strings.Contains(sql, `LATERAL`) {
+		return nil, errors.New("golden: a lateral the harness does not evaluate")
 	}
 	// The system user's IIF ahead of the sort's own order (prioritizedUserIds [-1] without a post of
 	// its own), or the prioritized creators' oldest-post order in place of it.
@@ -1177,6 +1343,89 @@ func goldenImageRows(fx *goldenFixture, sql string, args []any) (*testkit.Rows, 
 			cursor = goldenPtr(img.Index)
 		}
 		out = append(out, img.row(cursor))
+	}
+	return testkit.NewRows(goldenImageColumns, out...), nil
+}
+
+// goldenRePerVersion is the per-version model scope's frame (feed.ImagesQuery.PerVersionTopN): the
+// lateral's order and limit, the outer model clause, the merge's order, offset and limit.
+var goldenRePerVersion = regexp.MustCompile(`ORDER BY irr\."imageId" (ASC|DESC)\s+LIMIT \$(\d+)\s+\) t\s+` +
+	`WHERE mv\."modelId" = \$(\d+)\s+ORDER BY t\."cursorId" (ASC|DESC)(?:\s+OFFSET (\d+))?\s+LIMIT \$(\d+)\s*$`)
+
+// goldenPerVersionRows answers the per-version model scope as Postgres evaluates it: per version of
+// the model (kept[i] read through keptVersion[i]), the rows past the cursor in the lateral's order,
+// the first <lateral limit> of them; then all versions' rows in the merge's order, offset and limited.
+// A lateral that does not scope its resource rows to the outer version is refused.
+func goldenPerVersionRows(sql string, args []any, m []string, kept []goldenImage, keptVersion []int) (*testkit.Rows, error) {
+	if !strings.Contains(sql, `SELECT t.* FROM "ModelVersion" mv
+    CROSS JOIN LATERAL (`) || !strings.Contains(sql, ` AND irr."modelVersionId" = mv.id AND `) {
+		return nil, errors.New("golden: a per-version model scope without its lateral, or a lateral not scoped to the version")
+	}
+	bound := func(s string) (int, error) {
+		n, _ := strconv.Atoi(s)
+		if n < 1 || n > len(args) {
+			return 0, fmt.Errorf("golden: a per-version bind $%s past the arguments", s)
+		}
+		return goldenInt(args[n-1]), nil
+	}
+	inner, err := bound(m[2])
+	if err != nil {
+		return nil, err
+	}
+	limit, err := bound(m[6])
+	if err != nil {
+		return nil, err
+	}
+	type row struct {
+		img     goldenImage
+		version int
+	}
+	var rows []row
+	cursor := goldenReCursor.FindStringSubmatch(sql)
+	if cursor != nil && cursor[1] != `irr."imageId"` {
+		return nil, fmt.Errorf("golden: a per-version cursor on %s", cursor[1])
+	}
+	for i, img := range kept {
+		if cursor != nil {
+			c, err := bound(cursor[3])
+			if err != nil {
+				return nil, err
+			}
+			if (cursor[2] == "<=" && img.ID > c) || (cursor[2] == ">=" && img.ID < c) {
+				continue
+			}
+		}
+		rows = append(rows, row{img, keptVersion[i]})
+	}
+	byID := func(asc bool) {
+		sort.SliceStable(rows, func(a, b int) bool {
+			if asc {
+				return rows[a].img.ID < rows[b].img.ID
+			}
+			return rows[a].img.ID > rows[b].img.ID
+		})
+	}
+	byID(m[1] == "ASC")
+	perVersion := map[int]int{}
+	capped := rows[:0:0]
+	for _, r := range rows {
+		if perVersion[r.version] < inner {
+			perVersion[r.version]++
+			capped = append(capped, r)
+		}
+	}
+	rows = capped
+	byID(m[4] == "ASC")
+	if m[5] != "" {
+		n, _ := strconv.Atoi(m[5])
+		rows = rows[min(n, len(rows)):]
+	}
+	if len(rows) > limit {
+		rows = rows[:limit]
+	}
+	out := make([][]any, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.img.row(r.img.ID))
 	}
 	return testkit.NewRows(goldenImageColumns, out...), nil
 }
@@ -1378,14 +1627,20 @@ func newGoldenPG(fx *goldenFixture) *testkit.DB {
 			}
 			return testkit.NewRows([]string{"id"}), nil
 		}},
-		{Match: `SELECT "userId", mode::text FROM "Model"`, Rows: func(args []any) (*testkit.Rows, error) {
+		// The carousel's version-showcase miss lookup (hydrate.Sources.ShowcaseState, the first query
+		// of getVersionShowcaseCache's lookupFn): no fixture's world curates a showcase
+		// (seedUncuratedShowcase), so no version has a row.
+		{Match: `FROM "ModelVersionShowcaseItem" WHERE "modelVersionId" = ANY($1::int[])`, Rows: func(_ []any) (*testkit.Rows, error) {
+			return testkit.NewRows([]string{"?column?"}), nil
+		}},
+		{Match: `SELECT "userId", mode::text, poi FROM "Model"`, Rows: func(args []any) (*testkit.Rows, error) {
 			var rows [][]any
 			for _, m := range db.Models {
 				if goldenHas(goldenInts(args[0]), m.ID) {
-					rows = append(rows, []any{m.UserID, goldenPtr(m.Mode)})
+					rows = append(rows, []any{m.UserID, goldenPtr(m.Mode), m.Poi})
 				}
 			}
-			return testkit.NewRows([]string{"userId", "mode"}, rows...), nil
+			return testkit.NewRows([]string{"userId", "mode", "poi"}, rows...), nil
 		}},
 		// The gallery-hold computation of a gallery-settings miss (getGallerySettingsByModelId's
 		// rebuild): each existing model's flags and its stored level's JSON type and text.
@@ -1398,6 +1653,25 @@ func newGoldenPG(fx *goldenFixture) *testkit.DB {
 				}
 			}
 			return testkit.NewRows([]string{"id", "minor", "sfwOnly", "levelType", "level"}, rows...), nil
+		}},
+		// The same rebuild with the gallery settings written back: each existing model's creator, stored
+		// settings (`{ level }`, or NULL for a null galleryLevel, as gen.mjs builds them) and flags.
+		{Match: `SELECT id, "userId", "gallerySettings"::text AS "gallerySettings", minor, "sfwOnly" FROM "Model"`, Rows: func(args []any) (*testkit.Rows, error) {
+			var rows [][]any
+			for _, m := range db.Models {
+				if goldenHas(goldenInts(args[0]), m.ID) {
+					var settings any
+					if l := strings.TrimSpace(string(m.GalleryLevel)); l != "" && l != "null" {
+						settings = `{"level": ` + l + `}`
+					}
+					rows = append(rows, []any{m.ID, m.UserID, settings, m.Minor, m.SfwOnly})
+				}
+			}
+			return testkit.NewRows([]string{"id", "userId", "gallerySettings", "minor", "sfwOnly"}, rows...), nil
+		}},
+		// getCreatorGalleryHiddenUserIds: no fixture creator hides a user.
+		{Match: `FROM "CreatorGalleryHiddenUser" h`, Rows: func(_ []any) (*testkit.Rows, error) {
+			return testkit.NewRows([]string{"creatorId", "userId"}), nil
 		}},
 		{Match: `SELECT minor, "sfwOnly"`, Rows: func(args []any) (*testkit.Rows, error) {
 			for _, m := range db.Models {
@@ -1456,6 +1730,15 @@ func newGoldenPG(fx *goldenFixture) *testkit.DB {
 			}
 			return testkit.NewRows([]string{"imageId", "reaction"}, rows...), nil
 		}},
+		{Match: `SELECT "imageId" FROM "ImageEngagement" WHERE "userId" = $1 AND type = 'Hide'`, Rows: func(args []any) (*testkit.Rows, error) {
+			var rows [][]any
+			for _, e := range db.ImageEngagements {
+				if e.UserID == goldenInt(args[0]) && e.Type == "Hide" {
+					rows = append(rows, []any{e.ImageID})
+				}
+			}
+			return testkit.NewRows([]string{"imageId"}, rows...), nil
+		}},
 		{Match: `FROM "TagsOnImageVote"`, Rows: func(args []any) (*testkit.Rows, error) {
 			var rows [][]any
 			for _, v := range db.TagVotes {
@@ -1476,6 +1759,29 @@ func newGoldenPG(fx *goldenFixture) *testkit.DB {
 				}
 			}
 			return testkit.NewRows([]string{"imageId", "modelVersionId"}, rows...), nil
+		}},
+		// GalleryStore.WithheldPosts: each found post's author and model. The fixtures record no post
+		// authors, so every post reads as written by user 0, whom no viewer is.
+		{Match: `SELECT p.id, p."userId", m."userId", m.mode::text, m.poi`, Rows: func(args []any) (*testkit.Rows, error) {
+			var rows [][]any
+			for _, p := range db.Posts {
+				if !goldenHas(goldenInts(args[0]), p.ID) {
+					continue
+				}
+				row := []any{p.ID, 0, nil, nil, nil}
+				for _, v := range db.ModelVersions {
+					if p.ModelVersionID == nil || v.ID != *p.ModelVersionID {
+						continue
+					}
+					for _, m := range db.Models {
+						if m.ID == v.ModelID {
+							row = []any{p.ID, 0, m.UserID, goldenPtr(m.Mode), m.Poi}
+						}
+					}
+				}
+				rows = append(rows, row)
+			}
+			return testkit.NewRows([]string{"id", "authorId", "userId", "mode", "poi"}, rows...), nil
 		}},
 		{Match: `SELECT id, "modelVersionId" FROM "Post"`, Rows: func(args []any) (*testkit.Rows, error) {
 			var rows [][]any
@@ -1704,7 +2010,14 @@ func seedUncuratedShowcase(r *testkit.Redis, fx *goldenFixture) {
 
 func goldenSetup(t testing.TB, fx *goldenFixture) *goldenEnv {
 	t.Helper()
-	return goldenSetupMode(t, fx, false)
+	return goldenSetupMode(t, fx, goldenV1NeedsWriteBack(fx))
+}
+
+// goldenV1NeedsWriteBack is a v1-images fixture with FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS on,
+// which config.Load accepts only with the gallery settings written back: its harnesses run with
+// write-back on, as the only configuration production can have.
+func goldenV1NeedsWriteBack(fx *goldenFixture) bool {
+	return fx.Config.ServeGallerySettingsMiss && fx.Request.Path == "/api/v1/images"
 }
 
 // goldenWrites is the write-back set of a golden mode: every cache with writeBack, none without.
@@ -1786,12 +2099,23 @@ func goldenSetupMode(t testing.TB, fx *goldenFixture, writeBack bool) *goldenEnv
 		ImageLocation:  fx.Config.ImageLocation,
 		NodeProduction: true,
 		Now:            nowFn,
+		Ports:          feed.V1Ports{ImageID: fx.Config.ServeV1ImageID, ModelOnly: fx.Config.ServeV1ModelOnly},
+	}
+	if fx.Config.ServeGallerySettingsMiss {
+		// As main with FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS on.
+		v1.Gallery = feed.HoldComputingGallery(deps.Gallery, sources)
 	}
 	infinite := &feed.InfiniteDeps{Deps: deps, Sources: sources, Blocked: blocked,
 		NewCreators: &feed.NewCreatorBoards{Cache: cache, Now: nowFn},
 		Ports: feed.InfinitePorts{PublishedOnly: fx.Config.ServePublishedOnly, PostIDs: fx.Config.ServePostIDs,
 			SortRandom: fx.Config.ServeSortRandom, GallerySettingsMiss: fx.Config.ServeGallerySettingsMiss,
-			HubID: fx.Config.ServeHubID},
+			HubID: fx.Config.ServeHubID, JudgeScore: fx.Config.ServeJudgeScore, HatTurfIgnored: fx.Config.ServeHatTurfIgnored,
+			HatTurf:      fx.Config.ServeHatTurf,
+			ShowcaseMiss: fx.Config.ServeShowcaseMiss, CollectionContributor: fx.Config.ServeCollectionContributor,
+			MetaSelect:   fx.Config.ServeIncludeMetaSelect,
+			NotPublished: fx.Config.ServeNotPublished, Scheduled: fx.Config.ServeScheduled, JumpTo: fx.Config.ServeJumpTo,
+			IncludeBaseModel: fx.Config.ServeIncludeBaseModel, Hidden: fx.Config.ServeHidden, ImageID: fx.Config.ServeImageID,
+			UnknownKey: fx.Config.ServeUnknownKey, NextCursor: fx.Config.ServeNextCursor, WithTags: fx.Config.ServeWithTags},
 		RandomSeed:   &feed.RandomSeed{Sys: sys},
 		GalleryHolds: sources}
 	s := &Server{Resolver: resolver, Deps: deps, Hosts: goldenHosts, HostPrimaries: goldenPrimaries, V1: v1, Infinite: infinite}
@@ -1862,6 +2186,132 @@ func goldenReport(t *testing.T, rep *shadow.Report, goPayload []byte) {
 	t.Logf("feed-go payload: %s", goPayload)
 }
 
+// goldenUndefinedWritten checks the BYTES the decoded comparison cannot see: for every path Node's
+// envelope annotates ["undefined"], feed-go's json must hold that key with a literal null, as
+// superjson's walker writes it (undefined -> null before JSON.stringify), not omit it. Both decode
+// to the same object, so shadow.Compare matches either way. It returns the paths it checked and one
+// problem per path feed-go omitted or wrote as something else.
+func goldenUndefinedWritten(goPayload, nodeEnvelope []byte) (checked int, problems []string) {
+	var node struct {
+		Meta struct {
+			Values json.RawMessage `json:"values"`
+		} `json:"meta"`
+	}
+	var goEnv struct {
+		JSON any `json:"json"`
+	}
+	if err := json.Unmarshal(nodeEnvelope, &node); err != nil {
+		return 0, []string{"node envelope: " + err.Error()}
+	}
+	if err := json.Unmarshal(goPayload, &goEnv); err != nil {
+		return 0, []string{"feed-go envelope: " + err.Error()}
+	}
+	var values map[string][]string
+	if len(node.Meta.Values) == 0 || json.Unmarshal(node.Meta.Values, &values) != nil {
+		return 0, nil // no annotations, or a root annotation (a bare array): no member to check
+	}
+	paths := make([]string, 0, len(values))
+	for p, typ := range values {
+		if len(typ) == 1 && typ[0] == "undefined" {
+			paths = append(paths, p)
+		}
+	}
+	sort.Strings(paths)
+	for _, p := range paths {
+		checked++
+		if problem := goldenNullAt(goEnv.JSON, p); problem != "" {
+			problems = append(problems, p+": "+problem)
+		}
+	}
+	return checked, problems
+}
+
+// The instrument behind goldenUndefinedWritten, validated both ways. Negative control: the bytes this
+// service wrote before 0.0.51 (the member omitted, the annotation kept) and a value where Node has
+// null must be reported. Positive control: the Node fixtures do carry ["undefined"] members (a
+// checker that never finds one would pass anything), and Node's own envelope passes its own check.
+func TestGoldenUndefinedWrittenInstrument(t *testing.T) {
+	node := []byte(`{"json":{"items":[{"id":1,"a.b":null}],"nextCursor":null},` +
+		`"meta":{"values":{"items.0.a\\.b":["undefined"],"nextCursor":["undefined"]},"v":1}}`)
+	if n, problems := goldenUndefinedWritten(node, node); n != 2 || len(problems) != 0 {
+		t.Fatalf("Node's bytes: checked %d, problems %v; want 2, none", n, problems)
+	}
+	omitted := []byte(`{"json":{"items":[{"id":1}]},"meta":{"values":{"items.0.a\\.b":["undefined"],"nextCursor":["undefined"]},"v":1}}`)
+	_, problems := goldenUndefinedWritten(omitted, node)
+	if want := []string{"items.0.a\\.b: omitted, want null", "nextCursor: omitted, want null"}; !reflect.DeepEqual(problems, want) {
+		t.Fatalf("omitted members: problems %q, want %q", problems, want)
+	}
+	valued := []byte(`{"json":{"items":[{"id":1,"a.b":3}],"nextCursor":null}}`)
+	if _, problems := goldenUndefinedWritten(valued, node); len(problems) != 1 || problems[0] != "items.0.a\\.b: 3, want null" {
+		t.Fatalf("a value where Node has null: problems %q", problems)
+	}
+	total := 0
+	for _, dir := range []string{"as-posts", "infinite", "model-getall"} {
+		for _, path := range goldenFiles(t, dir, 1) {
+			fx := goldenLoad(t, path)
+			if len(fx.Expect.Envelope) == 0 {
+				continue
+			}
+			n, problems := goldenUndefinedWritten(fx.Expect.Envelope, fx.Expect.Envelope)
+			if len(problems) != 0 {
+				t.Errorf("%s: Node's own envelope fails the check: %v", fx.Name, problems)
+			}
+			total += n
+		}
+	}
+	if total == 0 {
+		t.Fatal("no Node fixture annotates an undefined member: the golden check would observe nothing")
+	}
+}
+
+// goldenNullAt is "" when the superjson path p names a member or element of v that holds null, else
+// what is there instead.
+func goldenNullAt(v any, p string) string {
+	cur := v
+	for _, seg := range goldenParsePath(p) {
+		switch t := cur.(type) {
+		case map[string]any:
+			next, ok := t[seg]
+			if !ok {
+				return "omitted, want null"
+			}
+			cur = next
+		case []any:
+			n, err := strconv.Atoi(seg)
+			if err != nil || n < 0 || n >= len(t) {
+				return "no such array element"
+			}
+			cur = t[n]
+		default:
+			return fmt.Sprintf("parent %v is not an object or array", cur)
+		}
+	}
+	if cur != nil {
+		return fmt.Sprintf("%v, want null", cur)
+	}
+	return ""
+}
+
+// goldenParsePath is superjson's parsePath: segments split on an unescaped ".", a backslash taking
+// the next character literally (escapeKey writes `\.` for "." and `\\` for a backslash).
+func goldenParsePath(p string) []string {
+	var out []string
+	var seg strings.Builder
+	for i := 0; i < len(p); i++ {
+		switch c := p[i]; {
+		case c == '\\' && i+1 < len(p):
+			i++
+			seg.WriteByte(p[i])
+		case c == '.':
+			out = append(out, seg.String())
+			seg.Reset()
+		default:
+			seg.WriteByte(c)
+		}
+	}
+	return append(out, seg.String())
+}
+
 // goldenCacheState is every key of the fake cache: its value (string bytes, or a hash as sorted
 // field=value lines) and expiry.
 func goldenCacheState(r *testkit.Redis) map[string]string {
@@ -1883,6 +2333,11 @@ func goldenCacheState(r *testkit.Redis) map[string]string {
 	return out
 }
 
+// goldenNeverWritten is the key prefix of the one cache Node writes on a miss that feed-go computes
+// but never writes (hydrate.MissImageMeta is not a WriteCaches name): its writes in expect.writes (a
+// v1-images withMeta fixture) are not expected of feed-go, and any write there is still a problem.
+const goldenNeverWritten = "packed:caches:image-meta:"
+
 // goldenWriteProblems compares what the computation changed in the cache with what Node writes on
 // the fixture's misses: nothing at all with write-back off, exactly expect.writes with it on. Each
 // difference is one problem.
@@ -1891,7 +2346,14 @@ func goldenWriteProblems(fx *goldenFixture, before, after map[string]string, wri
 	want := map[string]string{}
 	if writeBack {
 		for k, w := range fx.Expect.Writes {
-			want[k] = "string:" + w.Packed + " ex:" + (time.Duration(w.EX) * time.Second).String()
+			if strings.HasPrefix(k, goldenNeverWritten) {
+				continue
+			}
+			val := w.Packed
+			if w.Raw != nil {
+				val = base64.StdEncoding.EncodeToString([]byte(*w.Raw))
+			}
+			want[k] = "string:" + val + " ex:" + (time.Duration(w.EX) * time.Second).String()
 		}
 	}
 	got := map[string]string{}
@@ -1954,6 +2416,9 @@ func goldenRunAsPostsMode(t *testing.T, fx *goldenFixture, writeBack bool) {
 		t.Fatalf("compare: %v", err)
 	}
 	goldenReport(t, rep, c.payload)
+	if _, problems := goldenUndefinedWritten(c.payload, fx.Expect.Envelope); len(problems) > 0 {
+		t.Errorf("undefined members not written as Node writes them:\n  %s", strings.Join(problems, "\n  "))
+	}
 	for _, p := range goldenWriteProblems(fx, before, goldenCacheState(env.cache), writeBack) {
 		t.Error(p)
 	}
@@ -1968,8 +2433,23 @@ func goldenRunAsPostsMode(t *testing.T, fx *goldenFixture, writeBack bool) {
 	env.feed.check(t, true)
 }
 
+// goldenRunV1 runs a fixture with write-back off and on, as goldenRunInfinite: the endpoint shares the
+// page hydrator and the gallery-settings miss computation, so its misses are written the same way.
 func goldenRunV1(t *testing.T, fx *goldenFixture) {
-	env := goldenSetup(t, fx)
+	modes := []bool{false, true}
+	if goldenV1NeedsWriteBack(fx) {
+		modes = []bool{true} // the switch without write-back fails config.Load
+	}
+	for _, writeBack := range modes {
+		t.Run(map[bool]string{false: "writeback-off", true: "writeback-on"}[writeBack], func(t *testing.T) {
+			goldenRunV1Mode(t, fx, writeBack)
+		})
+	}
+}
+
+func goldenRunV1Mode(t *testing.T, fx *goldenFixture, writeBack bool) {
+	env := goldenSetupMode(t, fx, writeBack)
+	before := goldenCacheState(env.cache)
 	ctx := context.Background()
 	r, err := SyntheticV1Request(ctx, ShadowRequest{Input: fx.Request.Query, Path: fx.Request.Path, Headers: env.headers})
 	if err != nil {
@@ -1995,6 +2475,9 @@ func goldenRunV1(t *testing.T, fx *goldenFixture) {
 	}
 	goldenReport(t, rep, c.payload)
 	env.feed.check(t, true)
+	for _, p := range goldenWriteProblems(fx, before, goldenCacheState(env.cache), writeBack) {
+		t.Error(p)
+	}
 }
 
 // goldenRunInfinite runs a fixture with write-back off and on, as goldenRunAsPosts: the procedure
@@ -2034,6 +2517,9 @@ func goldenRunInfiniteMode(t *testing.T, fx *goldenFixture, writeBack bool) {
 		t.Fatalf("compare: %v", err)
 	}
 	goldenReport(t, rep, c.payload)
+	if _, problems := goldenUndefinedWritten(c.payload, fx.Expect.Envelope); len(problems) > 0 {
+		t.Errorf("undefined members not written as Node writes them:\n  %s", strings.Join(problems, "\n  "))
+	}
 	for _, p := range goldenWriteProblems(fx, before, goldenCacheState(env.cache), writeBack) {
 		t.Error(p)
 	}
@@ -2102,8 +2588,27 @@ func newGoldenModelPG(t testing.TB, fx *goldenFixture) *goldenModelPG {
 			if err := goldenCheckIDFilter("followedUserIds", goldenReModelFollowed, page.FollowedUserIDs, sql, args); err != nil {
 				return nil, fmt.Errorf("golden: page %d: %w", g.pages, err)
 			}
-			if none := strings.Contains(sql, "1 = 0"); none != page.FollowedNone {
-				return nil, fmt.Errorf("golden: page %d: node's followed-nobody clause (1 = 0) %v, feed-go's %v", g.pages, page.FollowedNone, none)
+			if err := goldenCheckIDFilter("newCreatorUserIds", goldenReNewCreators, page.NewCreatorUserIDs, sql, args); err != nil {
+				return nil, fmt.Errorf("golden: page %d: %w", g.pages, err)
+			}
+			// `1 = 0` is the followed-nobody clause and the empty board's: Node's count of them, in
+			// every keyset branch of the query.
+			branches := 1
+			if strings.Contains(sql, "UNION ALL") {
+				branches = 2
+			}
+			want := 0
+			for _, none := range []bool{page.FollowedNone, page.NewCreatorsNone} {
+				if none {
+					want += branches
+				}
+			}
+			if got := strings.Count(sql, "1 = 0"); got != want {
+				return nil, fmt.Errorf("golden: page %d: node's `1 = 0` clauses (followed nobody %v, an empty board %v) appear %d time(s), feed-go's %d",
+					g.pages, page.FollowedNone, page.NewCreatorsNone, want, got)
+			}
+			if err := goldenCheckPublished(page.Published, sql, args); err != nil {
+				return nil, fmt.Errorf("golden: page %d: %w", g.pages, err)
 			}
 			rows := make([][]any, len(page.Rows))
 			for i, r := range page.Rows {
@@ -2395,7 +2900,78 @@ var (
 	// goldenReInputIDs finds the `ids` filter, goldenReModelFollowed a signed-in `followed`'s follow list.
 	goldenReInputIDs      = regexp.MustCompile(`mm\."modelId" = ANY\(\$(\d+)::integer\[\]\)`)
 	goldenReModelFollowed = regexp.MustCompile(`mm\."userId" = ANY\(\$(\d+)::int\[\]\)`)
+	// goldenReNewCreators finds the `newCreators` board filter (its `integer[]` cast keeps it apart
+	// from `followed`'s).
+	goldenReNewCreators = regexp.MustCompile(`mm\."userId" = ANY\(\$(\d+)::integer\[\]\)`)
 )
+
+// goldenPublishedClauses are a published range's bound comparisons, each capturing the placeholder it
+// binds and whether it is the range's start (gte) or its end (lt): the WHERE's two, and the `ranged`
+// CTE's pair.
+var goldenPublishedClauses = []struct {
+	name  string
+	re    *regexp.Regexp
+	start bool
+}{
+	{`m."publishedAt" >=`, regexp.MustCompile(`m\."publishedAt" >= \$(\d+)`), true},
+	{`m."publishedAt" <`, regexp.MustCompile(`m\."publishedAt" < \$(\d+)`), false},
+	{`ranged "publishedAt" >=`, regexp.MustCompile(`ranged AS MATERIALIZED \(\s*SELECT "id" FROM "Model"\s+WHERE [^)]*?"publishedAt" >= \$(\d+)`), true},
+	{`ranged "publishedAt" <`, regexp.MustCompile(`ranged AS MATERIALIZED \(\s*SELECT "id" FROM "Model"\s+WHERE [^)]*?"publishedAt" < \$(\d+)`), false},
+}
+
+// goldenCheckPublished checks a page query against the published range Node bound: no bound clause,
+// CTE or join where Node had no range; otherwise every copy of each bound clause binds Node's instant,
+// the CTE leads the statement and the page joins it.
+func goldenCheckPublished(want *struct {
+	Gte goldenTime `json:"gte"`
+	Lt  goldenTime `json:"lt"`
+}, sql string, args []any) error {
+	const join = `JOIN ranged ON ranged."id" = m."id"`
+	if want == nil {
+		for _, c := range goldenPublishedClauses {
+			if m := c.re.FindString(sql); m != "" {
+				return fmt.Errorf("node binds no published range; feed-go's page query has %s", m)
+			}
+		}
+		if strings.Contains(sql, "ranged") {
+			return errors.New("node builds no ranged CTE; feed-go's page query has one")
+		}
+		return nil
+	}
+	if want.Gte.T == nil || want.Lt.T == nil {
+		return errors.New("the fixture records a published range without both bounds")
+	}
+	if !strings.HasPrefix(strings.TrimSpace(sql), "WITH ranged AS MATERIALIZED (") {
+		return fmt.Errorf("node's statement starts with the ranged CTE; feed-go's starts %.40q", strings.TrimSpace(sql))
+	}
+	branches := 1
+	if strings.Contains(sql, "UNION ALL") {
+		branches = 2
+	}
+	if n := strings.Count(sql, join); n != branches {
+		return fmt.Errorf("node joins the ranged CTE in each of %d branch(es); feed-go's page query does %d time(s)", branches, n)
+	}
+	for _, c := range goldenPublishedClauses {
+		m := c.re.FindAllStringSubmatch(sql, -1)
+		if len(m) == 0 {
+			return fmt.Errorf("node binds %s; feed-go's page query has no such clause", c.name)
+		}
+		wantT := *want.Lt.T
+		if c.start {
+			wantT = *want.Gte.T
+		}
+		for _, mm := range m {
+			n, err := strconv.Atoi(mm[1])
+			if err != nil || n < 1 || n > len(args) {
+				return fmt.Errorf("feed-go's %s has placeholder $%s; its query has %d argument(s)", c.name, mm[1], len(args))
+			}
+			if got, ok := args[n-1].(time.Time); !ok || !got.Equal(wantT) {
+				return fmt.Errorf("node binds %s %s; feed-go binds $%d = %v", c.name, wantT.Format(time.RFC3339Nano), n, args[n-1])
+			}
+		}
+	}
+	return nil
+}
 
 // goldenCheckIDFilter checks a page's id filter against what Node bound: none in Node, none in
 // feed-go's query; else every copy of the clause (each keyset branch repeats the WHERE) binds exactly
@@ -2486,11 +3062,14 @@ func goldenSetupModelsMode(t testing.TB, fx *goldenFixture, writeBack bool) *gol
 			BaseModelMetrics: fx.Config.BaseModelMetrics, ImagesSlim: fx.Config.ModelImagesSlim,
 			CoverageNext: fx.Config.CoverageNext, LoadingOpenToAll: fx.Config.LoadingOpenToAll,
 			VisibleDecorationEvents: events,
-			Ports:                   modelfeed.Ports{IDs: fx.Config.ServeInputIDs, Followed: fx.Config.ServeInputFollowed, HidePaid: fx.Config.ServeHidePaid},
-			ServeUserCosmeticsMiss:  fx.Config.ServeUserCosmeticsMiss,
-			ServeMembershipMiss:     fx.Config.ServeMembershipMiss,
+			Ports: modelfeed.Ports{IDs: fx.Config.ServeInputIDs, Followed: fx.Config.ServeInputFollowed, HidePaid: fx.Config.ServeHidePaid,
+				NewCreators: fx.Config.ServeInputNewCreators, PublishedRange: fx.Config.ServePublishedRange},
+			ServeUserCosmeticsMiss: fx.Config.ServeUserCosmeticsMiss,
+			ServeMembershipMiss:    fx.Config.ServeMembershipMiss,
 		},
-		Now: env.now,
+		// The "new & upcoming" boards' cached entries, read-only (as main wires them).
+		NewCreators: &feed.NewCreatorBoards{Cache: env.cache, Now: env.now},
+		Now:         env.now,
 	}
 	// gen-models.mjs models getModelsFeed with the personal-hot-lead flag off for every viewer.
 	env.server.PersonalHotLead = &stubUserFlag{}
@@ -2526,6 +3105,9 @@ func goldenRunModelsMode(t *testing.T, fx *goldenFixture, writeBack bool) {
 		t.Fatalf("compare: %v", err)
 	}
 	goldenReport(t, rep, c.payload)
+	if _, problems := goldenUndefinedWritten(c.payload, fx.Expect.Envelope); len(problems) > 0 {
+		t.Errorf("undefined members not written as Node writes them:\n  %s", strings.Join(problems, "\n  "))
+	}
 	for _, p := range goldenWriteProblems(fx, state[0], state[1], writeBack) {
 		t.Error(p)
 	}

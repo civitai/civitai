@@ -1,3 +1,4 @@
+import { deleteImagesIn } from '~/server/services/__tests__/deal-file-copy.fake';
 import { readFileSync } from 'fs';
 import { randomBytes } from 'crypto';
 import { join } from 'path';
@@ -215,6 +216,7 @@ const MIGRATIONS = [
   '20271120100100_service_deal_reviews',
   '20271125130000_service_deal_buyer_disclosure',
   '20271128130000_service_request_form',
+  '20271128140100_service_deal_file_entry_copy_delete_started_at',
 ].map((name) =>
   join(process.cwd(), `packages/civitai-db-schema/prisma/migrations/${name}/migration.sql`)
 );
@@ -364,9 +366,7 @@ beforeEach(async () => {
     ]);
     return { id: row.id };
   });
-  images.deleteImages.mockImplementation(async (ids: number[]) =>
-    q(`DELETE FROM "Image" WHERE id = ANY($1::int[]) RETURNING id`, [ids])
-  );
+  images.deleteImages.mockImplementation(deleteImagesIn(holder.db));
   await holder.db.exec(`
     TRUNCATE "ServiceDealReviewImage", "ServiceDealReview", "ServiceDealTransaction", "ServiceDealEvent", "ServiceDealFileEntry", "ServiceDealFile", "ServiceDeal", "ServiceOfferingReport", "ServiceOffering", "UserEngagement", "Image" RESTART IDENTITY;
     DELETE FROM "User";

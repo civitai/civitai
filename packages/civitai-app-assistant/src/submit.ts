@@ -37,10 +37,16 @@ export function submitOfferOf({
 export function createSubmitTool({
   refusal,
   nextId,
+  buildCheck,
 }: {
   /** Why the app may not be offered for review now; null when it may. */
   refusal: () => string | null | Promise<string | null>;
   nextId: () => string;
+  /**
+   * The pre-submit build check (`build-check.ts`), run only once `refusal` passed: a `refusal`
+   * refuses the call like any other; a `note` (the check could not run) is added to the offer's.
+   */
+  buildCheck?: () => Promise<{ refusal: string } | { note: string } | null>;
 }): AssistantTool {
   return {
     description:
@@ -51,10 +57,14 @@ export function createSubmitTool({
       await letStepCallsReachGate();
       const refused = await refusal();
       if (refused) throw new Error(refused);
+      const checked = (await buildCheck?.()) ?? null;
+      if (checked && 'refusal' in checked) throw new Error(checked.refusal);
       const offer: SubmitOffer = {
         awaitsUser: true,
         submit: nextId(),
-        note: 'The user now sees the app’s name and version with a Submit for review button. Tell them in one short sentence to press it to send the app to moderator review; nothing is sent until they do, and it goes live only once a moderator approves it. Your reply ends here.',
+        note:
+          (checked ? `${checked.note} ` : '') +
+          'The user now sees the app’s name and version with a Submit for review button. Tell them in one short sentence to press it to send the app to moderator review; nothing is sent until they do, and it goes live only once a moderator approves it. Your reply ends here: once they press it, your next reply is told what the app’s store listing still needs, and offers to fix it.',
       };
       return offer;
     },

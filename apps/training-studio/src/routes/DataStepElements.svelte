@@ -33,7 +33,7 @@
   import type { StudioPopover } from '$lib/elements/studio-popover';
   import type { StudioChipGroup } from '$lib/elements/studio-chip-group';
   import { autoLabelAvailable, browser, hostConfig, hostLink } from '$lib/host';
-  import { isMatureNsfwLevel, nsfwLevelLabel } from '$lib/nsfw-rating';
+  import { nsfwLevelLabel } from '$lib/nsfw-rating';
   import StickySummary from '$lib/components/StickySummary.svelte';
   import { blobPreview, directDatasetUrl, type ReuseItem } from '$lib/reuse';
   import { playOnHover, resetOnLeave } from '$lib/video-preview';
@@ -79,6 +79,9 @@
     withFilterTags,
     asDatasetFilter,
     matchesRatingFilter,
+    matchesVerdictFilter,
+    imgRatingLabel,
+    isImgMature,
     ratingChoices,
     type BatchSource,
     type DatasetFilter,
@@ -103,6 +106,7 @@
   let {
     selection,
     prices,
+    ratingV2 = false,
     images = $bindable([]),
     trigger = $bindable(''),
     labelMode = $bindable('tag'),
@@ -113,12 +117,15 @@
     filter = $bindable('all'),
     reuseItems = [],
     findReplace = false,
+    name = '',
     onContinue,
     onBack,
   }: {
     selection: Selection;
     /** Live "from" quotes per card type — keeps the running price visible during upload. */
     prices: Record<string, number>;
+    /** The server rates this dataset with the v2 rating: filter by its verdicts, not upload ratings. */
+    ratingV2?: boolean;
     images: Img[];
     trigger: string;
     /** The chosen dataset label format — owned by the flow. Fixed to the model's format for single-format
@@ -136,6 +143,8 @@
     findReplace?: boolean;
     /** A "Train again" hand-off: existing blobs (air + caption) to seed the dataset with, no re-upload. */
     reuseItems?: ReuseItem[];
+    /** The LoRA's name from Select — offered as the trigger word while none is set. */
+    name?: string;
     onContinue: () => void;
     onBack: () => void;
   } = $props();
@@ -229,13 +238,11 @@
   }
 
   const uploadedCount = $derived(images.filter(isTrainable).length);
-  // The estimate at the Review step's default step budget (fixed per base model — dataset size no
-  // longer moves it). Null (unpriced) hides the badge.
+  // Priced at each base model's full default step budget, the ceiling of Review's seed, so the badge says
+  // "up to". Null (unpriced) hides the badge.
   const estTotal = $derived(selectionFromTotal(prices, selection.runs));
-  const stepBudgets = $derived(selection.runs.map(defaultStepsForRun));
+  const stepBudgets = $derived(selection.runs.map((r) => defaultStepsForRun(r)));
   const estSteps = $derived(Math.max(...stepBudgets));
-  // A multi-run sweep can mix budgets (anima 1500 + LTX 3000) — "up to" keeps the badge honest.
-  const mixedStepBudgets = $derived(new Set(stepBudgets).size > 1);
   const busy = $derived(images.some((i) => i.status === 'uploading'));
   const blockedCount = $derived(images.filter((i) => i.status === 'blocked').length);
   const errorCount = $derived(images.filter((i) => i.status === 'error').length);
@@ -269,9 +276,12 @@
   const labeledTotal = $derived(images.filter(isLabeled).length);
   const unlabeledTotal = $derived(images.length - labeledTotal);
   // Trainable only, matching Review's count — a blocked tile can't cause the Yellow charge.
-  const isMature = (i: Img) => isTrainable(i) && isMatureNsfwLevel(i.nsfwLevel);
+  const isMature = isImgMature;
   const matureTotal = $derived(images.filter(isMature).length);
-  const ratingFilters = $derived(ratingChoices(images, filter));
+  // Under the v2 rating the upload ratings are no filter: Mature / Not mature / Not rated yet are.
+  const ratingFilters = $derived(ratingV2 ? [] : ratingChoices(images, filter));
+  const notMatureTotal = $derived(images.filter((i) => matchesVerdictFilter(i, 'not-mature')).length);
+  const notRatedTotal = $derived(images.filter((i) => matchesVerdictFilter(i, 'not-rated')).length);
   // With/without tag filter (and Manage tags' "Show images"): the images that matched when the filter
   // last changed — a snapshot, so adding a missing tag to one while reviewing doesn't hide it.
   let tagFilter = $state<(TagFilter & { ids: number[] }) | null>(null);
@@ -323,7 +333,9 @@
             ? images.filter(isFailed)
             : filter.startsWith('rating:')
               ? images.filter((i) => matchesRatingFilter(i, filter))
-              : images
+              : filter === 'not-mature' || filter === 'not-rated'
+                ? images.filter((i) => matchesVerdictFilter(i, filter))
+                : images
   );
   // Per-image repeats: tucked into the label editor, a bulk setter while a tag filter is on, and a
   // ×N badge only on images that repeat.
@@ -998,10 +1010,11 @@
 
   // For the tile previews' prepended trigger chip; the display rules live in trainingFlow.
   const triggerText = $derived(trigger.trim());
+  const suggestedTrigger = $derived(name.trim());
 </script>
 
 {#snippet ratingBadge(img: Img)}
-  {@const rating = nsfwLevelLabel(img.nsfwLevel)}
+  {@const rating = imgRatingLabel(img)}
   {#if rating}
     {@const badgeClass = 'absolute bottom-1.5 left-1.5 rounded px-1.5 py-0.5 font-mono text-xs font-semibold'}
     {#if isMature(img)}
@@ -1022,6 +1035,30 @@
       <span class="{badgeClass} bg-black/60 text-on-accent" title="Rated {rating}">{rating}</span>
     {/if}
   {/if}
+{/snippet}
+
+{#snippet triggerPanel()}
+  <civitai-text-input
+    label="Trigger word"
+    description="An optional word prepended to every label. The model learns to associate it with your subject, so you type it in prompts to summon the LoRA. Less essential on modern caption models; handy for characters. Some large/video models can't train it (no-op)."
+    placeholder="optional, e.g. my_character"
+    value={trigger}
+    oninput={(e: Event) => (trigger = (e.currentTarget as CivitaiTextInput).value)}
+  ></civitai-text-input>
+  {#if !triggerText && suggestedTrigger}
+    <button
+      type="button"
+      onclick={() => (trigger = suggestedTrigger)}
+      class="mt-2 font-mono text-xs text-primary underline decoration-dotted underline-offset-2 hover:text-primary/80"
+    >
+      Use "{suggestedTrigger}"
+    </button>
+  {/if}
+  <p class="mt-2 text-[12px] leading-snug text-dark-2">
+    Added to every image's {labelMode === 'tag' ? 'tags' : 'caption'} when missing, and
+    <span class="text-buzz">highlighted</span> where it already appears. Leave blank to skip.
+    To change an image's {labelMode === 'tag' ? 'tags' : 'caption'}, use its pencil button.
+  </p>
 {/snippet}
 
 {#snippet triggerTags(tags: string[], limit: number)}
@@ -1111,9 +1148,7 @@
           <IconBoltFilled size={15} stroke={2} class="mb-0.5 inline" />{estTotal.toLocaleString()}
         </div>
         <div class="mt-0.5 font-mono text-xs text-dark-2">
-          {mediaCount(uploadedCount, media)} · {mixedStepBudgets
-            ? 'up to '
-            : ''}~{estSteps.toLocaleString()} steps · adjust at Review
+          {mediaCount(uploadedCount, media)} · up to ~{estSteps.toLocaleString()} steps · adjust at Review
         </div>
       </div>
     {/if}
@@ -1374,37 +1409,40 @@
   </div>
 
   {#if images.length === 0}
-    <button
-      type="button"
-      onclick={() => fileInput.click()}
-      {...drop}
-      class="rounded-xl border-2 border-dashed p-9 text-center transition
-        {dragging ? 'border-primary bg-primary/[0.06]' : 'border-dark-4 bg-dark-6 hover:border-primary'}"
-    >
-      <svg
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.75"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        class="mx-auto h-8 w-8 text-dark-2"
-        aria-hidden="true"
+    <div class="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_280px]">
+      <button
+        type="button"
+        onclick={() => fileInput.click()}
+        {...drop}
+        class="rounded-xl border-2 border-dashed p-9 text-center transition
+          {dragging ? 'border-primary bg-primary/[0.06]' : 'border-dark-4 bg-dark-6 hover:border-primary'}"
       >
-        <path d="M12 13v8" />
-        <path d="m8 17 4-4 4 4" />
-        <path
-          d="M20 16.7A5 5 0 0 0 18 7h-1.26A8 8 0 1 0 4 15.25"
-        />
-      </svg>
-      <div class="mt-2 text-base font-semibold text-dark-0">
-        Drop your {media} files or a .zip here, or click to browse
-      </div>
-      <div class="mt-1 text-sm text-dark-2">
-        Accepts {acceptedExtsText}, or a .zip of them with matching .txt labels
-      </div>
-      <div class="mt-2 font-mono text-xs text-dark-2">Uploaded one by one · scanned on upload</div>
-    </button>
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.75"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="mx-auto h-8 w-8 text-dark-2"
+          aria-hidden="true"
+        >
+          <path d="M12 13v8" />
+          <path d="m8 17 4-4 4 4" />
+          <path
+            d="M20 16.7A5 5 0 0 0 18 7h-1.26A8 8 0 1 0 4 15.25"
+          />
+        </svg>
+        <div class="mt-2 text-base font-semibold text-dark-0">
+          Drop your {media} files or a .zip here, or click to browse
+        </div>
+        <div class="mt-1 text-sm text-dark-2">
+          Accepts {acceptedExtsText}, or a .zip of them with matching .txt labels
+        </div>
+        <div class="mt-2 font-mono text-xs text-dark-2">Uploaded one by one · scanned on upload</div>
+      </button>
+      <StickySummary>{@render triggerPanel()}</StickySummary>
+    </div>
   {:else}
     <!-- Drag-and-drop is pointer-only by nature; the keyboard path is the Add more button. -->
     <div
@@ -1490,7 +1528,13 @@
                 { value: 'all', label: `All ${images.length}` },
                 { value: 'labeled', label: `Labeled ${labeledTotal}` },
                 { value: 'unlabeled', label: `Unlabeled ${unlabeledTotal}` },
-                ...(filter === 'mature' ? [{ value: 'mature', label: `Mature ${matureTotal}` }] : []),
+                ...(filter === 'mature' || ratingV2 ? [{ value: 'mature', label: `Mature ${matureTotal}` }] : []),
+                ...(ratingV2
+                  ? [
+                      { value: 'not-mature', label: `Not mature ${notMatureTotal}` },
+                      { value: 'not-rated', label: `Not rated yet ${notRatedTotal}` },
+                    ]
+                  : []),
                 ...ratingFilters.map((r) => ({ value: `rating:${r.rating}`, label: `${r.label} ${r.count}` })),
                 ...(failedTotal > 0 || filter === 'failed'
                   ? [{ value: 'failed', label: `Failed ${failedTotal}` }]
@@ -1618,7 +1662,11 @@
                       ? 'No failed uploads.'
                       : filter.startsWith('rating:')
                         ? `No images rated ${nsfwLevelLabel(filter.slice('rating:'.length))}.`
-                        : 'No images.'}
+                        : filter === 'not-mature'
+                          ? 'No images rated not mature.'
+                          : filter === 'not-rated'
+                            ? 'Every image is rated.'
+                            : 'No images.'}
           </div>
         {/if}
 
@@ -1822,19 +1870,7 @@
       </div>
 
       <!-- Below lg the trigger word comes before the image grid, not after an arbitrarily long one. -->
-      <StickySummary class="order-first lg:order-none">
-        <civitai-text-input
-          label="Trigger word"
-          description="An optional word prepended to every label. The model learns to associate it with your subject, so you type it in prompts to summon the LoRA. Less essential on modern caption models; handy for characters. Some large/video models can't train it (no-op)."
-          placeholder="optional, e.g. my_character"
-          value={trigger}
-          oninput={(e: Event) => (trigger = (e.currentTarget as CivitaiTextInput).value)}
-        ></civitai-text-input>
-        <p class="mt-2 text-[12px] leading-snug text-dark-2">
-          Prepended to each label when missing, and <span class="text-buzz">highlighted</span> where
-          it already appears. Leave blank to skip.
-        </p>
-      </StickySummary>
+      <StickySummary class="order-first lg:order-none">{@render triggerPanel()}</StickySummary>
     </div>
   {/if}
 

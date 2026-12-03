@@ -561,6 +561,27 @@ describe('the video query', () => {
   });
 });
 
+// Songs are Image rows. A viewer who may see songs (here a moderator) must still get none from
+// image search, whatever types the client asks for.
+describe('the image query never serves a song', () => {
+  it.each([
+    ['no types asked for', undefined],
+    ['audio asked for', ['image', 'audio']],
+  ])('%s', async (_name, types) => {
+    const { source } = rankedSource([101, 102, 103]);
+    await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: input({ query: 'a red fox', imageId: undefined, types } as never),
+      user: { ...VIEWER, isModerator: true } as SessionUser,
+      candidateSource: source,
+    }).catch(() => undefined);
+    expect(h.queryWithTimeout, 'the search no longer reaches the image query').toHaveBeenCalled();
+    const stmt = h.queryWithTimeout.mock.calls[0][2] as { text: string; values: unknown[] };
+    expect(stmt.text.replace(/\s+/g, ' ')).toMatch(/i\.type = ANY\(ARRAY\[/);
+    expect(stmt.values.flat()).not.toContain('audio');
+  });
+});
+
 describe.each([
   ['a text query', { query: 'a red fox', imageId: undefined }],
   ['the "more like this" anchor check', {}],
@@ -930,7 +951,12 @@ describe('the query audit and the browsing level', () => {
       candidateSource: source,
       refuseNarrowing: true,
     });
-    expect(result).toEqual({ items: [], nextCursor: undefined, correctedQuery: undefined });
+    expect(result).toEqual({
+      items: [],
+      nextCursor: undefined,
+      correctedQuery: undefined,
+      refused: true,
+    });
     expect(calls).toHaveLength(0);
   });
 
@@ -1048,7 +1074,13 @@ describe('the query audit and the browsing level', () => {
   it('refuses a minor query for a moderator, before asking the index', async () => {
     h.includesInappropriate.mockReturnValue('minor');
     const { result, calls } = await run({ browsingLevel: ALL_LEVELS }, MOD);
-    expect(result).toEqual({ items: [], nextCursor: undefined, correctedQuery: undefined });
+    expect(result).toEqual({
+      items: [],
+      nextCursor: undefined,
+      correctedQuery: undefined,
+      refused: true,
+      refusedBy: 'minor',
+    });
     expect(calls).toHaveLength(0);
   });
 
@@ -1577,6 +1609,8 @@ describe('search by uploaded image', () => {
   it('returns nothing for an upload above the viewer, without asking the index', async () => {
     const { page, calls } = await run(R, PG | 2);
     expect(page.items).toEqual([]);
+    // A level refusal of the upload, not of any words: not marked refused.
+    expect(page).toMatchObject({ refused: false });
     expect(calls).toHaveLength(0);
     expect(h.recordAudit).toHaveBeenLastCalledWith(
       expect.objectContaining({ searchPath: 'refused_upload_level', resultIds: [] })

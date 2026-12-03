@@ -6,7 +6,6 @@ import type * as UserAvatarModule from '~/components/UserAvatar/UserAvatar';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
 
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => ({ id: 1, isModerator: true }) }));
 // Media and avatars need the app's content-settings and feature-flag providers; the control
 // under test doesn't.
 vi.mock('~/components/EdgeMedia/EdgeMedia', async (importOriginal) => ({
@@ -58,7 +57,8 @@ describe('CrucibleEntryGrid — removing an entry', () => {
         entries={[entry(1), entry(2)]}
         onEntryClick={onEntryClick}
         status={CrucibleStatus.Active}
-      />
+      />,
+      { user: { id: 1, isModerator: true } }
     );
     await new Promise((resolve) => setTimeout(resolve, 50));
 
@@ -72,7 +72,8 @@ describe('CrucibleEntryGrid — removing an entry', () => {
         onEntryClick={onEntryClick}
         onRemoveEntry={onRemoveEntry}
         status={CrucibleStatus.Active}
-      />
+      />,
+      { user: { id: 1, isModerator: true } }
     );
     await expect.poll(() => removeButtons()).toHaveLength(2);
 
@@ -81,5 +82,47 @@ describe('CrucibleEntryGrid — removing an entry', () => {
     expect(onRemoveEntry).toHaveBeenCalledTimes(1);
     expect(onRemoveEntry.mock.calls[0][0]).toMatchObject({ id: 2 });
     expect(onEntryClick).not.toHaveBeenCalled();
+  });
+});
+
+describe('CrucibleEntryGrid — an entry across a block', () => {
+  const cards = () => Array.from(document.querySelectorAll<HTMLElement>('.group.cursor-pointer'));
+  const viewerOpen = () => !!document.querySelector('[role="dialog"]');
+
+  test('opens in the media viewer, not the image detail', async () => {
+    renderWithProviders(
+      <CrucibleEntryGrid
+        entries={[entry(1), entry(2)]}
+        onEntryClick={onEntryClick}
+        status={CrucibleStatus.Completed}
+        blockRelations={new Map([[entry(2).userId, true]])}
+      />,
+      { user: { id: 1 } }
+    );
+    await expect.poll(() => cards()).toHaveLength(2);
+
+    cards()[1].click();
+    await expect.poll(viewerOpen).toBe(true);
+    expect(onEntryClick).not.toHaveBeenCalled();
+  });
+
+  test('leaves every other entry opening the image detail', async () => {
+    renderWithProviders(
+      <CrucibleEntryGrid
+        entries={[entry(1), entry(2)]}
+        onEntryClick={onEntryClick}
+        status={CrucibleStatus.Completed}
+        blockRelations={new Map([[entry(2).userId, true]])}
+      />,
+      { user: { id: 1 } }
+    );
+    await expect.poll(() => cards()).toHaveLength(2);
+
+    cards()[0].click();
+    expect(onEntryClick).toHaveBeenCalledTimes(1);
+    expect(onEntryClick.mock.calls[0][0]).toMatchObject({ id: 1 });
+    // Paging from the image detail skips the blocked entry.
+    expect(onEntryClick.mock.calls[0][1]).toEqual([entry(1).imageId]);
+    expect(viewerOpen()).toBe(false);
   });
 });

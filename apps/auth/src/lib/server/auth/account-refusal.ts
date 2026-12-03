@@ -1,4 +1,6 @@
 import { error } from '@sveltejs/kit';
+import type { Kysely } from 'kysely';
+import type { DB } from '@civitai/db-schema/kysely';
 import { isMemorializedFlags } from '@civitai/shared/memorial';
 import { logToAxiom } from '../axiom';
 import { isRefusedModerationAccount } from './moderation-account';
@@ -21,16 +23,16 @@ export class MemorializedAccountError extends Error {
  * never from the caller's user object or the session cache, so a memorialization or its reversal counts at
  * once. `impersonation`: the session being minted is a moderator's impersonation, which a memorialized
  * account still allows. An unknown user is never refused as memorialized. Throws when the read fails.
+ * `executor`: read through the caller's transaction instead of taking a second pool connection.
  */
 export async function refusedAccountReason(
   userId: number,
   source: string,
-  { impersonation = false }: { impersonation?: boolean } = {}
+  { impersonation = false, executor }: { impersonation?: boolean; executor?: Kysely<DB> } = {}
 ): Promise<AccountRefusal | null> {
   // Lazy: the db module builds its pool at import and throws without DATABASE_URL, and session.ts is
   // imported by code and tests that never reach a mint.
-  const { db } = await import('../db/db');
-  const row = await db
+  const row = await (executor ?? (await import('../db/db')).db)
     .selectFrom('User')
     .select(['id', 'username', 'flags'])
     .where('id', '=', userId)
@@ -58,8 +60,12 @@ export async function refuseAccountSession(
 }
 
 /** For a token mint: the moderation account as a 403, a memorialized account as {@link MemorializedAccountError}. */
-export async function refuseAccountToken(userId: number, source: string): Promise<void> {
-  const reason = await refusedAccountReason(userId, source);
+export async function refuseAccountToken(
+  userId: number,
+  source: string,
+  executor?: Kysely<DB>
+): Promise<void> {
+  const reason = await refusedAccountReason(userId, source, { executor });
   if (reason === 'moderation-account') error(403, 'This account cannot sign in.');
   if (reason === 'memorialized') throw new MemorializedAccountError();
 }

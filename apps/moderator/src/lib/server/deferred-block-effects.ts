@@ -1,7 +1,10 @@
 import { sql } from '@civitai/db/kysely';
 import { isFeedbackCaptureOwner } from '@civitai/shared/feedback-capture';
+import { blockedForNamesCsam } from '@civitai/shared/csam-blocked-for';
+import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL } from '@civitai/shared/held-media';
 import type { Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
+import { OPEN_REPORT_STATUSES } from '@civitai/db-queries/image-removal-confirmation';
 import { violationUserMessage } from '$lib/violations';
 import { ReportStatus } from '$lib/reports';
 import { dbWrite } from './db';
@@ -92,12 +95,9 @@ async function ownersWithNoticeWithheld(ownerIds: number[]): Promise<Set<number>
 async function imagesInCsamReport(imageIds: number[]): Promise<Set<number>> {
   try {
     const { rows } = await sql<{ id: number }>`
-      SELECT DISTINCT (e ->> 'id')::int AS id
-      FROM "CsamReport" c
-      CROSS JOIN LATERAL jsonb_array_elements(
-        CASE WHEN jsonb_typeof(c.images) = 'array' THEN c.images ELSE '[]'::jsonb END
-      ) e
-      WHERE e ->> 'id' = ANY(${imageIds.map(String)}::text[])
+      SELECT DISTINCT (listed.id)::int AS id
+      FROM (${sql.raw(CSAM_REPORT_LISTED_IMAGE_IDS_SQL)}) listed
+      WHERE listed.id = ANY(${imageIds.map(String)}::text[])
     `.execute(dbWrite);
     return new Set(rows.map((r) => r.id));
   } catch (e) {
@@ -135,7 +135,7 @@ export async function fireDeferredBlockEffects(
   }
   const reported = await imagesInCsamReport(images.map((i) => i.id));
   // Removed for CSAM since the block: as at the block itself, nothing fires.
-  for (const i of images) if (i.blockedFor === 'CSAM') reported.add(i.id);
+  for (const i of images) if (blockedForNamesCsam(i.blockedFor)) reported.add(i.id);
   for (const id of reported)
     await log({ type: 'warning', name: DEFERRED_NOTICE_LOG.skipped, imageId: id });
   images = images.filter((i) => !reported.has(i.id));
@@ -189,7 +189,7 @@ export async function fireDeferredBlockEffects(
         .selectFrom('ImageReport as ir')
         .innerJoin('Report as r', 'r.id', 'ir.reportId')
         .select(['ir.imageId', 'r.id'])
-        .where('r.status', 'in', [ReportStatus.Pending, ReportStatus.Processing])
+        .where('r.status', 'in', OPEN_REPORT_STATUSES)
         .where((eb) =>
           eb.or(
             scoped.map((c) =>
@@ -218,6 +218,7 @@ export async function fireDeferredBlockEffects(
         status: ReportStatus.Actioned,
         userId: moderatorId,
         noRewardFor: owner == null ? [] : [owner],
+        fromStatuses: OPEN_REPORT_STATUSES,
       });
     } catch {
       await log({ type: 'error', name: DEFERRED_NOTICE_LOG.effectFailed, imageId, reportId: id });

@@ -12,7 +12,7 @@ import { createLruCache } from '~/server/utils/lru-cache';
 import { logToAxiom } from '~/server/logging/client';
 import { buildBenignPhraseRegex, stripBenignPhrasesWith } from '~/shared/utils/benign-phrases';
 import { removeTags, removeTagsCompact } from '~/utils/string-helpers';
-import { foldConfusables } from '~/server/utils/confusable-fold';
+import { foldConfusables } from '@civitai/shared/confusable-fold';
 import { FLIPT_FEATURE_FLAGS, getFliptBoolean } from '~/server/flipt/client';
 import { domainAcceptsMail } from '~/server/utils/email-domain';
 
@@ -43,9 +43,10 @@ const BLOCKLIST_CACHE_TTL = 5 * 60;
 // No in-process cache on the normal path: pod-local copies can't be invalidated cross-pod on upsert.
 // (`lastKnown` below is read only while this cache is unreadable.) Best-effort and bounded: the
 // value is already read from the database, so a cache that cannot take it must not fail the read.
+// Resolves true when the write landed (the on-demand populate ignores it; the refresh job counts it).
 async function setCache({ type, data }: { type: string; data: BlocklistDTO }) {
   const value = JSON.stringify(data);
-  await clusterCacheGuard.writeBestEffort('blocklist.setCache', () =>
+  return clusterCacheGuard.writeBestEffort('blocklist.setCache', () =>
     redis.set(getBlocklistKey(type), value, { EX: BLOCKLIST_CACHE_TTL })
   );
 }
@@ -300,6 +301,25 @@ export async function readBlocklistWithSource(type: BlocklistType): Promise<Sour
 
   await setCache({ type: result.type, data: result });
   return { dto: result, source: 'db' };
+}
+
+/**
+ * Rewrite one type's cache key from the database row, as the on-demand populate in
+ * `readBlocklistWithSource` writes it on a miss: the same `readBlocklistRow` read (lowest id; no `id`
+ * when the type has no row) and the same `setCache` write (`system:blocklist:<type>`, the JSON
+ * BlocklistDTO, `EX` BLOCKLIST_CACHE_TTL). Like that populate it takes no lock: the write is a plain
+ * best-effort `SET`. `write_failed` when the cache cluster refused it; a database read that throws
+ * propagates.
+ *
+ * Written unconditionally, not only on a miss, so the key never lapses between reads. It is the same
+ * read-then-write the populate is, with the same race against an edit's delete (a pre-commit read
+ * landing after the bust); the next run's write replaces such a snapshot.
+ */
+export async function refreshBlocklistCache(
+  type: BlocklistType
+): Promise<'wrote' | 'write_failed'> {
+  const row = await readBlocklistRow(type);
+  return (await setCache({ type: row.type, data: row })) ? 'wrote' : 'write_failed';
 }
 
 export async function getBlocklistData(type: BlocklistType) {

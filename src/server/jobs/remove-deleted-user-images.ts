@@ -4,6 +4,7 @@ import { fromPrismaSql } from '~/server/db/prisma-sql-kysely';
 import { Prisma } from '@prisma/client';
 import { chunk, uniq } from 'lodash-es';
 import { BlockedReason, NsfwLevel, SearchIndexUpdateQueueAction } from '~/server/common/enums';
+import { csamBlockedSql } from '~/server/common/image-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
@@ -23,6 +24,7 @@ import {
   PRIOR_NSFW_LEVEL_KEY,
   PRIOR_NSFW_LOCKED_KEY,
 } from '~/server/utils/image-removal-mode';
+import { immediateRemovalSql } from '~/server/utils/image-removal-mode';
 import { createJob, getJobDate } from './job';
 import { postHoldsHeldTextSql } from '~/server/services/post-text-hold';
 
@@ -102,7 +104,7 @@ async function isStillMarkedForDeletion(userId: number) {
       SELECT 1 FROM "User" u
       WHERE u.id = ${userId}
         AND u."deletedAt" IS NOT NULL
-        AND (u.meta->>'imageRemoval' IS NULL OR u.meta->>'imageRemoval' = 'immediate')
+        AND ${immediateRemovalSql(Prisma.raw('u'))}
     ) AS "stillDeleted"
   `;
   return row.stillDeleted;
@@ -121,7 +123,7 @@ const notPendingSql = (entityType: 'Image' | 'Post', id: Prisma.Sql) => Prisma.s
 
 /** The worklist's mode: an absent or 'immediate' choice deletes, anything else blocks. */
 const worklistModeSql = Prisma.sql`CASE
-  WHEN u.meta->>'imageRemoval' IS NULL OR u.meta->>'imageRemoval' = 'immediate' THEN 'immediate'
+  WHEN ${immediateRemovalSql(Prisma.raw('u'))} THEN 'immediate'
   ELSE 'grace'
 END`;
 
@@ -141,7 +143,7 @@ async function drainUser(
       FROM "Image" i
       JOIN "User" u ON u.id = i."userId"
         AND u."deletedAt" IS NOT NULL
-        AND (u.meta->>'imageRemoval' IS NULL OR u.meta->>'imageRemoval' = 'immediate')
+        AND ${immediateRemovalSql(Prisma.raw('u'))}
       WHERE i."userId" = ${userId}
         AND ${notPendingSql('Image', Prisma.raw('i.id'))}
       LIMIT ${budget}
@@ -194,7 +196,7 @@ async function drainUser(
             SELECT 1 FROM "User" u
             WHERE u.id = ${userId}
               AND u."deletedAt" IS NOT NULL
-              AND (u.meta->>'imageRemoval' IS NULL OR u.meta->>'imageRemoval' = 'immediate')
+              AND ${immediateRemovalSql(Prisma.raw('u'))}
           )
           AND NOT ${postHoldsHeldTextSql(Prisma.raw('"Post".id'))}`),
       });
@@ -299,9 +301,9 @@ async function blockUserImages(
             UPDATE "Image"
             SET ingestion = 'Blocked'::"ImageIngestionStatus",
                 "nsfwLevel" = ${NsfwLevel.Blocked},
-                "blockedFor" = CASE WHEN "blockedFor" = ${
-                  BlockedReason.CSAM
-                } THEN "blockedFor" ELSE ${BlockedReason.Moderated} END,
+                "blockedFor" = CASE WHEN ${csamBlockedSql()} THEN "blockedFor" ELSE ${
+            BlockedReason.Moderated
+          } END,
                 "needsReview" = CASE WHEN "needsReview" = 'csam' THEN 'csam' END,
                 "metadata" = "metadata" || jsonb_build_object(${PRIOR_INGESTION_KEY}::text, ingestion::text, ${PRIOR_BLOCKED_FOR_KEY}::text, "blockedFor", ${PRIOR_NEEDS_REVIEW_KEY}::text, "needsReview", ${PRIOR_NSFW_LEVEL_KEY}::text, "nsfwLevel", ${PRIOR_NSFW_LOCKED_KEY}::text, "nsfwLevelLocked"),
                 "updatedAt" = now()

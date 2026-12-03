@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import type { CredentialViews } from '~/server/auth/full-user-credential';
 import { CollectionContributorPermission } from '~/shared/utils/prisma/enums';
 
 /**
@@ -13,9 +14,19 @@ export function getPostDetailVisibility(
 ): Prisma.PostWhereInput {
   if (user?.isModerator) return { OR: undefined };
 
+  // `canViewPoiModel` on the post's model: a model restricted to its owner shows only to that owner.
+  // A negation, as the Kysely twin's NOT EXISTS: a version or model row that is missing hides nothing.
+  const modelVisible: Prisma.PostWhereInput = {
+    NOT: {
+      modelVersion: {
+        is: { model: { is: { poi: true, ...(user ? { userId: { not: user.id } } : {}) } } },
+      },
+    },
+  };
   const published: Prisma.PostWhereInput = {
     publishedAt: { lt: new Date() },
     nsfwLevel: { not: 0 },
+    AND: [modelVisible],
   };
   if (!user) return { OR: [published] };
 
@@ -31,7 +42,23 @@ export function getPostDetailVisibility(
             some: { userId: user.id, permissions: { has: CollectionContributorPermission.MANAGE } },
           },
         },
+        AND: [modelVisible],
       },
     ],
   };
+}
+
+/**
+ * Who `getPostDetail` reads as: a credential without owner rights (a narrow-scope key) reads as no
+ * one, so it gets no author, model-owner or moderator view.
+ *
+ * Stricter than `ownerOrModeratorViewer`, which keeps a moderator on a narrow key: a post read by id
+ * also opens the poi-restricted and unpublished posts, so a narrow key gets neither view here.
+ */
+export function postDetailReader<T extends { isModerator?: boolean | null }>(
+  user: T | undefined,
+  views: CredentialViews
+): T | undefined {
+  if (!user) return undefined;
+  return views.asOwner ? { ...user, isModerator: views.asModerator } : undefined;
 }

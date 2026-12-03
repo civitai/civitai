@@ -129,9 +129,31 @@ const catalog = (): CatalogApp[] => [
       contentRating: sourceRating,
       manifest: sourceManifest(),
     },
-    approved: [],
+    approved: approvedManifests.map((m, i) => ({
+      id: `pr-${i + 1}`,
+      version: `0.${i + 1}.0`,
+      manifest: m,
+      bundleSha256: null,
+      commitSha: null,
+      sourceCommit: null,
+      reviewedAt: new Date(Date.UTC(2026, 9, i + 1)),
+    })),
   },
 ];
+/** The source app's approved manifests, oldest first; the enforced one is `sourceManifest()`. */
+let approvedManifests: unknown[];
+/** An approved manifest whose `journal` declared `t` a number: the enforced string `t` is a new major. */
+const numberTManifest = () => ({
+  ...sourceManifest(),
+  storage: {
+    collections: {
+      journal: {
+        visibility: 'private',
+        schema: { type: 'object', properties: { t: { type: 'number' } } },
+      },
+    },
+  },
+});
 
 /** The poll's sleep: each poll waits for {@link wake}. */
 let wakers: Array<() => void>;
@@ -157,8 +179,12 @@ let reads: Array<'head' | 'versions' | 'documents'>;
 /** Run once, after the next `documents` read returns: a write that commits right after the keyset. */
 let afterDocumentsRead: (() => void) | null;
 
+/** Every `read_hooked` end the private feed reported, by feed. */
+let readHookedEnds: string[];
+
 function privateFeed(relays = parsePrivateRelays(RELAY)) {
   return createPrivateDocFeed({
+    onReadHooked: (feed) => void readHookedEnds.push(feed),
     relays,
     source: {
       head: async () => {
@@ -306,13 +332,18 @@ const principalOf = (bearer: string | undefined): Promise<Principal> =>
 
 type Run = { events: StreamEvent[]; done: Promise<unknown>; stop: () => void };
 
-/** One subscription through the whole core; `stop` aborts it. */
-function subscribe(adapter: Adapter, principal: Principal, cursor?: string): Run {
+/** One subscription through the whole core, naming `meta` when given; `stop` aborts it. */
+function subscribe(
+  adapter: Adapter,
+  principal: Principal,
+  cursor?: string,
+  meta?: Record<string, unknown>
+): Run {
   const abort = new AbortController();
   const events: StreamEvent[] = [];
   const sub = createSubscriber(adapter);
   const done = sub(
-    { schema: SCHEMA, urns: [], cursor },
+    { schema: SCHEMA, urns: [], cursor, ...(meta ? { meta } : {}) },
     {
       signal: abort.signal,
       send: async (e) => {
@@ -348,7 +379,9 @@ const upserts = (events: StreamEvent[]) =>
   events.flatMap((e) => (e.type === 'upsert' ? [e.entity.urn] : []));
 
 beforeEach(() => {
+  readHookedEnds = [];
   sourceRating = 'pg13';
+  approvedManifests = [];
   now = Date.UTC(2026, 10, 19, 12);
   runGateReadable = true;
   revokedInstalls = new Set();
@@ -692,6 +725,112 @@ describe('🔴 revocation and deletion leave the stream as Deletes', () => {
   });
 });
 
+describe("🔴 the first poll's sync: a resume that asks is told when it holds everything", () => {
+  /** A live stream's cursor, the stream stopped. */
+  async function savedCursor(bearer: string) {
+    const run = subscribe(
+      composeAdapter(entities, publicFeed(), privateFeed()),
+      await principalOf(bearer)
+    );
+    await settle(run);
+    expect(upserts(run.events)).toEqual([OWNER_URN]);
+    const cursor = (run.events.find((e) => e.type === 'live') as { cursor: string }).cursor;
+    run.stop();
+    wake();
+    await run.done;
+    return cursor;
+  }
+  async function resume(bearer: string, cursor: string, meta?: Record<string, unknown>) {
+    const run = subscribe(
+      composeAdapter(entities, publicFeed(), privateFeed()),
+      await principalOf(bearer),
+      cursor,
+      meta
+    );
+    await settle(run);
+    return run;
+  }
+  const metas = (events: StreamEvent[]) =>
+    events.flatMap((e) =>
+      e.type === 'live' || e.type === 'progress' ? [{ type: e.type, meta: e.meta }] : []
+    );
+
+  it('🔴 a grant revoked since the cursor: live (pending), the missed Delete, then progress (done)', async () => {
+    const cursor = await savedCursor('owner-grantee');
+    grantRow = null;
+    const run = await resume('owner-grantee', cursor, { sync: 1 });
+    expect(run.events.map((e) => e.type)).toEqual(['live', 'delete', 'progress']);
+    expect(run.events[1]).toMatchObject({ type: 'delete', urn: OWNER_URN });
+    expect(metas(run.events)).toEqual([
+      // The saved state's head; the refused first poll resolves no major.
+      { type: 'live', meta: { head: { seq: 97 }, sync: 'pending' } },
+      // Refused: no head, no major; the sync alone.
+      { type: 'progress', meta: { sync: 'done' } },
+    ]);
+    run.stop();
+    wake();
+  });
+
+  it('nothing changed since the cursor: still a progress naming the sync, the head and the major', async () => {
+    const cursor = await savedCursor('owner-own');
+    const run = await resume('owner-own', cursor, { sync: 1 });
+    expect(metas(run.events)).toEqual([
+      { type: 'live', meta: { head: { seq: 97 }, currentMajor: 1, sync: 'pending' } },
+      { type: 'progress', meta: { head: { seq: 97 }, currentMajor: 1, sync: 'done' } },
+    ]);
+    // Once: a later poll with nothing changed sends nothing more.
+    const before = run.events.length;
+    wake();
+    await settle(run);
+    expect(run.events.length).toBe(before);
+    run.stop();
+    wake();
+  });
+
+  it('a write since the cursor: its Upsert, then ONE progress with the new head and the sync', async () => {
+    const cursor = await savedCursor('owner-own');
+    docs.set(docsKey(SOURCE_ID, 'journal', OWNER), [
+      ...(docs.get(docsKey(SOURCE_ID, 'journal', OWNER)) ?? []),
+      {
+        key: 'entry-2',
+        recordId: OWNER_RECORD_2,
+        version: 1,
+        seq: 120,
+        data: { t: OWNER_CANARY_2 },
+      },
+    ]);
+    head = 120;
+    const run = await resume('owner-own', cursor, { sync: 1 });
+    expect(run.events.map((e) => e.type)).toEqual(['live', 'upsert', 'progress']);
+    expect(upserts(run.events)).toEqual([OWNER_URN_2]);
+    expect(metas(run.events)[1]).toEqual({
+      type: 'progress',
+      meta: { head: { seq: 120 }, currentMajor: 1, sync: 'done' },
+    });
+    run.stop();
+    wake();
+  });
+
+  it('control: the same resume without `sync` is unchanged (live, then the Delete, no progress)', async () => {
+    const cursor = await savedCursor('owner-grantee');
+    grantRow = null;
+    const run = await resume('owner-grantee', cursor);
+    expect(run.events.map((e) => e.type)).toEqual(['live', 'delete']);
+    expect(metas(run.events)).toEqual([{ type: 'live', meta: { head: { seq: 97 } } }]);
+    run.stop();
+    wake();
+  });
+
+  it('asking for the sync never expires the cursor: the binding leaves `meta` out', async () => {
+    const cursor = await savedCursor('owner-own');
+    const run = await resume('owner-own', cursor, { sync: 1 });
+    expect(run.events[0]).toMatchObject({ type: 'live', cursor });
+    run.stop();
+    wake();
+    expect(await run.done).toBeUndefined();
+  });
+});
+
 describe('🔴 private cursors', () => {
   /** The live cursor of an owner snapshot, and the adapter cursor inside it. */
   async function ownerCursor() {
@@ -1014,13 +1153,38 @@ describe('a private record carries its seq, and the stream its head (read-your-w
     );
   });
 
+  it("each record carries its document's store version (the number a write's ifVersion is compared against)", async () => {
+    // Versions distinct from each other and from every seq.
+    docs.set(docsKey(SOURCE_ID, 'journal', OWNER), [
+      { key: 'entry-1', recordId: OWNER_RECORD, version: 6, seq: 41, data: { t: OWNER_CANARY } },
+      {
+        key: 'entry-7c',
+        recordId: OWNER_RECORD_2,
+        version: 13,
+        seq: 88,
+        data: { t: OWNER_CANARY_2 },
+      },
+    ]);
+    const { events } = await snapshotOf('owner-own');
+    expect(
+      upsertEntities(events)
+        .map((e) => ({ key: e.key, version: e.version }))
+        .sort((a, b) => ((a.key as string) < (b.key as string) ? -1 : 1))
+    ).toEqual([
+      { key: 'entry-1', version: 6 },
+      { key: 'entry-7c', version: 13 },
+    ]);
+  });
+
   it('live names the head its snapshot read; a poll whose head moved sends a progress with it, after its changes', async () => {
     const run = subscribe(
       composeAdapter(entities, publicFeed(), privateFeed()),
       await principalOf('owner-own')
     );
     await settle(run);
-    expect(positions(run.events)).toEqual([{ type: 'live', meta: { head: { seq: 97 } } }]);
+    expect(positions(run.events)).toEqual([
+      { type: 'live', meta: { head: { seq: 97 }, currentMajor: 1 } },
+    ]);
 
     // A write to the record: the next poll sends it, then the head it read.
     docs.set(docsKey(SOURCE_ID, 'journal', OWNER), [
@@ -1032,7 +1196,9 @@ describe('a private record carries its seq, and the stream its head (read-your-w
     const batch = run.events.slice(mark);
     expect(batch.map((e) => e.type)).toEqual(['upsert', 'progress']);
     expect(upsertEntities(batch).map((e) => e.seq)).toEqual([102]);
-    expect(positions(batch)).toEqual([{ type: 'progress', meta: { head: { seq: 102 } } }]);
+    expect(positions(batch)).toEqual([
+      { type: 'progress', meta: { head: { seq: 102 }, currentMajor: 1 } },
+    ]);
     // The progress closes the batch at the upsert's own position.
     expect((batch[1] as { cursor: string }).cursor).toBe((batch[0] as { cursor: string }).cursor);
 
@@ -1044,10 +1210,49 @@ describe('a private record carries its seq, and the stream its head (read-your-w
       {
         type: 'progress',
         cursor: (batch[1] as { cursor: string }).cursor,
-        meta: { head: { seq: 115 } },
+        meta: { head: { seq: 115 }, currentMajor: 1 },
       },
     ]);
     // Nothing moved: nothing sent.
+    const still = run.events.length;
+    await poll(run);
+    expect(run.events.length).toBe(still);
+    run.stop();
+    wake();
+  });
+
+  it('🔴 live and progress name the collection current major: 2 at its second major, then 3 when one is minted, the head unchanged', async () => {
+    approvedManifests = [numberTManifest()];
+    const run = subscribe(
+      composeAdapter(entities, publicFeed(), privateFeed()),
+      await principalOf('owner-own')
+    );
+    await settle(run);
+    expect(positions(run.events)).toEqual([
+      { type: 'live', meta: { head: { seq: 97 }, currentMajor: 2 } },
+    ]);
+    // A third major minted (an approval between the two that declared `t` a boolean): no write,
+    // so the head is unchanged, and the progress names the new major.
+    approvedManifests = [
+      numberTManifest(),
+      {
+        ...sourceManifest(),
+        storage: {
+          collections: {
+            journal: {
+              visibility: 'private',
+              schema: { type: 'object', properties: { t: { type: 'boolean' } } },
+            },
+          },
+        },
+      },
+    ];
+    const mark = run.events.length;
+    await poll(run);
+    expect(positions(run.events.slice(mark))).toEqual([
+      { type: 'progress', meta: { head: { seq: 97 }, currentMajor: 3 } },
+    ]);
+    // Nothing moved since: nothing sent.
     const still = run.events.length;
     await poll(run);
     expect(run.events.length).toBe(still);
@@ -1081,13 +1286,15 @@ describe('a private record carries its seq, and the stream its head (read-your-w
     const sent = run.events.slice(before);
     expect(upsertEntities(sent).map((e) => e.seq)).toEqual([124]);
     // The head it names is the one read before the keyset, never the later write's.
-    expect(positions(sent)).toEqual([{ type: 'progress', meta: { head: { seq: 124 } } }]);
+    expect(positions(sent)).toEqual([
+      { type: 'progress', meta: { head: { seq: 124 }, currentMajor: 1 } },
+    ]);
     // The next poll sees the write and names its head.
     const mark = run.events.length;
     await poll(run);
     expect(upsertEntities(run.events.slice(mark)).map((e) => e.seq)).toEqual([131]);
     expect(positions(run.events.slice(mark))).toEqual([
-      { type: 'progress', meta: { head: { seq: 131 } } },
+      { type: 'progress', meta: { head: { seq: 131 }, currentMajor: 1 } },
     ]);
     run.stop();
     wake();
@@ -1144,12 +1351,65 @@ describe('a private record carries its seq, and the stream its head (read-your-w
     const events = await resume();
     expect(events.map((e) => e.type)).toEqual(['live', 'upsert', 'progress']);
     expect(positions(events)).toEqual([
-      { type: 'live', meta: undefined },
-      { type: 'progress', meta: { head: { seq: 97 } } },
+      { type: 'live', meta: { currentMajor: 1 } },
+      { type: 'progress', meta: { head: { seq: 97 }, currentMajor: 1 } },
     ]);
     expect(upsertEntities(events).map((e) => ({ urn: e.urn, key: e.key, seq: e.seq }))).toEqual([
       { urn: OWNER_URN, key: 'entry-1', seq: 41 },
     ]);
+  });
+
+  it('🔴 a cursor saved under k2 (keys and seqs, no version) resumes as a change: every record is sent again with its version', async () => {
+    const owner = await principalOf('owner-own');
+    const binding = requestBinding({ schema: SCHEMA, urns: [] }, owner.subject);
+    const adapter = composeAdapter(entities, publicFeed(), privateFeed());
+    const first = subscribe(adapter, owner);
+    await settle(first);
+    first.stop();
+    wake();
+    await first.done;
+    const schemas = upsertEntities(first.events)[0].schemas;
+    const raw = unbindCursor(
+      (first.events.find((e) => e.type === 'live') as { cursor: string }).cursor,
+      binding
+    );
+    const digest = /^p1\.([0-9a-f]{32})$/.exec(raw)?.[1] as string;
+    const resume = async () => {
+      const run = subscribe(adapter, await principalOf('owner-own'), bindCursor(raw, binding));
+      await settle(run);
+      run.stop();
+      wake();
+      await run.done;
+      return run.events;
+    };
+
+    // Control: the cursor as this release saved it resumes with nothing to send but `live`.
+    expect((await resume()).map((e) => e.type)).toEqual(['live']);
+
+    // The same state as the k2 release saved it: its read digest and revs, its head kept.
+    const state = JSON.parse((await store.get(digest)) as string) as Record<string, unknown>;
+    state.read = sha256Hex(sortedKeyJson({ f: 'k2', read: [[OWNER_RECORD, 3, 41]] })).slice(0, 32);
+    const k2Rev = sha256Hex(
+      sortedKeyJson({
+        f: 'k2',
+        key: 'entry-1',
+        seq: 41,
+        rev: docRev({ version: 3, data: { t: OWNER_CANARY } }, schemas),
+      })
+    ).slice(0, 16);
+    state.served = [[OWNER_URN, k2Rev]];
+    await store.put(digest, sortedKeyJson(state), `${SCHEMA}#x`);
+
+    const events = await resume();
+    expect(events.map((e) => e.type)).toEqual(['live', 'upsert']);
+    expect(
+      upsertEntities(events).map((e) => ({
+        urn: e.urn,
+        key: e.key,
+        seq: e.seq,
+        version: e.version,
+      }))
+    ).toEqual([{ urn: OWNER_URN, key: 'entry-1', seq: 41, version: 3 }]);
   });
 });
 
@@ -1206,7 +1466,7 @@ describe('🔴 a namespace head that goes back (seqs restarted) expires the curs
     head = 600;
     await poll(run);
     expect(run.events.flatMap((e) => (e.type === 'progress' ? [e.meta] : []))).toEqual([
-      { head: { seq: 600 } },
+      { head: { seq: 600 }, currentMajor: 1 },
     ]);
     head = 550;
     wake();
@@ -1229,5 +1489,107 @@ describe('🔴 a namespace head that goes back (seqs restarted) expires the curs
     wake();
     expect(await run.done).toBeUndefined();
     expect(run.events.map((e) => e.type)).toEqual(['upsert', 'live', 'progress']);
+  });
+});
+
+/** `manifest` with a `readHook` declared on `collection`. */
+const withReadHook = (manifest: Record<string, unknown>, collection: string) => {
+  const storage = manifest.storage as { collections: Record<string, Record<string, unknown>> };
+  return {
+    ...manifest,
+    storage: {
+      ...storage,
+      collections: {
+        ...storage.collections,
+        [collection]: {
+          ...(storage.collections[collection] ?? { visibility: 'private' }),
+          readHook: { file: 'hooks/read-view.js', sha256: 'c4'.repeat(32) },
+        },
+      },
+    },
+  };
+};
+const hookSource = () => {
+  rows[0].manifest = withReadHook(sourceManifest(), 'journal');
+};
+
+describe('🔴 READ-HOOKED: a collection whose approved manifest declares a readHook is never streamed', () => {
+  const READ_HOOKED_END = { type: 'end', meta: { reason: 'read_hooked' } };
+
+  it("the owner's own stream: the snapshot is an end naming read_hooked, with no record", async () => {
+    hookSource();
+    const { events, err } = await snapshotOf('owner-own');
+    expect(err).toBeUndefined();
+    expect(events).toEqual([READ_HOOKED_END]);
+    expect(JSON.stringify(events)).not.toContain(OWNER_CANARY);
+    expect(readHookedEnds).toEqual(['private']);
+  });
+
+  it("an import stream reads the SOURCE app's manifest: a hooked source ends it read_hooked", async () => {
+    hookSource();
+    const { events } = await snapshotOf('owner-grantee');
+    expect(events).toEqual([READ_HOOKED_END]);
+    expect(JSON.stringify(events)).not.toContain(OWNER_CANARY);
+    expect(readHookedEnds).toEqual(['import']);
+  });
+
+  it("control: a readHook on the CONSUMER's own collection does not touch its import of an unhooked source", async () => {
+    rows[1].manifest = withReadHook(consumerManifest(), 'scratch');
+    const { events } = await snapshotOf('owner-grantee');
+    expect(upserts(events)).toEqual([OWNER_URN]);
+    expect(readHookedEnds).toEqual([]);
+  });
+
+  it('control: a readHook on ANOTHER collection of the same app leaves this one streamed', async () => {
+    rows[0].manifest = withReadHook(sourceManifest(), 'drafts');
+    const { events } = await snapshotOf('owner-own');
+    expect(upserts(events)).toEqual([OWNER_URN]);
+    expect(JSON.stringify(events)).toContain(OWNER_CANARY);
+    expect(readHookedEnds).toEqual([]);
+  });
+
+  it('a refused subscriber is still told nothing: an empty stream, never the read_hooked end', async () => {
+    hookSource();
+    const { events } = await snapshotOf('other-grantee');
+    expect(events.map((e) => e.type)).toEqual(['live']);
+    expect(readHookedEnds).toEqual([]);
+  });
+
+  it('🔴 a LIVE stream ends read_hooked on the first poll after an approval adds a hook, and sends nothing after', async () => {
+    const run = subscribe(
+      composeAdapter(entities, publicFeed(), privateFeed()),
+      await principalOf('owner-own')
+    );
+    await settle(run);
+    expect(upserts(run.events)).toEqual([OWNER_URN]);
+    const mark = run.events.length;
+    // A record written in the same poll: it must not be sent either.
+    docs.get(docsKey(SOURCE_ID, 'journal', OWNER))?.push({
+      key: 'entry-2',
+      recordId: OWNER_RECORD_2,
+      version: 1,
+      seq: 98,
+      data: { t: OWNER_CANARY_2 },
+    });
+    head = 98;
+    hookSource();
+    wake();
+    expect(await run.done).toBeUndefined();
+    expect(run.events.slice(mark)).toEqual([READ_HOOKED_END]);
+    expect(JSON.stringify(run.events)).not.toContain(OWNER_CANARY_2);
+    expect(readHookedEnds).toEqual(['private']);
+  });
+
+  it('a resume after a hook was approved: the end alone, before live', async () => {
+    const first = await snapshotOf('owner-own');
+    const cursor = (first.events.find((e) => e.type === 'live') as { cursor: string }).cursor;
+    hookSource();
+    const resumed = subscribe(
+      composeAdapter(entities, publicFeed(), privateFeed()),
+      await principalOf('owner-own'),
+      cursor
+    );
+    await resumed.done;
+    expect(resumed.events).toEqual([READ_HOOKED_END]);
   });
 });

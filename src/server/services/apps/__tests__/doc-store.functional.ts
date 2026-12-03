@@ -7,8 +7,8 @@
 // counters are cross-checked against a recompute (`sum(size_bytes)`), a different
 // mechanism from the incremental one under test.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDocStore } from '~/server/services/apps/doc-store';
-import type { DocStore } from '~/server/services/apps/doc-store';
+import { createDocStore, createDocStoreMaintenance } from '~/server/services/apps/doc-store';
+import type { DocStore, DocStoreMaintenance } from '~/server/services/apps/doc-store';
 import type {
   DocCollection,
   DocCollectionConfig,
@@ -198,13 +198,118 @@ export async function assertNumericRetypeIsolated(store: DocStore, appId: string
   }
 }
 
+/**
+ * An index ADDED by a later approved version must cover the documents written before it, in both
+ * key spaces (shared, private). Documents are written under a declaration without the index (and
+ * with one, `label`, that the new version removes), then served under the new declaration as the
+ * store reads it once the version is approved: while the reindex run is open the index is
+ * BUILDING, and a list filtering or sorting on it is refused `index_building`, never served
+ * partial; once the run (`migrateDocuments` with `reindex`, one document per page) has passed over
+ * every document, the lists include the old documents, the removed index's rows are gone, no body,
+ * version or seq moved, and the rebuilt rows equal the rows a live write of the same body leaves.
+ * Values are pairwise distinct and the old documents sort around the new one, so a list that omits
+ * them cannot pass by order alone.
+ */
+export async function assertAddedIndexCoversExistingDocs(
+  h: Harness,
+  store: DocStore,
+  maint: DocStoreMaintenance,
+  appId: string
+) {
+  const who = ctx(appId, NS_PROD, VIEWER_1);
+  const keys = async (coll: DocCollection, q: Parameters<DocStore['list']>[2]) =>
+    (await store.list(who, coll, q)).items.map((d) => d.key);
+  const docRows = (coll: string) =>
+    h.raw(
+      `SELECT key, data, version::int AS version, seq::int AS seq FROM appdata.doc
+        WHERE app_id = $1 AND coll = $2 ORDER BY key`,
+      [appId, coll]
+    );
+  const indexRows = (coll: string) =>
+    h.raw(
+      `SELECT key, name, v_text, v_num, v_type FROM appdata.doc_index
+        WHERE app_id = $1 AND coll = $2 ORDER BY key, name`,
+      [appId, coll]
+    );
+  for (const visibility of ['shared', 'private'] as const) {
+    const name = `added_${visibility}`;
+    const before: DocCollection = {
+      name,
+      config: decl({ visibility, indexes: { label: 'string' } }),
+    };
+    const after: DocCollection = {
+      name,
+      config: decl({ visibility, indexes: { phase: 'string', rank: 'number' } }),
+    };
+    const OLD_A = { phase: 'live', rank: 30, label: 'lab-a' };
+    const OLD_B = { phase: 'shut', rank: 10, label: 'lab-b' };
+    await store.put(who, before, 'old-a', OLD_A);
+    await store.put(who, before, 'old-b', OLD_B);
+    await store.put(who, after, 'new-c', { phase: 'live', rank: 20 });
+
+    // While the run is open: refused, never partial; a list on no building index is served.
+    const building: DocCollection = { ...after, buildingIndexes: new Set(['phase', 'rank']) };
+    await expectCode(store.list(who, building, { where: { phase: 'live' } }), 'index_building');
+    await expectCode(store.list(who, building, { sort: '-rank' }), 'index_building');
+    expect({ visibility, byKey: await keys(building, {}) }).toEqual({
+      visibility,
+      byKey: ['new-c', 'old-a', 'old-b'],
+    });
+
+    const bodies = await docRows(name);
+    let cursor: Parameters<DocStoreMaintenance['migrateDocuments']>[3] = {};
+    let pages = 0;
+    for (;;) {
+      const r = await maint.migrateDocuments(appId, after, () => null, {
+        ...cursor,
+        limit: 1,
+        reindex: true,
+      });
+      expect({ visibility, failed: r.failed, migrated: r.migrated }).toEqual({
+        visibility,
+        failed: 0,
+        migrated: 0,
+      });
+      pages += 1;
+      if (r.next === null) break;
+      expect(pages).toBeLessThan(10);
+      cursor = { after: r.next };
+    }
+    expect({ visibility, pages }).toEqual({ visibility, pages: 4 });
+
+    expect({ visibility, where: await keys(after, { where: { phase: 'live' } }) }).toEqual({
+      visibility,
+      where: ['new-c', 'old-a'],
+    });
+    expect({ visibility, asc: await keys(after, { sort: 'rank' }) }).toEqual({
+      visibility,
+      asc: ['old-b', 'new-c', 'old-a'],
+    });
+    expect({
+      visibility,
+      both: await keys(after, { where: { phase: 'live' }, sort: '-rank' }),
+    }).toEqual({ visibility, both: ['old-a', 'new-c'] });
+    // Index rows are not the document: nothing a reader or feed is sent moved.
+    expect(await docRows(name)).toEqual(bodies);
+    const rebuilt = await indexRows(name);
+    expect(rebuilt.filter((r) => r.name === 'label')).toEqual([]);
+    // Rebuild equals live: a write of the same bodies under the new declaration leaves the same rows.
+    await store.put(who, after, 'old-a', OLD_A);
+    await store.put(who, after, 'old-b', OLD_B);
+    expect(await indexRows(name)).toEqual(rebuilt);
+    expect(rebuilt.length).toBe(6);
+  }
+}
+
 export function defineFunctionalSuite(makeHarness: () => Promise<Harness>) {
   let h: Harness;
   let store: DocStore;
+  let maint: DocStoreMaintenance;
 
   beforeAll(async () => {
     h = await makeHarness();
     store = createDocStore({ db: h.db });
+    maint = createDocStoreMaintenance({ db: h.db });
   });
   afterAll(async () => {
     await h?.close();
@@ -702,6 +807,10 @@ export function defineFunctionalSuite(makeHarness: () => Promise<Harness>) {
   describe('index rows across declaration changes and viewers', () => {
     it('re-declaring number → boolean or number → time never mixes the old rows into filters or sorts', async () => {
       await assertNumericRetypeIsolated(store, freshApp('numretype'));
+    });
+
+    it('an index added by a later version lists the documents written before it (where and sort)', async () => {
+      await assertAddedIndexCoversExistingDocs(h, store, maint, freshApp('addedidx'));
     });
 
     it('an index whose type changed sorts only rows of the declared type, paging both ways', async () => {

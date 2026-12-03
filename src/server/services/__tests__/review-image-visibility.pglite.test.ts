@@ -1,6 +1,9 @@
+import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
+import { readFileSync } from 'fs';
+import path from 'path';
 import { Prisma } from '@prisma/client';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 
@@ -30,8 +33,10 @@ import {
   imageVisibilityConditions,
 } from '~/server/services/image-visibility.service';
 import { reviewOfImageSql } from '~/server/services/creator-service-review-image-sql';
+import { getOwnRetractedMedia } from '~/server/services/retracted-media.service';
 import { BlockedByUsers, BlockedUsers } from '~/server/services/user-preferences.service';
 import { shownReviewImageLevelsFor } from '~/server/utils/review-image-levels';
+import { childSafetyCaseTablesSql } from '~/server/services/__tests__/child-safety-case-tables';
 import {
   allBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
@@ -58,6 +63,10 @@ beforeAll(async () => {
       id int PRIMARY KEY, "bannedAt" timestamp, "deletedAt" timestamp, username text, image text,
       "profilePictureId" int, muted boolean NOT NULL DEFAULT false, settings jsonb DEFAULT '{}'
     );
+    CREATE TABLE "ServiceDealFileEntry" (id serial PRIMARY KEY, "fileId" int, "imageId" int);
+    CREATE TABLE "ServiceDealFile" (id serial PRIMARY KEY, "imageId" int);
+    CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, images jsonb NOT NULL DEFAULT '[]',
+      details jsonb NOT NULL DEFAULT '{}', "reportSentAt" timestamp, "archivedAt" timestamp);
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int NOT NULL, "postId" int, "nsfwLevel" int DEFAULT 1,
       "needsReview" text, "blockedFor" text, ingestion "ImageIngestionStatus" DEFAULT 'Scanned',
@@ -67,13 +76,16 @@ beforeAll(async () => {
       "tosViolation" boolean NOT NULL DEFAULT false,
       -- The rest of what the image page reads.
       name text, url text, height int, width int, index int, hash text, "hideMeta" boolean DEFAULT false,
-      "createdAt" timestamp DEFAULT now(), "mimeType" text, "scannedAt" timestamp, type text, meta jsonb
+      "createdAt" timestamp DEFAULT now(), "mimeType" text, "scannedAt" timestamp, type text, meta jsonb,
+      "firstVisibleAt" timestamp
     );
     CREATE TABLE "ImageReaction" ("imageId" int, "userId" int, reaction text);
     CREATE TABLE "Post" (
       id int PRIMARY KEY, "userId" int NOT NULL, "publishedAt" timestamp,
-      availability "Availability" DEFAULT 'Public', "collectionId" int, "modelVersionId" int
+      availability "Availability" DEFAULT 'Public', "collectionId" int, "modelVersionId" int,
+      "model3dId" int
     );
+    CREATE TABLE "Model3D" (id int PRIMARY KEY, "userId" int, status text, "deletedAt" timestamp);
     CREATE TABLE "Model" (
       id int PRIMARY KEY, mode text, minor boolean, "sfwOnly" boolean, "gallerySettings" jsonb
     );
@@ -103,8 +115,20 @@ beforeAll(async () => {
       id int PRIMARY KEY, "dealId" int NOT NULL, "buyerId" int NOT NULL, "sellerId" int NOT NULL,
       "publishedAt" timestamp, "hiddenAt" timestamp
     );
-    CREATE TABLE "ServiceDealReviewImage" ("reviewId" int NOT NULL, "imageId" int NOT NULL UNIQUE);
+    CREATE TABLE "ServiceDealReviewImage" ("reviewId" int NOT NULL, "imageId" int NOT NULL UNIQUE, "sourceFileId" int);
+    ${serverCopyTablesSql};
+    ${postModelTablesSql};
+    CREATE TABLE "Report" (id serial PRIMARY KEY, status text NOT NULL DEFAULT 'Pending');
   `);
+  await db.exec(childSafetyCaseTablesSql);
+  const triggers = readFileSync(
+    path.resolve(
+      __dirname,
+      '../../../../packages/civitai-db-schema/prisma/programmability/image_post_triggers.sql'
+    ),
+    'utf8'
+  );
+  await db.exec(triggers.match(/CREATE OR REPLACE FUNCTION image_sort_at\([\s\S]*?\$\$;/)![0]);
   const raw = pgliteRaw(db);
   const answer = async (first: TemplateStringsArray | Prisma.Sql, ...values: unknown[]) =>
     Array.isArray(first)
@@ -114,12 +138,23 @@ beforeAll(async () => {
   (dbMock.dbWrite.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(answer);
 });
 
+// What the owner CSAM check (`ownerCsamMarkedSql`) reads, beyond this file's tables.
+const CSAM_CHECK_TABLES = `
+  ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS "pHash" bigint;
+  CREATE TABLE IF NOT EXISTS "BlockedImage" (hash bigint, reason text);
+  CREATE TABLE IF NOT EXISTS "ScanLabelItem" (id int PRIMARY KEY, "imageId" int, "voidReason" text);
+  CREATE TABLE IF NOT EXISTS "ScanLabelFlag" ("itemId" int, snapshot jsonb);
+  CREATE TABLE IF NOT EXISTS "ScanLabelVote" ("itemId" int, reason text);
+  CREATE TABLE IF NOT EXISTS "ImageCdnModeratorDelete" ("imageId" int, url text, "userId" int, "csamReview" boolean);
+`;
+
 let blocks: Array<[number, number]> = [];
 
 beforeEach(async () => {
   await db.exec(`
     TRUNCATE "User", "Image", "Post", "Article", "CollectionContributor", "Bounty", "BountyEntry",
-      "ImageConnection", "ServiceOffering", "ServiceDeal", "ServiceDealReview", "ServiceDealReviewImage";
+      "ImageConnection", "ServiceOffering", "ServiceDeal", "ServiceDealReview", "ServiceDealReviewImage",
+      "ServiceDealFile", "ServiceDealFileEntry";
     INSERT INTO "User" (id) VALUES (${SELLER}), (${BUYER}), (${OTHER});
     UPDATE "User" SET settings = '{"creatorShop":{"enabled":true}}' WHERE id = ${SELLER};
     INSERT INTO "ServiceOffering" (id, "sellerId") VALUES (1, ${SELLER});
@@ -243,6 +278,55 @@ describe('the image page opt-in', () => {
   });
 });
 
+describe('a review copy whose source Final is held', () => {
+  const SCAN = 990000020;
+  /** Points the copy at a source Final whose scan image is `SCAN`, with `held` applied to it. */
+  async function sourced(held: boolean, fileId = 1) {
+    await db.exec(`
+      TRUNCATE "ServiceDealFile", "ServiceDealFileEntry";
+      DELETE FROM "Image" WHERE id = ${SCAN};
+      INSERT INTO "Image" (id, "userId", minor) VALUES (${SCAN}, ${SELLER}, ${held});
+      INSERT INTO "ServiceDealFile" (id) VALUES (1), (2);
+      INSERT INTO "ServiceDealFileEntry" ("fileId", "imageId") VALUES (${fileId}, ${SCAN});
+      UPDATE "ServiceDealReviewImage" SET "sourceFileId" = 1;
+    `);
+  }
+
+  it('is refused to its buyer by id once the source is held', async () => {
+    await sourced(true);
+    expect(await opens({ userId: BUYER }, allBrowsingLevelsFlag)).toBe(false);
+    expect(await opens(STRANGER, allBrowsingLevelsFlag)).toBe(false);
+  });
+
+  it('stays open to its buyer while the source is unheld, or held on another file', async () => {
+    await sourced(false);
+    expect(await opens({ userId: BUYER }, allBrowsingLevelsFlag)).toBe(true);
+    await sourced(true, 2);
+    expect(await opens({ userId: BUYER }, allBrowsingLevelsFlag)).toBe(true);
+    // An ordinary postless image of the same buyer is untouched.
+    expect(await opens({ userId: BUYER }, undefined, UNRELATED)).toBe(true);
+  });
+
+  it('still opens to a moderator', async () => {
+    await sourced(true);
+    expect(await opens(MOD, allBrowsingLevelsFlag)).toBe(true);
+  });
+
+  // The owner retracted-media route holds a moderated copy to the same rule as the image page.
+  it('is refused to its buyer by the owner route once the source is held, as by the page', async () => {
+    await db.exec(`
+      ${CSAM_CHECK_TABLES}
+      UPDATE "Image" SET ingestion = 'Blocked', "blockedFor" = 'moderated', url = 'copy-key' WHERE id = ${IMAGE};
+    `);
+    const own = () =>
+      getOwnRetractedMedia(IMAGE, BUYER, { shownReviewImageLevels: allBrowsingLevelsFlag });
+    await sourced(false);
+    expect(await own()).toMatchObject({ url: 'copy-key' });
+    await sourced(true);
+    expect(await own()).toBeNull();
+  });
+});
+
 describe('the levels a request opts in at', () => {
   const ctx = ({ green = false, flags = true, signedIn = true } = {}) =>
     ({
@@ -296,6 +380,52 @@ describe('by-id readers without the opt-in', () => {
   });
 });
 
+// A deal file's own copy is the seller's postless image, yet no one but a moderator opens it.
+describe("a deal file's own copy", () => {
+  const POINTED = 990000020;
+  const KEYED = 990000021;
+  const PLAIN = 990000022;
+  beforeEach(() =>
+    db.exec(`
+      INSERT INTO "Image" (id, "userId", url) VALUES
+        (${POINTED}, ${SELLER}, 'pointed-key'), (${KEYED}, ${SELLER}, 'keyed-key'),
+        (${PLAIN}, ${SELLER}, 'plain-key');
+      INSERT INTO "ServiceDealFile" ("imageId") VALUES (${POINTED});
+      INSERT INTO "ServiceDealFileEntry" ("scanKey") VALUES ('keyed-key');
+    `)
+  );
+
+  it.each([
+    ['pointed at by its file', POINTED],
+    ['named only by its key', KEYED],
+  ])('opens to no one but moderators, its seller included (%s)', async (_, id) => {
+    for (const levels of [undefined, allBrowsingLevelsFlag]) {
+      expect(await opens({ userId: SELLER }, levels, id)).toBe(false);
+      expect(await opens(STRANGER, levels, id)).toBe(false);
+      expect(await opens(MOD, levels, id)).toBe(true);
+    }
+  });
+
+  it("leaves the seller's own plain postless image open to them (control)", async () => {
+    expect(await opens({ userId: SELLER }, undefined, PLAIN)).toBe(true);
+    expect(await opens({ userId: SELLER }, allBrowsingLevelsFlag, PLAIN)).toBe(true);
+  });
+
+  it('is never served as a collection cover, even from an item its seller added', async () => {
+    const { servableCollectionCoverSql, itemUploadSql } = await import(
+      '~/server/services/collection-cover-visibility'
+    );
+    const cover = (id: number) =>
+      pgliteRaw(db).queryRaw`SELECT i.id FROM "Image" i LEFT JOIN "Post" p ON p.id = i."postId"
+        WHERE i.id = ${id} AND ${servableCollectionCoverSql({
+        postlessAllowed: itemUploadSql(Prisma.sql`${SELLER}`),
+      })}`;
+    expect(await cover(PLAIN)).toHaveLength(1);
+    expect(await cover(POINTED)).toHaveLength(0);
+    expect(await cover(KEYED)).toHaveLength(0);
+  });
+});
+
 describe('surfaces a review image is refused on', () => {
   beforeEach(async () => expect(await opens(STRANGER, allBrowsingLevelsFlag)).toBe(true));
 
@@ -307,7 +437,12 @@ describe('surfaces a review image is refused on', () => {
       '~/server/services/collection-item-visibility'
     );
     await expect(
-      assertCollectionItemsVisibleToViewer({ itemKey: 'imageId', ids: [IMAGE], userId })
+      assertCollectionItemsVisibleToViewer({
+        itemKey: 'imageId',
+        ids: [IMAGE],
+        userId,
+        ownerView: true,
+      })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
@@ -444,6 +579,41 @@ describe('the image page behind a block', () => {
     expect(await page(STRANGER)).toBe('NOT_FOUND');
   });
 
+  it("dates a held image released after publish at its release, as the feed's sortAt does", async () => {
+    await db.exec(`
+      INSERT INTO "Post" (id, "userId", "publishedAt") VALUES (1, ${BUYER}, '2026-01-01');
+      UPDATE "Image" SET "postId" = 1, "createdAt" = '2026-01-01', "scannedAt" = '2026-01-02'
+        WHERE id IN (${IMAGE}, ${UNRELATED});
+      UPDATE "Image" SET "firstVisibleAt" = '2026-01-04' WHERE id = ${IMAGE};
+    `);
+    const { getImage } = await import('~/server/services/image.service');
+    const publishedAt = (id: number) =>
+      getImage({ id, ...MOD, shownReviewImageLevels: allBrowsingLevelsFlag }).then((image) =>
+        new Date(image.publishedAt as Date).toISOString()
+      );
+    expect(await publishedAt(IMAGE)).toBe('2026-01-04T00:00:00.000Z');
+    // No firstVisibleAt: GREATEST(publishedAt, scannedAt, createdAt).
+    expect(await publishedAt(UNRELATED)).toBe('2026-01-02T00:00:00.000Z');
+  });
+
+  it("reads the owner CSAM check for the image's owner, only with the owner-media read on", async () => {
+    await db.exec(`
+      ${CSAM_CHECK_TABLES}
+      UPDATE "Image" SET ingestion = 'Blocked', "blockedFor" = 'moderated' WHERE id = ${UNRELATED};
+    `);
+    const { getImage } = await import('~/server/services/image.service');
+    const marked = (viewer: Viewer, ownerReviewedBlocks?: boolean) =>
+      getImage({
+        id: UNRELATED,
+        ...viewer,
+        ownerReviewedBlocks,
+        shownReviewImageLevels: allBrowsingLevelsFlag,
+      }).then((image) => (image as { ownerCsamMarked?: boolean | null }).ownerCsamMarked);
+    expect(await marked({ userId: BUYER }, true)).toBe(false);
+    expect(await marked({ userId: BUYER })).toBeUndefined();
+    expect(await marked(MOD, true)).toBeNull();
+  });
+
   it('still serves its buyer and a moderator through a block', async () => {
     blocks = [[SELLER, BUYER]];
     expect(await page({ userId: BUYER })).toBe(IMAGE);
@@ -452,5 +622,62 @@ describe('the image page behind a block', () => {
       [SELLER, OTHER],
     ];
     expect(await page(MOD)).toBe(IMAGE);
+  });
+});
+
+describe('the image page on a report-listed image', () => {
+  beforeEach(async () => {
+    const caches = await import('~/server/redis/caches');
+    for (const cache of [
+      caches.userCosmeticCache,
+      caches.cosmeticCache,
+      caches.profilePictureCache,
+      caches.cosmeticEntityCaches.Image,
+    ])
+      vi.spyOn(cache, 'fetch').mockResolvedValue({});
+    await db.exec(`INSERT INTO "CsamReport" (images) VALUES ('[{"id": ${IMAGE}}]')`);
+  });
+  afterEach(() => db.exec(`TRUNCATE "CsamReport"`));
+
+  const page = async (viewer: Viewer & { seesReportListed?: boolean; ownerSeesHeld?: boolean }) => {
+    const { getImage } = await import('~/server/services/image.service');
+    return getImage({ id: IMAGE, ...viewer, shownReviewImageLevels: allBrowsingLevelsFlag }).then(
+      (image) => image.id,
+      (e: { code?: string }) => e.code
+    );
+  };
+
+  it('is not found for a signed-out viewer, a stranger or a moderator without the grant', async () => {
+    expect(await page(ANON)).toBe('NOT_FOUND');
+    expect(await page(STRANGER)).toBe('NOT_FOUND');
+    expect(await page(MOD)).toBe('NOT_FOUND');
+  });
+
+  it('is served to its uploader and to a moderator with the grant', async () => {
+    expect(await page({ userId: BUYER, ownerSeesHeld: true })).toBe(IMAGE);
+    expect(await page({ ...MOD, seesReportListed: true })).toBe(IMAGE);
+  });
+
+  // getImage without the owner's view is the remix mint's read.
+  it('is not found for its uploader on a read that uses the image', async () => {
+    expect(await page({ userId: BUYER })).toBe('NOT_FOUND');
+  });
+
+  const usable = (id: number, ownerSeesHeld?: boolean) =>
+    assertImageVisibleToViewer({ id, userId: BUYER, ownerSeesHeld }).then(
+      (image) => image.id,
+      (e: { code?: string }) => e.code
+    );
+
+  // assertImageVisibleToViewer without ownerSeesHeld is the remix app's and the generator's read.
+  it("refuses its uploader a by-id use of it, and still admits the uploader's unlisted image", async () => {
+    const LISTED = 990000012;
+    await db.exec(`
+      INSERT INTO "Image" (id, "userId") VALUES (${LISTED}, ${BUYER});
+      INSERT INTO "CsamReport" (images) VALUES ('["${LISTED}"]');
+    `);
+    expect(await usable(LISTED)).toBe('NOT_FOUND');
+    expect(await usable(UNRELATED)).toBe(UNRELATED);
+    expect(await usable(LISTED, true)).toBe(LISTED);
   });
 });

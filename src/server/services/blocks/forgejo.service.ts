@@ -679,7 +679,20 @@ export async function listRepoTreeAtRef(
   ref: string,
   org: string = FORGEJO_ORG
 ): Promise<Map<string, string>> {
-  const result = new Map<string, string>();
+  const entries = await listRepoTreeEntriesAtRef(slug, ref, org);
+  return new Map([...entries].map(([path, entry]) => [path, entry.sha]));
+}
+
+/**
+ * {@link listRepoTreeAtRef} with each blob's size as the host reports it (`null` when it reports
+ * none), so a caller can refuse an oversized tree before reading any blob.
+ */
+export async function listRepoTreeEntriesAtRef(
+  slug: string,
+  ref: string,
+  org: string = FORGEJO_ORG
+): Promise<Map<string, { sha: string; size: number | null }>> {
+  const result = new Map<string, { sha: string; size: number | null }>();
   let seen = 0;
   let complete = false;
 
@@ -692,7 +705,7 @@ export async function listRepoTreeAtRef(
     const tree = await unwrap<{
       // Past the end of the tree the API answers with a null/absent list, so
       // this is not guaranteed to be an array.
-      tree?: Array<{ path: string; type: string; sha: string }> | null;
+      tree?: Array<{ path: string; type: string; sha: string; size?: number }> | null;
       truncated?: boolean;
       total_count?: number;
     } | null>(treeRes);
@@ -707,7 +720,11 @@ export async function listRepoTreeAtRef(
 
     const entries = tree.tree ?? [];
     for (const item of entries) {
-      if (item.type === 'blob') result.set(item.path, item.sha);
+      if (item.type === 'blob')
+        result.set(item.path, {
+          sha: item.sha,
+          size: typeof item.size === 'number' ? item.size : null,
+        });
     }
     seen += entries.length;
 
@@ -779,8 +796,12 @@ export async function listRepoTreeAtRef(
  * Forgejo's blobs endpoint returns the content base64-encoded inside a
  * JSON envelope; we decode here so the caller gets a plain Buffer.
  */
-export async function getBlobContent(slug: string, sha: string): Promise<Buffer> {
-  const res = await fjFetch(`/api/v1/repos/${FORGEJO_ORG}/${slug}/git/blobs/${sha}`);
+export async function getBlobContent(
+  slug: string,
+  sha: string,
+  org: string = FORGEJO_ORG
+): Promise<Buffer> {
+  const res = await fjFetch(`/api/v1/repos/${org}/${slug}/git/blobs/${sha}`);
   const blob = await unwrap<{ content: string; encoding: string }>(res);
   if (blob.encoding !== 'base64') {
     throw new Error(`Forgejo blob ${sha} returned unexpected encoding ${blob.encoding}`);
@@ -1360,12 +1381,7 @@ export async function getReviewRepoHeadSha(slug: string): Promise<string> {
  * webhook's org gate rejects this org as a second line, should a hook ever be added by hand.
  */
 export async function ensureSourceRepo(slug: string): Promise<{ created: boolean }> {
-  await ensureOrg({
-    username: FORGEJO_SOURCE_ORG,
-    full_name: 'Civitai Apps — developer source',
-    description:
-      'The git history of forked and App Assistant apps. Pushing here never builds or submits anything.',
-  });
+  await ensureSourceOrg();
   const repoRes = await fjFetch(
     `/api/v1/orgs/${FORGEJO_SOURCE_ORG}/repos`,
     {
@@ -1388,6 +1404,149 @@ export async function ensureSourceRepo(slug: string): Promise<{ created: boolean
   return { created: true };
 }
 
+function ensureSourceOrg(): Promise<void> {
+  return ensureOrg({
+    username: FORGEJO_SOURCE_ORG,
+    full_name: 'Civitai Apps — developer source',
+    description:
+      'The git history of forked and App Assistant apps. Pushing here never builds or submits anything.',
+  });
+}
+
+export type ForkBuildRepoResult =
+  | { kind: 'forked' }
+  /** A repo already has the name. `forkOfBuildRepo`: it is a fork of the app's build repo. */
+  | { kind: 'exists'; forkOfBuildRepo: boolean };
+
+/**
+ * Create `civitai-apps-src/<slug>` as a FORK of the build repo `civitai-apps/<slug>`, so the source
+ * repo holds the build repo's whole history and a branch cut from its `main` shares ancestry with
+ * any checkout of the build repo.
+ *
+ * Forgejo copies the git data only: no webhooks, collaborators, deploy keys or branch rules come
+ * with it, and a fork of a private repo is private. So the invariants of {@link ensureSourceRepo}
+ * hold (no push webhook; access is the explicit collaborator rows only).
+ *
+ * A 409 / 422 is a repo that already has the name; it is read back so the caller can tell its own
+ * earlier fork (a retry after a crash) from an unrelated repo.
+ */
+export async function forkBuildRepoIntoSourceOrg(slug: string): Promise<ForkBuildRepoResult> {
+  await ensureSourceOrg();
+  const res = await fjFetch(
+    `/api/v1/repos/${FORGEJO_ORG}/${encodeURIComponent(slug)}/forks`,
+    { method: 'POST', body: JSON.stringify({ organization: FORGEJO_SOURCE_ORG, name: slug }) },
+    commitTimeoutMs()
+  );
+  if (res.status === 409 || res.status === 422) {
+    await res.text().catch(() => '');
+    return { kind: 'exists', forkOfBuildRepo: await sourceRepoIsForkOfBuildRepo(slug) };
+  }
+  await unwrap<unknown>(res);
+  return { kind: 'forked' };
+}
+
+/**
+ * Whether `civitai-apps-src/<slug>` is a fork of the build repo `civitai-apps/<slug>` (the git
+ * host's own `fork` / `parent` fields). Only {@link forkBuildRepoIntoSourceOrg} makes one.
+ */
+export async function sourceRepoIsForkOfBuildRepo(slug: string): Promise<boolean> {
+  const got = await fjFetch(`/api/v1/repos/${FORGEJO_SOURCE_ORG}/${encodeURIComponent(slug)}`);
+  const repo = await unwrap<{ fork?: boolean; parent?: { full_name?: string } | null }>(got);
+  return repo?.fork === true && repo.parent?.full_name === `${FORGEJO_ORG}/${slug}`;
+}
+
+/**
+ * Fast-forward a fork's `branch` to its parent repo's `branch` (`POST /sync_fork/{branch}`).
+ * `refused` when the host will not: the fork's branch has commits of its own, it is already up to
+ * date, or the repo is not a fork (all a 400). Nothing is ever force-moved.
+ */
+export async function syncForkBranch(opts: {
+  org: string;
+  slug: string;
+  branch: string;
+}): Promise<'synced' | 'refused'> {
+  const res = await fjFetch(
+    `/api/v1/repos/${opts.org}/${encodeURIComponent(opts.slug)}/sync_fork/${encodeURIComponent(
+      opts.branch
+    )}`,
+    { method: 'POST' },
+    commitTimeoutMs()
+  );
+  if (res.status === 400) {
+    await res.text().catch(() => '');
+    return 'refused';
+  }
+  await unwrap<unknown>(res);
+  return 'synced';
+}
+
+/** `civitai-apps-src/<slug>`: the `*SourceRepo*` read helpers below take no org and never write. */
+const sourceRepoPath = (slug: string) =>
+  `/api/v1/repos/${FORGEJO_SOURCE_ORG}/${encodeURIComponent(slug)}`;
+
+/**
+ * The raw bytes of file `path` of a source repo at commit `sha` (the raw endpoint: no base64
+ * envelope, and none of the blob API's size limit). Throws when the host does not answer with them.
+ */
+export async function getSourceRepoRawFile(
+  slug: string,
+  sha: string,
+  path: string
+): Promise<Buffer> {
+  const encoded = path.split('/').map(encodeURIComponent).join('/');
+  const res = await fjFetch(
+    `${sourceRepoPath(slug)}/raw/${encoded}?ref=${encodeURIComponent(sha)}`,
+    undefined,
+    commitTimeoutMs()
+  );
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`Forgejo raw ${res.status}: ${body.slice(0, 240)}`);
+  }
+  return Buffer.from(await res.arrayBuffer());
+}
+
+/**
+ * The zip of a source repo at commit `sha` (the host's archive endpoint), as the raw response so the
+ * caller can stream it; `null` when the repo or the commit does not exist.
+ */
+export async function getSourceRepoArchive(
+  slug: string,
+  sha: string,
+  /** Covers reading the body too: a download streamed to a slow client needs far longer. */
+  timeoutMs: number = commitTimeoutMs()
+): Promise<Response | null> {
+  const res = await fjFetch(
+    `${sourceRepoPath(slug)}/archive/${encodeURIComponent(sha)}.zip`,
+    undefined,
+    timeoutMs
+  );
+  if (res.status === 404) {
+    await res.text().catch(() => '');
+    return null;
+  }
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`Forgejo archive ${res.status}: ${body.slice(0, 240)}`);
+  }
+  return res;
+}
+
+function fetchCommit(org: string, slug: string, sha: string): Promise<Response> {
+  return fjFetch(
+    `/api/v1/repos/${org}/${encodeURIComponent(slug)}/git/commits/${encodeURIComponent(
+      sha
+    )}?stat=false&verification=false&files=false`
+  );
+}
+
+/** The parent commit ids of `sha`, in order (empty for a root commit). */
+export async function getCommitParents(org: string, slug: string, sha: string): Promise<string[]> {
+  const res = await fetchCommit(org, slug, sha);
+  const commit = await unwrap<{ parents?: Array<{ sha?: string }> | null }>(res);
+  return (commit?.parents ?? []).map((p) => p.sha).filter((s): s is string => !!s);
+}
+
 /** The commit a branch points at, or `null` when the branch (or the repo) does not exist. */
 export async function getBranchHead(
   org: string,
@@ -1398,6 +1557,39 @@ export async function getBranchHead(
   if (res.status === 404) return null;
   const info = await unwrap<{ commit?: { id?: string } }>(res);
   return info?.commit?.id ?? null;
+}
+
+/** Whether the repo holds commit `sha` (a 404 is `false`; any other failure throws). */
+export async function hasCommit(org: string, slug: string, sha: string): Promise<boolean> {
+  const res = await fetchCommit(org, slug, sha);
+  if (res.status === 404) {
+    await res.text().catch(() => '');
+    return false;
+  }
+  await unwrap<unknown>(res);
+  return true;
+}
+
+/**
+ * Create `branch` pointing at commit `sha`. `exists` when a branch has the name (nothing changed).
+ * Check {@link hasCommit} first: Forgejo answers a sha the repo does not hold with a 500.
+ */
+export async function createBranchAt(opts: {
+  org: string;
+  slug: string;
+  branch: string;
+  sha: string;
+}): Promise<'created' | 'exists'> {
+  const res = await fjFetch(`/api/v1/repos/${opts.org}/${encodeURIComponent(opts.slug)}/branches`, {
+    method: 'POST',
+    body: JSON.stringify({ new_branch_name: opts.branch, old_ref_name: opts.sha }),
+  });
+  if (res.status === 409) {
+    await res.text().catch(() => '');
+    return 'exists';
+  }
+  await unwrap<unknown>(res);
+  return 'created';
 }
 
 /** One contents-API change. `sha` is the blob the caller expects to replace or delete. */

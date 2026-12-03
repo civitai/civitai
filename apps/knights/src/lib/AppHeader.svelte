@@ -7,7 +7,7 @@
   import Icon from './Icon.svelte';
   import PrimaryNav from './PrimaryNav.svelte';
   import RankBadge from './RankBadge.svelte';
-  import RecapButton from './RecapButton.svelte';
+  import WhatsNewButton from './WhatsNewButton.svelte';
   import FeedbackDialog from './FeedbackDialog.svelte';
   import RestartCareerDialog from './RestartCareerDialog.svelte';
   import { rankPill } from './chrome';
@@ -24,11 +24,12 @@
     isPlayer = false,
     feedbackOpen = false,
     status,
-    recapUnseen = false,
+    hasUpdates = false,
     goldPerBuzz,
     ladder,
     badges,
     inquisitor = false,
+    shields = null,
   }: {
     player: PlayerBadge | null;
     /** Keys this player's sound setting in the browser. */
@@ -39,13 +40,14 @@
     isPlayer?: boolean;
     feedbackOpen?: boolean;
     status?: PlayerStatus;
-    /** Today's recap has not been seen: the recap button wears a dot. */
-    recapUnseen?: boolean;
+    /** There are "What's new" entries for this player: the header shows their button. */
+    hasUpdates?: boolean;
     goldPerBuzz: number;
     ladder: LadderRow[];
     /** Rank badge image addresses by rank; a rank without one shows the crest. */
     badges: { small: Record<string, string> };
     inquisitor?: boolean;
+    shields?: { held: number; cap: number } | null;
   } = $props();
 
   let open = $state(false);
@@ -61,6 +63,7 @@
     ...(shopOpen ? [{ href: '/shop', label: 'Shop', icon: 'coins' as const }] : []),
     { href: '/leaderboard', label: 'Leaderboard', icon: 'crown' as const },
     { href: '/codex', label: 'Codex', icon: 'book-open' as const },
+    ...(isPlayer ? [{ href: '/settings', label: 'Settings', icon: 'settings' as const }] : []),
   ]);
 
   async function toggle() {
@@ -113,12 +116,12 @@
   {#if inquisitor}
     <span class="inquisitor-pill"><Icon name="scale" size={16} />Inquisitor</span>
   {:else if status}
-    <HeaderStats {status} {goldPerBuzz} {shopOpen} {ladder} />
+    <HeaderStats {status} {goldPerBuzz} {shopOpen} {ladder} {shields} />
   {/if}
 
   {#if player}
-    {#if !inquisitor}
-      <RecapButton unseen={recapUnseen} />
+    {#if !inquisitor && hasUpdates}
+      <WhatsNewButton />
     {/if}
     <div class="account" bind:this={wrapper} {onfocusout}>
       <button
@@ -449,7 +452,7 @@
       right: 16px;
     }
   }
-  /* Narrow phones: the wordmark has no room beside gold, level, recap and the avatar; the shield stays as the Home link. */
+  /* Narrow phones: the wordmark has no room beside gold, level, "What's new" and the avatar; the shield stays as the Home link. */
   @media (max-width: 27.5rem) {
     .brand {
       flex: none;

@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 )
 
 // Batch collects the cache reads of one dependency stage and sends them in ONE Pipelined call per
@@ -98,7 +100,7 @@ func (r *PackedRead) read() (map[int]Entry, map[int]bool) {
 		}
 		return out, writable
 	}
-	now := time.Now()
+	now := clock.Now()
 	if r.p.Now != nil {
 		now = r.p.Now()
 	}
@@ -138,7 +140,9 @@ func (r *PackedRead) raw() map[int][]byte {
 // all-null entry; on the image-metrics-swr read shapeCachedMetricHash shapes the marker hash to nulls.
 // Either way toImageV2Stats sees an entry: zero counts, statsUnknown false. (Node reports statsUnknown
 // only when the ClickHouse read failed or timed out and the cache held no hash; such a read falls
-// back here, so this service never answers statsUnknown true.)
+// back here, except a wait on another process's populate under the full wait, which answers an id
+// whose hash never landed within Node's budget with no entry: statsUnknown true, as Node does;
+// answerAtNodeBudget.)
 type metricsRead struct {
 	ids  []int
 	cmds []*redis.MapStringStringCmd

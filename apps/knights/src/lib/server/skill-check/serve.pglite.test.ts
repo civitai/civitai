@@ -27,6 +27,7 @@ import {
   EXCLUSION_TABLES,
   exclusionCases,
   extraExclusionCases,
+  servableSafetyCases,
 } from '../../../test/skill-check-exclusions';
 
 vi.mock('../axiom', () => ({ logToAxiom: vi.fn() }));
@@ -201,7 +202,11 @@ describe('serving mod-confirmed checks to Knights', () => {
 });
 
 describe('a pooled image that comes under an exclusion', () => {
-  const cases = [...exclusionCases(() => pg), ...extraExclusionCases(() => pg)];
+  const cases = [
+    ...exclusionCases(() => pg),
+    ...extraExclusionCases(() => pg),
+    ...servableSafetyCases(() => pg),
+  ];
 
   it.each(cases)(
     'is no longer served to a Knight or accepted once it has %s',

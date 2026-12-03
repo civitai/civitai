@@ -18,7 +18,7 @@ import {
   publicBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
-import { CollectionReadConfiguration } from '~/shared/utils/prisma/enums';
+import { CollectionReadConfiguration, CollectionType } from '~/shared/utils/prisma/enums';
 import { getRegion, isRegionRestricted } from '~/server/utils/region-blocking';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
@@ -92,6 +92,9 @@ async function handler(
     // getCollectionById throws NOT_FOUND when the row is gone → handleEndpointError
     // maps it to the same 404.
     const collection = await getCollectionById({ input: { id } });
+    // A playlist holds songs, which this anonymous read never serves until music is public.
+    if (collection.type === CollectionType.Music)
+      return res.status(404).json({ error: `No collection with id ${id}` });
 
     // getCollectionById's cover select lacks fields the public check reads.
     const cover = collection.image

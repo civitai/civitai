@@ -1,7 +1,11 @@
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
 // Static import, same reasoning as get-models-raw.transient-503.test.ts.
-import { getModelsRaw, getModelsWithVersions } from '~/server/services/model.service';
+import {
+  getModelsRaw,
+  getModelsWithImagesAndModelVersions,
+  getModelsWithVersions,
+} from '~/server/services/model.service';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { runModelSearch } from '~/server/services/model-search.service';
 
@@ -82,13 +86,15 @@ const TAKEN_DOWN =
 
 async function withheldFeedSql(
   user?: { id: number; isModerator?: boolean },
-  includeWithheld?: boolean
+  includeWithheld?: boolean,
+  ownerView?: boolean
 ) {
   capturedQueries.length = 0;
   await getModelsRaw({
-    input: { browsingLevel: 1, take: 10, sort: 'Newest' } as never,
+    input: { browsingLevel: 1, take: 10, sort: 'Newest', disablePoi: true } as never,
     user,
     includeWithheld,
+    ownerView,
   });
   expect(capturedQueries).toHaveLength(1);
   return capturedQueries[0];
@@ -107,6 +113,15 @@ describe('getModelsRaw and taken-down models', () => {
     ['a moderator', { id: 8, isModerator: true }, ['TakenDown', true, 8, true]],
   ])('binds the viewer for %s', async (_n, user, bound) => {
     expect(withheldClause(await withheldFeedSql(user))).toEqual(bound);
+  });
+
+  it("binds no owner for the owner's scoped key (ownerView false)", async () => {
+    expect(withheldClause(await withheldFeedSql({ id: 7 }, false, false))).toEqual([
+      'TakenDown',
+      false,
+      undefined,
+      false,
+    ]);
   });
 
   it('keeps them when the caller opts out', async () => {
@@ -208,5 +223,36 @@ describe('runModelSearch and taken-down models', () => {
 
   it('lists it for a moderator', async () => {
     expect(await listed({ id: 30, isModerator: true })).toEqual([1, 2]);
+  });
+});
+
+/** The owner id the POI filter binds, or null when the filter is absent. */
+const poiOwner = ({ text, values }: { text: string; values: unknown[] }) => {
+  const m = text.replace(/\s+/g, ' ').match(/"poi" = false OR mm\."userId" = \$(\d+)\)/);
+  return m ? values[Number(m[1]) - 1] : null;
+};
+
+// civitai/civitai#11015: the owner's POI and taken-down models need the owner view.
+describe('getModelsRaw and POI-flagged models', () => {
+  it.each([
+    ['a session or full-access key', undefined, 7],
+    ["the owner's scoped key", false, undefined],
+  ])("lists the owner's own POI models on %s only", async (_n, ownerView, bound) => {
+    expect(poiOwner(await withheldFeedSql({ id: 7 }, false, ownerView))).toBe(bound);
+  });
+});
+
+describe('getModelsWithImagesAndModelVersions forwards the owner view', () => {
+  it.each([
+    ['heldViewer false (a scoped key)', false, undefined],
+    ['heldViewer unset (a caller with no credential view)', undefined, 7],
+  ])('%s', async (_n, heldViewer, bound) => {
+    capturedQueries.length = 0;
+    await getModelsWithImagesAndModelVersions({
+      input: { browsingLevel: 1, limit: 10, sort: 'Newest', disablePoi: true } as never,
+      user: { id: 7 } as never,
+      heldViewer,
+    }).catch(() => undefined); // only the feed query matters here
+    expect(poiOwner(capturedQueries[0])).toBe(bound);
   });
 });

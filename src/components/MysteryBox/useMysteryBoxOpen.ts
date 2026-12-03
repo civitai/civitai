@@ -73,9 +73,14 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
     else if ('seller' in source)
       utils.mysteryBox.getForSeller.setData({ sellerId: source.seller }, patch);
   };
-  const recordPurchase = (boxDefinitionId: number, boxItemIds: string[]) => {
+  const recordPurchase = (boxDefinitionId: number, boxItemIds: string[], blue: boolean) => {
     patchViews((views) =>
-      views?.map((view) => {
+      views?.map((current) => {
+        // The Blue allowance is the buyer's for the day, across boxes.
+        const view =
+          blue && current.listing?.dailyBlue
+            ? { ...current, listing: { ...current.listing, dailyBlue: { usedToday: true } } }
+            : current;
         if (view.boxDefinitionId !== boxDefinitionId) return view;
         const added = boxItemIds.filter((id) => !view.heldBoxItemIds.includes(id));
         return added.length
@@ -160,8 +165,14 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
     }
   };
 
-  /** Buys one box, or with `pack` the view's pack, and opens the first: a pack's guaranteed box. */
-  const buyAndOpen = async (view: MysteryBoxView, { pack = false }: { pack?: boolean } = {}) => {
+  /**
+   * Buys one box, or with `pack` the view's pack, and opens the first: a pack's guaranteed box. With
+   * `blue`, the one box all in Blue, under the daily allowance.
+   */
+  const buyAndOpen = async (
+    view: MysteryBoxView,
+    { pack = false, blue = false }: { pack?: boolean; blue?: boolean } = {}
+  ) => {
     const listing = pack ? view.packListing : view.listing;
     if (!listing || busy) return;
     setResult(undefined);
@@ -172,6 +183,7 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
         shopItemId: listing.shopItemId,
         expectedUnitAmount: listing.unitAmount,
         expectedVersion: view.version,
+        ...(blue ? { payWith: 'blue' as const } : {}),
       });
     } catch {
       // The shop's hook shows why. A changed box or price shows its new odds.
@@ -186,7 +198,7 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
       return;
     }
     const { boxItemId, boxItemIds } = bought;
-    recordPurchase(view.boxDefinitionId, boxItemIds);
+    recordPurchase(view.boxDefinitionId, boxItemIds, blue);
     return open(view, boxItemId);
   };
 

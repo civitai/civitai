@@ -33,9 +33,11 @@
  * answered from the fixture's `trainingData` rows of the candidate versions; `expect.trainingDataSql`
  * pins it, its text byte for byte (feed-go hashes those exact bytes to detect drift). isRedCapableHost reads SERVER_DOMAIN_RED* from the environment set below.
  *
- * A text `query` (resolveModelSearchIds) is answered from the fixture's `search.hits`; its call (the
- * index, the text and the params) is captured and pinned as `expect.search`, which feed-go's harness
- * requires its own search call to equal.
+ * A text `query` (resolveModelSearchIds) is answered from the fixture's `search.hits`, the index's hits
+ * from the first call's offset on; its call (the index, the text and the params) is captured and
+ * pinned as `expect.search`, which feed-go's harness requires its own search call to equal. A page the
+ * catalog thinned is refilled from later hits: those calls, and the statements they lead to, are
+ * pinned in order as `expect.refills`.
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import { Prisma } from '@prisma/client';
@@ -46,6 +48,7 @@ import { generateETag } from 'next/dist/server/lib/etag';
 import type * as BlockScopeMiddleware from '~/server/middleware/block-scope.middleware';
 import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
 import type * as FliptClient from '~/server/flipt/client';
+import type * as ImageService from '~/server/services/image.service';
 import type * as MeiliClient from '~/server/meilisearch/client';
 import type * as SystemCache from '~/server/services/system-cache';
 import type * as EnvClient from '~/env/client';
@@ -72,6 +75,15 @@ const IMAGE_LOCATION = 'https://image.example.test/golden';
 const BASE_URL = 'https://site.example.test';
 
 type World = Record<string, any>;
+type GoldenSearchCall = { index: string; q: string; params: Record<string, unknown> };
+type GoldenStatement = { text: string; values: unknown };
+/** The searches after the first, and the model and training data statements after the first. */
+type Refills = {
+  search: GoldenSearchCall[];
+  sql: GoldenStatement[];
+  trainingDataSql: GoldenStatement[];
+};
+
 type Fixture = {
   name: string;
   now: string;
@@ -95,6 +107,8 @@ type Fixture = {
     trainingDataSql?: { text: string; values: unknown[] } | null;
     /** The text search's call (`index.search(q, params)`), when Node made one. */
     search?: { index: string; q: string; params: Record<string, unknown> } | null;
+    /** The refill rounds after the first search, when Node made any. */
+    refills?: Refills;
   };
 };
 
@@ -182,18 +196,16 @@ vi.mock('~/server/services/model-file.service', async (importOriginal) => ({
 }));
 
 vi.mock('~/server/services/image.service', async (importOriginal) => {
-  const { onlySelectableLevels } = await import('~/shared/constants/browsingLevel.constants');
+  const original = await importOriginal<typeof ImageService>();
   return {
-    ...(await importOriginal<Record<string, unknown>>()),
+    ...original,
     getImagesForModelVersion: vi.fn(),
-    // imagesForModelVersionsCache with its appendFn: the images at a selectable level, each image's
+    // imagesForModelVersionsCache with its appendFn: the images its own filter keeps, each image's
     // `tags` from tagIdsForImagesCache.
     getImagesForModelVersionCache: vi.fn(async (ids: number[]) => {
       const out = records(state.world.images, ids);
       for (const entry of Object.values(out)) {
-        entry.images = entry.images.filter(
-          (image: { nsfwLevel: number }) => onlySelectableLevels(image.nsfwLevel) !== 0
-        );
+        entry.images = entry.images.filter(original.isShowcaseCacheImage);
         for (const image of entry.images) {
           const t = state.world.imageTags?.[image.id];
           image.tags = t && t !== 'notFound' ? t.tags : [];
@@ -255,7 +267,15 @@ vi.mock('~/server/services/paid-access.service', async (importOriginal) => ({
       new Map(
         (state.world.paidAccessGates as number[])
           .filter((id) => ids.includes(id))
-          .map((id) => [id, { earlyAccessDeadline: null, gated: true }])
+          .map((id) => [
+            id,
+            {
+              earlyAccessDeadline: null,
+              gated: true,
+              // getModelPaidAccessGates' gated versions (Hide Paid drops them from the card).
+              versionIds: (state.world.paidAccessGateVersions?.[id] ?? []) as number[],
+            },
+          ])
       )
   ),
   bustPaidAccessCache: vi.fn(),
@@ -344,8 +364,9 @@ vi.mock('~/server/middleware/block-scope.middleware', async (importOriginal) => 
 });
 vi.mock('@civitai/next-axiom', () => ({ withAxiom: (handler: any) => handler }));
 // The text search (resolveModelSearchIds): the call is captured, its params as JSON.stringify sends
-// them (undefined members dropped), and answered with the fixture's `search.hits`, in order. A
-// fixture without `search` has no search answer: a call then fails the case.
+// them (undefined members dropped), and answered with the fixture's `search.hits` from the first
+// call's offset: a call at `offset` gets the `limit` hits from there. A fixture without `search` has
+// no search answer: a call then fails the case.
 vi.mock('~/server/meilisearch/client', async (importOriginal) => ({
   ...(await importOriginal<typeof MeiliClient>()),
   searchClient: {
@@ -354,7 +375,8 @@ vi.mock('~/server/meilisearch/client', async (importOriginal) => ({
         state.search.push({ index, q, params: JSON.parse(JSON.stringify(params)) });
         const hits = state.world.search?.hits as number[] | undefined;
         if (!hits) throw new Error('the fixture has no search answer');
-        return { hits: hits.map((id) => ({ id })) };
+        const at = Number(params.offset ?? 0) - Number(state.search[0].params.offset ?? 0);
+        return { hits: hits.slice(at, at + Number(params.limit)).map((id) => ({ id })) };
       },
     }),
   },
@@ -451,13 +473,26 @@ describe('feed-go /api/v1/models golden fixtures: the real Node answer', () => {
           }
         : null;
       const search = state.search[0] ?? null;
-      const actual = { status: res.statusCode, body, sql, trainingDataSql, search };
-      expect(state.sql.length, `${file}: one model statement at most`).toBeLessThanOrEqual(1);
-      expect(state.search.length, `${file}: one search call at most`).toBeLessThanOrEqual(1);
-      expect(
-        state.trainingDataSql.length,
-        `${file}: one training data statement at most`
-      ).toBeLessThanOrEqual(1);
+      const refills: Refills | undefined =
+        state.search.length > 1
+          ? {
+              search: state.search.slice(1),
+              sql: state.sql
+                .slice(1)
+                .map((s) => ({ text: normalizeSql(s.text), values: jsonValue(s.values) })),
+              trainingDataSql: state.trainingDataSql
+                .slice(1)
+                .map((s) => ({ text: s.text, values: jsonValue(s.values) })),
+            }
+          : undefined;
+      const actual = { status: res.statusCode, body, sql, trainingDataSql, search, refills };
+      if (!refills) {
+        expect(state.sql.length, `${file}: one model statement at most`).toBeLessThanOrEqual(1);
+        expect(
+          state.trainingDataSql.length,
+          `${file}: one training data statement at most`
+        ).toBeLessThanOrEqual(1);
+      }
       const want = f.expect.trainingDataSql;
       expect(
         actual,
@@ -467,6 +502,7 @@ describe('feed-go /api/v1/models golden fixtures: the real Node answer', () => {
           sql,
           trainingDataSql,
           search,
+          ...(refills ? { refills } : {}),
         })}`
       ).toEqual({
         status: f.expect.status ?? 200,
@@ -474,6 +510,12 @@ describe('feed-go /api/v1/models golden fixtures: the real Node answer', () => {
         sql: f.expect.sql ? { ...f.expect.sql, text: normalizeSql(f.expect.sql.text) } : null,
         trainingDataSql: want ?? null,
         search: f.expect.search ?? null,
+        refills: f.expect.refills
+          ? {
+              ...f.expect.refills,
+              sql: f.expect.refills.sql.map((s) => ({ ...s, text: normalizeSql(s.text) })),
+            }
+          : undefined,
       });
     },
     120_000

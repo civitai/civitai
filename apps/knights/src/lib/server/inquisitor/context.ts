@@ -9,8 +9,11 @@ import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { KNIGHTS_NSFW_LEVEL_QUESTION } from '@civitai/shared/new-order';
 import { civitaiSiteUrl } from '../site-url';
-import { servableReviews, type ReviewOffer } from './review.service';
+import { countServableReviews, type ReviewOffer } from './review.service';
+import { DEFAULT_SKILL_CHECKS } from '../skill-check/config';
 import { failClosed } from '../skill-check/eligible';
+import { levelNeeds, servingPlan } from '../skill-check/quota';
+import { BUCKET_LEVELS } from '../queue/feed';
 
 export type ReviewSidebar = {
   /** The players' settled level, by its label. */
@@ -83,20 +86,31 @@ export async function reviewSidebar(
 
 export type ModeratorStats = {
   votesThisWeek: number;
-  /** Open reviews this moderator could be served now, up to `WAITING_CAP`; null when that cannot be read. */
+  /**
+   * Open reviews this moderator could be served now, counting on each level no more than its share of the pool still
+   * needs, up to `WAITING_CAP`; null when that cannot be read.
+   */
   waiting: number | null;
   /** More than `WAITING_CAP` are waiting. */
   waitingMore: boolean;
+  /** `waiting` per level (keyed by level flag, every level present), each up to `WAITING_CAP`; null when `waiting` is. */
+  waitingByLevel: Record<string, number> | null;
   /** Of the closed reviews they voted on, the share the other moderator gave the same level; null with none. */
   agreementRate: number | null;
 };
 
 const WEEK_MS = 7 * 86_400_000;
 export const WAITING_CAP = 1000;
+const WAITING_TIMEOUT_MS = 5_000;
 
 export async function moderatorStats(
   db: Kysely<DB>,
-  { moderatorId, now }: { moderatorId: number; now: Date }
+  {
+    moderatorId,
+    now,
+    poolCap = DEFAULT_SKILL_CHECKS.poolCap,
+    skipped = [],
+  }: { moderatorId: number; now: Date; poolCap?: number; skipped?: readonly number[] }
 ): Promise<ModeratorStats> {
   const [week, waiting, closed] = await Promise.all([
     db
@@ -105,22 +119,34 @@ export async function moderatorStats(
       .where('moderatorId', '=', moderatorId)
       .where('createdAt', '>=', utc(new Date(now.getTime() - WEEK_MS)))
       .executeTakeFirstOrThrow(),
-    // Only the reviews this moderator could be served now, counted up to a cap; unreadable, unknown (fail closed).
+    // Only the reviews this moderator could be served now: on each short level, pairs to finish up to what it is short
+    // and new reviews up to the pairs it still needs to start. Counted up to a cap; unreadable, unknown (fail closed).
     failClosed(
       db,
       'review-stats',
       () =>
-        readWithoutJit(db, (q) =>
-          q
-            .selectFrom(
-              servableReviews(q, moderatorId, now)
-                .select('r.id')
-                .limit(WAITING_CAP + 1)
-                .as('w')
-            )
-            .select(sql<number>`count(*)::int`.as('n'))
-            .executeTakeFirstOrThrow()
-        ),
+        readWithoutJit(db, async (q) => {
+          await sql.raw(`SET LOCAL statement_timeout = ${WAITING_TIMEOUT_MS}`).execute(q);
+          const plan = servingPlan(await levelNeeds(q, poolCap));
+          const counts = [
+            ...plan.finish.map((n) => ({ voted: true, level: n.level, cap: n.open })),
+            ...plan.start.map((n) => ({ voted: false, level: n.level, cap: n.need })),
+          ].map(({ level, cap, ...rest }) => ({
+            ...rest,
+            levels: [level],
+            cap: Math.min(cap, WAITING_CAP + 1),
+          }));
+          const byLevel: Record<string, number> = Object.fromEntries(
+            BUCKET_LEVELS.map((level) => [String(level), 0])
+          );
+          for (const { cap, ...filter } of counts) {
+            const found = (
+              await countServableReviews(q, moderatorId, now, cap, { ...filter, skipped })
+            ).n;
+            byLevel[filter.levels[0]] += found;
+          }
+          return { n: Object.values(byLevel).reduce((sum, found) => sum + found, 0), byLevel };
+        }),
       null
     ),
     db
@@ -138,6 +164,11 @@ export async function moderatorStats(
     votesThisWeek: Number(week.n),
     waiting: waiting ? Math.min(Number(waiting.n), WAITING_CAP) : null,
     waitingMore: waiting ? Number(waiting.n) > WAITING_CAP : false,
+    waitingByLevel: waiting
+      ? Object.fromEntries(
+          Object.entries(waiting.byLevel).map(([level, n]) => [level, Math.min(n, WAITING_CAP)])
+        )
+      : null,
     agreementRate: Number(closed.n) > 0 ? Number(closed.agreed) / Number(closed.n) : null,
   };
 }

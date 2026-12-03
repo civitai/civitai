@@ -1,14 +1,24 @@
-import { sql, type Kysely, type Transaction } from 'kysely';
+import {
+  sql,
+  type ExpressionBuilder,
+  type Kysely,
+  type QueryCreator,
+  type Transaction,
+} from 'kysely';
 import { ESCALATED_FROM_LEVEL_META_KEY, readWithoutJit } from '@civitai/db/knights';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { KNIGHTS_NSFW_LEVEL_QUESTION } from '@civitai/shared/new-order';
+import { logToAxiom } from '../axiom';
 import { metrics, type ReviewOutcome } from '../metrics';
 import { readImageState } from '../queue/image-state';
 import { hasBlockMarker, moderatorRuling, type ImageState } from '../queue/resolution';
 import { failClosed, skillCheckEligible, skillCheckLasting } from '../skill-check/eligible';
 import type { SkillCheckReadSite } from '../metrics';
+import { DEFAULT_SKILL_CHECKS } from '../skill-check/config';
 import { addSkillCheck } from '../skill-check/pool';
+import { atLevel, levelNeeds, reviewHasVote, servingPlan } from '../skill-check/quota';
+import { recordSkip, type SkipStore } from '../skips';
 import { OverrideWriteError } from './override-error';
 
 type Executor = Kysely<DB> | Transaction<DB>;
@@ -235,15 +245,15 @@ export type ReviewOffer = {
 
 const SERVE_BATCH_PER_QUEUE = 20;
 
-/**
- * Open reviews this moderator may vote on: not claimed by another, not their own image, not voted on by them, and on an
- * image that passes the safety exclusions now (so held reviews never fill a batch). Exported for the waiting count.
- */
-export const servableReviews = (db: Kysely<DB>, moderatorId: number, now: Date) =>
+/** The review half of `servableReviews`: open, not claimed by another, not voted on or skipped (`skipped`) by this moderator. */
+const openReviewsFor = (
+  db: QueryCreator<DB>,
+  moderatorId: number,
+  now: Date,
+  skipped: readonly number[] = []
+) =>
   db
     .selectFrom('KnightsInquisitorReview as r')
-    .innerJoin('Image as img', 'img.id', 'r.imageId')
-    .innerJoin('Post as p', 'p.id', 'img.postId')
     .where('r.status', '=', 'open')
     .where((eb) =>
       eb.or([
@@ -252,7 +262,6 @@ export const servableReviews = (db: Kysely<DB>, moderatorId: number, now: Date) 
         eb('r.claimExpiresAt', '<=', utc(now)),
       ])
     )
-    .where('img.userId', 'is distinct from', moderatorId)
     .where((eb) =>
       eb.not(
         eb.exists(
@@ -264,18 +273,72 @@ export const servableReviews = (db: Kysely<DB>, moderatorId: number, now: Date) 
         )
       )
     )
-    .where((eb) => skillCheckEligible(eb));
+    .$if(skipped.length > 0, (qb) => qb.where('r.id', 'not in', skipped));
+
+type ImageBuilder = ExpressionBuilder<DB & { img: DB['Image']; p: DB['Post'] }, 'img' | 'p'>;
+
+/** The image half of `servableReviews`: not this moderator's own, and passing the safety exclusions now. */
+const servableReviewImage = (eb: ImageBuilder, moderatorId: number) =>
+  eb.and([eb('img.userId', 'is distinct from', moderatorId), skillCheckEligible(eb)]);
+
+/**
+ * Open reviews this moderator may vote on: not claimed by another, not their own image, not voted on by them, and on an
+ * image that passes the safety exclusions now (so held reviews never fill a batch).
+ */
+export const servableReviews = (
+  db: Kysely<DB>,
+  moderatorId: number,
+  now: Date,
+  skipped: readonly number[] = []
+) =>
+  openReviewsFor(db, moderatorId, now, skipped)
+    .innerJoin('Image as img', 'img.id', 'r.imageId')
+    .innerJoin('Post as p', 'p.id', 'img.postId')
+    .where((eb) => servableReviewImage(eb, moderatorId));
+
+/**
+ * `servableReviews` with (`voted`) or without another moderator's vote, at one of `levels`, counted up to `cap`. The
+ * open reviews are read first and each image checked on its own: as a plain join, a large limit tips the planner into
+ * evaluating the image gate over every image on the site.
+ */
+export const countServableReviews = (
+  db: Kysely<DB>,
+  moderatorId: number,
+  now: Date,
+  cap: number,
+  { voted, levels, skipped = [] }: { voted: boolean; levels: string[]; skipped?: readonly number[] }
+) =>
+  db
+    .with(
+      (wb) => wb('candidate').materialized(),
+      (q) =>
+        openReviewsFor(q, moderatorId, now, skipped)
+          .where('r.consensusValue', 'in', levels)
+          .where((eb) => (voted ? reviewHasVote(eb) : eb.not(reviewHasVote(eb))))
+          .select(['r.id', 'r.imageId'])
+    )
+    .selectFrom((q) =>
+      q
+        .selectFrom('candidate as c')
+        .crossJoinLateral((eb) =>
+          eb
+            .selectFrom('Image as img')
+            .innerJoin('Post as p', 'p.id', 'img.postId')
+            .select(sql<number>`1`.as('one'))
+            .whereRef('img.id', '=', 'c.imageId')
+            .where((w) => servableReviewImage(w, moderatorId))
+            .limit(1)
+            .as('ok')
+        )
+        .select('c.id')
+        .limit(cap)
+        .as('w')
+    )
+    .select(sql<number>`count(*)::int`.as('n'))
+    .executeTakeFirstOrThrow();
 
 const hasVote = (exists: boolean) => (qb: ReturnType<typeof servableReviews>) =>
-  qb.where((eb) => {
-    const voted = eb.exists(
-      eb
-        .selectFrom('KnightsInquisitorVote as v')
-        .select(sql<number>`1`.as('one'))
-        .whereRef('v.reviewId', '=', 'r.id')
-    );
-    return exists ? voted : eb.not(voted);
-  });
+  qb.where((eb) => (exists ? reviewHasVote(eb) : eb.not(reviewHasVote(eb))));
 
 /** Open reviews the close sweep checks per run. */
 export const INELIGIBLE_SWEEP_BATCH = 200;
@@ -424,24 +487,44 @@ export async function expireBeyondCap(
 }
 
 /**
- * The next review for this moderator: one another moderator already voted on first (oldest first), then the newest
- * unvoted one, each read as one bounded batch of reviews on images that pass the safety exclusions now. A candidate the
- * per-image checks rule out for good is closed `excluded` on the way. `unreadable`: the safety exclusions could not be read
- * (fail closed: nothing is served).
+ * The next review for this moderator, balanced across level buckets (`servingPlan`): one another moderator already voted
+ * on, on a level still short of its share of the pool (oldest first), then the newest unvoted one on the level furthest
+ * below its share. A level at its share is not served. Each is read as one bounded batch of reviews on images that pass
+ * the safety exclusions now. A candidate the per-image checks rule out for good is closed `excluded` on the way.
+ * `unreadable`: the safety exclusions could not be read (fail closed: nothing is served).
  */
 export async function nextReview(
   db: Kysely<DB>,
-  { moderatorId, now = new Date() }: { moderatorId: number; now?: Date }
+  {
+    moderatorId,
+    now = new Date(),
+    poolCap = DEFAULT_SKILL_CHECKS.poolCap,
+    skipped = [],
+    level,
+  }: {
+    moderatorId: number;
+    now?: Date;
+    poolCap?: number;
+    skipped?: readonly number[];
+    /** Serve only reviews at this level (a `consensusValue`), under the same shares. */
+    level?: string | null;
+  }
 ): Promise<ReviewOffer | 'unreadable' | null> {
   const unreadable = 'unreadable' as const;
   const served = await failClosed<ReviewOffer | typeof unreadable | null>(
     db,
     'review-serve',
     async () => {
-      for (const voted of [true, false]) {
+      const plan = servingPlan(atLevel(await levelNeeds(db, poolCap), level));
+      const passes = [
+        { voted: true, levels: plan.finish.map((n) => n.level) },
+        ...plan.start.map((n) => ({ voted: false, levels: [n.level] })),
+      ].filter((pass) => pass.levels.length > 0);
+      for (const { voted, levels } of passes) {
         const batch = await readWithoutJit(db, (q) =>
-          servableReviews(q, moderatorId, now)
+          servableReviews(q, moderatorId, now, skipped)
             .$call(hasVote(voted))
+            .where('r.consensusValue', 'in', levels)
             .select([
               'r.id',
               'r.queueItemId',
@@ -592,14 +675,25 @@ export async function castReviewVote(
     const image = await readImageState(db, first.review.imageId);
     const landed =
       !!image && String(image.nsfwLevel) === input.answer && moderatorRuling(image) !== null;
-    console.error("knights: could not confirm the moderators' level was written", {
-      reviewId: input.reviewId,
-      landed,
-      error,
+    const known = error instanceof OverrideWriteError;
+    const ambiguous = !known || error.ambiguous;
+    void logToAxiom({
+      type: landed ? 'info' : 'error',
+      name: 'knights-inquisitor-override-failed',
+      message: "The moderators' level could not be confirmed as written",
+      payload: {
+        reviewId: input.reviewId,
+        imageId: first.review.imageId,
+        moderatorId: input.moderatorId,
+        level: Number(input.answer),
+        status: known ? error.status : null,
+        ambiguous,
+        landed,
+        error: error instanceof Error ? error.message : String(error),
+      },
     });
     if (!landed) {
       await releaseClaim(db, input.reviewId, input.moderatorId);
-      const ambiguous = !(error instanceof OverrideWriteError) || error.ambiguous;
       return { status: 'rejected', reason: ambiguous ? 'override-uncertain' : 'override-failed' };
     }
   }
@@ -820,5 +914,61 @@ export async function sendToInquisitor(
     }
     await closeReview(trx, review.id, 'excluded', now);
     return { status: 'sent' as const };
+  });
+}
+
+/**
+ * Passes over an open review: it stays open for the other moderators, and this one is not served it again. Kept in the
+ * players' skip store, so like theirs a skip lapses with the store's cap and expiry.
+ */
+export async function skipReview(
+  db: Kysely<DB>,
+  input: { reviewId: number; moderatorId: number },
+  deps: { now: () => Date; store: SkipStore }
+): Promise<{ status: 'skipped' } | { status: 'rejected'; reason: 'not-found' | 'not-open' }> {
+  const review = await db
+    .selectFrom('KnightsInquisitorReview')
+    .select('status')
+    .where('id', '=', input.reviewId)
+    .executeTakeFirst();
+  if (!review) return { status: 'rejected', reason: 'not-found' };
+  if (review.status !== 'open') return { status: 'rejected', reason: 'not-open' };
+  // Like the players' skips: a store that is down only means the review may be served again.
+  await recordSkip(
+    deps.store,
+    input.moderatorId,
+    { kind: 'review', id: input.reviewId },
+    deps.now()
+  );
+  return { status: 'skipped' };
+}
+
+/**
+ * Rules an open review out as a skill check: closed `excluded` with no check added. The image keeps its level and the
+ * queue item is left alone, so the players' consensus stands.
+ */
+export async function dismissReview(
+  db: Kysely<DB>,
+  input: { reviewId: number; moderatorId: number },
+  deps: { now: () => Date }
+): Promise<
+  { status: 'dismissed' } | { status: 'rejected'; reason: 'not-found' | 'not-open' | 'claimed' }
+> {
+  const now = deps.now();
+  return db.transaction().execute(async (trx) => {
+    const review = await trx
+      .selectFrom('KnightsInquisitorReview')
+      .select(['id', 'status', 'claimedBy', 'claimExpiresAt'])
+      .where('id', '=', input.reviewId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!review) return { status: 'rejected' as const, reason: 'not-found' as const };
+    if (review.status !== 'open')
+      return { status: 'rejected' as const, reason: 'not-open' as const };
+    // A moderator mid-override holds it: their level may be on its way to the image.
+    if (claimHeldByOther(review, input.moderatorId, now))
+      return { status: 'rejected' as const, reason: 'claimed' as const };
+    await closeReview(trx, review.id, 'excluded', now);
+    return { status: 'dismissed' as const };
   });
 }

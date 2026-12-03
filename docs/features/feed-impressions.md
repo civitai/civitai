@@ -66,7 +66,8 @@ placeholder records an impression like any other. Every shell behaves this way.
 card became visible, not when its second elapsed: the image-detail dialog rewrites
 the URL to `/images/<id>` while the feed beneath it stays mounted, so reading it
 at the end credited hub and model-page cards to `images`. Paths whose first
-segment is not in `IMPRESSION_SURFACES` record `other`.
+segment is not in `IMPRESSION_SURFACES` (`src/shared/constants/track.constants.ts`)
+record `other`.
 
 **A card can present more than one entity.** A model card shows a model *and*
 whichever cover image the viewer's browsing level selected — two different
@@ -127,6 +128,55 @@ several small inserts. All of these are bounded and none change the row count, b
 counts.
 
 ## Sizing
+
+### Measured on live traffic: the estimate below was too high
+
+The estimate in the next section was measured against live traffic and came out several times too
+high. It overstated the rows per day, the insert rate relative to `views`, and the steady-state
+storage. Entities per session was the one input that held up. Use the shape below, not the
+estimate's absolute numbers, and re-measure before sizing a new surface.
+
+**Why the estimate was high.** It credited `/images` with card-rendering page-views that are
+mostly `/images/<id>` detail pages. A detail page renders a single image and no feed, so it
+contributes almost no impressions. Only the `/images` index renders a feed. The surface the whole
+estimate was built around was a small fraction of what was assumed.
+
+The error was about *which pages render cards*, never about user behaviour. **Before sizing a feed
+feature, `GROUP BY path` — do not reason from the route prefix.**
+
+On live traffic `models` dominates the surface spread, and `home` shows up, which confirms the
+homepage is covered with no homepage-specific code. `images` is nearly absent, which is expected
+for the reason above, not a bug. The incremental `daily_impressions` view populated correctly, and active parts fell rather than
+grew, so merges kept ahead of ingest.
+
+`content-visibility: auto` does **not** hide cards from the observer. `/models` is the top
+surface and `ModelsInfinite` renders through `MasonryColumnsVirtual`, the path that was feared
+would produce silent zeros.
+
+### Creator attribution: verified on live data
+
+The `impressions_daily_by_owner_mv` refresh ran against real rows for the first time: the
+model-ownership `argMinIf` aggregate and the id-restricted `images_created` dedupe had never been
+exercised before. The refresh was clean, with no exception, and the large majority of image and
+model impressions attributed. The shortfall is the designed behaviour, not loss: entities whose
+owner cannot be resolved are dropped by `HAVING ownerId != 0` rather than attributed to nobody.
+**Check the attributed share, not just that the refresh succeeded** — a join that silently drops
+rows still reports success.
+
+### Cost on ClickHouse, measured
+
+At full traffic impression inserts were a negligible share of ClickHouse's CPU work, with a tiny
+peak insert memory. It is that cheap because of the batching, not the volume: a small number of
+insert queries carry many rows each. Without the client-side array batching and `async_insert`
+it would be one insert per row, and *that* is the version that would have hurt — part count, never
+row count, is the binding constraint.
+
+### The original estimate, kept for the reasoning
+
+> **Superseded figures.** This section, "The numbers" and "Is 320M rows/day a problem for
+> ClickHouse?" are the pre-launch estimate. Their absolute figures (~320M rows/day, ~10x the
+> `views` insert rate, ~70 GB steady state) were several times too high; the live measurement above
+> replaces them. The reasoning, the per-surface method and the dial still stand.
 
 ⚠️ **An earlier version of this section was wrong by roughly 5x, and the way it was
 wrong is worth keeping.** It sized the feature on *index feeds* — `/images`,

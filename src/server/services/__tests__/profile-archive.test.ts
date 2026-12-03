@@ -61,6 +61,8 @@ const snapshot: ProfileClearSnapshot = {
     location: null,
     showcaseSections: [],
     showcaseItems: [],
+    about: null,
+    folderRows: null,
   },
 };
 

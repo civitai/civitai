@@ -2,7 +2,7 @@
 
 Moved from `apps/knights/CLAUDE.md`. The enqueue contract lives in the main app: `src/server/services/knights/enqueue.service.ts`.
 
-The enqueue contract is `{ source, questionKey, items: [{ imageId, priority: 1|2|3, minRank?, votesNeeded?, expiresAt?, prediction? }] }`.
+The enqueue contract is `{ source, questionKey, items: [{ imageId, priority: 0|1|2|3, minRank?, votesNeeded?, expiresAt?, prediction? }] }`. Priority 0 is used only by restricted review (below); the moderator endpoint's item input accepts 1-3.
 It is implemented once, in the main app: `src/server/services/knights/enqueue.service.ts` (`enqueueKnightsItems`, one batch insert).
 Per item it answers `enqueued` | `duplicate` | `refused` (refusal reasons: see the result type in `enqueue.service.ts`). Defaults and the stage-rank rule match `enqueueItem` here; the stage ranks and TTL live in
 `@civitai/shared/new-order`. An open, Inquisitor or Ruling item for the same question and image makes a new one a duplicate; the partial unique
@@ -52,6 +52,21 @@ index `KnightsQueueItem_open_question_image_key` (migration `20261210120000_knig
   `updateImageNsfwLevel` (activity `setNsfwLevel`), the item closes (`moderator-ruled`) and its pending votes are graded against that level, Blocked included.
   A triage page: J/K move, 1 to 5 rate PG to XXX, 6 is Blocked, which asks for a reason from the Knights' list (`KNIGHTS_BLOCK_REASONS`, picked by
   digit) and records it on the image as `metadata.nsfwLevelReason` (`Inquisitor ruling: <reason>`); other levels record no reason.
+- Restricted review (`restricted-review`, priority 0; `src/server/services/knights/restricted-review.ts`): R-rated images hidden only by a
+  base-model mature restriction (`Image.modelRestricted`, see [NSFW license restrictions](../nsfw-license-restrictions.md)). Its selector,
+  `restrictedReviewCandidates`, takes restricted, unlocked, scanned images at one level that pass `servableImage`, so an image with any other
+  hold is never queued. New ones are queued when the post goes live or leaves Private, or images move to a live post
+  (before the owner-rating half), when a scan lands on a live post, and when a
+  restriction is flagged on live images (the newest 100 per call, taken from the newest 1,000 a resource write flags, and per run of the hourly
+  reconcile); all of these stop while the sources switch
+  is off, and none waits on the rates or `maxOpen`. Knights serves priority 0 before every other priority, after escalated items
+  ([queue escalation](knights-queue-escalation.md)), so while a batch is open other work waits for the players it reaches. The backlog is queued by hand:
+  `POST /api/mod/knights/enqueue` with `{ mode: "restrictedReview", level: 4, limit (≤ 2000), dryRun }` (R only), and
+  `{ mode: "closeRestrictedReview", dryRun }` closes every open, unwritten or Inquisitor restricted-review item (not one a moderator is ruling),
+  after which the backlog mode can queue those images again. A consensus below R unhides the image; every unhide is logged as a
+  `setNsfwLevelKono` ModActivity row with `details.lifted = true`, and `POST /api/mod/knights/restricted-review-revert`
+  (`{ since, until?, imageIds?, dryRun }`, moderators) puts the logged images that are still at the Knights level back to their earlier level,
+  one at a time, moderator-locked.
 - Dev queue: with the migration applied to your local database, `cd apps/knights && pnpm run dev:enqueue-recent [count]` enqueues the newest eligible
   images (scanned, unlocked, and servable: published, level not 0 or Blocked, no block marker, no review hold; default 50, max 1000) as source `dev-backfill`. It reads `DATABASE_URL` from
   `apps/knights/.env`, is safe to repeat, and refuses to run unless the host is `localhost` or `127.0.0.1`.
@@ -80,8 +95,10 @@ The game-tuning variables Knights read from its environment can also be saved un
 `system:knights-v2-sources` key (no new key; the main app ignores it). Fields, each overriding the variable named:
 `hiddenCheckRate` (`KNIGHTS_HIDDEN_CHECK_RATE`, 0-1, 0 stops serving skill checks), `hiddenCheckFailureWindowHours` (`>0`),
 `hiddenCheckSevereDistance` (whole number `>0`), `hiddenCheckSettleDelayMinutes` (`>=0`), `hiddenCheckRetireMinAnswers` (whole number
-`>0`), `hiddenCheckRetireFailureRate` (`>0` to 1), `yesNoStretch` (whole number `>0`), `yesNoMaxAgeDays` (`>0`), and the booleans
-`apprenticeSmites` (`KNIGHTS_APPRENTICE_SMITES`), `shopDisabled` (`KNIGHTS_SHOP_DISABLED`), `conversionDisabled`
+`>0`), `hiddenCheckRetireFailureRate` (`>0` to 1), `yesNoStretch` (whole number `>0`), `yesNoMaxAgeDays` (`>0`), `yesNoReportThreshold`
+(`KNIGHTS_YESNO_REPORT_THRESHOLD`, whole number `>0`, default 5: distinct reporters that pull a yes/no question, [reports](knights-yesno-questions.md#reports)), and the booleans
+`yesNoPlayerDefault` (`KNIGHTS_YESNO_PLAYER_DEFAULT`, `on` turns it on; off without either: whether a player who never set the
+questions switch in Knights settings gets yes/no questions), `apprenticeSmites` (`KNIGHTS_APPRENTICE_SMITES`), `shopDisabled` (`KNIGHTS_SHOP_DISABLED`), `conversionDisabled`
 (`KNIGHTS_CONVERSION_DISABLED`) and `signalsDisabled` (`KNIGHTS_SIGNALS_DISABLED`, [live updates](knights-live-updates.md)), plus the harvest's `harvest` (boolean, true runs it; overrides `KNIGHTS_HARVEST`, which without a
 saved value runs the harvest when unset, `on`, `true` or `1`) and `harvestHiddenCheckShare` (`KNIGHTS_HARVEST_HIDDEN_CHECK_SHARE`, 0-1).
 The harvest job reads both per run. The [in-game inquisitor](knights-inquisitor.md) pool adds `skillCheckPoolCap`

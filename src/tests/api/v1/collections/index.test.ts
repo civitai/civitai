@@ -345,6 +345,30 @@ describe('GET /api/v1/collections/[id] (detail)', () => {
     });
   });
 
+  it('404s for a public playlist, as for a missing collection, until music is public', async () => {
+    mockGetUserCollectionPermissionsById.mockResolvedValue({
+      read: true,
+      write: false,
+      manage: false,
+    });
+    mockGetCollectionById.mockResolvedValue({
+      id: 56,
+      name: 'mixtape',
+      type: 'Music',
+      read: CollectionReadConfiguration.Public,
+      userId: 2,
+      user: { id: 2, username: 'bob' },
+      image: null,
+      tags: [],
+    });
+    const { req, res } = createMocks({ query: { id: '56' } });
+
+    await detailHandler(req, res);
+
+    expect(res._getStatusCode()).toBe(404);
+    expect(JSON.stringify(res._getJSONData())).not.toContain('mixtape');
+  });
+
   it('404s (via handleEndpointError) when the collection row is gone despite a permission grant', async () => {
     mockGetUserCollectionPermissionsById.mockResolvedValue({
       read: true,

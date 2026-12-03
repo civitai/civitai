@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
+import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { isEqual } from 'lodash-es';
@@ -615,7 +616,7 @@ export const submitCreatorShopItem = async ({
   const { checks, imageMeta, imageHash, allPassed } = await validateArtwork(imageUrl, cosmeticType);
   if (!allPassed)
     throw throwBadRequestError('Artwork does not meet the requirements for this cosmetic type');
-  await assertClientImageUrlsUsable({ urls: [imageUrl], userId, shopRow: {} });
+  await assertClientImageUrlsUsable({ urls: [imageUrl], userId, shopRow: {}, site: 'shop-item' });
   await assertShopArtworkKeysIssued({ urls: [imageUrl], userId });
 
   // Reject duplicate artwork before charging the fee.
@@ -899,6 +900,7 @@ export const updateCreatorShopItem = async ({
     if (!allPassed)
       throw throwBadRequestError('Artwork does not meet the requirements for this cosmetic type');
     await assertClientImageUrlsUsable({
+      site: 'shop-item',
       urls: [imageUrl],
       userId: existing.cosmetic.createdById ?? userId,
       shopRow: { cosmeticId: existing.cosmeticId },
@@ -3302,6 +3304,15 @@ export const updateCreatorShopSettings = async ({
   servicesEnabled = false,
   ...patch
 }: UpdateCreatorShopSettingsInput & { userId: number; servicesEnabled?: boolean }) => {
+  if (patch.coverImageId != null) {
+    // primary: the image's owner as of this write.
+    const owned = await dbWrite.image.findFirst({
+      where: { id: patch.coverImageId, userId },
+      select: { id: true },
+    });
+    if (!owned) throw throwBadRequestError('Choose one of your own images as the cover.');
+    await assertNotDealFileImages([patch.coverImageId], 'used here');
+  }
   // The merge happens in Postgres, over the stored column. Reading the blob into JS
   // and writing the whole object back replaced every other settings key with the value
   // it held at read time, discarding any write that landed in between (a notice

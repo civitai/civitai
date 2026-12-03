@@ -62,6 +62,7 @@ import { rateLimited } from '~/server/utils/shadow-sampler';
 import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
 import { CACHED_FLAG_GATE_REFRESH_MS } from '~/server/utils/cached-flag-gate';
 import { isAppSubListingId, isSubListingCard } from '~/shared/constants/app-sub-listing.constants';
+import { redactPrivateMediaText } from '~/server/services/apps/shared-private-media-urls';
 
 /** What the `app-listings-read-model` flag says to do with a store grid or REST list page. */
 export type ReadModelMode = 'database' | 'shadow' | 'serve';
@@ -169,6 +170,9 @@ const readModelCardSchema = z.object({
   contentRating: z.string().nullable(),
   iconUrl: z.string().nullable(),
   coverUrl: z.string().nullable(),
+  // Present only for a video cover (`coverUrl` is then its still); absent from an image cover's
+  // card, and from a read model that predates the field.
+  coverVideoUrl: z.string().nullable().optional(),
   creator: z
     .object({ id: z.number(), username: z.string().nullable(), image: z.string().nullable() })
     .nullable(),
@@ -342,6 +346,7 @@ export function servedCardOf(card: ReadModelCard): ListingCard | null {
     contentRating: card.contentRating,
     iconUrl: card.iconUrl,
     coverUrl: card.coverUrl,
+    coverVideoUrl: card.coverVideoUrl ?? null,
     creator: creator ? { id: creator.id, username: creator.username, image: creator.image } : null,
     recommend: {
       recommendedCount: card.recommend.recommendedCount,
@@ -368,8 +373,9 @@ export function servedSubListingCardOf(card: ReadModelSubListingCard): SubListin
   return {
     cardType: 'sub-listing',
     id: card.id,
-    name: card.name,
-    tagline: card.tagline,
+    // As the store's own hydration reads them (`subListingRowForReaders`).
+    name: redactPrivateMediaText(card.name),
+    tagline: redactPrivateMediaText(card.tagline),
     kind: card.kind,
     category: card.category,
     contentRating: card.contentRating,
@@ -398,6 +404,7 @@ export function cardFieldDiffs(db: ListingCard, rm: ReadModelCard): ReadModelCom
   check('contentRating', sameNullable(db.contentRating, rm.contentRating));
   check('iconUrl', sameNullable(db.iconUrl, rm.iconUrl));
   check('coverUrl', sameNullable(db.coverUrl, rm.coverUrl));
+  check('coverVideoUrl', sameNullable(db.coverVideoUrl, rm.coverVideoUrl));
   check(
     'creator',
     db.creator === null || rm.creator === null
@@ -629,7 +636,11 @@ export type ListingsShadowDeps = {
   /** `decodeListingCursor`. */
   decodeCursor: (cursor: string | undefined) => DecodedDbCursor | Promise<DecodedDbCursor>;
   /** `encodeListingCursor`. */
-  encodeCursor: (sortKey: string, id: string, mean?: number) => string | Promise<string>;
+  encodeCursor: (
+    sortKey: string,
+    id: string,
+    mean?: number
+  ) => string | undefined | Promise<string | undefined>;
   /** `listAvailableListings`: the database page a served page is compared with. */
   dbPage: (input: ListAppListingsInput, opts: ListAvailableListingsOpts) => Promise<ListingPage>;
   /** `listStoreListingsBySlugs`: what the database shows this viewer of `slugs`. */

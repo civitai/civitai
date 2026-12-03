@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto';
 import { sql, type Kysely, type Transaction } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { slotOf, unit } from '../hidden/hidden.service';
-import { notHiddenCreator } from '../queue/queue.service';
+import { hiddenAxesOf } from '../knights-tag-groups';
+import { hiddenTagGroups } from '../player-prefs';
+import { servedTo } from '../queue/queue.service';
 import { stagesWorkedBy } from '../queue/ranks';
 import { isRank } from '../ranks';
 import { headingOf } from './headings';
@@ -25,6 +27,8 @@ export type YesNoOffer = {
   category: { heading: string };
   /** Set only on the first question of a stretch. */
   banner: { heading: string } | null;
+  /** The player may report it: every question but a tag review item. */
+  reportable: boolean;
 };
 
 function unanswered(
@@ -39,7 +43,7 @@ function unanswered(
       .where('i.questionKey', '=', axis)
       .where('i.minRank', 'in', stages)
       .where('img.userId', 'is distinct from', userId)
-      .where(notHiddenCreator(userId))
+      .where(servedTo(userId))
       .$if(exclude.length > 0, (qb) => qb.where('i.id', 'not in', exclude))
       .where((eb) =>
         eb.not(
@@ -49,6 +53,18 @@ function unanswered(
               .select(sql<number>`1`.as('one'))
               .whereRef('v.itemId', '=', 'i.id')
               .where('v.playerId', '=', userId)
+          )
+        )
+      )
+      // A player who reported a question is never dealt it again, whatever becomes of the report.
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom('KnightsQuestionReport as qr')
+              .select(sql<number>`1`.as('one'))
+              .whereRef('qr.itemId', '=', 'i.id')
+              .where('qr.playerId', '=', userId)
           )
         )
       )
@@ -162,6 +178,7 @@ export async function pickYesNo(
     if (unit(digest, 0) >= input.share) return null;
   }
 
+  const hiddenAxes = new Set(hiddenAxesOf(await hiddenTagGroups(db, input.userId)).map(axisKey));
   const axes = (
     await db
       .selectFrom('KnightsQuestion')
@@ -173,6 +190,7 @@ export async function pickYesNo(
       .execute()
   )
     .map((q) => q.key)
+    .filter((key) => !hiddenAxes.has(key))
     // The tag review axis follows its own switch; every other axis follows the share.
     .filter((key) => (key === TAG_REVIEW_KEY ? input.tagReview === true : input.share > 0));
   if (axes.length === 0) return null;
@@ -205,6 +223,7 @@ export async function pickYesNo(
       height: found.height,
       category: { heading },
       banner: axis === current ? null : { heading },
+      reportable: axis !== TAG_REVIEW_KEY,
     };
   }
   return null;

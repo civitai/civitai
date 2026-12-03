@@ -418,6 +418,8 @@ type RedMediaRenderRow = {
   slot: 'icon' | 'cover';
   image_id: number;
   url: string;
+  /** `Image.type`: a red COVER override may be a video, like the listing's own cover. */
+  type: string;
   nsfw_level: number;
   ingestion: ListingMediaImage['ingestion'];
   needs_review: string | null;
@@ -433,6 +435,7 @@ function redMediaImageFromRow(row: RedMediaRenderRow): ListingRedMediaImage {
   return {
     id: row.image_id,
     url: row.url,
+    type: row.type as ListingMediaImage['type'],
     nsfwLevel: row.nsfw_level,
     ingestion: row.ingestion,
     needsReview: row.needs_review,
@@ -469,7 +472,7 @@ export async function readListingRedMediaManyForRender(
     const access = await probeListingMediaSplitTable(db);
     if (!canReadRedSlots(access)) return out;
     const rows = await db.$queryRaw<RedMediaRenderRow[]>`
-      SELECT s.app_listing_id, s.slot, i.id AS image_id, i.url,
+      SELECT s.app_listing_id, s.slot, i.id AS image_id, i.url, i.type::text AS type,
              i."nsfwLevel" AS nsfw_level, i.ingestion::text AS ingestion,
              i."needsReview" AS needs_review, i.poi, i.minor,
              i."tosViolation" AS tos_violation, i."acceptableMinor" AS acceptable_minor,

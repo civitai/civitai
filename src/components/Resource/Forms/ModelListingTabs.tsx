@@ -24,7 +24,8 @@ import { useEffect, useState } from 'react';
 import { useFormContext, useFormState, useWatch } from 'react-hook-form';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
-import { InputRTE, InputText } from '~/libs/form';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { InputText } from '~/libs/form/inputs/InputText';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { SfwFaceCheckField, SfwFaceVerdict } from '~/server/services/model-sfw-face.service';
 import { MODEL_NAME_MAX_LENGTH } from '~/shared/constants/model-name.constants';
@@ -55,6 +56,18 @@ type ListingForm = {
 type Site = 'red' | 'com';
 
 const CHECK_DEBOUNCE_MS = 800;
+
+/** Asks before the civitai.com card is removed: by its button, or by saving an emptied title. */
+export function confirmSameCardOnBothSites(onConfirm: () => void) {
+  openConfirm({
+    title: 'Use the same card on both sites?',
+    message:
+      'The civitai.com title, description and cover are removed, and civitai.com shows the same card as civitai.red.',
+    labels: { confirm: 'Use the same card on both sites', cancel: 'Keep it' },
+    confirmProps: { color: 'red' },
+    onConfirm,
+  });
+}
 
 /**
  * The model's listing per site. The civitai.red tab holds the title and description passed in as
@@ -230,15 +243,7 @@ function ComListing({
     });
   };
 
-  const handleUseRed = () =>
-    openConfirm({
-      title: 'Use the same card on both sites?',
-      message:
-        'The civitai.com title, description and cover are removed, and civitai.com shows the same card as civitai.red.',
-      labels: { confirm: 'Use the same card on both sites', cancel: 'Keep it' },
-      confirmProps: { color: 'red' },
-      onConfirm: () => setComContent(null, null),
-    });
+  const handleUseRed = () => confirmSameCardOnBothSites(() => setComContent(null, null));
 
   const draftButton = (
     <Button
@@ -310,7 +315,7 @@ function ComListing({
           name="sfwDescription"
           label="Description"
           description="Leave it empty to show no description on civitai.com."
-          includeControls={['heading', 'formatting', 'list', 'link', 'media', 'colors']}
+          includeControls={['heading', 'formatting', 'list', 'link', 'media', 'colors', 'markdown']}
           editorSize="xl"
           placeholder="What does your model do, described for civitai.com?"
         />

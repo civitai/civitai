@@ -1,10 +1,17 @@
 import {
   MOD_ACTION,
   abuseReportInput,
+  blocklistAddInput,
+  blocklistEditResponse,
+  blocklistRemoveInput,
+  type BlocklistAddInput,
+  type BlocklistEditResult,
+  type BlocklistRemoveInput,
   caseDefinitionsInput,
   caseIntakeInput,
   casePartyActionInput,
   casePartyViewInput,
+  caseTickInput,
   type CaseIntakeInput,
   type CasePartyActionInput,
   type CasePartyViewInput,
@@ -136,9 +143,22 @@ export function createModeratorClient(config: ModeratorClientConfig = {}) {
       call(MOD_ACTION.casePartyAction, casePartyActionInput.parse(input), {
         timeoutMs: CASE_TIMEOUT_MS,
       }),
+    /** Evaluate every open case's clocks and alert on the thresholds crossed. */
+    caseTick: (): Promise<unknown> =>
+      call(MOD_ACTION.caseTick, caseTickInput.parse({}), { timeoutMs: 2 * 60_000 }),
     /** Set one feedback report's triage status as the moderator queue does. Not retried. */
     feedbackTriage: (input: FeedbackTriageInput): Promise<unknown> =>
       call(MOD_ACTION.feedbackTriage, feedbackTriageInput.parse(input)),
+    /** Add entries to one blocklist as the `/blocklists` page does. Not retried; a refusal throws. */
+    blocklistAdd: async (input: BlocklistAddInput): Promise<BlocklistEditResult> =>
+      blocklistEditResponse.parse(
+        await call(MOD_ACTION.blocklistAdd, blocklistAddInput.parse(input))
+      ).result,
+    /** Remove entries from one blocklist as the `/blocklists` page does. Not retried; a refusal throws. */
+    blocklistRemove: async (input: BlocklistRemoveInput): Promise<BlocklistEditResult> =>
+      blocklistEditResponse.parse(
+        await call(MOD_ACTION.blocklistRemove, blocklistRemoveInput.parse(input))
+      ).result,
     /** Block or unblock one or more images. Validates the payload locally before the network call. */
     imageModerate: (input: ImageModerateInput): Promise<unknown> =>
       call(MOD_ACTION.imageModerate, imageModerateInput.parse(input)),

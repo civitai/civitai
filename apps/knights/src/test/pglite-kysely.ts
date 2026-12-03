@@ -14,9 +14,10 @@ import {
   type QueryResult,
 } from 'kysely';
 import { parseTimestampAsUtc } from '@civitai/db/kysely';
-import { SERVABLE_IMAGE_CONTENT_MARKER } from '@civitai/db/knights';
+import { JIT_OFF_STATEMENT, SERVABLE_IMAGE_CONTENT_MARKER } from '@civitai/db/knights';
 import type { DB } from '@civitai/db-schema/kysely';
 import {
+  KNIGHTS_APP_COLUMN_UPDATES,
   KNIGHTS_APP_FUNCTIONS,
   KNIGHTS_APP_GRANTS,
   KNIGHTS_APP_ROLE,
@@ -29,8 +30,12 @@ const MIGRATIONS = [
   '20261210120000_knights_v2_tables',
   '20271120160000_knights_inquisitor_review',
   '20271125120000_knights_legacy_player_days',
+  '20271128120000_knights_player_question_settings',
+  '20271128120100_knights_unsure',
   '20271130120000_knights_queue_item_verdict_labelled',
   '20271130120100_knights_queue_item_verdict_unlabelled_idx',
+  '20271208120000_knights_question_report',
+  '20271231220000_knights_shop_shield_kind',
 ].map((name) =>
   fileURLToPath(
     new URL(
@@ -40,12 +45,28 @@ const MIGRATIONS = [
   )
 );
 
-export const IMAGE_GATE_MIGRATION = fileURLToPath(
-  new URL(
-    '../../../../packages/civitai-db-schema/prisma/migrations/20271127120000_knights_image_gate/migration.sql',
-    import.meta.url
-  )
+export const migrationPath = (name: string) =>
+  fileURLToPath(
+    new URL(
+      `../../../../packages/civitai-db-schema/prisma/migrations/${name}/migration.sql`,
+      import.meta.url
+    )
+  );
+
+/** Creates the gate's partition function and first view; `IMAGE_GATE_MIGRATION` replaces the view after it. */
+const IMAGE_GATE_BASE_MIGRATION = migrationPath('20271127120000_knights_image_gate');
+
+export const IMAGE_GATE_REVOKES_MIGRATION = migrationPath(
+  '20271127120100_knights_image_gate_revokes'
 );
+
+/** The migration carrying the current "KnightsImageGate" SQL. */
+export const IMAGE_GATE_MIGRATION = migrationPath(
+  '20271231210700_knights_image_gate_open_realistic_flag'
+);
+
+/** Points the main site's knights-new-order leaderboard row at this app's votes. */
+export const SITE_BOARD_MIGRATION = migrationPath('20271209120000_knights_new_order_site_board_v2');
 
 /** Owns the tables and applies the image gate migration, as the tables' owner does in production. Not a superuser. */
 export const TABLE_OWNER = 'knights_table_owner';
@@ -85,6 +106,7 @@ async function applyImageGate(pg: PGlite) {
     END $$;
     SET ROLE ${TABLE_OWNER};`);
   try {
+    await pg.exec(readFileSync(IMAGE_GATE_BASE_MIGRATION, 'utf8'));
     await pg.exec(readFileSync(IMAGE_GATE_MIGRATION, 'utf8'));
   } finally {
     await pg.exec('RESET ROLE');
@@ -123,26 +145,30 @@ CREATE TABLE "CsamReport" (
   "details" JSONB NOT NULL DEFAULT '{}',
   "images" JSONB NOT NULL DEFAULT '[]'
 );
-CREATE TABLE "ImageCdnModeratorDelete" ("imageId" INTEGER PRIMARY KEY, "url" TEXT NOT NULL);
+CREATE TABLE "ImageCdnModeratorDelete" ("imageId" INTEGER PRIMARY KEY, "url" TEXT NOT NULL, "userId" INTEGER, "csamReview" BOOLEAN NOT NULL DEFAULT true);
 CREATE TABLE "Model" (
   "id" INTEGER PRIMARY KEY,
   "minor" BOOLEAN NOT NULL DEFAULT false,
   "poi" BOOLEAN NOT NULL DEFAULT false,
   "status" TEXT NOT NULL DEFAULT 'Published',
   "availability" TEXT NOT NULL DEFAULT 'Public',
-  "deletedAt" TIMESTAMP(3)
+  "deletedAt" TIMESTAMP(3),
+  "meta" JSONB
 );
 CREATE TABLE "ModelVersion" (
   "id" INTEGER PRIMARY KEY,
   "modelId" INTEGER NOT NULL,
   "status" TEXT NOT NULL DEFAULT 'Published',
-  "availability" TEXT NOT NULL DEFAULT 'Public'
+  "availability" TEXT NOT NULL DEFAULT 'Public',
+  "meta" JSONB
 );
 CREATE TABLE "ImageResourceNew" ("imageId" INTEGER NOT NULL, "modelVersionId" INTEGER NOT NULL, PRIMARY KEY ("imageId", "modelVersionId"));
 CREATE TABLE "ScanLabelItem" (
   "id" serial PRIMARY KEY,
   -- No foreign key to "Image": suites that TRUNCATE "Image" without CASCADE must not trip over it.
   "imageId" integer NOT NULL,
+  "lane" text NOT NULL DEFAULT 'flagged',
+  "status" text NOT NULL DEFAULT 'open',
   "copyState" text,
   "copyKey" text,
   "copiedAt" timestamptz(3),
@@ -203,13 +229,21 @@ CREATE TABLE "TextScanHold" (
   "id" SERIAL PRIMARY KEY,
   "entityType" TEXT NOT NULL,
   "entityId" INTEGER NOT NULL,
-  "status" TEXT NOT NULL DEFAULT 'Pending'
+  "status" TEXT NOT NULL DEFAULT 'Pending',
+  -- Not 'csam' by default: a CSAM hold also takes the image out of every gate column.
+  "label" TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE "Post" (
   "id" INTEGER PRIMARY KEY,
   "publishedAt" TIMESTAMP(3),
   "availability" TEXT NOT NULL DEFAULT 'Public',
-  "modelVersionId" INTEGER
+  "modelVersionId" INTEGER,
+  "metadata" JSONB NOT NULL DEFAULT '{}'
+);
+CREATE TABLE "PostText" (
+  "id" INTEGER PRIMARY KEY,
+  "postId" INTEGER NOT NULL,
+  "csamHeld" BOOLEAN NOT NULL DEFAULT false
 );
 CREATE TABLE "NewOrderPlayer" (
   "userId" INTEGER PRIMARY KEY,
@@ -243,7 +277,8 @@ CREATE TABLE "User" (
   "profilePictureId" INTEGER,
   "bannedAt" TIMESTAMP(3),
   "deletedAt" TIMESTAMP(3),
-  "muted" BOOLEAN NOT NULL DEFAULT false
+  "muted" BOOLEAN NOT NULL DEFAULT false,
+  "meta" JSONB
 );
 CREATE TYPE "UserEngagementType" AS ENUM ('Follow', 'Hide', 'Block');
 CREATE TABLE "UserEngagement" (
@@ -462,6 +497,14 @@ async function grantAppRole(pg: PGlite) {
         ([table, privileges]) =>
           `GRANT ${privileges.join(', ')} ON ${quoted(table)} TO ${KNIGHTS_APP_ROLE};`
       ),
+    ...Object.entries(KNIGHTS_APP_COLUMN_UPDATES)
+      .filter(([table]) => present.has(table))
+      .map(
+        ([table, columns]) =>
+          `GRANT UPDATE (${columns.map((c) => `"${c}"`).join(', ')}) ON ${quoted(
+            table
+          )} TO ${KNIGHTS_APP_ROLE};`
+      ),
     ...KNIGHTS_APP_SEQUENCES.filter((s) => present.has(s)).map(
       (s) => `GRANT USAGE ON SEQUENCE "${s}" TO ${KNIGHTS_APP_ROLE};`
     ),
@@ -526,7 +569,7 @@ function dialect(
       const run = async () => {
         const text = compiled.sql.trim().toLowerCase();
         if (text === 'begin' || text === 'commit' || text === 'rollback') jitOff = false;
-        else if (text === 'set local jit = off') jitOff = transactions.open > 0;
+        else if (text === JIT_OFF_STATEMENT.toLowerCase()) jitOff = transactions.open > 0;
         else if (
           compiled.sql.includes(SERVABLE_IMAGE_CONTENT_MARKER) &&
           !(jitOff && transactions.open > 0)

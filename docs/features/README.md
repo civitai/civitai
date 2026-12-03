@@ -11,6 +11,7 @@ Operational runbooks, security reviews, incident handoffs and content-policy rec
 | Image Resources | [docs/features/image-resources.md](image-resources.md) |
 | NSFW Filtering | [docs/features/nsfw-filtering.md](nsfw-filtering.md) |
 | Image Rating and Visibility | [docs/features/image-rating.md](image-rating.md) |
+| Holiday Tree Farm (December event) | [docs/features/holiday-tree-farm.md](holiday-tree-farm.md) |
 | Version showcase (per-site carousel, community images, covers) | [docs/features/version-showcase.md](version-showcase.md) |
 | Text Scan (LLM moderation of user text) | [docs/features/text-scan.md](text-scan.md) |
 | Moderator app: Model Flags (appeals, flagged, file matches) | [docs/features/moderator-model-flags.md](moderator-model-flags.md) |
@@ -20,6 +21,7 @@ Operational runbooks, security reviews, incident handoffs and content-policy rec
 | Minor detection review mode | [docs/features/minor-detection-review.md](minor-detection-review.md) |
 | Label store (every moderation judgement, for training) | [docs/features/label-store.md](label-store.md) |
 | Knights in-game inquisitor queue (moderators confirm skill checks) | [docs/features/knights-inquisitor.md](knights-inquisitor.md) |
+| Knights "What's new" (launch dialog and per-feature entries) | [docs/features/knights-whats-new.md](knights-whats-new.md) |
 | Edit LoRA training (Training Studio before/after pairs) | [docs/features/edit-lora-training.md](edit-lora-training.md) |
 | Rating Disputes | [docs/features/rating-dispute.md](rating-dispute.md) |
 | Buzz Accounts | [docs/features/buzz-accounts.md](buzz-accounts.md) |
@@ -50,6 +52,7 @@ Operational runbooks, security reviews, incident handoffs and content-policy rec
 | Avatar Gen (portrait to stylised avatar workflow)            | [docs/features/avatar-gen.md](avatar-gen.md)                                 |
 | Account settings deep links (`?setting=`)                    | [docs/features/account-settings-links.md](account-settings-links.md)         |
 | Storylines (branching stories told in posts) | [docs/features/storylines.md](storylines.md) |
+| Music (songs, global player, song detail view) | [docs/features/music.md](music.md) |
 | Model civitai.com face (separate .com title, description and cover) | [docs/features/model-com-face.md](model-com-face.md) |
 | Semantic image search (image vectors in Qdrant, kept in sync by CDC) | [docs/features/semantic-image-search.md](semantic-image-search.md) |
 | Semantic model search (model vectors in Qdrant for the search service) | [docs/features/semantic-model-search.md](semantic-model-search.md) |

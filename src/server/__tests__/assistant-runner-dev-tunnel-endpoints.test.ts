@@ -349,6 +349,20 @@ describe('POST dev-tunnel/start', () => {
     expect(redisMock.sysRedis.incrBy).not.toHaveBeenCalled();
   });
 
+  // The runner's declared page.buzzBudgetPerGen reaches the session the preview mint reads.
+  it('stores the runner’s declared buzz budget 3210 on the session', async () => {
+    const { status, json } = await call(startRoute, {
+      body: {
+        grant: await grantFor(OWNER),
+        blockId: OWNED_APP,
+        sshPublicKey: SANDBOX_KEY,
+        declaredBuzzBudget: 3210,
+      },
+    });
+    expect(status).toBe(200);
+    expect(sessionRecord(json!.sessionId as string).declaredBuzzBudget).toBe(3210);
+  });
+
   it('refuses with the gate’s own status and code when an App Assistant gate refuses the user', async () => {
     runnerUserMock.mockResolvedValue({
       refusal: { status: 403, error: 'banned', code: 'refused' },
@@ -973,6 +987,28 @@ describe('POST preview/open (App Assistant direct preview)', () => {
     expect(lua.set(DIRECT_SET)).toEqual([json!.sessionId]);
     // The ban index finds it like a tunnel.
     expect(lua.set(`${PREFIX}:user-index:{${OWNER}}`)).toEqual([UNSUBMITTED_APP]);
+  });
+
+  // The App Assistant preview's per-call budget for an unsubmitted app is what the runner
+  // declares from the manifest's page.buzzBudgetPerGen; the mint reads it off this record.
+  // A value that is not a positive integer is dropped (→ the flat default at the mint).
+  it.each([
+    [3210, 3210, 'cccccccccccccccccccccccccccccc31'],
+    [12.5, undefined, 'dddddddddddddddddddddddddddddd32'],
+    [0, undefined, 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeee33'],
+  ])('stores a declared buzz budget %j as %j on the direct session', async (given, stored, pid) => {
+    const { status, json } = await call(openRoute, {
+      body: {
+        grant: await grantFor(OWNER),
+        blockId: UNSUBMITTED_APP,
+        previewId: pid,
+        declaredBuzzBudget: given,
+      },
+    });
+    expect(status).toBe(200);
+    const record = sessionRecord(json!.sessionId as string);
+    if (stored === undefined) expect(record).not.toHaveProperty('declaredBuzzBudget');
+    else expect(record.declaredBuzzBudget).toBe(stored);
   });
 
   it('reuses the active session for the same id: same session and host, no start counted', async () => {

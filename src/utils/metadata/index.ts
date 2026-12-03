@@ -14,7 +14,7 @@ import { escapeHtml } from '@civitai/shared/html-escape';
 import type { ImageMetaProps } from '~/server/schema/image.schema';
 import { imageMetaSchema } from '~/server/schema/image.schema';
 import { calculateSizeInMegabytes } from '~/utils/json-helpers';
-import { readVideoTags } from '~/utils/metadata/video-tags';
+import { readVideoMetadata } from '~/utils/metadata/video-metadata';
 
 /**
  * Thin adapter over @civitai/generation-metadata, keeping this module's historical
@@ -80,10 +80,9 @@ export async function getMetadata(file: File | Blob | Uint8Array | string) {
 
 /**
  * The package's `readMetadata` only accepts image bytes, so tags lifted out of another container
- * (video) go through its parser registry directly — the same detect/parse walk, the same civitai
- * plugin, then the same imageMetaSchema pass as getMetadata().
+ * (video) go through its parser registry directly, with the same civitai plugin.
  */
-function getMetadataFromTags(tags: Record<string, string>): ImageMetaProps | undefined {
+function parseMetadataFromTags(tags: Record<string, unknown>) {
   try {
     const { parsers, context } = applyPlugins(PLUGINS, defaultParsers);
     const ctx = createParserContext(context);
@@ -95,9 +94,7 @@ function getMetadataFromTags(tags: Record<string, string>): ImageMetaProps | und
         continue;
       }
       if (!state) continue;
-      const raw = generationMetadataSchema.safeParse(parser.parse(state, ctx));
-      if (!raw.success) return undefined;
-      const result = imageMetaSchema.safeParse(raw.data);
+      const result = generationMetadataSchema.safeParse(parser.parse(state, ctx));
       return result.success ? result.data : undefined;
     }
   } catch {
@@ -106,19 +103,39 @@ function getMetadataFromTags(tags: Record<string, string>): ImageMetaProps | und
   return undefined;
 }
 
-const MAX_VIDEO_COMFY_MB = 1;
+export async function VideoMetadataParser(file: Blob) {
+  const exif = await readVideoMetadata(file);
+  const raw = parseMetadataFromTags(exif);
+  return {
+    exif,
+    parse: () => raw,
+    getMetadata: async () => {
+      const result = imageMetaSchema.safeParse(raw ?? {});
+      return result.success ? result.data : {};
+    },
+  };
+}
+
+const MAX_COMFY_MB = 1;
 
 /**
- * Unlike an image, a video whose graph is over the size limit is not refused: it keeps its
- * prompt, settings and resources and loses only the `comfy` blob.
+ * An upload whose ComfyUI graph is over the size limit is not refused: it keeps its prompt,
+ * settings and resources and loses only the `comfy` blob, which is not stored past the limit.
  */
-export async function getVideoMetadata(file: Blob) {
-  const meta = getMetadataFromTags(await readVideoTags(file));
-  if (meta?.comfy && calculateSizeInMegabytes(meta.comfy) > MAX_VIDEO_COMFY_MB) {
+export function dropOversizedComfy<T extends ImageMetaProps>(meta: T): T {
+  if (meta.comfy && calculateSizeInMegabytes(meta.comfy) > MAX_COMFY_MB) {
     const { comfy: _, ...rest } = meta;
-    return rest;
+    return rest as T;
   }
   return meta;
+}
+
+export async function getVideoMetadata(file: Blob) {
+  const parser = await VideoMetadataParser(file);
+  if (!parser.parse()) return undefined;
+  const result = imageMetaSchema.safeParse(parser.parse());
+  if (!result.success) return undefined;
+  return dropOversizedComfy(result.data);
 }
 
 export function encodeMetadata(meta: ImageMetaProps, type: LegacyParserType = 'automatic') {

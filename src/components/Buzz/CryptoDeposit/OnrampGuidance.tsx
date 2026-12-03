@@ -46,6 +46,9 @@ function SelfCustodyHint({ label }: { label: string }) {
   );
 }
 
+const NETWORK_REMINDER =
+  'Send on the network shown with your deposit address. Other networks aren\u2019t credited.';
+
 const regions: OnrampRegion[] = [
   {
     value: 'us',
@@ -69,7 +72,7 @@ const regions: OnrampRegion[] = [
       {
         name: 'Coinbase',
         description: 'Free USDC withdrawals on Base — the lowest fee option.',
-        tip: 'Send USDC on Base for the lowest fees.',
+        tip: 'USDC on Base has the lowest fees, if your deposit address shows Base.',
         url: 'https://www.coinbase.com',
       },
       {
@@ -97,8 +100,7 @@ const regions: OnrampRegion[] = [
       },
       {
         name: 'MoonPay',
-        description:
-          'Buy USDC directly to your wallet with a card — no exchange account needed.',
+        description: 'Buy USDC directly to your wallet with a card — no exchange account needed.',
         url: 'https://www.moonpay.com',
       },
       {
@@ -109,7 +111,7 @@ const regions: OnrampRegion[] = [
       {
         name: 'Coinbase',
         description: 'Free USDC withdrawals on Base — the lowest fee option.',
-        tip: 'Send USDC on Base for the lowest fees.',
+        tip: 'USDC on Base has the lowest fees, if your deposit address shows Base.',
         url: 'https://www.coinbase.com',
       },
       {
@@ -128,7 +130,7 @@ const regions: OnrampRegion[] = [
         name: 'Binance',
         description:
           'Dominant across Southeast Asia with USDC on Base support and local currency P2P.',
-        tip: 'Send USDC on Base for the lowest fees.',
+        tip: 'USDC on Base has the lowest fees, if your deposit address shows Base.',
         url: 'https://www.binance.com',
       },
       {
@@ -139,8 +141,7 @@ const regions: OnrampRegion[] = [
       },
       {
         name: 'Bybit',
-        description:
-          'Popular across Asia with 15 language support and a $2 minimum purchase.',
+        description: 'Popular across Asia with 15 language support and a $2 minimum purchase.',
         url: 'https://www.bybit.com',
       },
       {
@@ -163,15 +164,13 @@ const regions: OnrampRegion[] = [
     services: [
       {
         name: 'Binance',
-        description:
-          'Universal across Latin America with P2P trading for local currencies.',
-        tip: 'Send USDC on Base for the lowest fees.',
+        description: 'Universal across Latin America with P2P trading for local currencies.',
+        tip: 'USDC on Base has the lowest fees, if your deposit address shows Base.',
         url: 'https://www.binance.com',
       },
       {
         name: 'Bitso',
-        description:
-          'Largest Latin American exchange — supports MXN, BRL, ARS, and COP.',
+        description: 'Largest Latin American exchange — supports MXN, BRL, ARS, and COP.',
         url: 'https://www.bitso.com',
       },
       {
@@ -207,8 +206,7 @@ const regions: OnrampRegion[] = [
       },
       {
         name: 'Binance',
-        description:
-          'Available in 180+ countries with P2P trading for local currencies.',
+        description: 'Available in 180+ countries with P2P trading for local currencies.',
         url: 'https://www.binance.com',
       },
       {
@@ -248,117 +246,114 @@ export function OnrampGuidance() {
         </Button>
       </Group>
       <Stack gap="sm">
-          <Text size="sm" c="dimmed">
-            You&rsquo;ll need a crypto app to buy and send crypto to Civitai. Pick your region
-            below for the easiest options. For the lowest fees, send{' '}
-            <Text span fw={600}>
-              USDC on the Base network
-            </Text>
-            .
+        <Text size="sm" c="dimmed">
+          You&rsquo;ll need a crypto app to buy and send crypto to Civitai. Pick your region below
+          for the easiest options. Whichever you use,{' '}
+          <Text span fw={600}>
+            send on the exact network shown with your deposit address
           </Text>
-          <Tabs defaultValue="us" variant="pills">
-            <Tabs.List mb="sm">
-              {regions.map((r) => (
-                <Tabs.Tab key={r.value} value={r.value} size="xs">
-                  {r.label}
-                </Tabs.Tab>
-              ))}
-            </Tabs.List>
-            {regions.map((region) => (
-              <Tabs.Panel key={region.value} value={region.value}>
-                <Paper
-                  radius="sm"
-                  withBorder
-                  className="bg-gray-50 dark:bg-white/[0.03] border border-gray-200 dark:border-white/10"
-                >
-                  {region.banner && (
-                    <>
-                      <Group
-                        gap={6}
-                        p="sm"
-                        wrap="nowrap"
-                        align="flex-start"
-                        className="bg-yellow-50 dark:bg-yellow-500/10"
-                      >
-                        <IconAlertTriangle
-                          size={14}
-                          className="text-yellow-700 dark:text-yellow-300"
-                          style={{ flexShrink: 0, marginTop: 2 }}
-                        />
-                        <Text size="xs" className="text-yellow-800 dark:text-yellow-200">
-                          {region.banner}
-                        </Text>
-                      </Group>
-                      <Divider />
-                    </>
-                  )}
-                  {region.services.map((service, i) => (
-                    <div key={service.name}>
-                      {i > 0 && <Divider />}
-                      <Group
-                        gap="sm"
-                        p="sm"
-                        wrap="nowrap"
-                        justify="space-between"
-                        align="flex-start"
-                      >
-                        <Stack gap={2} style={{ flex: 1 }}>
-                          <Text size="sm" fw={600}>
-                            {service.name}
-                          </Text>
-                          <Text size="xs" c="dimmed">
-                            {service.description}
-                          </Text>
-                          {service.tip && (
-                            <Text size="xs" c="green" fw={500}>
-                              {service.tip}
-                            </Text>
-                          )}
-                          {service.disclaimer && (
-                            <Group gap={4} wrap="nowrap" align="center">
-                              <IconAlertTriangle
-                                size={12}
-                                className="text-yellow-500"
-                                style={{ flexShrink: 0 }}
-                              />
-                              <Text size="xs" c="dimmed">
-                                {service.disclaimer}
-                              </Text>
-                            </Group>
-                          )}
-                        </Stack>
-                        <Button
-                          component="a"
-                          href={service.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          variant="subtle"
-                          size="xs"
-                          color="gray"
-                          rightSection={<IconExternalLink size={12} />}
-                          style={{ flexShrink: 0 }}
-                        >
-                          Visit
-                        </Button>
-                      </Group>
-                    </div>
-                  ))}
-                </Paper>
-              </Tabs.Panel>
+          : crypto sent on any other network isn&rsquo;t credited. USDC on Base has the lowest fees.
+        </Text>
+        <Tabs defaultValue="us" variant="pills">
+          <Tabs.List mb="sm">
+            {regions.map((r) => (
+              <Tabs.Tab key={r.value} value={r.value} size="xs">
+                {r.label}
+              </Tabs.Tab>
             ))}
-          </Tabs>
-          <Text size="xs" c="dimmed">
-            Copy your deposit address above (or scan the QR code on mobile), buy crypto in any of
-            these apps, and send it to that address. Your Buzz will appear automatically.
-          </Text>
-          <Text size="xs" c="dimmed">
-            <Text span fw={600} c="dimmed">
-              Tip:
-            </Text>{' '}
-            For the lowest fees, send USDC on Base. Sending Bitcoin or Ethereum may include
-            $0.50–$2.00 in network fees.
-          </Text>
-        </Stack>
+          </Tabs.List>
+          {regions.map((region) => (
+            <Tabs.Panel key={region.value} value={region.value}>
+              <Paper
+                radius="sm"
+                withBorder
+                className="bg-gray-50 dark:bg-white/[0.03] border border-gray-200 dark:border-white/10"
+              >
+                {region.banner && (
+                  <>
+                    <Group
+                      gap={6}
+                      p="sm"
+                      wrap="nowrap"
+                      align="flex-start"
+                      className="bg-yellow-50 dark:bg-yellow-500/10"
+                    >
+                      <IconAlertTriangle
+                        size={14}
+                        className="text-yellow-700 dark:text-yellow-300"
+                        style={{ flexShrink: 0, marginTop: 2 }}
+                      />
+                      <Text size="xs" className="text-yellow-800 dark:text-yellow-200">
+                        {region.banner}
+                      </Text>
+                    </Group>
+                    <Divider />
+                  </>
+                )}
+                {region.services.map((service, i) => (
+                  <div key={service.name}>
+                    {i > 0 && <Divider />}
+                    <Group gap="sm" p="sm" wrap="nowrap" justify="space-between" align="flex-start">
+                      <Stack gap={2} style={{ flex: 1 }}>
+                        <Text size="sm" fw={600}>
+                          {service.name}
+                        </Text>
+                        <Text size="xs" c="dimmed">
+                          {service.description}
+                        </Text>
+                        <Text size="xs" fw={500}>
+                          {NETWORK_REMINDER}
+                        </Text>
+                        {service.tip && (
+                          <Text size="xs" c="green" fw={500}>
+                            {service.tip}
+                          </Text>
+                        )}
+                        {service.disclaimer && (
+                          <Group gap={4} wrap="nowrap" align="center">
+                            <IconAlertTriangle
+                              size={12}
+                              className="text-yellow-500"
+                              style={{ flexShrink: 0 }}
+                            />
+                            <Text size="xs" c="dimmed">
+                              {service.disclaimer}
+                            </Text>
+                          </Group>
+                        )}
+                      </Stack>
+                      <Button
+                        component="a"
+                        href={service.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        variant="subtle"
+                        size="xs"
+                        color="gray"
+                        rightSection={<IconExternalLink size={12} />}
+                        style={{ flexShrink: 0 }}
+                      >
+                        Visit
+                      </Button>
+                    </Group>
+                  </div>
+                ))}
+              </Paper>
+            </Tabs.Panel>
+          ))}
+        </Tabs>
+        <Text size="xs" c="dimmed">
+          Copy your deposit address above (or scan the QR code on mobile), buy crypto in any of
+          these apps, and send it to that address. Your Buzz will appear automatically.
+        </Text>
+        <Text size="xs" c="dimmed">
+          <Text span fw={600} c="dimmed">
+            Tip:
+          </Text>{' '}
+          USDC on Base has the lowest fees, if your deposit address shows Base. Sending Bitcoin or
+          Ethereum may include $0.50–$2.00 in network fees.
+        </Text>
+      </Stack>
     </Paper>
   );
 }

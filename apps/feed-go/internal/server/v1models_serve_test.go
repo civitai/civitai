@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -665,6 +666,83 @@ func TestServeV1ModelsAnswersNotFound(t *testing.T) {
 	}
 }
 
+// FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED (with ANSWER_NOT_FOUND): a model the statement finds no row
+// for, its lag flag SET, is answered with Node's 404 (Node reads the replica without the flag), counted
+// not_found and not as a fallback; off, it is handed back as before. Red before the change: handed back
+// with the switch on too.
+func TestServeV1ModelsNotFoundLagFlagged(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		reg := prometheus.NewRegistry()
+		s, up, cache := notFoundV1Server(t, reg, true)
+		s.V1Models.Deps.Config.IDAnswerLagFlagged = on
+		cache.SetString("lag-helper:model:42", []byte("1"))
+		w := httptest.NewRecorder()
+		s.ServeV1ModelsIDHTTP(w, v1Request("/api/v1/models/42", nil))
+		if on {
+			if w.Code != http.StatusNotFound || w.Body.String() != `{"error":"No model with id 42"}` || up.count() != 0 ||
+				v1Count(t, reg, EndpointV1ModelsID, "feed_go_requests_total", map[string]string{"outcome": OutcomeNotFound}) != 1 {
+				t.Errorf("on: code=%d body=%s proxied=%d, want Node's 404 answered here", w.Code, w.Body.String(), up.count())
+			}
+			continue
+		}
+		if w.Code != http.StatusTeapot || up.count() != 1 ||
+			v1Count(t, reg, EndpointV1ModelsID, "feed_go_fallback_total", map[string]string{"reason": "v1-models-not-found"}) != 1 {
+			t.Errorf("off: code=%d proxied=%d, want a v1-models-not-found hand-back", w.Code, up.count())
+		}
+	}
+	// A lag flag this service cannot read is still handed back with the switch on (`lag-unread`).
+	reg0 := prometheus.NewRegistry()
+	s0, up0, _ := notFoundV1Server(t, reg0, true)
+	s0.V1Models.Deps.Config.IDAnswerLagFlagged = true
+	s0.V1Models.Deps.Sources.Packed = nil
+	var buf bytes.Buffer
+	s0.Events = &EventLog{Log: slog.New(slog.NewJSONHandler(&buf, nil)), FallbackPerMinute: 1000}
+	s0.ServeV1ModelsIDHTTP(httptest.NewRecorder(), v1Request("/api/v1/models/42", nil))
+	if up0.count() != 1 || !strings.Contains(buf.String(), `"reason":"v1-models-not-found","detail":"lag-unread"`) {
+		t.Errorf("flag unread: proxied=%d log=%s, want the lag-unread hand-back", up0.count(), buf.String())
+	}
+	// The switch without ANSWER_NOT_FOUND answers nothing.
+	reg := prometheus.NewRegistry()
+	s, up, cache := notFoundV1Server(t, reg, false)
+	s.V1Models.Deps.Config.IDAnswerLagFlagged = true
+	cache.SetString("lag-helper:model:42", []byte("1"))
+	s.ServeV1ModelsIDHTTP(httptest.NewRecorder(), v1Request("/api/v1/models/42", nil))
+	if up.count() != 1 {
+		t.Errorf("ANSWER_NOT_FOUND off: proxied=%d, want the hand-back", up.count())
+	}
+}
+
+// A `v1-models-not-found` hand-back logs why the 404 was not answered here, a fixed word (its detail):
+// `not-serving` with FEED_GO_V1_MODELS_ANSWER_NOT_FOUND off, `lag-flagged` with the model's lag flag set.
+// The reason and its count are unchanged. Red before the change: no detail was logged.
+func TestServeV1ModelsNotFoundDetail(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		on     bool
+		flag   bool
+		detail string
+	}{
+		{"switch off", false, false, "not-serving"},
+		{"lag flag set", true, true, "lag-flagged"},
+	} {
+		reg := prometheus.NewRegistry()
+		s, up, cache := notFoundV1Server(t, reg, c.on)
+		var buf bytes.Buffer
+		s.Events = &EventLog{Log: slog.New(slog.NewJSONHandler(&buf, nil)), FallbackPerMinute: 1000}
+		if c.flag {
+			cache.SetString("lag-helper:model:42", []byte("1"))
+		}
+		s.ServeV1ModelsIDHTTP(httptest.NewRecorder(), v1Request("/api/v1/models/42", nil))
+		if up.count() != 1 || v1Count(t, reg, EndpointV1ModelsID, "feed_go_fallback_total", map[string]string{"reason": "v1-models-not-found"}) != 1 {
+			t.Fatalf("%s: proxied=%d, want one v1-models-not-found hand-back", c.name, up.count())
+		}
+		want := `"reason":"v1-models-not-found","detail":"` + c.detail + `"`
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("%s: log %s, want %s", c.name, buf.String(), want)
+		}
+	}
+}
+
 // Inputs the port does not answer fall back through the real compute (no test hook): the text
 // search, a limit Node answers 400, an `[id]` that is not one.
 func TestServeV1ModelsUnsupportedInputs(t *testing.T) {
@@ -727,6 +805,63 @@ func TestServeV1ModelsTextQuerySwitch(t *testing.T) {
 		}
 		if v := v1Count(t, reg, EndpointV1Models, "feed_go_requests_total", map[string]string{"outcome": "served_empty"}); v != 1 {
 			t.Errorf("on: served_empty = %v, want 1", v)
+		}
+	}
+}
+
+// recordingSearcher answers every text search with no hit and keeps each request's filter.
+type recordingSearcher struct{ filters [][]string }
+
+func (c *recordingSearcher) SearchModelIDs(_ context.Context, r v1models.SearchRequest) ([]int, error) {
+	c.filters = append(c.filters, r.Filter)
+	return []int{}, nil
+}
+
+// The list filters behind their own switches (Config.ServeAllowCommercialUse, ServePaidAccess,
+// ServeSupportsGeneration), through the real compute: every read of the query on the way (the early
+// 400 check, the port, the headers' `nsfw`) parses it under the same switches. Off, the key is its old
+// `v1-models-<key>` fallback with no search made; on, the request is answered (a text query with no hit:
+// Node's empty page, model-search.service.ts:349-351), and supportsGeneration's search carries the
+// index's canGenerate filter (model-search.service.ts:206-210, :224).
+func TestServeV1ModelsListFilterSwitches(t *testing.T) {
+	for _, c := range []struct {
+		key    string
+		on     func(*v1models.Config)
+		filter []string
+	}{
+		{"allowCommercialUse=Image", func(c *v1models.Config) { c.ServeAllowCommercialUse = true }, []string{"nsfwLevel IN [1]"}},
+		{"paidAccess=true", func(c *v1models.Config) { c.ServePaidAccess = true }, []string{"nsfwLevel IN [1]"}},
+		{"supportsGeneration=true", func(c *v1models.Config) { c.ServeSupportsGeneration = true }, []string{"nsfwLevel IN [1]", "canGenerate = true"}},
+	} {
+		reason := "v1-models-" + strings.SplitN(c.key, "=", 2)[0]
+		for _, on := range []bool{false, true} {
+			reg := prometheus.NewRegistry()
+			up := &v1Upstream{}
+			search := &recordingSearcher{}
+			cfg := v1models.Config{BaseURL: "https://s.example", ImageLocation: "https://i.example", ServeQuery: true}
+			if on {
+				c.on(&cfg)
+			}
+			s := &Server{
+				Metrics: NewMetrics(reg), Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+				ServeV1Models: true, V1Fallback: up, Resolver: &auth.Resolver{},
+				V1Models: &V1ModelsDeps{Deps: &v1models.Deps{Search: search, Config: cfg}},
+			}
+			w := httptest.NewRecorder()
+			s.ServeV1ModelsHTTP(w, v1Request("/api/v1/models?query=golden&limit=5&"+c.key, nil))
+			if !on {
+				if up.count() != 1 || len(search.filters) != 0 || v1Count(t, reg, EndpointV1Models, "feed_go_fallback_total", map[string]string{"reason": reason}) != 1 {
+					t.Errorf("%s off: proxied=%d searches=%d, want 1 proxied under %s and no search", c.key, up.count(), len(search.filters), reason)
+				}
+				continue
+			}
+			if up.count() != 0 || w.Code != http.StatusOK || w.Body.String() != `{"items":[],"metadata":{}}` ||
+				w.Header().Get(ServedByHeader) != ServedByGo {
+				t.Errorf("%s on: proxied=%d code=%d body=%s served-by=%s", c.key, up.count(), w.Code, w.Body.String(), w.Header().Get(ServedByHeader))
+			}
+			if !reflect.DeepEqual(search.filters, [][]string{c.filter}) {
+				t.Errorf("%s on: search filters %q, want [%q]", c.key, search.filters, c.filter)
+			}
 		}
 	}
 }
@@ -941,7 +1076,7 @@ func TestComputeV1ModelsIDCacheWindowByMode(t *testing.T) {
 
 // Go never serves a Training Data file by its own rules unless the Node app vouched for them. On a
 // public request the statement-hash header is a client's, so it is not read: the vouch is the rule
-// sets the Node builds now answering published (V1ModelsDeps.Rules), and only exactly this build's
+// set the Node app published (V1ModelsDeps.Rules), and only exactly this build's
 // lets the listing go on; none, another build's, or a client's header falls back
 // (`v1-models-training-data-drift`). A sample's header is Node's: with this build's hash the listing
 // goes on. Going on reads the replica (here one with no rows route: `v1-models-training-data-unread`).

@@ -73,7 +73,11 @@ function setUser(
   }: {
     pictureNulled?: boolean;
     pictureNsfwLevel?: number;
-    coverFields?: { nsfwLevel?: number; modelRestricted?: boolean | null };
+    coverFields?: {
+      nsfwLevel?: number;
+      modelRestricted?: boolean | null;
+      blockedFor?: string | null;
+    };
   } = {}
 ) {
   const row = {
@@ -124,6 +128,23 @@ describe('getUserWithProfile — unscanned cover and avatar', () => {
 
     expect(user.profile.coverImage?.url).toBe('cover-Scanned');
     expect(user.profilePicture?.url).toBe('avatar-Scanned');
+  });
+
+  it('serves the avatar without the rule keys in its metadata, to a moderator too', async () => {
+    setUser('Scanned');
+    (kysely.user as { profilePicture: Record<string, unknown> }).profilePicture.metadata = {
+      width: 1,
+      ruleId: 'rule-csam-1',
+      ruleReason: 'csam hold',
+      blockPublishedAppId: 7,
+    };
+    for (const viewer of [{}, { sessionUserId: VISITOR, isModerator: true }]) {
+      const user = await getUserWithProfile({ id: OWNER, ...viewer });
+      expect(user.profilePicture).toMatchObject({ url: 'avatar-Scanned', metadata: { width: 1 } });
+      expect(JSON.stringify(user.profilePicture)).not.toMatch(
+        /csam|ruleId|ruleReason|blockPublishedAppId/i
+      );
+    }
   });
 
   it('withholds an unrated cover from a visitor and serves it to its owner', async () => {
@@ -260,6 +281,32 @@ describe('getUserWithProfile — model-restricted cover', () => {
 
     expect(await coverFor(visitor)).toBe('cover-Scanned');
     expect(await coverFor(moderator)).toBe('cover-Scanned');
+  });
+});
+
+describe('getUserWithProfile — blocked cover, for its owner', () => {
+  const owner = { sessionUserId: OWNER };
+  const moderator = { sessionUserId: VISITOR, isModerator: true };
+  const coverFor = async (viewer: { sessionUserId: number; isModerator?: boolean }) =>
+    (await getUserWithProfile({ id: OWNER, ...viewer })).profile.coverImage?.url ?? null;
+
+  it.each(['tos', 'moderated'])('gives the owner no cover blocked for %s', async (blockedFor) => {
+    setUser('Blocked', { coverFields: { blockedFor } });
+
+    expect(await coverFor(owner)).toBeNull();
+    expect(await coverFor(moderator)).toBe('cover-Blocked');
+  });
+
+  it('gives the owner no cover with a Blocked ingestion and no reason', async () => {
+    setUser('Blocked');
+
+    expect(await coverFor(owner)).toBeNull();
+  });
+
+  it('keeps the cover for its owner under a metadata hold only', async () => {
+    setUser('Blocked', { coverFields: { blockedFor: 'AiNotVerified' } });
+
+    expect(await coverFor(owner)).toBe('cover-Blocked');
   });
 });
 

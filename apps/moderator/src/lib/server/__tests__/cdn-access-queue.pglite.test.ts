@@ -6,6 +6,7 @@ import { freshPglite } from '../../../test/pglite';
 import {
   DEFERRED_BLOCK_EFFECT_TABLE_SQL,
   SET_ASIDE_TABLE_SQL,
+  TEXT_SCAN_HOLD_TABLE_SQL,
 } from '../../../test/held-image-tables';
 import { Kysely } from 'kysely';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -86,6 +87,7 @@ CREATE TABLE "ModActivity" (
 );
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY,
+  "type" TEXT NOT NULL DEFAULT 'image',
   "url" TEXT,
   "userId" INTEGER,
   "needsReview" TEXT,
@@ -99,6 +101,7 @@ CREATE TABLE "Image" (
   "nsfwLevelLocked" BOOLEAN NOT NULL DEFAULT FALSE
 );
 ${SET_ASIDE_TABLE_SQL}
+${TEXT_SCAN_HOLD_TABLE_SQL}
 ${DEFERRED_BLOCK_EFFECT_TABLE_SQL}
 CREATE TABLE "CollectionItem" ("imageId" INTEGER);
 CREATE TABLE "CsamReport" (
@@ -372,7 +375,7 @@ describe('an un-block', () => {
     await blockedImage(1);
     expect(await queueRow('BlockedImageDelete', 1)).toBeDefined();
 
-    await acceptImage({ imageId: 1, userId: 2, restoreRemoved: true });
+    await acceptImage({ csamReview: true, imageId: 1, userId: 2, restoreRemoved: true });
 
     expect(await queueRow('BlockedImageDelete', 1)).toBeUndefined();
   });
@@ -385,6 +388,7 @@ describe('an un-block', () => {
     );
 
     await resolveImageAppeal({
+      csamReview: true,
       imageId: 1,
       status: 'Approved',
       resolvedReason: 'misclassified',
@@ -402,6 +406,7 @@ describe('an un-block', () => {
     );
 
     await resolveImageAppeal({
+      csamReview: true,
       imageId: 1,
       status: 'Rejected',
       resolvedReason: 'upheld',

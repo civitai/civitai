@@ -78,14 +78,15 @@ const items = async () =>
 beforeAll(async () => {
   pg = new PGlite();
   await pg.exec(
-    `CREATE TABLE "Post" (id integer PRIMARY KEY, "publishedAt" timestamp, availability text NOT NULL DEFAULT 'Public');
+    `CREATE TABLE "ImageCdnModeratorDelete" ("imageId" INTEGER PRIMARY KEY, url TEXT NOT NULL, "csamReview" BOOLEAN NOT NULL DEFAULT true);
+     CREATE TABLE "Post" (id integer PRIMARY KEY, "publishedAt" timestamp, availability text NOT NULL DEFAULT 'Public');
      CREATE TABLE "Image" (
        id integer PRIMARY KEY, "needsReview" text, "acceptableMinor" boolean NOT NULL DEFAULT false,
        type text NOT NULL DEFAULT 'image', "nsfwLevel" integer NOT NULL DEFAULT 1,
        ingestion text NOT NULL DEFAULT 'Scanned', "blockedFor" text, "postId" integer,
        poi boolean NOT NULL DEFAULT false, minor boolean NOT NULL DEFAULT false
      );
-     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS "tosViolation" BOOLEAN NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS "userId" INTEGER;
+     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS "tosViolation" BOOLEAN NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS "userId" INTEGER, ADD COLUMN IF NOT EXISTS url TEXT;
      ALTER TABLE "Post" ADD COLUMN IF NOT EXISTS "modelVersionId" INTEGER;
      CREATE TABLE "User" (id INTEGER PRIMARY KEY, "deletedAt" TIMESTAMP, "bannedAt" TIMESTAMP, muted BOOLEAN NOT NULL DEFAULT false);
      CREATE TABLE "Model" (id INTEGER PRIMARY KEY, status TEXT NOT NULL, availability TEXT NOT NULL, "deletedAt" TIMESTAMP);
@@ -516,6 +517,18 @@ describe('enqueueKnightsItems', () => {
       { imageId: 4, outcome: 'enqueued' },
     ]);
     expect((await items()).map((i) => i.imageId)).toEqual([4]);
+  });
+
+  // Priority 0 is the restricted-review tier, served before 1-3 (docs/features/knights-sources.md).
+  it('stores priority 0, which only the restricted-review intake sends', async () => {
+    const outcomes = await enqueueKnightsItems(
+      db,
+      { source: 'restricted-review', questionKey: Q, items: [{ imageId: 1, priority: 0 }] },
+      NOW
+    );
+
+    expect(outcomes).toMatchObject([{ imageId: 1, outcome: 'enqueued' }]);
+    expect(await items()).toMatchObject([{ imageId: 1, priority: 0 }]);
   });
 
   it('refuses every item of a question that is missing or switched off', async () => {

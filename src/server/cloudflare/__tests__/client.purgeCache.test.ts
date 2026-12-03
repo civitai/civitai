@@ -60,7 +60,8 @@ describe('purgeCache — best-effort Cloudflare purge', () => {
         'Failed to purge',
         1,
         'URLs from Cloudflare',
-        expect.any(Error)
+        expect.any(Error),
+        'test-zone'
       )
     );
 

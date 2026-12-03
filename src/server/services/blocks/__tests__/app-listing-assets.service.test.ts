@@ -7,6 +7,7 @@ import {
   type ListingImageMeta,
 } from '~/server/schema/blocks/app-listing.schema';
 import { NsfwLevel } from '~/server/common/enums';
+import { dealCopyCheckFor } from '~/server/services/__tests__/deal-file-copy.fake';
 
 /**
  * App Store Listings (W13 P1) — asset pipeline service tests.
@@ -369,7 +370,7 @@ describe('screenshot CRUD', () => {
     width: 1280,
     height: 720,
     mimeType: 'image/png',
-    metadata: { size: 100_000 },
+    metadata: { size: 100_000, storedAnimated: false },
     ingestion: 'Scanned',
     nsfwLevel: 1,
   };
@@ -386,6 +387,22 @@ describe('screenshot CRUD', () => {
     const arg = (mockDb.appListingScreenshot.create.mock.calls[0][0] as { data: { order: number } })
       .data;
     expect(arg.order).toBe(3);
+  });
+
+  it("addScreenshot refuses the owner's image when it is a deal file's scan copy", async () => {
+    mockDb.appListing.findUnique.mockResolvedValue(listingRow);
+    mockDb.image.findUnique.mockResolvedValue(validScreenshotImage);
+    const prior = mockDb.$queryRaw.getMockImplementation();
+    mockDb.$queryRaw.mockImplementation(dealCopyCheckFor(500));
+    try {
+      const { addListingScreenshot } = await import('../app-listing-assets.service');
+      await expect(
+        addListingScreenshot({ listingId: 'apl_1', imageId: 500 }, owner)
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(mockDb.appListingScreenshot.create).not.toHaveBeenCalled();
+    } finally {
+      if (prior) mockDb.$queryRaw.mockImplementation(prior);
+    }
   });
 
   it('addScreenshot rejects a non-owner non-mod', async () => {
@@ -428,7 +445,7 @@ describe('screenshot CRUD', () => {
       width: 512,
       height: 200,
       mimeType: 'image/png',
-      metadata: {},
+      metadata: { storedAnimated: false },
       ingestion: 'Scanned',
       nsfwLevel: 1,
     });
@@ -440,7 +457,7 @@ describe('screenshot CRUD', () => {
       width: 512,
       height: 512,
       mimeType: 'image/png',
-      metadata: {},
+      metadata: { storedAnimated: false },
       ingestion: 'Scanned',
       nsfwLevel: 1,
     });
@@ -709,7 +726,7 @@ describe('screenshot CRUD', () => {
       width: 512,
       height: 512,
       mimeType: 'image/png',
-      metadata: {},
+      metadata: { storedAnimated: false },
       ingestion: 'Scanned',
       nsfwLevel: 1,
     });
@@ -758,7 +775,7 @@ describe('screenshot CRUD', () => {
       width: 512,
       height: 512,
       mimeType: 'image/png',
-      metadata: {},
+      metadata: { storedAnimated: false },
       ingestion: 'Pending',
       nsfwLevel: 1,
     });
@@ -795,7 +812,7 @@ describe('screenshot CRUD', () => {
       width: 512,
       height: 512,
       mimeType: 'image/png',
-      metadata: {},
+      metadata: { storedAnimated: false },
       ingestion: 'Scanned',
       nsfwLevel: 1,
     });
@@ -824,7 +841,7 @@ describe('screenshot CRUD', () => {
       width: 512,
       height: 512,
       mimeType: 'image/png',
-      metadata: {},
+      metadata: { storedAnimated: false },
       ingestion: 'Scanned',
       nsfwLevel: 1,
     });
@@ -853,7 +870,7 @@ describe('screenshot CRUD', () => {
       width: 512,
       height: 512,
       mimeType: 'image/png',
-      metadata: {},
+      metadata: { storedAnimated: false },
       ingestion: 'NotFound',
       nsfwLevel: 1,
     });
@@ -876,7 +893,7 @@ describe('screenshot CRUD', () => {
       width: 512,
       height: 512,
       mimeType: 'image/png',
-      metadata: {},
+      metadata: { storedAnimated: false },
       ingestion: 'Blocked',
       nsfwLevel: 1,
     });
@@ -914,7 +931,7 @@ describe('screenshot CRUD', () => {
       width: 512,
       height: 512,
       mimeType: 'image/png',
-      metadata: {},
+      metadata: { storedAnimated: false },
       ingestion: 'Scanned',
       nsfwLevel: 8, // NsfwLevel.X
     });
@@ -1133,7 +1150,7 @@ describe('mod live-asset edit re-derives contentRating (raise-only)', () => {
     width: 1280,
     height: 720,
     mimeType: 'image/png',
-    metadata: { size: 100_000 },
+    metadata: { size: 100_000, storedAnimated: false },
     ingestion: 'Scanned',
   };
 
@@ -1201,7 +1218,7 @@ describe('mod live-asset edit re-derives contentRating (raise-only)', () => {
       width: 512,
       height: 512,
       mimeType: 'image/png',
-      metadata: {},
+      metadata: { storedAnimated: false },
       ingestion: 'Scanned',
       nsfwLevel: NsfwLevel.X,
     });

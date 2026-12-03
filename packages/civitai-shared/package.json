@@ -6,6 +6,7 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./browsing-levels": "./src/browsing-levels.ts",
     "./media-key": "./src/media-key.ts",
     "./memorial": "./src/memorial.ts",
     "./iso-datetime-compat": "./src/iso-datetime-compat.ts",
@@ -17,6 +18,7 @@
     "./clickhouse-ip-filters": "./src/clickhouse-ip-filters.ts",
     "./clickup-url": "./src/clickup-url.ts",
     "./lazy": "./src/lazy.ts",
+    "./log-window-cap": "./src/log-window-cap.ts",
     "./env-switch": "./src/env-switch.ts",
     "./type-guards": "./src/type-guards.ts",
     "./moderator-paths": "./src/moderator-paths.ts",
@@ -27,6 +29,7 @@
     "./image-ingestion": "./src/image-ingestion.ts",
     "./training-audio": "./src/training-audio.ts",
     "./training-review": "./src/training-review.ts",
+    "./orchestrator-nsfw-level": "./src/orchestrator-nsfw-level.ts",
     "./training-custom-model": "./src/training-custom-model.ts",
     "./training-options": "./src/training-options.ts",
     "./training-kohya-replay": "./src/training-kohya-replay.ts",
@@ -37,7 +40,10 @@
     "./search-index-queue": "./src/search-index-queue.ts",
     "./rated-entity-sql": "./src/rated-entity-sql.ts",
     "./minor-content-gate": "./src/minor-content-gate.ts",
+    "./scan-tag-names": "./src/scan-tag-names.ts",
     "./rating-review": "./src/rating-review.ts",
+    "./rating-head": "./src/rating-head.ts",
+    "./vector-read": "./src/vector-read.ts",
     "./crucible": "./src/crucible.ts",
     "./box-odds": "./src/box-odds.ts",
     "./box-builder": "./src/box-builder.ts",
@@ -62,6 +68,7 @@
     "./retracted-media": "./src/retracted-media.ts",
     "./account-action-texts": "./src/account-action-texts.ts",
     "./media-signals": "./src/media-signals.ts",
+    "./csam-blocked-for": "./src/csam-blocked-for.ts",
     "./retracted-media-tier": "./src/retracted-media-tier.ts",
     "./review-batch": "./src/review-batch.ts",
     "./report-reward": "./src/report-reward.ts",
@@ -69,8 +76,16 @@
     "./new-order": "./src/new-order.ts",
     "./knights-shop": "./src/knights-shop.ts",
     "./sensitive-block-scopes": "./src/sensitive-block-scopes.ts",
+    "./platform-update-path": "./src/platform-update-path.ts",
     "./usage-limit-view": "./src/usage-limit-view.ts",
-    "./html-escape": "./src/html-escape.ts"
+    "./html-escape": "./src/html-escape.ts",
+    "./song-csam-hold": "./src/song-csam-hold.ts",
+    "./csam-held": "./src/csam-held.ts",
+    "./invisible-chars": "./src/invisible-chars.ts",
+    "./confusable-fold": "./src/confusable-fold.ts",
+    "./username-lookalike": "./src/username-lookalike.ts",
+    "./username-lookalike.fixtures": "./src/username-lookalike.fixtures.ts",
+    "./report-subjects.fixtures": "./src/report-subjects.fixtures.ts"
   },
   "scripts": {
     "test": "vitest run",
@@ -78,6 +93,7 @@
   },
   "dependencies": {
     "@civitai/db-schema": "workspace:*",
+    "obscenity": "^0.4.5",
     "semver": "^7.6.0",
     "zod": "^4.0.17"
   },

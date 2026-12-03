@@ -164,8 +164,10 @@ describe('the level streams over the store (rls on)', () => {
           collection: coll.name,
           contentRating: 'pg13',
           family: [{ urn: schemaOf(coll), body: { type: 'object' } }],
+          currentMajor: 1,
           appBlockId: app,
           levelsOn: true,
+          readHooked: false,
         },
       ])
     );
@@ -194,6 +196,7 @@ describe('the level streams over the store (rls on)', () => {
       undefined,
       createLevelFeed({
         clients: parseSharedLevelClients(LEVEL_CLIENT),
+        onReadHooked: () => undefined,
         source: docStoreLevelSource(feed),
         resolve: async (schema) => collections.get(schema) ?? null,
         store: snapshots,
@@ -290,7 +293,13 @@ describe('the level streams over the store (rls on)', () => {
     expect(JSON.stringify(e)).not.toMatch(/tallies|marks|counters|report|author|viewer/);
     // One sequence: the head it names is the store's seq head, and nothing else.
     expect(metaOf(run.events, 'live')).toEqual([
-      { head: { seq: await feed.feedHead(app) }, levels: 'on', block: app, truncated: false },
+      {
+        head: { seq: await feed.feedHead(app) },
+        levels: 'on',
+        block: app,
+        truncated: false,
+        currentMajor: 1,
+      },
     ]);
     await close(run);
   });
@@ -314,7 +323,13 @@ describe('the level streams over the store (rls on)', () => {
       ['p04-r', { t: 'body-p04-r-v2' }, seqAfter],
     ]);
     expect(metaOf(afterWrite, 'progress')).toEqual([
-      { head: { seq: await feed.feedHead(app) }, levels: 'on', block: app, truncated: false },
+      {
+        head: { seq: await feed.feedHead(app) },
+        levels: 'on',
+        block: app,
+        truncated: false,
+        currentMajor: 1,
+      },
     ]);
     await close(run);
   });

@@ -35,8 +35,8 @@ type minorRuleSite struct {
 // and fails TestMinorMatureCallSites: the new path must apply the rule (or say why it need not)
 // before the ledger is updated.
 var minorRuleSites = map[string]minorRuleSite{
-	"internal/feed/query.go": {2, 0, 1,
-		"getAllImagesUncaptured: every image page, completion, pinned/sponsored post, feed-service hydrate and REST read is built here, with minorMatureImageVisibleSql({ userId: ownerId, isModerator })"},
+	"internal/feed/query.go": {4, 0, 1,
+		"getAllImagesUncaptured: every image page, completion, pinned/sponsored post, feed-service hydrate and REST read is built here, with minorMatureImageVisibleSql({ userId: ownerId, isModerator }); the other two reads are `jumpTo`'s edge-id subqueries (`FROM \"Image\" j`), which pick an id bound and answer no row, as in Node (no rule there either)"},
 	"internal/hydrate/versionimages.go": {2, 0, 1,
 		"imagesForModelVersionsCache's lookup (getImagesForModelVersion with no user): the rule with no viewer"},
 	"internal/hydrate/models.go": {0, 1, 1,
@@ -51,6 +51,8 @@ var minorRuleSites = map[string]minorRuleSite{
 		"getPostImageCounts: an upper bound before any visibility filter, as Node counts"},
 	"internal/modelfeed/assoc_images.go": {2, 0, 1,
 		"getImagesForModelVersion for model.getAssociatedResourcesCardData's cards, with minorMatureImageVisibleSql({ userId, isModerator })"},
+	"internal/modelfeed/pending_images.go": {2, 0, 1,
+		"getImagesForModelVersion's pending read for model.getAll's `pending` pages, with minorMatureImageVisibleSql({ userId, isModerator })"},
 	"internal/modelfeed/serve.go": {2, 0, 0,
 		"getCoverImages' locate step (post, version, model of a cover id), and the community-cover guard (ids only, to decide a fallback; it serves no image); the cover itself is read from the showcase cache"},
 	"internal/hydrate/meta.go": {1, 0, 0,

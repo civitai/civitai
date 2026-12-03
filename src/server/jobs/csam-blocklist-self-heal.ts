@@ -4,11 +4,13 @@ import {
   NEWEST_BLOCKLIST_ROW_SQL,
 } from '@civitai/shared/held-media';
 import { REDACT_LOG_MARKER } from '@civitai/db';
+import { csamInBlockedForSql } from '@civitai/shared/csam-blocked-for';
 import { clickhouse } from '~/server/clickhouse/client';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { logToAxiom } from '~/server/logging/client';
 import { blocklistCall } from '~/server/services/blocked-image-hash';
+import { holdSongsOfCovers } from '~/server/services/csam-image-review';
 import { bulkAddBlockedImages, mirrorCsamEntries } from '~/server/services/image.service';
 import { BlockImageReason } from '~/shared/utils/prisma/enums';
 import { createJob } from './job';
@@ -25,7 +27,9 @@ import { createJob } from './job';
  */
 
 const LISTED_IDS = `ARRAY(SELECT l.id::bigint FROM (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL}) l WHERE l.id ~ '^[0-9]{1,18}$')`;
-const CSAM_BLOCKED = `ingestion IN ('Blocked', 'Error') AND "blockedFor" = 'CSAM' AND "pHash" IS NOT NULL`;
+const CSAM_BLOCKED = `ingestion IN ('Blocked', 'Error') AND ${csamInBlockedForSql(
+  '"blockedFor"'
+)} AND "pHash" IS NOT NULL`;
 
 /** With each image's earliest report, which decides whether a never-listed hash may be healed. */
 export const REPORTED_CANDIDATES_SQL = `WITH listed AS (
@@ -42,8 +46,13 @@ WHERE ${CSAM_BLOCKED}`;
  * blocklist read nor copied may be an unblocklist a merge hid, so it is never healed.
  */
 export const COPY_ERA_START = new Date('2026-11-19T01:00:00Z');
+/**
+ * Logged only; nothing reads it to decide a write. The exact `'CSAM'` keeps it on the partial CSAM-blocked
+ * index: the comma-list test cannot use it and walks every Blocked image.
+ */
 export const SWEEP_COUNT_SQL = `SELECT count(*)::int AS sweep FROM "Image"
-  WHERE ${CSAM_BLOCKED} AND NOT (id = ANY(${LISTED_IDS}))`;
+  WHERE ingestion IN ('Blocked', 'Error') AND "blockedFor" = 'CSAM' AND "pHash" IS NOT NULL
+  AND NOT (id = ANY(${LISTED_IDS}))`;
 /** On the primary, right before a write: the ids among $1 still removed for CSAM, with their hash. */
 export const STILL_BLOCKED_SQL = `SELECT id, "pHash"::text AS "pHash" FROM "Image"
   WHERE id = ANY($1::int[]) AND ${CSAM_BLOCKED}`;
@@ -219,11 +228,83 @@ const deps: HealDeps = {
     }),
 };
 
+export const SONG_HOLD_CAP = 200;
+
+/**
+ * A cover removed for CSAM whose song is not under csam review. Held whatever else a moderator did
+ * on the song: to show it again, the cover comes off the song.
+ */
+// Driven from "Track" (one row per song), not "Image": the CSAM test is a comma-list match that no
+// index serves, so starting from "Image" would read the whole table every run. Same pairing as
+// songIdOfCoverSql: the song's own cover, same owner, in no post.
+const UNHELD_SONG_OF_COVER = `FROM "Track" t
+  JOIN "Image" s ON s.id = t."imageId"
+  JOIN "Image" c ON c.id = t."coverImageId" AND c."userId" = s."userId" AND c."postId" IS NULL
+  WHERE ${csamInBlockedForSql('c."blockedFor"')} AND s.type = 'audio'
+    AND s."needsReview" IS DISTINCT FROM 'csam'`;
+
+/** One more than the cap, so a run can tell it was capped. */
+export const UNHELD_SONG_COVERS_SQL = `SELECT c.id ${UNHELD_SONG_OF_COVER}
+  ORDER BY c.id LIMIT ${SONG_HOLD_CAP + 1}`;
+/** On the primary, under the song's row lock: whether the cover $1 still qualifies. */
+export const UNHELD_SONG_COVER_RECHECK_SQL = `SELECT c.id ${UNHELD_SONG_OF_COVER}
+  AND c.id = $1 FOR UPDATE OF s`;
+
+export type SongHoldCounts = { candidates: number; held: number; failed: number; capped: boolean };
+
+/**
+ * Holds the song of each cover removed for CSAM whose song is not held yet, through the hold a
+ * scan's CSAM block of a cover writes, with the cover as its source. Each cover is its own
+ * transaction, so one that fails is retried on the next run without holding back the others.
+ */
+export async function holdSongsOfCsamBlockedCovers(): Promise<SongHoldCounts> {
+  const rows = await dbRead.$queryRawUnsafe<{ id: number }[]>(UNHELD_SONG_COVERS_SQL);
+  const covers = rows.slice(0, SONG_HOLD_CAP).map((row) => row.id);
+  let held = 0;
+  let failed = 0;
+  for (const coverId of covers) {
+    try {
+      const wrote = await dbWrite.$transaction(async (tx) => {
+        const still = await tx.$queryRawUnsafe<{ id: number }[]>(
+          UNHELD_SONG_COVER_RECHECK_SQL,
+          coverId
+        );
+        if (!still.length) return false;
+        await holdSongsOfCovers(tx, [coverId]);
+        return true;
+      });
+      if (wrote) held++;
+    } catch (error) {
+      failed++;
+      logToAxiom({
+        type: 'error',
+        name: 'csam-self-heal-song-hold',
+        message: (error as Error).message,
+        payload: { coverId },
+      });
+    }
+  }
+  const counts = { candidates: covers.length, held, failed, capped: rows.length > SONG_HOLD_CAP };
+  logToAxiom({
+    type: 'info',
+    name: 'csam-self-heal-song-hold',
+    message: 'CSAM self-heal song holds',
+    payload: counts,
+  });
+  return counts;
+}
+
 export async function runCsamBlocklistSelfHeal() {
-  return healCsamBlocklist(
+  // Not behind the blocklist flag: a hold hides a song until a moderator reviews it.
+  const songHolds = await holdSongsOfCsamBlockedCovers().catch((error: Error) => {
+    logToAxiom({ type: 'error', name: 'csam-self-heal-song-hold', message: error.message });
+    return null;
+  });
+  const counts = await healCsamBlocklist(
     { writes: await isFlipt(FLIPT_FEATURE_FLAGS.CSAM_BLOCKLIST_SELF_HEAL) },
     deps
   );
+  return { ...counts, songHolds };
 }
 
 export const csamBlocklistSelfHeal = createJob(

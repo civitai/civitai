@@ -1,5 +1,16 @@
-import type { ChatToolCall, ChatToolResult } from '@civitai/components-chat/civitai-chat';
-import { submitOfferOf } from '@civitai/app-assistant';
+import type {
+  BeforeSendDetail,
+  ChatToolCall,
+  ChatToolResult,
+  CivitaiChat,
+} from '@civitai/components-chat/civitai-chat';
+import {
+  LISTING_FIXES,
+  listingProblemCodeOf,
+  submitOfferOf,
+  type ListingProblemCode as AssistantListingProblemCode,
+  type SubmittedListing,
+} from '@civitai/app-assistant';
 import { APPS_RESTRICTED_MESSAGE } from '~/shared/constants/app-submit.constants';
 import {
   unjustifiedSensitiveScopes,
@@ -7,6 +18,7 @@ import {
 } from '~/shared/constants/block-scope.constants';
 import { getBase64 } from '~/utils/file-utils';
 import type { SubmitListingReadiness } from '~/server/services/blocks/publish-request.service';
+import type { ListingProblemCode } from '~/server/services/blocks/listing-problems';
 import { FLOOR_PROBLEM_CODES } from '~/shared/utils/listing-publish-floor';
 import { cliLeavesOut } from '~/shared/utils/app-bundle-paths';
 import { BUTTON_STYLE, CARD_STYLE, line } from '~/components/Apps/AppAssistant/assistantCards';
@@ -51,7 +63,21 @@ export type SubmitListingNotice = Pick<SubmitListingReadiness, 'approvalBlocked'
   required: string[];
   /** Labels of the recommended-but-optional problems. */
   recommended: string[];
+  /** Every problem the route named, by code (codes this build does not know are left out). */
+  problems: SubmittedListing['problems'];
 };
+
+/**
+ * The listing-problem codes the assistant names fixes for (`LISTING_FIXES`) are exactly civitai's: a
+ * code added on either side alone fails the typecheck here (this file is in the root typecheck).
+ */
+type SameCodes = [ListingProblemCode] extends [AssistantListingProblemCode]
+  ? [AssistantListingProblemCode] extends [ListingProblemCode]
+    ? true
+    : false
+  : false;
+const LISTING_CODES_MATCH: SameCodes = true;
+void LISTING_CODES_MATCH;
 
 /** `value` (the route's `listing`) as a notice, or `undefined` when it is absent or malformed. */
 export function listingNoticeOf(value: unknown): SubmitListingNotice | undefined {
@@ -75,6 +101,24 @@ export function listingNoticeOf(value: unknown): SubmitListingNotice | undefined
       .filter((p) => p.severity === 'blocking' && !(nextStep && FLOOR_PROBLEM_CODES.has(p.code)))
       .map((p) => p.label),
     recommended: problems.filter((p) => p.severity !== 'blocking').map((p) => p.label),
+    problems: problems.flatMap((p) => {
+      const code = listingProblemCodeOf(p.code);
+      return code ? [{ code, blocking: p.severity === 'blocking' }] : [];
+    }),
+  };
+}
+
+/** What the next reply is told of a sent submit (`submittedListingNote`), or null when the route said nothing. */
+export function submittedListingFrom(
+  receipt: SubmitReceipt | undefined,
+  app: string
+): SubmittedListing | null {
+  if (!receipt?.listing) return null;
+  return {
+    app,
+    version: receipt.version,
+    approvalBlocked: receipt.listing.approvalBlocked,
+    problems: receipt.listing.problems,
   };
 }
 
@@ -172,6 +216,21 @@ export const NAME_TAKEN =
 export const REFUSED_PLAINLY =
   'Not submitted: the submission was refused. Ask App Assistant to check the app, then submit again.';
 
+/**
+ * The route refused a bundle that lacks staff platform updates (`platform_update_missing`, 409).
+ * Its own message names the CLI override, which the card cannot send: say what to do here instead.
+ */
+export function platformUpdateMissingRefusal(details: unknown): string {
+  const updates = (details as { updates?: unknown } | null)?.updates;
+  const ids = Array.isArray(updates)
+    ? updates.flatMap((u) =>
+        u && typeof (u as { id?: unknown }).id === 'string' ? [(u as { id: string }).id] : []
+      )
+    : [];
+  const which = ids.length ? ` (${ids.join(', ')})` : '';
+  return `Not submitted: this app does not contain the latest updates from Civitai staff yet${which}. Ask App Assistant to bring in the platform updates, then submit again.`;
+}
+
 /** What the user reads when the route refused: its own message, and what to do about it. */
 function refusalMessage(status: number, message: string | null): string {
   if (message && OWN_PENDING.test(message)) return PENDING_SUBMISSION;
@@ -215,6 +274,8 @@ export async function sendForReview(
         : typeof data?.error === 'string'
         ? data.error
         : null;
+    if (data?.code === 'platform_update_missing')
+      throw new SubmitError(platformUpdateMissingRefusal(data.details), res.status);
     throw new SubmitError(refusalMessage(res.ok ? 0 : res.status, message), res.status);
   }
   return {
@@ -235,6 +296,67 @@ export interface SubmitCardsDeps {
   /** The app (by sandbox name) as the bundle a press would send. */
   prepare(sandbox: string): Promise<PreparedSubmit>;
   send(prepared: PreparedSubmit): Promise<SubmitReceipt>;
+  /**
+   * The press sent app `app` (by key): the receipt, for the next reply to be told. With `followUp`,
+   * a sent card whose listing still needs something has a button that asks App Assistant to help.
+   */
+  sent?(receipt: SubmitReceipt, app: string): void;
+  /**
+   * Sends {@link LISTING_FOLLOW_UP_MESSAGE} as the user's message. Resolves whether it went (or
+   * waits to go): `false`, or a rejection, gives the card's button back so the user can press
+   * it again. The chat says why a message did not go itself (`sendAsUser`).
+   */
+  followUp?(): Promise<boolean>;
+}
+
+/** A sent submit the page holds for the next reply, and whether a message has carried it yet. */
+export type HeldSubmit = { listing: SubmittedListing; seen: boolean };
+
+/**
+ * The held submit after a message is sent: told to the reply to the first message after the press,
+ * and gone at the next one. An edit of a message asks its reply again, so it leaves it as it was.
+ */
+export function heldSubmitAfterSend(held: HeldSubmit | null, edit: boolean): HeldSubmit | null {
+  if (!held || edit) return held;
+  return held.seen ? null : { ...held, seen: true };
+}
+
+/** The sent card's button, and the message it sends as the user's. */
+export const LISTING_FOLLOW_UP_BUTTON = 'Help me finish the listing';
+export const LISTING_FOLLOW_UP_MESSAGE =
+  'I sent my app for review. Help me finish its store listing.';
+
+/** What {@link sendAsUser} needs of the chat: its `send()` and its `before-send` event. */
+export type UserMessageChat = Pick<
+  CivitaiChat,
+  'send' | 'addEventListener' | 'removeEventListener'
+>;
+
+/**
+ * Sends `text` as the user's message, and resolves whether it went (or waits to go).
+ *
+ * The chat's `send()` resolves the same way whether the message went or not: it says nothing
+ * when a reply is running, keeps the message in the box while the chat holds, and toasts a
+ * refused Buzz grant. What tells them apart is its `before-send` event, which fires only for a
+ * message about to go, and which the page may cancel (`preventDefault`) or keep back to send
+ * later (`queue`). So: it went exactly when a `before-send` for these words fired and was not
+ * cancelled. A reply that then fails is the chat's to show and retry; the message itself went.
+ */
+export async function sendAsUser(chat: UserMessageChat | null, text: string): Promise<boolean> {
+  if (!chat) return false;
+  let event: Event | null = null;
+  const listener = (e: Event) => {
+    if ((e as CustomEvent<BeforeSendDetail>).detail?.text === text) event = e;
+  };
+  chat.addEventListener('before-send', listener);
+  try {
+    await chat.send(text);
+  } finally {
+    chat.removeEventListener('before-send', listener);
+  }
+  // Read after `send()` resolved, so every listener (the page's included) has had its say.
+  const seen = event as Event | null;
+  return !!seen && !seen.defaultPrevented;
 }
 
 /** The heading over the recommended listing items on a sent card. */
@@ -266,7 +388,7 @@ interface Card {
  * only until anything else happens in the conversation: the checks it passed were of the app as it
  * was then. An offer from an earlier visit has an id this page never issued, so it shows no button.
  */
-export function createSubmitCards({ prepare, send }: SubmitCardsDeps): SubmitCards {
+export function createSubmitCards({ prepare, send, sent, followUp }: SubmitCardsDeps): SubmitCards {
   const cards = new Map<string, Card>();
   let open: { id: string; sandbox: string } | null = null;
 
@@ -311,6 +433,33 @@ export function createSubmitCards({ prepare, send }: SubmitCardsDeps): SubmitCar
       box.append(line(LISTING_RECOMMENDED_HEADING), list);
       out.push(box);
     }
+    // Something App Assistant can help with: one press asks it to (a message, as the user's).
+    // Not for a listing whose only open item clears by itself (a scan): there is nothing to help with.
+    const actionable =
+      !!notice.nextStep || notice.problems.some((p) => LISTING_FIXES[p.code].by !== 'wait');
+    if (followUp && actionable) {
+      const help = document.createElement('button');
+      help.type = 'button';
+      help.textContent = LISTING_FOLLOW_UP_BUTTON;
+      help.style.cssText = BUTTON_STYLE;
+      help.setAttribute('data-testid', 'app-assistant-submit-listing-follow-up');
+      // Disabled while it is sent, and for good once it went: one press, one message. A message
+      // that did not go (the chat was replying or holding, the page kept it back, or the send
+      // threw) gives the button back, so the user can ask again.
+      help.addEventListener('click', () => {
+        if (help.disabled) return;
+        help.disabled = true;
+        new Promise<boolean>((resolve) => resolve(followUp())).then(
+          (went) => {
+            if (!went) help.disabled = false;
+          },
+          () => {
+            help.disabled = false;
+          }
+        );
+      });
+      out.push(help);
+    }
     return out;
   };
 
@@ -335,6 +484,8 @@ export function createSubmitCards({ prepare, send }: SubmitCardsDeps): SubmitCar
     try {
       const receipt = await send(prepared);
       card.phase = 'sent';
+      // The bundle's blockId is the app's key (`submitBundleFromExport` refuses any other).
+      sent?.(receipt, prepared.manifest.blockId);
       show(
         card,
         line(submittedText(prepared.manifest), 'status'),

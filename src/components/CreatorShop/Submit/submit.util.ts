@@ -1,5 +1,5 @@
 import type { ComponentProps } from 'react';
-import { CosmeticPreview } from '~/components/CosmeticShop/CosmeticPreview';
+import type { CosmeticPreview } from '~/components/CosmeticShop/CosmeticPreview';
 import type { CreatorShopManageItem } from '~/components/CreatorShop/creator-shop.util';
 import type { AutoCheck, CosmeticOffsets } from '~/server/schema/creator-shop.schema';
 import {
@@ -24,6 +24,7 @@ export const buildData = (
   if (type === CosmeticType.Badge) return { url: imageId, animated };
   if (type === CosmeticType.ProfileBackground)
     return { url: imageId, type: MediaType.image, animated };
+  if (type === CosmeticType.SidebarBackground) return { url: imageId, type: MediaType.image };
   return { url: imageId };
 };
 

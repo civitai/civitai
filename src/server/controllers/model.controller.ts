@@ -1,6 +1,7 @@
 import type { SessionUser } from '~/types/session';
 import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { isSessionOrFullUserKey } from '~/server/services/oauth/enforce-token-scope';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { readCollectionForViewer } from '~/server/services/collection-viewer';
 import { queueModelCollectionsReindex } from '~/server/services/collection-index-sync';
 import { queueModelArticlesReindex } from '~/server/services/article-cover-reindex';
@@ -126,6 +127,7 @@ import {
 } from '~/server/selectors/model.selector';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import { getArticles } from '~/server/services/article.service';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { getCollectionItemCount } from '~/server/services/collection.service';
 import { hasEntityAccess } from '~/server/services/common.service';
 import { getDownloadFilename, getFilesByEntity } from '~/server/services/file.service';
@@ -167,9 +169,12 @@ import {
   queueModelEarlyAccessReindex,
   upsertModel,
   holdShowcaseImages,
+  shownAssociatedArticleIds,
 } from '~/server/services/model.service';
+import { associatedResourcesReadersOf } from '~/server/utils/article-region';
+import { keepAnswerOutOfEdgeCache } from '~/server/utils/image-media-visibility';
 import { getOfficialModelIds } from '~/server/services/resource-select.service';
-import { buildFliptContext } from '~/server/services/feature-flags.service';
+import { isPersonalHotLeadViewer } from '~/server/services/personal-hot-lead.service';
 import {
   closeAppealsDeletedByOwner,
   closeAppealsOnDeletedModel,
@@ -203,7 +208,18 @@ import {
   relatedPostsBrowsingLevel,
   resolveRequestBrowsingLevels,
 } from '~/server/utils/browsing-level';
-import { hasCompleteSfwFace, resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import {
+  hasCompleteSfwFace,
+  modelFaceSite,
+  resolveModelFace,
+  neutralVersionText,
+  servedModelFace,
+  servedModelText,
+  showsSfwFace,
+  type ServedModelFace,
+} from '~/shared/utils/model-sfw-face';
+import { getDisplayName, removeTags } from '~/utils/string-helpers';
+import { metaDescriptionText } from '~/components/Model/model-meta-description';
 import { getPrimaryFile, selectLiveLinkedComponents } from '~/server/utils/model-helpers';
 import {
   GET_ALL_IMAGES_PER_MODEL,
@@ -239,7 +255,11 @@ import {
   ModelUsageControl,
 } from '~/shared/utils/prisma/enums';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
-import { isModelDeleted, isModelTakenDown } from '~/server/utils/model-version-gates';
+import {
+  isModelDeleted,
+  isModelTakenDown,
+  isVersionPublished,
+} from '~/server/utils/model-version-gates';
 import { resolveDownloadUrl } from '~/utils/delivery-worker';
 import { failedScanFileWhere } from '~/server/utils/failed-scan';
 import { countsAsPublicDownload, resolveActorFor } from '~/utils/resolve-attribution';
@@ -269,6 +289,14 @@ import {
   6. get suggested resources in another api call
 */
 export type GetModelReturnType = AsyncReturnType<typeof getModelHandler>;
+function linkPreviewText(
+  model: Parameters<typeof servedModelText>[0] & { type: string },
+  face: ServedModelFace
+) {
+  const { name, description } = servedModelText(model, face, getDisplayName(model.type));
+  return { face, name: removeTags(name), description: metaDescriptionText(description) };
+}
+
 export const getModelHandler = async ({
   input: { excludeTrainingData, forEditor, ...input },
   ctx,
@@ -295,8 +323,15 @@ export const getModelHandler = async ({
     const isOwner = ownerViewer?.id === model.user.id || !!ownerViewer?.isModerator;
     // The editor needs the stored .red pair; the page shows owners and mods the same face as everyone.
     const editorRead = isOwner && !!forEditor;
-    const withSfwFace =
-      !editorRead && model.sfwName != null && showsSfwFace(getRequestBrowsingLevel(ctx));
+    const site = modelFaceSite(getRequestBoardDomainColor(ctx.req));
+    const servedFace = servedModelFace(model, site, {
+      kind: 'viewer',
+      showSfwFace: showsSfwFace(getRequestBrowsingLevel(ctx)),
+      editorRead,
+    });
+    const withSfwFace = servedFace === 'face';
+    // The page's og:/twitter: tags are read by link previews, which get their own answer.
+    const previewFace = servedModelFace(model, site, { kind: 'linkPreview' });
 
     // Prevent non-owners from viewing scheduled/draft/unpublished models
     if (!isOwner && model.status !== ModelStatus.Published) {
@@ -391,17 +426,17 @@ export const getModelHandler = async ({
     });
 
     // Batch-fetch file data for linked components to enrich sizeKB/fileName at read time
-    const allLinkedFileIds = [
-      ...new Set(
-        model.modelVersions.flatMap((version) =>
-          version.recommendedResources
-            .filter((r) => isLinkedComponent(r.settings))
-            .map((r) => (r.settings as LinkedComponentSettings).fileId)
-            .filter(isDefined)
-        )
-      ),
-    ];
-    const linkedFileDataMap = await getLinkedFileData(allLinkedFileIds);
+    const linkedFileDataMap = await getLinkedFileData(
+      model.modelVersions.flatMap((version) =>
+        version.recommendedResources
+          .filter((r) => isLinkedComponent(r.settings))
+          .map((r) => ({
+            fileId: (r.settings as LinkedComponentSettings).fileId,
+            modelVersionId: r.resource.id,
+          }))
+          .filter((l) => isDefined(l.fileId))
+      )
+    );
 
     // Creator Controls metric privacy: resolve once per request. Owners/mods bypass;
     // otherwise flags apply only while the owner holds a valid CP membership.
@@ -501,8 +536,8 @@ export const getModelHandler = async ({
 
       return {
         ...version,
-        // A .com face has no per-version description; the .red one is not shown in its place.
-        description: withSfwFace ? null : version.description,
+        // Only the stored .red pair shows version notes; a .com face or a neutral name must not carry them.
+        description: servedFace === 'own' ? version.description : null,
         licensingFee,
         metrics: undefined,
         hiddenMetrics: versionHidden,
@@ -598,6 +633,11 @@ export const getModelHandler = async ({
 
     return {
       ...resolveModelFace(model, withSfwFace),
+      ...servedModelText(model, servedFace, getDisplayName(model.type)),
+      servedFace,
+      // Crawlers look signed out, so only a signed-out page carries the preview pair.
+      linkPreview:
+        ctx.user || previewFace === servedFace ? null : linkPreviewText(model, previewFace),
       hasSfwFace: hasCompleteSfwFace(model),
       sfwName: isOwner ? model.sfwName : null,
       sfwDescription: isOwner ? model.sfwDescription : null,
@@ -656,7 +696,10 @@ export const getModelHandler = async ({
               isCategory: modelCategories.some((c) => c.id === id),
             },
           })) ?? [],
-      modelVersions: mappedVersions,
+      modelVersions:
+        servedFace === 'neutral'
+          ? neutralVersionText(mappedVersions, getDisplayName(model.type))
+          : mappedVersions,
     };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
@@ -726,14 +769,7 @@ async function getPersonalLeadIdsForFeed(input: GetAllModelsOutput, ctx: Context
     input.archived
   )
     return [];
-  if (
-    !(await isFlipt(
-      FLIPT_FEATURE_FLAGS.PERSONAL_HOT_LEAD,
-      String(user.id),
-      buildFliptContext(user)
-    ))
-  )
-    return [];
+  if (!(await isPersonalHotLeadViewer(user))) return [];
   return getPersonalLeadModelIds({
     userId: user.id,
     browsingLevel,
@@ -1325,6 +1361,7 @@ export const getDownloadCommandHandler = async ({
             userId: true,
             mode: true,
             nsfw: true,
+            poi: true,
           },
         },
         usageControl: true,
@@ -1348,6 +1385,8 @@ export const getDownloadCommandHandler = async ({
             name: true,
             type: true,
             metadata: true,
+            visibility: true,
+            replacedAt: true,
             hashes: { select: { hash: true }, where: { type: 'SHA256' } },
           },
         },
@@ -1358,6 +1397,15 @@ export const getDownloadCommandHandler = async ({
     // Matches the download route: a deleted or taken-down model is moderators-only, and that is
     // decided before any other refusal.
     if ((isModelDeleted(modelVersion) || isModelTakenDown(modelVersion)) && !ctx.user?.isModerator)
+      throw throwNotFoundError();
+    // As the download route: a POI model's files go only to its owner and moderators.
+    if (
+      !canViewPoiModel(
+        modelVersion.model.poi,
+        modelVersion.model.userId,
+        ownerOrModeratorViewer(ctx)
+      )
+    )
       throw throwNotFoundError();
 
     const isOwner = ctx.user?.id === modelVersion.model.userId;
@@ -1382,8 +1430,14 @@ export const getDownloadCommandHandler = async ({
     }
 
     const { model } = modelVersion;
-    // The command hands out model files only, to everyone.
-    const files = modelVersion.files.filter((f) => f.type !== 'Training Data');
+    // The files the download route offers: model files only, never a replaced one, and only Public
+    // ones to anyone but the owner and moderators.
+    const files = modelVersion.files.filter(
+      (f) =>
+        f.type !== 'Training Data' &&
+        !f.replacedAt &&
+        (isOwner || ctx.user?.isModerator || f.visibility === 'Public')
+    );
     const castedFiles = files as Array<
       Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }
     >;
@@ -1400,9 +1454,7 @@ export const getDownloadCommandHandler = async ({
     const userId = ctx.user?.id;
     const canDownload =
       modelVersion.model.mode !== ModelModifier.Archived &&
-      (isMod ||
-        modelVersion?.model?.status === 'Published' ||
-        modelVersion.model.userId === userId);
+      (isMod || isVersionPublished(modelVersion) || modelVersion.model.userId === userId);
 
     if (!canDownload) throw throwNotFoundError();
 
@@ -1547,6 +1599,7 @@ export const getMyDraftModelsHandler = async ({
     const results = await getDraftModelsByUserId({
       ...input,
       userId,
+      ownerView: isSessionOrFullUserKey(ctx),
       // NOTE: `_count: { select: { modelVersions: true } }` is intentionally NOT
       // selected here. Prisma compiles that per-row aggregate into a LEFT JOIN
       // against a subquery that GROUPs the ENTIRE ModelVersion table (Postgres
@@ -1985,7 +2038,7 @@ export const findResourcesToAssociateHandler = async ({
         input: { ...modelInput, take: modelInput.limit },
         select: associatedResourceSelect,
       }),
-      getArticles({ ...articleInput }),
+      getArticles({ ...articleInput, asModerator: false }),
     ]);
 
     return { models, articles };
@@ -2121,9 +2174,16 @@ export const getAssociatedResourcesCardDataHandler = async ({
     const modelResources = resourcesIds
       .filter(({ resourceType }) => resourceType === 'model')
       .map(({ id }) => id);
-    const articleResources = resourcesIds
-      .filter(({ resourceType }) => resourceType === 'article')
-      .map(({ id }) => id);
+    const articleShown = await shownAssociatedArticleIds(
+      resourcesIds
+        .filter(({ resourceType }) => resourceType === 'article')
+        .map(({ id }) => id)
+        .filter(isDefined),
+      ...associatedResourcesReadersOf(ctx),
+      input.browsingLevel
+    );
+    if (articleShown.regionDependent) keepAnswerOutOfEdgeCache(ctx);
+    const articleResources = [...articleShown.shown];
 
     const period = MetricTimeframe.AllTime;
     const { cursor, ...modelInput } = getAllModelsSchema.parse({
@@ -2141,13 +2201,18 @@ export const getAssociatedResourcesCardDataHandler = async ({
       modelResources?.length > 0
         ? await getModelsRaw({
             user,
+            ownerView: isSessionOrFullUserKey(ctx),
             input: modelInput,
           })
         : { items: [] };
 
     const { items: articles } =
       articleResources?.length > 0
-        ? await getArticles({ ...articleInput, sessionUser: user })
+        ? await getArticles({
+            ...articleInput,
+            sessionUser: user,
+            asModerator: actsAsModerator(ctx),
+          })
         : { items: [] };
 
     const modelVersionIds = models.flatMap((m) => m.modelVersions).map((m) => m.id);
@@ -2640,7 +2705,10 @@ export async function getModelCollectionShowcaseHandler({
       !!found.image &&
       isCoverWithinBrowsingLevel(found.image, relatedPostsBrowsingLevel(ctx, undefined)) &&
       (await isCoverShownByBrowsingRules(found.image, ctx));
-    const collection = { ...found, image: coverShown ? found.image : null };
+    const collection = {
+      ...found,
+      image: coverShown && found.image ? imageForViewer(found.image, false) : null,
+    };
     if (!canReadCollectionItems(permissions)) return { ...collection, itemCount: null };
     const [itemCount] = await getCollectionItemCount({
       collectionIds: [collection.id],

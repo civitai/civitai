@@ -97,7 +97,6 @@ import { BASE_EMOJI, isJumboEmojiText } from '~/shared/constants/base-emoji';
 import { openReportModal } from '~/components/Dialog/triggers/report';
 import { ReportEntity } from '~/shared/utils/report-helpers';
 import { DismissibleAlert } from '~/components/DismissibleAlert/DismissibleAlert';
-import { useDomainColor } from '~/hooks/useDomainColor';
 
 type TypingStatus = {
   [key: string]: boolean;
@@ -1260,7 +1259,6 @@ function DisplayMessages({
   });
   const existingChatId = useChatStore((state) => state.existingChatId);
   const { data: userSettings } = trpc.chat.getUserSettings.useQuery();
-  const domainColor = useDomainColor();
   const replaceBadWords = userSettings?.replaceBadWords ?? false;
 
   const { data: allChatData } = trpc.chat.getAllByUser.useQuery();
@@ -1286,7 +1284,7 @@ function DisplayMessages({
     [visibleChats]
   );
 
-  const blur = replaceBadWords || domainColor === 'green';
+  const blur = replaceBadWords;
 
   const rowFlags = useMemo(() => getMessageRowFlags(visibleChats), [visibleChats]);
   const bubbles = useChatLayout() === 'bubbles';

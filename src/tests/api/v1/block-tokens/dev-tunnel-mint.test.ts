@@ -40,6 +40,9 @@ const {
       findFirst: vi.fn<(...args: any[]) => Promise<any>>(async () => null),
     },
     appUserScopeGrant: { findUnique: vi.fn<(...args: any[]) => Promise<any>>(async () => null) },
+    // The page mint's listing-level read (`readAppBlockListingVisibility`): no row ⇒ no level,
+    // so an approved app is admitted as before.
+    $queryRaw: vi.fn<(...args: any[]) => Promise<any>>(async () => []),
   };
   const redis = {
     incrBy: vi.fn(async () => 1),
@@ -63,6 +66,7 @@ const {
   const flags = {
     getFeatureFlags: vi.fn(({ user }: { user?: { isModerator?: boolean } }) => ({
       appBlocks: !!user?.isModerator,
+      appBlocksModelSlots: !!user?.isModerator,
       appBlocksPages: !!user?.isModerator,
     })),
   };
@@ -284,6 +288,33 @@ describe('POST /api/v1/block-tokens — Phase 2 dev-tunnel author-own mint', () 
     expect(res._body.buzzBudget).toBe(1000);
   });
 
+  // The App Assistant preview: the active session's declared page.buzzBudgetPerGen reaches
+  // the resolver, and the budget the resolver answers is the one signed. Before the fix the
+  // mint signed the flat 1000 whatever was declared. 3210 is no constant of the rule.
+  it('a session declaring 3210 mints a token whose buzzBudget claim is 3210', async () => {
+    mockDevTunnelService.getActiveDevTunnel.mockResolvedValue({
+      sessionId: 'bki_testsession',
+      grantedScopes: ['ai:write:budgeted', 'user:read:self'],
+      declaredBuzzBudget: 3210,
+    });
+    mockBlockRegistry.resolveDevPageBlockForAuthor.mockResolvedValue({
+      ...EPHEMERAL_RESOLUTION,
+      scopes: ['ai:write:budgeted', 'user:read:self'],
+      ephemeralSource: 'brand-new',
+      manifestBuzzBudget: 3210,
+    });
+    const res = await invoke(DEV_BODY());
+    expect(res._status).toBe(200);
+    expect(mockBlockRegistry.resolveDevPageBlockForAuthor).toHaveBeenCalledWith(
+      'my-app',
+      MOD.user.id,
+      expect.objectContaining({ sessionDeclaredBuzzBudget: 3210 })
+    );
+    const arg = mockTokenService.sign.mock.calls[0][0] as any;
+    expect(arg.buzzBudget).toBe(3210);
+    expect(res._body.buzzBudget).toBe(3210);
+  });
+
   it('a restricted account mints without the spend scope or a budget', async () => {
     mockDbWrite.user.findUnique.mockResolvedValue({ deletedAt: null, bannedAt: null, muted: true });
     const res = await invoke(DEV_BODY());
@@ -458,6 +489,8 @@ describe('POST /api/v1/block-tokens — Phase 2 dev-tunnel author-own mint', () 
         sessionId: 'bki_testsession',
         scopes: ['ai:write:budgeted', 'user:read:self'],
         spendGranted: true,
+        // The resolution declares no budget, so the flat dev default.
+        buzzBudget: 1000,
         kind: 'block',
       });
       // DUAL-SINK RELATIONSHIP: the mirror is exactly the Axiom payload plus `event`.

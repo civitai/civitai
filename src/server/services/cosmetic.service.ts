@@ -32,6 +32,7 @@ import {
 import { queueWornCosmeticsUpdate } from '~/server/search-index/users.search-index';
 import { throwAuthorizationError, throwBadRequestError } from '~/server/utils/errorHandling';
 import { getEntityOwnerId } from '~/server/services/entity-owner.service';
+import { takeOffEventHats } from '~/server/services/event-hat-removal.sql';
 import {
   WITHHELD_COSMETIC_ERROR,
   getWithheldCosmeticIds,
@@ -177,6 +178,14 @@ export async function getOwnedStickerCosmetics(userId: number) {
   return getStickerCosmetics({ ids });
 }
 
+/** A cosmetic's claim window is open: both ends set, and now strictly between them. */
+export function isCosmeticWindowOpen(cosmetic: {
+  availableStart: Date | null;
+  availableEnd: Date | null;
+}) {
+  return dayjs().isBetween(cosmetic.availableStart, cosmetic.availableEnd);
+}
+
 export async function isCosmeticAvailable(id: number, userId?: number) {
   const cosmetic = await dbRead.cosmetic.findUnique({
     where: { id },
@@ -184,18 +193,21 @@ export async function isCosmeticAvailable(id: number, userId?: number) {
   });
   if (!cosmetic) throw new Error("That cosmetic doesn't exist");
 
-  if (!dayjs().isBetween(cosmetic.availableStart, cosmetic.availableEnd)) return false;
+  if (!isCosmeticWindowOpen(cosmetic)) return false;
   else if (cosmetic.availableQuery) {
     if (!userId) return false;
-
-    // If the cosmetic has a query, check if the user is eligible
-    const result = await dbRead.$queryRawUnsafe<{ available: boolean }[]>(
-      cosmetic.availableQuery.replace(/\$\{userId\}/g, `${userId}`)
-    );
-    if (!result[0].available) return false;
+    if (!(await cosmeticQueryPasses(cosmetic.availableQuery, userId))) return false;
   }
 
   return true;
+}
+
+/** Runs a cosmetic's `availableQuery` for a user. */
+export async function cosmeticQueryPasses(query: string, userId: number) {
+  const result = await dbRead.$queryRawUnsafe<{ available: boolean }[]>(
+    query.replace(/\$\{userId\}/g, `${userId}`)
+  );
+  return !!result[0]?.available;
 }
 
 export const getPaginatedCosmetics = async (input: GetPaginatedCosmeticsInput) => {
@@ -396,6 +408,17 @@ export async function unequipCosmetic({
     );
 
   return updated;
+}
+
+/** Takes every hat of `event` the user has on their content off it. */
+export async function unequipEventHats({ userId, event }: { userId: number; event: string }) {
+  const takenOff = await takeOffEventHats(dbWrite, { userId, event });
+  if (takenOff.length)
+    await afterHoldingsRemoved(
+      [userId],
+      takenOff.map(({ data, ...hat }) => ({ ...hat, cosmetic: { data } }))
+    );
+  return { removed: takenOff.length };
 }
 
 export async function getCosmeticsForEntity({

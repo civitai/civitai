@@ -66,6 +66,7 @@ import {
   setUserSettingsInput,
   getBanContentPreviewSchema,
   toggleBanUserSchema,
+  toggleMuteSchema,
   toggleFavoriteInput,
   toggleFeatureInputSchema,
   toggleFollowUserSchema,
@@ -81,6 +82,7 @@ import {
   verifyEmailChangeSchema,
   validateEmailTokenSchema,
   getUserSearchHydrationSchema,
+  toggleBookmarkedSongSchema,
 } from '~/server/schema/user.schema';
 import {
   cosmeticStatus,
@@ -88,10 +90,12 @@ import {
   getUserArticleEngagements,
   getUserBookmarkedArticles,
   getUserBookmarkedModels,
+  getUserBookmarkedSongs,
   getUserBountyEngagements,
   removeAllContent,
   requestAdToken,
   toggleBookmarkedArticle,
+  toggleBookmarkedSong,
   updateContentSettings,
   updateUserById,
 } from '~/server/services/user.service';
@@ -126,6 +130,8 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { getUsageLimits, USAGE_LIMITS_SCOPES } from '~/server/services/usage-limits.service';
 import { getActiveLimits } from '~/server/utils/active-rate-limits';
 import { userCreatorEdgeTag } from '~/server/services/user-creator.service';
+import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
+import { credentialViews } from '~/server/auth/full-user-credential';
 
 export const userRouter = router({
   getCreator: publicProcedure
@@ -340,7 +346,7 @@ export const userRouter = router({
     .meta({ requiredScope: TokenScope.SocialWrite })
     .input(toggleFollowUserSchema)
     .mutation(toggleFollowUserHandler),
-  toggleMute: moderatorProcedure.input(getByIdSchema).mutation(toggleMuteHandler),
+  toggleMute: moderatorProcedure.input(toggleMuteSchema).mutation(toggleMuteHandler),
   toggleBan: moderatorProcedure.input(toggleBanUserSchema).mutation(toggleBanHandler),
   getBanContentPreview: moderatorProcedure
     .input(getBanContentPreviewSchema)
@@ -367,6 +373,15 @@ export const userRouter = router({
   getBookmarkedModels: protectedProcedure
     .meta({ requiredScope: TokenScope.UserRead })
     .query(({ ctx }) => getUserBookmarkedModels({ userId: ctx.user.id })),
+  getBookmarkedSongs: protectedProcedure
+    .meta({ requiredScope: TokenScope.UserRead })
+    .query(({ ctx }) =>
+      getUserBookmarkedSongs({
+        userId: ctx.user.id,
+        isModerator: ctx.user.isModerator,
+        canUseMusic: ctx.features.music,
+      })
+    ),
   getBountyEngagement: protectedProcedure
     .meta({ requiredScope: TokenScope.UserRead })
     .query(({ ctx }) => getUserBountyEngagements({ userId: ctx.user.id })),
@@ -382,6 +397,19 @@ export const userRouter = router({
         articleId: input.id,
         userId: ctx.user.id,
         isModerator: ctx.user.isModerator,
+      })
+    ),
+  toggleBookmarkedSong: verifiedProcedure
+    .meta({ requiredScope: TokenScope.SocialWrite })
+    .input(toggleBookmarkedSongSchema)
+    .mutation(({ ctx, input }) =>
+      toggleBookmarkedSong({
+        songId: input.id,
+        setTo: input.setTo,
+        userId: ctx.user.id,
+        isModerator: ctx.user.isModerator,
+        canUseMusic: ctx.features.music,
+        ownerView: credentialViews(ctx).asOwner,
       })
     ),
   toggleBountyEngagement: verifiedProcedure
@@ -450,7 +478,10 @@ export const userRouter = router({
     .mutation(setEventPointsExclusionHandler),
   requestAdToken: verifiedProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
-    .mutation(({ ctx }) => requestAdToken({ userId: ctx.user.id })),
+    .mutation(({ ctx }) => {
+      assertNotImpersonating(ctx, "Ad tokens can't be requested while impersonating");
+      return requestAdToken({ userId: ctx.user.id });
+    }),
   updateContentSettings: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
     .input(updateContentSettingsSchema)

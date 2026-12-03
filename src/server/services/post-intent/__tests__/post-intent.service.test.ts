@@ -229,7 +229,7 @@ describe('stageIntent', () => {
 
   it('refuses a video over the site length limit', async () => {
     const MP4 = Buffer.from([0, 0, 0, 0x20, 0x66, 0x74, 0x79, 0x70, ...new Array(16).fill(0)]);
-    probeMock.mockResolvedValue({ width: 1080, height: 1920, duration: 300 });
+    probeMock.mockResolvedValue({ width: 1080, height: 1920, duration: 901 });
     serve(
       {
         headers: { 'content-type': 'application/json' },
@@ -679,6 +679,13 @@ describe('item: the app sub-listing a share names', () => {
       status: 'approved',
       title: '\u200b\u202e',
     },
+    {
+      id: 'asl_LINKED',
+      parentListingId: 'apl_games',
+      itemKey: 'linked',
+      status: 'approved',
+      title: 'https://orchestration.civitai.com/v2/consumer/blobs/abc123.jpeg',
+    },
     { id: 'asl_PENDING', parentListingId: 'apl_games', itemKey: 'unreviewed', status: 'pending' },
     { id: 'asl_HIDDEN', parentListingId: 'apl_games', itemKey: 'hidden', status: 'hidden' },
     { id: 'asl_OTHER', parentListingId: 'apl_other_app', itemKey: 'elsewhere', status: 'approved' },
@@ -820,6 +827,10 @@ describe('item: the app sub-listing a share names', () => {
   it('strips hidden and reordering characters from the item name', async () => {
     expect(await stageWith('bidi')).toMatchObject({ itemName: 'Fakeful' });
     expect(await stageWith('blank')).not.toHaveProperty('itemName');
+  });
+
+  it('does not name an item whose title is an orchestrator media link', async () => {
+    expect(await stageWith('linked')).not.toHaveProperty('itemName');
   });
 
   it("does not name another app's item on the compose sheet", async () => {

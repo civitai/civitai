@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { userFollowsCache } from '~/server/redis/caches';
+import type * as RecipeRunner from '@civitai/db-queries/recipe-runner';
+
+// The account path revokes run authorizations through Kysely; this suite has no runner table.
+vi.mock('@civitai/db-queries/recipe-runner', async (importOriginal) => ({
+  ...(await importOriginal<typeof RecipeRunner>()),
+  revokeRunnerAuthorizations: vi.fn(async () => 0),
+}));
 
 const flipt = vi.hoisted(() => ({
   isFlipt: vi.fn<(flag?: string) => Promise<boolean>>(async () => false),
@@ -386,7 +393,15 @@ describe('the profile archive before an account deletion', () => {
       expect.objectContaining({
         userId: USER_ID,
         actorId: ACTOR,
-        clearedFields: ['location', 'bio', 'message', 'showcaseSections', 'links'],
+        clearedFields: [
+          'location',
+          'bio',
+          'message',
+          'showcaseSections',
+          'folderRows',
+          'about',
+          'links',
+        ],
         profile: { bio: 'pay me offsite' },
       })
     );

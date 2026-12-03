@@ -5,6 +5,7 @@ import type * as AuthSession from '~/server/auth/get-server-auth-session';
 import type * as FeatureFlags from '~/server/services/feature-flags.service';
 import type * as RegionBlocking from '~/server/utils/region-blocking';
 import { setProfanityListReaderForTests } from '~/server/services/profanity-list.service';
+import { siteSearchBackendCalls } from '~/server/prom/site-search.metrics';
 import { NsfwLevel } from '~/server/common/enums';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
@@ -355,6 +356,165 @@ describe('search backend unavailable', () => {
   });
 });
 
+describe('SEARCH_INTERNAL_HOST', () => {
+  it('set, every search call goes to it with the same key, not to the public host', async () => {
+    setEnv({ SEARCH_INTERNAL_HOST: 'http://search-internal.test:7700' });
+    const cases: [string[], string][] = [
+      [['multi-search'], 'http://search-internal.test:7700/multi-search'],
+      [
+        ['indexes', MODELS_SEARCH_INDEX, 'search'],
+        `http://search-internal.test:7700/indexes/${MODELS_SEARCH_INDEX}/search`,
+      ],
+      [
+        ['indexes', MODELS_SEARCH_INDEX, 'facet-search'],
+        `http://search-internal.test:7700/indexes/${MODELS_SEARCH_INDEX}/facet-search`,
+      ],
+    ];
+    for (const [path, url] of cases) {
+      fetchMock.mockClear();
+      const body =
+        path[0] === 'multi-search'
+          ? { queries: [{ indexUid: MODELS_SEARCH_INDEX, q: 'x' }] }
+          : path[2] === 'facet-search'
+          ? { facetName: 'type' }
+          : { q: 'x' };
+      if (path[0] !== 'multi-search')
+        fetchMock.mockResolvedValueOnce(
+          new Response(JSON.stringify(path[2] === 'search' ? { hits: [] } : { facetHits: [] }))
+        );
+      const { status } = await post(path, body);
+      expect(status, path.join('/')).toBe(200);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0][0]).toBe(url);
+      expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer server-key');
+    }
+  });
+
+  it('set with no public host, search still works (the server needs only its own)', async () => {
+    setEnv({
+      SEARCH_INTERNAL_HOST: 'http://search-internal.test:7700',
+      NEXT_PUBLIC_SEARCH_HOST: undefined,
+    });
+    const { status } = await post(['multi-search'], {
+      queries: [{ indexUid: MODELS_SEARCH_INDEX, q: 'x' }],
+    });
+    expect(status).toBe(200);
+    expect(fetchMock.mock.calls[0][0]).toBe('http://search-internal.test:7700/multi-search');
+  });
+
+  it('unset, calls go to NEXT_PUBLIC_SEARCH_HOST as before', async () => {
+    await post(['multi-search'], { queries: [{ indexUid: MODELS_SEARCH_INDEX, q: 'x' }] });
+    expect(fetchMock.mock.calls[0][0]).toBe('http://search.test/multi-search');
+  });
+});
+
+describe('SEARCH_INTERNAL_HOST fallback to the public host', () => {
+  const INTERNAL = 'http://search-internal.test:7700';
+  const multi = { queries: [{ indexUid: MODELS_SEARCH_INDEX, q: 'x' }] };
+  const ok = () =>
+    new Response(JSON.stringify({ results: [{ indexUid: MODELS_SEARCH_INDEX, hits: [] }] }));
+  const calls = async () =>
+    Object.fromEntries(
+      (await siteSearchBackendCalls.get()).values.map((v) => [
+        `${v.labels.backend}/${v.labels.outcome}`,
+        v.value,
+      ])
+    );
+
+  beforeEach(() => {
+    siteSearchBackendCalls.reset();
+    setEnv({ SEARCH_INTERNAL_HOST: INTERNAL });
+  });
+
+  it('a connection error on the internal host is retried once on the public host', async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError('fetch failed')).mockResolvedValueOnce(ok());
+    const { status } = await post(['multi-search'], multi);
+    expect(status).toBe(200);
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([
+      `${INTERNAL}/multi-search`,
+      'http://search.test/multi-search',
+    ]);
+    expect(fetchMock.mock.calls[1][1].headers.Authorization).toBe('Bearer server-key');
+    expect(await calls()).toEqual({ 'internal/error': 1, 'public/ok': 1 });
+  });
+
+  it('no response headers from the internal host in 1 s: retried on the public host', async () => {
+    fetchMock
+      .mockImplementationOnce(
+        (_url: string, init: RequestInit) =>
+          new Promise((_resolve, reject) =>
+            init.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+          )
+      )
+      .mockResolvedValueOnce(ok());
+    const started = Date.now();
+    const { status } = await post(['multi-search'], multi);
+    expect(status).toBe(200);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(900);
+    expect(Date.now() - started).toBeLessThan(4_000);
+    expect(fetchMock.mock.calls[1][0]).toBe('http://search.test/multi-search');
+    expect(await calls()).toEqual({ 'internal/timeout': 1, 'public/ok': 1 });
+  });
+
+  it('an internal 5xx is final: not retried, a 503 as before', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ code: 'internal' }), { status: 502 })
+    );
+    const { status, body } = await post(['multi-search'], multi);
+    expect(status).toBe(503);
+    expect(body.code).toBe('search_unavailable');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(await calls()).toEqual({ 'internal/failed': 1 });
+  });
+
+  it('both hosts unreachable is a 503 after exactly two calls, internal then public', async () => {
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+    const { status } = await post(['multi-search'], multi);
+    expect(status).toBe(503);
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([
+      `${INTERNAL}/multi-search`,
+      'http://search.test/multi-search',
+    ]);
+    expect(await calls()).toEqual({ 'internal/error': 1, 'public/error': 1 });
+  });
+
+  it('the public retry keeps the full bound: a 1.5 s answer from it is served', async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError('fetch failed')).mockImplementationOnce(
+      (_url: string, init: RequestInit) =>
+        new Promise((resolve, reject) => {
+          const t = setTimeout(() => resolve(ok()), 1_500);
+          init.signal?.addEventListener('abort', () => {
+            clearTimeout(t);
+            reject(init.signal?.reason);
+          });
+        })
+    );
+    const { status } = await post(['multi-search'], multi);
+    expect(status).toBe(200);
+    expect(await calls()).toEqual({ 'internal/error': 1, 'public/ok': 1 });
+  });
+
+  it('the 1 s bound stops once headers arrive: the signal is not aborted later', async () => {
+    let signal: AbortSignal | undefined;
+    fetchMock.mockImplementationOnce(async (_url: string, init: RequestInit) => {
+      signal = init.signal ?? undefined;
+      return ok();
+    });
+    const { status } = await post(['multi-search'], multi);
+    expect(status).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect(signal?.aborted).toBe(false);
+  });
+
+  it('with no public host there is nothing to fall back to: one call, then a 503', async () => {
+    setEnv({ NEXT_PUBLIC_SEARCH_HOST: undefined });
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+    const { status } = await post(['multi-search'], multi);
+    expect(status).toBe(503);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('rate limit', () => {
   it('a viewer over the limit gets a 429 with Retry-After, and the backend is not called', async () => {
     mockGetServerAuthSession.mockResolvedValue({ user: { id: 42 } });
@@ -378,6 +538,51 @@ describe('request policy', () => {
     });
     expect(res.status).toBe(451);
     expect(String(res.ended)).toContain('not available in your region');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  // feed-go writes this answer itself (FEED_GO_SEARCH_ANSWER_REGION_BLOCKED, writeSearchRegionBlocked
+  // in apps/feed-go/internal/server/sitesearch.go, whose test pins the same literals): every header
+  // the wrapper and the policy set on a request with no credential, the status and the body.
+  it("a blocked region's 451 carries the wrapper's headers and the policy's body", async () => {
+    mockRegionBlocked.mockReturnValue(true);
+    const headers: Record<string, unknown> = {};
+    const res = {
+      statusCode: 200,
+      status: vi.fn().mockReturnThis(),
+      json: vi.fn().mockReturnThis(),
+      send: vi.fn().mockReturnThis(),
+      end: vi.fn().mockReturnThis(),
+      setHeader: vi.fn((name: string, value: unknown) => {
+        headers[name.toLowerCase()] = value;
+        return res;
+      }),
+      getHeader: vi.fn((name: string) => headers[name.toLowerCase()]),
+    } as unknown as NextApiResponse;
+    const end = res.end as unknown as ReturnType<typeof vi.fn>;
+    const req = {
+      method: 'POST',
+      headers: { host: 'example.test', 'content-type': 'application/json' },
+      url: '/api/search/indexes/tools_v2/search',
+      cookies: {},
+      query: { path: ['indexes', 'tools_v2', 'search'] },
+      body: { q: 't' },
+      socket: { remoteAddress: '10.0.0.1' },
+    } as unknown as NextApiRequest;
+    const handler = (await import('~/pages/api/search/[...path]')).default;
+    await handler(req, res);
+    expect(res.statusCode).toBe(451);
+    expect(String(end.mock.calls.at(-1)?.[0])).toBe(
+      '{"error":"Access to this service is not available in your region due to legal restrictions.","code":"REGION_BLOCKED"}'
+    );
+    expect(headers).toEqual({
+      vary: 'Authorization',
+      'access-control-allow-origin': '*',
+      'access-control-allow-headers': 'Authorization, Content-Type, *',
+      'access-control-allow-methods': 'POST',
+      'cache-control': 'public, s-maxage=300, stale-while-revalidate=150',
+      'content-type': 'application/json',
+    });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
@@ -519,6 +724,43 @@ describe('collection covers for a signed-in viewer where the site caps nothing',
     expect(
       await search({ id: 7, isModerator: true, showNsfw: true, browsingLevel: NsfwLevel.PG })
     ).toEqual(cover);
+  });
+});
+
+describe('a request with no Host', () => {
+  const modelName = async (headers: Record<string, string | undefined>) => {
+    mockGetServerAuthSession.mockResolvedValue({
+      user: {
+        id: 42,
+        isModerator: false,
+        showNsfw: true,
+        browsingLevel: NsfwLevel.PG | NsfwLevel.R,
+      },
+    });
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            results: [
+              { indexUid: MODELS_SEARCH_INDEX, hits: [{ id: 9, name: 'Red', sfwName: 'Com' }] },
+            ],
+          })
+        )
+    );
+    const { body } = await post(
+      ['multi-search'],
+      { queries: [{ indexUid: MODELS_SEARCH_INDEX, q: 'x' }] },
+      headers as Record<string, string>
+    );
+    return body.results[0].hits[0].name;
+  };
+
+  it("gets the PG face, not the signed-in viewer's saved R level", async () => {
+    expect(await modelName({ host: undefined })).toBe('Com');
+  });
+
+  it('control: the same viewer on a host keeps the saved level', async () => {
+    expect(await modelName({})).toBe('Red');
   });
 });
 

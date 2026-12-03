@@ -8,6 +8,8 @@ import {
   assetScanStatusesSchema,
   backfillListingAssetsSchema,
   listingAssetsQuerySchema,
+  getPublishedSourceSchema,
+  setAppSourcePublicSchema,
   removeListingScreenshotSchema,
   reorderListingScreenshotsSchema,
   setListingCoverSchema,
@@ -75,6 +77,10 @@ import {
 } from '~/server/schema/blocks/offsite-moderation.schema';
 import { messageAppOwnerSchema } from '~/server/schema/blocks/app-moderator-message.schema';
 import {
+  postReviewMessageSchema,
+  reviewThreadSubjectSchema,
+} from '~/server/schema/blocks/app-review-thread.schema';
+import {
   listSubListingQueueSchema,
   moderateSubListingSchema,
   withdrawMyCatalogSubListingSchema,
@@ -101,6 +107,8 @@ import {
 } from '~/server/services/app-blocks-flag';
 import {
   appDeveloperProcedure,
+  guardedProcedure,
+  isFlagProtected,
   middleware,
   moderatorProcedure,
   protectedProcedure,
@@ -109,10 +117,9 @@ import {
 } from '~/server/trpc';
 import { throwAuthorizationError, throwNotFoundError } from '~/server/utils/errorHandling';
 import type { Context } from '~/server/createContext';
-import { isSessionOrFullUserKey } from '~/server/services/oauth/enforce-token-scope';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 
 /** Moderator authority on the listing editor needs a session or full-access key, never an app-scoped token. */
-const actsAsModerator = (ctx: Context) => !!ctx.user?.isModerator && isSessionOrFullUserKey(ctx);
 const listingEditorUser = (ctx: Context) => ({ ...ctx.user!, isModerator: actsAsModerator(ctx) });
 import { isRedCapableHost } from '~/server/utils/server-domain';
 import { getRequestBrowsingLevel } from '~/server/utils/browsing-level';
@@ -199,7 +206,7 @@ const enforceAppBlocksFlag = middleware(async ({ ctx, next }) => {
  *   2. NO LISTING GATE AT ALL, caller-bound: `persistAssetImage`,
  *      `ingestAssetFromDataUri` create an `Image` owned by the caller and take no
  *      listing id. No bypass to have.
- *   3. NO MOD OVERRIDE, via `offsite-listing::loadOwnedEditableListing`:
+ *   3. NO MOD OVERRIDE, via `listing-revision::loadOwnedEditableListing`:
  *      `getMyListingForEdit`, `getMyListingForApp`, `beginListingRevision`,
  *      `submitListingRevision`, `updateListing`, `updateRevisionDraft`.
  *
@@ -400,6 +407,30 @@ function listingViewerFromCtx(ctx: {
   return { userId: ctx.user?.id ?? null, isModerator: ctx.user?.isModerator === true };
 }
 
+/**
+ * The listing `slug` names, when this request may see its store detail (the detail's own gates);
+ * `null` otherwise, as for a missing app.
+ */
+async function storeVisibleListingRef(
+  ctx: Context,
+  slug: string
+): Promise<{ id: string; slug: string } | null> {
+  const { scope, floor } = applyStoreGates(ctx, 'trpc-detail');
+  if (scope === 'none') return null;
+  const { resolveStoreVisibleListingRef } = await import(
+    '~/server/services/blocks/app-listing.service'
+  );
+  return resolveStoreVisibleListingRef(
+    { slug },
+    {
+      redCapable: isRedCapableRequest(ctx),
+      scope,
+      floor,
+      browsingLevel: getRequestBrowsingLevel(ctx),
+    }
+  );
+}
+
 /** Map a `SubListingError` (duck-typed, so the service stays a lazy import) to TRPC. */
 function mapSubListingError(err: unknown): TRPCError {
   if (err instanceof TRPCError) return err;
@@ -470,7 +501,9 @@ function mapOffsiteError(err: unknown): TRPCError {
       // fourth spelling of the same code→TRPCError table, and the shapes that drift
       // between such copies are exactly the ones nobody re-reads (an unmapped code
       // silently becomes BAD_REQUEST).
-      err.name === 'AppModeratorMessageError') &&
+      err.name === 'AppModeratorMessageError' ||
+      // The review reply thread (NOT_FOUND, INVALID_TEXT, BLOCKED_LINK, BLOCKED_CONTENT).
+      err.name === 'AppReviewThreadError') &&
     typeof (err as { code?: unknown }).code === 'string'
   ) {
     const code = (err as { code?: unknown }).code as string;
@@ -513,6 +546,15 @@ function mapOffsiteError(err: unknown): TRPCError {
     cause: err,
   });
 }
+
+/**
+ * The reply thread on an app review decision. Every read and write of `app_review_messages` is
+ * behind the `appReviewReplies` flag (the table is applied by hand), checked here before the
+ * service is loaded. Who may read or post is the service's participant check: the request's
+ * developer side, or a moderator; anyone else gets NOT_FOUND.
+ */
+const reviewThreadProcedure = protectedProcedure.use(isFlagProtected('appReviewReplies'));
+const reviewThreadModeratorProcedure = moderatorProcedure.use(isFlagProtected('appReviewReplies'));
 
 export const appListingsRouter = router({
   /**
@@ -1278,6 +1320,97 @@ export const appListingsRouter = router({
     }),
 
   /**
+   * OWNER (or moderator): whether the on-site app's source is published as its source view and
+   * linked as its Source, for the listing editor's Source panel (`app-source-publish.service`).
+   */
+  getSourcePublishState: protectedProcedure
+    .use(enforceAppBlocksAuthorFlag)
+    .input(appListingAuthoringContextSchema)
+    .query(async ({ ctx, input }) => {
+      const { getAppSourcePublishState } = await import(
+        '~/server/services/blocks/app-source-publish.service'
+      );
+      return getAppSourcePublishState({
+        appListingId: input.appListingId,
+        actor: { ...ctx.user!, isModerator: actsAsModerator(ctx) },
+      });
+    }),
+
+  /**
+   * Publish the on-site app's source as a read-only source view linked as the listing's Source
+   * (the OWNER only, after a secret scan of its files), or unpublish it (the owner or a
+   * moderator). Pressed by the user on the listing editor or on App Assistant's confirm card; never
+   * called by the assistant itself.
+   */
+  setSourcePublic: protectedProcedure
+    .use(enforceAppBlocksAuthorFlag)
+    // Each refused publish reads every file from the git host again: the listing-change bucket
+    // (publishes and unpublishes per hour) bounds that per user.
+    .use(rateLimit(usageLimits('apps.listing-changes')))
+    .input(setAppSourcePublicSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { publishAppSource, unpublishAppSource } = await import(
+        '~/server/services/blocks/app-source-publish.service'
+      );
+      const args = {
+        appListingId: input.appListingId,
+        actor: { ...ctx.user!, isModerator: actsAsModerator(ctx) },
+      };
+      return input.public
+        ? publishAppSource(args)
+        : unpublishAppSource({ ...args, reason: input.reason ?? null });
+    }),
+
+  /** MODERATOR: lift a source takedown, so the app's owner may publish its source again. */
+  liftSourceTakedown: protectedProcedure
+    .use(enforceAppBlocksAuthorFlag)
+    .input(appListingAuthoringContextSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { liftSourceTakedown } = await import(
+        '~/server/services/blocks/app-source-publish.service'
+      );
+      return liftSourceTakedown({
+        appListingId: input.appListingId,
+        actor: { ...ctx.user!, isModerator: actsAsModerator(ctx) },
+      });
+    }),
+
+  /**
+   * PUBLIC: the published source view of an app (`/apps/source/<slug>`): its file tree and, with
+   * `path`, one file. Readable exactly where the app's store detail is (the same gates,
+   * `resolveStoreVisibleListingRef`); an app with no published source answers NOT_FOUND.
+   */
+  getPublishedSource: publicProcedure
+    .use(enforceAppListingsReadFlag)
+    .use(rateLimit(usageLimits('apps.marketplace-reads')))
+    .input(getPublishedSourceSchema)
+    .query(async ({ ctx, input }) => {
+      const { getPublishedSourceView } = await import(
+        '~/server/services/blocks/app-source-view.service'
+      );
+      return getPublishedSourceView({
+        slug: input.slug,
+        path: input.path,
+        gate: (slug) => storeVisibleListingRef(ctx, slug),
+      });
+    }),
+
+  /** PUBLIC: a one-minute download link for the zip of an app's published source. */
+  getPublishedSourceDownload: publicProcedure
+    .use(enforceAppListingsReadFlag)
+    .use(rateLimit(usageLimits('apps.source-downloads')))
+    .input(getPublishedSourceSchema.pick({ slug: true }))
+    .mutation(async ({ ctx, input }) => {
+      const { createSourceZipTicket } = await import(
+        '~/server/services/blocks/app-source-view.service'
+      );
+      return createSourceZipTicket({
+        slug: input.slug,
+        gate: (slug) => storeVisibleListingRef(ctx, slug),
+      });
+    }),
+
+  /**
    * AUTHOR: ONE listing's full publish history — the LAZY, per-row read behind the merged
    * `/apps/mine` table's expandable rows.
    *
@@ -1638,6 +1771,80 @@ export const appListingsRouter = router({
         throw mapOffsiteError(err);
       }
     }),
+
+  /** REVIEW THREAD: the submission header its developer side sees (no user ids). */
+  getReviewThreadSubject: reviewThreadProcedure
+    .input(reviewThreadSubjectSchema)
+    .query(async ({ ctx, input }) => {
+      const { getReviewThreadSubject } = await import(
+        '~/server/services/blocks/app-review-thread.service'
+      );
+      try {
+        return await getReviewThreadSubject({
+          subjectId: input.subjectId,
+          viewer: { userId: ctx.user.id, isModerator: actsAsModerator(ctx) },
+        });
+      } catch (err) {
+        throw mapOffsiteError(err);
+      }
+    }),
+
+  /** REVIEW THREAD: the messages, oldest first, for the developer side or a moderator. */
+  listReviewMessages: reviewThreadProcedure
+    .input(reviewThreadSubjectSchema)
+    .query(async ({ ctx, input }) => {
+      const { listReviewMessages } = await import(
+        '~/server/services/blocks/app-review-thread.service'
+      );
+      try {
+        return await listReviewMessages({
+          subjectId: input.subjectId,
+          viewer: { userId: ctx.user.id, isModerator: actsAsModerator(ctx) },
+        });
+      } catch (err) {
+        throw mapOffsiteError(err);
+      }
+    }),
+
+  /**
+   * REVIEW THREAD: post a message; the other side is notified (`routeReply`). The flag is checked
+   * before the rate limit, so nothing is counted while the feature is off. `rateLimit()` skips
+   * moderators, so it caps developers only; a moderator's reply goes to the developer side of one
+   * request, which is the bound on a moderator.
+   */
+  postReviewMessage: guardedProcedure
+    .use(isFlagProtected('appReviewReplies'))
+    .use(rateLimit(usageLimits('apps.review-replies')))
+    .input(postReviewMessageSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { postReviewMessage } = await import(
+        '~/server/services/blocks/app-review-thread.service'
+      );
+      try {
+        return await postReviewMessage({
+          input,
+          viewer: { userId: ctx.user.id, isModerator: actsAsModerator(ctx) },
+        });
+      } catch (err) {
+        throw mapOffsiteError(err);
+      }
+    }),
+
+  /** MOD: threads whose latest message is a developer's that went to no one (the queue badge). */
+  countRepliesAwaitingQueue: reviewThreadModeratorProcedure.query(async () => {
+    const { countRepliesAwaitingQueue } = await import(
+      '~/server/services/blocks/app-review-thread.service'
+    );
+    return { count: await countRepliesAwaitingQueue() };
+  }),
+
+  /** MOD: threads whose latest message is a developer's, oldest first (the queue's Replies tab). */
+  listRepliesAwaitingModerator: reviewThreadModeratorProcedure.query(async () => {
+    const { listRepliesAwaitingModerator } = await import(
+      '~/server/services/blocks/app-review-thread.service'
+    );
+    return listRepliesAwaitingModerator();
+  }),
 
   /**
    * MOD relist a removed listing (removed → approved), DUAL-KIND — the inverse of

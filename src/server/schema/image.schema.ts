@@ -21,6 +21,7 @@ import {
   ReviewReactions,
 } from '~/shared/utils/prisma/enums';
 import { zc } from '~/utils/schema-helpers';
+import { stillMediaTypeSchema } from '~/server/utils/image-columns';
 import { ImageSort, NsfwLevel, ViolationType } from './../common/enums';
 import { usernameSchema } from '~/shared/zod/username.schema';
 import { stripBlockProvenanceMetadata } from '~/shared/utils/block-provenance-metadata';
@@ -271,6 +272,7 @@ export type ImageInput = z.infer<typeof imageInputSchema>;
  */
 export const imageReferenceInputSchema = imageInputSchema.extend({
   id: z.number().int().positive().optional(),
+  type: stillMediaTypeSchema,
 });
 export type ImageReferenceInput = z.infer<typeof imageReferenceInputSchema>;
 
@@ -306,6 +308,8 @@ export type ImageModerationUnblockSchema = {
   ids: number[];
   moderatorId?: number;
   removeMinorFlag?: boolean;
+  /** The acting moderator's CSAM grant: an image withheld from them is not lifted. */
+  csamReview: boolean;
 };
 export type ImageModerationBlockSchema = {
   ids?: number[];
@@ -727,6 +731,20 @@ export const setVideoThumbnailSchema = z.object({
   frame: z.number().nullable(),
   customThumbnail: imageInputSchema.nullish(),
   postId: z.number().optional(),
+});
+
+export type SetSongCoverInput = z.infer<typeof setSongCoverSchema>;
+export const setSongCoverSchema = z.object({
+  /** The song. */
+  id: z.number().int().positive(),
+  /** A still image the caller just uploaded. */
+  cover: imageInputSchema.extend({ type: z.literal(MediaType.image).default(MediaType.image) }),
+});
+
+export type GetSongCoversInput = z.infer<typeof getSongCoversSchema>;
+export const getSongCoversSchema = z.object({
+  /** Song ids. */
+  ids: z.number().int().positive().array().min(1).max(100),
 });
 
 export type UpdateImageAcceptableMinorInput = z.infer<typeof updateImageAcceptableMinorSchema>;

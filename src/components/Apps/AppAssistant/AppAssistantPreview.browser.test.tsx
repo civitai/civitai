@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type * as PreviewFrameMod from '~/components/Apps/AppAssistant/previewFrame';
@@ -45,17 +46,24 @@ vi.mock('~/components/AppBlocks/DevTunnelBlockHost', async () => {
       iframeSrc,
       onGuestReloaded,
       refreshEntryUrl,
+      chromeActions,
     }: {
       iframeSrc: string;
       onGuestReloaded?: () => void;
       refreshEntryUrl?: () => Promise<string>;
+      chromeActions?: ReactNode;
     }) => {
       m.onGuestReloaded = onGuestReloaded ?? null;
       m.refreshEntryUrl = refreshEntryUrl ?? null;
       useEffect(() => {
         m.frameMounts += 1;
       }, []);
-      return <div data-testid="frame" data-src={iframeSrc} />;
+      // The real host renders `chromeActions` in its chrome bar; so does the stand-in.
+      return (
+        <div data-testid="frame" data-src={iframeSrc}>
+          <div data-testid="frame-chrome">{chromeActions}</div>
+        </div>
+      );
     },
   };
 });
@@ -151,21 +159,46 @@ describe('AppAssistantPreview — a preview the server runner started', () => {
 
 /**
  * The preview's `app.storage` lives only in that tab (the SDK's local-preview store), so
- * whatever the app saves there is gone on any reload. The pane says so beside its caption,
- * and only while a preview is shown. The whole sentence is pinned on purpose: a reword
- * should fail here and be reviewed.
+ * whatever the app saves there is gone on any reload. The pane says so in its notes, behind the
+ * info button in the app's chrome bar, and only while a preview is shown. The whole sentence is
+ * pinned on purpose: a reword should fail here and be reviewed.
  */
 describe('AppAssistantPreview — the note that preview data resets on reload', () => {
   const NOTE = 'Data saved in the preview resets when it reloads.';
 
-  test('shows the note beside the caption while a preview is shown', async () => {
+  test('the info button in the frame’s chrome bar shows the note while a preview is shown', async () => {
     m.fetchFrame.mockResolvedValue(FRAME);
     await renderWithProviders(<AppAssistantPreview canPreview session={SESSION} />);
     await expect.element(page.getByTestId('frame')).toBeInTheDocument();
-    await expect.element(page.getByText(NOTE, { exact: true })).toBeInTheDocument();
+    const chrome = page.getByTestId('frame-chrome');
+    // Closed, the notes take no room: they are not in the document.
+    expect(page.getByText(NOTE).query()).toBeNull();
+    await chrome.getByRole('button', { name: 'About the preview' }).click();
+    await expect.element(page.getByText(NOTE, { exact: true })).toBeVisible();
     await expect
       .element(page.getByText('New previews can take a minute to appear.', { exact: true }))
-      .toBeInTheDocument();
+      .toBeVisible();
+  });
+
+  test('Reload is in the frame’s chrome bar, and fetches a fresh frame', async () => {
+    m.fetchFrame.mockResolvedValue(FRAME);
+    await renderWithProviders(<AppAssistantPreview canPreview session={SESSION} />);
+    const chrome = page.getByTestId('frame-chrome');
+    await chrome.getByRole('button', { name: 'Reload preview' }).click();
+    await vi.waitFor(() => expect(m.fetchFrame).toHaveBeenCalledTimes(2));
+    // No row of its own while the bar is up.
+    expect(document.querySelectorAll('[data-testid="preview-actions"]')).toHaveLength(1);
+  });
+
+  test('with no bar up (the frame would not load), Reload takes a row of its own', async () => {
+    m.fetchFrame
+      .mockRejectedValueOnce(new Error('The preview is unavailable'))
+      .mockResolvedValue(FRAME);
+    await renderWithProviders(<AppAssistantPreview canPreview session={SESSION} />);
+    await expect.element(page.getByText('The preview is unavailable')).toBeInTheDocument();
+    expect(page.getByTestId('frame').query()).toBeNull();
+    await page.getByRole('button', { name: 'Reload preview' }).click();
+    await expect.element(page.getByTestId('frame')).toBeInTheDocument();
   });
 
   test('shows no note when no preview is live on the server runner', async () => {

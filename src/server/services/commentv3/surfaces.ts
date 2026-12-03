@@ -1,4 +1,5 @@
 import { NotificationCategory } from '~/server/common/enums';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import type { CommentType } from '~/server/clickhouse/tracker';
 import type { Context, ProtectedContext } from '~/server/createContext';
 import { dbRead } from '~/server/db/client';
@@ -11,7 +12,11 @@ import { assertCrucibleVisible } from '~/server/services/crucible.service';
 import { getFeatureFlags } from '~/server/services/feature-flags.service';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { getModelVisibleToViewer } from '~/server/services/model-visibility.service';
-import { getPostDetailVisibility } from '~/server/services/post-detail-visibility';
+import { credentialViews, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
+import {
+  getPostDetailVisibility,
+  postDetailReader,
+} from '~/server/services/post-detail-visibility';
 import { assertPostTextVisible } from '~/server/services/post-viewer-visibility.service';
 import { createNotification } from '~/server/services/notification.service';
 import { postTextOwnerNoticeSql } from '~/server/notifications/comment.notifications';
@@ -40,7 +45,10 @@ import {
   ModelStatus,
 } from '~/shared/utils/prisma/enums';
 
-export type CommentReadContext = Pick<Context, 'user' | 'features' | 'req' | 'cache'>;
+export type CommentReadContext = Pick<
+  Context,
+  'user' | 'features' | 'req' | 'cache' | 'apiKeyId' | 'apiKeyType' | 'subject' | 'tokenScope'
+>;
 
 /**
  * What one kind of entity adds to the comment rules every surface shares. The owner is not here:
@@ -153,7 +161,10 @@ async function assertModelOpen(modelId: number, ctx: ProtectedContext) {
 /** A post's thread is readable to whoever may open the post: the post detail rule. */
 async function assertPostCommentsVisible(postId: number, ctx: CommentReadContext) {
   const post = await dbRead.post.findFirst({
-    where: { id: postId, ...getPostDetailVisibility(ctx.user) },
+    where: {
+      id: postId,
+      ...getPostDetailVisibility(postDetailReader(ctx.user, credentialViews(ctx))),
+    },
     select: { id: true },
   });
   if (!post) throw throwNotFoundError('Post not found');
@@ -213,10 +224,13 @@ async function assertComicChapterVisible(chapterId: number, ctx: CommentReadCont
     (ctx.features?.isGreen &&
       chapter.project.nsfwLevel !== 0 &&
       Flags.intersects(chapter.project.nsfwLevel, nsfwBrowsingLevelsFlag)) ||
-    (await isComicProjectHidden(chapter.project, ctx.user))
+    (await isComicProjectHidden(
+      chapter.project,
+      ctx.user && { id: ctx.user.id, isModerator: actsAsModerator(ctx) }
+    ))
   )
     throw throwNotFoundError('Chapter not found');
-  if (ctx.user?.isModerator || chapter.project.userId === ctx.user?.id) return;
+  if (actsAsModerator(ctx) || chapter.project.userId === ctx.user?.id) return;
   if (chapter.status !== ComicChapterStatus.Published || chapter.panels.some(isPanelTainted))
     throw throwNotFoundError('Chapter not found');
 }
@@ -293,8 +307,9 @@ export const commentSurfaces: Record<CommentEntityType, CommentSurface> = {
     assertVisible: async (imageId, ctx, view) =>
       void (await assertImageVisibleToViewer({
         id: imageId,
-        userId: ctx.user?.id,
+        userId: ownerOrModeratorViewer(ctx)?.id,
         isModerator: ctx.user?.isModerator,
+        music: !!ctx.features?.music,
         ownerSeesHeld: view?.ownerSeesHeld ?? false,
       })),
     onCreated: (comment, ctx) => {

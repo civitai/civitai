@@ -2,11 +2,13 @@ import { NotFound } from '~/components/AppLayout/NotFound';
 import { AppsFeedbackNotice } from '~/components/Apps/AppsFeedbackNotice';
 import { AppsPageLayout } from '~/components/Apps/AppsPageLayout';
 import { AppListingsMarketplaceBody } from '~/components/Apps/AppListingsMarketplaceBody';
-import { resolveAppsPageAccess } from '~/components/Apps/resolveAppsPageAccess';
+import { resolveStorePageGate } from '~/components/Apps/resolveStorePageGate';
 import { Meta } from '~/components/Meta/Meta';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { hasAppsStoreAccess } from '~/shared/utils/app-blocks-access';
+import { AppsStoreFeedFilters } from '~/components/Apps/AppsStoreFeedFilters';
+import { SubNav2 } from '~/components/AppLayout/SubNav';
 
 /**
  * `/apps/store` — the marketplace, "where you go to get new apps". It was `/apps` until the
@@ -18,10 +20,12 @@ import { hasAppsStoreAccess } from '~/shared/utils/app-blocks-access';
 export const getServerSideProps = createServerSideProps({
   useSession: true,
   // GATING INVARIANT (F-E E1): the flag gate is the ONLY access control; no
-  // session→login redirect, so the marketplace renders for a session-less
-  // request BEHIND the flag. See resolveAppsPageAccess for the full invariant
-  // (including who the flags reach) + the `deIndex` note.
-  resolver: async ({ features }) => resolveAppsPageAccess({ features }),
+  // session→login redirect for a viewer it admits, so the marketplace renders for a
+  // session-less request BEHIND the flag. See resolveAppsPageAccess for the full invariant
+  // (including who the flags reach) + the `deIndex` note. A viewer it refuses is sent to
+  // Request access (signed in) or sign-in (signed out): `resolveStorePageGate`.
+  resolver: async ({ features, session, ctx }) =>
+    resolveStorePageGate({ features, user: session?.user, resolvedUrl: ctx.resolvedUrl }),
 });
 
 export default function AppsStorePage() {
@@ -35,9 +39,10 @@ export default function AppsStorePage() {
   return (
     <>
       <Meta title="Apps — Civitai" description="Civitai Apps marketplace" deIndex />
-      {/* Outer chrome (Container + sticky sub-nav) is supplied by AppsPageLayout;
-          the marketplace title/subtitle were removed for the page-apps-only
-          launch (the sub-nav supplies the wayfinding), so no header props.
+      {/* Outer chrome (Container + sticky sub-nav) is supplied by AppsPageLayout.
+          The page title is the layout's `title`, which is also the section switcher
+          ("App Marketplace ▾"); the body renders no heading of its own, so a phone
+          shows the label once rather than a switcher over a second heading.
 
           The store reads the unified `AppListing` record (both on-site App Blocks
           AND off-site OAuth apps) via `AppListingsMarketplaceBody` (the
@@ -49,7 +54,10 @@ export default function AppsStorePage() {
           (`blocks.backfillAppListings` → `appListings.backfillListingAssets`,
           a separate post-deploy op step) — the empty state renders sanely
           ("No apps yet"). */}
-      <AppsPageLayout railFooter={({ collapsed }) => <AppsFeedbackNotice collapsed={collapsed} />}>
+      <AppsPageLayout
+        title="App Marketplace"
+        railFooter={({ collapsed }) => <AppsFeedbackNotice collapsed={collapsed} />}
+      >
         {/* The container is `APPS_PAGE_CONTAINER_WIDTH` (2560), applied by
             `AppsPageLayout` — not by anything on this page. This route takes no body
             `measure`, so its content width IS the container width, which is what makes
@@ -77,3 +85,5 @@ export default function AppsStorePage() {
     </>
   );
 }
+
+AppsStorePage.subNav = <SubNav2 filters={<AppsStoreFeedFilters ml="auto" />} />;

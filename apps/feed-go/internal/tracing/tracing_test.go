@@ -128,6 +128,7 @@ func TestFromEnv(t *testing.T) {
 		{"ratio negative: the default", map[string]string{"OTEL_TRACES_SAMPLE_RATIO": "-0.2"}, Config{ServiceName: "feed-go", Ratio: 0.1}},
 		{"ratio junk: the default", map[string]string{"OTEL_TRACES_SAMPLE_RATIO": "lots"}, Config{ServiceName: "feed-go", Ratio: 0.1}},
 		{"ratio 0 is kept", map[string]string{"OTEL_TRACES_SAMPLE_RATIO": "0"}, Config{ServiceName: "feed-go", Ratio: 0}},
+		{"the pod's name", map[string]string{"K8S_POD_NAME": " feed-go-primary-abc12 "}, Config{ServiceName: "feed-go", Ratio: 0.1, PodName: "feed-go-primary-abc12"}},
 	} {
 		if got := FromEnv(env(c.env)); got != c.want {
 			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
@@ -438,5 +439,33 @@ func TestObserveExemplarOnlyForASampledSpan(t *testing.T) {
 		if got := exemplars(t, h); len(got) != 0 || m.GetHistogram().GetSampleCount() != 1 {
 			t.Fatalf("%s: exemplars %v count %d, want none and 1", name, got, m.GetHistogram().GetSampleCount())
 		}
+	}
+}
+
+// Every span carries the resource's service.version and k8s.pod.name when they are known (a canary
+// pod's spans are told apart from a primary's), and neither when they are not.
+func TestProviderResource(t *testing.T) {
+	read := func(cfg Config) map[attribute.Key]string {
+		rec := tracetest.NewSpanRecorder()
+		p := newProvider(cfg, rec)
+		defer func() { _ = p.Shutdown(context.Background()) }()
+		_, s := p.Tracer.Start(context.Background(), "x")
+		s.End()
+		out := map[attribute.Key]string{}
+		for _, kv := range rec.Ended()[0].Resource().Attributes() {
+			out[kv.Key] = kv.Value.String()
+		}
+		return out
+	}
+	got := read(Config{ServiceName: "feed-go", Ratio: 1, ServiceVersion: "0.0.63", PodName: "feed-go-7d9-x1"})
+	if got["service.name"] != "feed-go" || got["service.version"] != "0.0.63" || got["k8s.pod.name"] != "feed-go-7d9-x1" {
+		t.Fatalf("resource %v", got)
+	}
+	got = read(Config{ServiceName: "feed-go", Ratio: 1})
+	if _, ok := got["service.version"]; ok {
+		t.Fatalf("an unknown version is set: %v", got)
+	}
+	if _, ok := got["k8s.pod.name"]; ok {
+		t.Fatalf("an unknown pod is set: %v", got)
 	}
 }

@@ -2638,9 +2638,6 @@ export const REDIS_SYS_KEYS = {
     // only as the fallback for ratings written before the move. Remove with that fallback, after
     // DATASET_RATING_SYS_FALLBACK_UNTIL in apps/training-studio/src/lib/server/dataset-rating.ts.
     STUDIO_DATASET_RATING: 'packed:training:studio-dataset-rating',
-    // Training Studio dataset blobs already sent to the v2 rater, key :<raterModel>:<blobId lowercased>,
-    // so a failed or unanswered rating is not sent again on every view.
-    STUDIO_DATASET_RATING_SENT: 'training:studio-dataset-rating-sent',
   },
   CLIENT: 'client',
   SITE_ALERTS: {
@@ -2692,8 +2689,8 @@ export const REDIS_SYS_KEYS = {
     // Hash { sampleRate, until?, timeoutMs?, maxInflight? }: mirror a share of image-feed
     // searches to the candidate feed service and record the comparison. Off when missing.
     FEED_SHADOW: 'system:feed-shadow',
-    // Hash { repeatViewSeconds, sessionIdleSeconds }: the watch a judge owes a clip they already
-    // voted on this judging session, and how long idle ends that session. Missing = defaults.
+    // Hash { repeatViewSeconds }: the watch a judge owes a clip they already voted on in that
+    // crucible. Missing = defaults.
     CRUCIBLE_JUDGING: 'system:crucible-judging',
     // JSON { crucibles: { [crucibleId]: { theme, themeElements, judgeId, mode, reviewPrompt? } } }:
     // the crucibles whose entries the AI theme review checks. Missing or invalid = none.
@@ -2704,10 +2701,6 @@ export const REDIS_SYS_KEYS = {
     // process per TTL for all of them; `:<version>:lock` elects that process. See
     // src/server/prom/ingestion-gauge-store.ts.
     IMAGE_INGESTION_GAUGES: 'system:image-ingestion-gauges',
-    // Sorted set of imageIds whose upload prompt scan had no verdict, scored by when to scan them
-    // again; `:attempts` is a hash of imageId -> the attempt that entry is. See
-    // src/server/services/upload-prompt-retry.service.ts.
-    UPLOAD_PROMPT_SCAN_RETRY: 'system:upload-prompt-scan-retry',
   },
   INDEX_UPDATES: {
     IMAGE_METRIC: 'index-updates:image-metric',
@@ -2736,12 +2729,10 @@ export const REDIS_SYS_KEYS = {
   },
   LIMITS: {
     EMAIL_VERIFICATIONS: 'limits:email-verifications',
-    HISTORY_DOWNLOADS: 'limits:history-downloads',
     CHAT_MESSAGES: 'limits:chat-messages',
   },
   COUNTERS: {
     EMAIL_VERIFICATIONS: 'counters:email-verifications',
-    HISTORY_DOWNLOADS: 'counters:history-downloads',
     CHAT_MESSAGES: 'counters:chat-messages',
   },
   INDEXES: {
@@ -2766,7 +2757,8 @@ export const REDIS_SYS_KEYS = {
     USER_CUT: 'session:user-cut',
     // Hash `familyId → last seen (epoch ms)`, a 30-day sliding window per field.
     FAMILY_LIVE: 'session:family-live',
-    // `session:device-families:${deviceId}` → set of the family ids signed in on that browser.
+    // `session:device-families:${deviceId}` → set of the family ids signed in on that browser. Written only once
+    // the browser has two families or an account list; a single-family browser has none.
     DEVICE_FAMILIES: 'session:device-families',
     // `session:hub-upgrade:${sha256(jti)}` → the host-only hub session minted for a shared-slot hub token, so
     // concurrent requests carrying that token get the same one. Short TTL, started by the minting request.
@@ -3003,6 +2995,9 @@ export const REDIS_SYS_KEYS = {
     MODEL_FILE_SCAN_PROCESSED: 'webhooks:model-file-scan:processed',
     // Civitai AIR checkouts already sent to AIR — `webhooks:stripe:air-notified:${checkoutSessionId}`.
     STRIPE_AIR_NOTIFIED: 'webhooks:stripe:air-notified',
+    // Tipalti event ids being or already handled — `webhooks:tipalti:event:${eventId}`. Claimed
+    // through claimIdempotencyKey('tipalti-event').
+    TIPALTI_EVENT: 'webhooks:tipalti:event',
     // Per-workflow job-level failure reason, stashed from `job:failed`/`job:expired`
     // callbacks so the terminal workflow event can classify the failure. Short TTL.
     IMAGE_SCAN_JOB_REASON: 'webhooks:image-scan:job-reason',
@@ -3031,7 +3026,6 @@ export const REDIS_SYS_KEYS = {
     JUDGE_ENTRY_VOTES: 'crucible:judge-entry-votes',
     JUDGES: 'crucible:judges',
     USER_VOTES: 'crucible:user-votes',
-    JUDGING_SESSION: 'crucible:judging-session',
   },
 } as const;
 
@@ -3103,6 +3097,17 @@ const REDIS_KEYS_UNPREFIXED = {
     // (capped). Present ⇒ the token was already used, so the submit is refused as a replay.
     // See `src/server/services/blocks/github-actions-oidc.service.ts`.
     ACTIONS_OIDC_JTI: 'blocks:actions-oidc-jti',
+    // One-use marker for a recipe-runner block token at submit: `${RUNNER_SUBMIT_JTI}:${jti}`, SET NX
+    // with a TTL just past the token's expiry (verifier clock tolerance). The attempt ledger bounds a
+    // replay if it is evicted.
+    RUNNER_SUBMIT_JTI: 'blocks:runner-submit-jti',
+    // A user disconnected a runner client: `${RUNNER_REVOKED}:${userId}:${clientId}`, TTL past the
+    // runner token's life. Value is the revoke time (epoch s); submits with a token minted at or
+    // before it are refused.
+    RUNNER_REVOKED: 'blocks:runner-revoked',
+    // The reconciler cancelled a runner workflow past its reserved ceiling:
+    // `${RUNNER_OVER_CEILING_CANCEL}:${attemptId}`, SET NX, 1h TTL, so it cancels once.
+    RUNNER_OVER_CEILING_CANCEL: 'blocks:runner-over-ceiling-cancel',
     // The viewer chose to continue on their own Buzz past their plan's daily app Buzz cap, for
     // one UTC day: `system:blocks:buzz-opt-in:${userId}:${UTC-day}` = '1', 25h TTL. Per user
     // only (no appBlockId): it widens the BUZZ_CAP ceiling, which is per user. Deliberately NOT
@@ -3170,6 +3175,14 @@ const REDIS_KEYS_UNPREFIXED = {
      * (`app-source-repo.service.ts`). Released by its holder; the TTL frees a dead holder's lock.
      */
     SOURCE_REPO_LOCK: 'system:blocks:source-repo-lock',
+    /**
+     * PUBLISHED SOURCE VIEW (`app-source-view.service.ts`), all with a TTL: the file tree of a
+     * published commit (`...:tree:${slug}:${sha}`) and a file's text by blob sha
+     * (`...:blob:${sha}`), both immutable for their key; and a one-minute, single-use zip download
+     * ticket (`SOURCE_ZIP_TICKET`).
+     */
+    SOURCE_VIEW: 'system:blocks:source-view',
+    SOURCE_ZIP_TICKET: 'system:blocks:source-zip-ticket',
     // Per app slug (`...:${slug}`): LOCK (SET NX EX) serialises the live pointer Jobs of one app;
     // DIRTY asks the lock holder to look at the app again before it lets go. The takedown mark
     // beside them is durable and stays in REDIS_SYS_KEYS.
@@ -3238,6 +3251,12 @@ const REDIS_KEYS_UNPREFIXED = {
     COUNT: 'generation:count',
     BLOCKED_PROMPTS: 'generation:blocked-prompts',
     QUERIED_WORKFLOWS: 'packed:generation:queried-workflows',
+    // Workflows the v2 rater rated mature (key :<workflowId>); a later post attempt keeps the gate
+    // without re-rating.
+    MODEL3D_RATING_V2_MATURE: 'generation:model3d-rating-v2-mature',
+    MODEL3D_PREVIEW_V2_PENDING: 'generation:model3d-preview-v2-pending',
+    MODEL3D_PREVIEW_V2_RETRY: 'generation:model3d-preview-v2-retry',
+    MODEL3D_RATING_V2_CLEAR: 'generation:model3d-rating-v2-clear',
   },
   TRAINING: {
     // What a Studio auto-label submit counted against the daily quota ({ userId, day, count } JSON),
@@ -3257,6 +3276,10 @@ const REDIS_KEYS_UNPREFIXED = {
     STUDIO_DATASET_RATING: 'packed:training:studio-dataset-rating',
     // Training Studio dataset rating use per user per UTC day, key :<kind>:<userId>:<yyyy-mm-dd>.
     STUDIO_DATASET_RATING_DAILY: 'training:studio-dataset-rating-daily',
+    // Training Studio dataset blobs already sent to the v2 rater, key :<raterModel>:m<level>:<blobId
+    // lowercased>, so a failed or unanswered rating is not sent again on every view. Lost early, the
+    // blob is sent once more, within the daily allowance.
+    STUDIO_DATASET_RATING_SENT: 'training:studio-dataset-rating-sent',
     // Hash of source workflow id → 'retrain' | 'refund-only': the only runs `/api/mod/training/retrain-source`
     // acts on, and how. Written by hand with an expiry; deleting it, or its eviction, refuses every call.
     RETRAIN_ALLOWLIST: 'training:retrain-allowlist',
@@ -3271,6 +3294,8 @@ const REDIS_KEYS_UNPREFIXED = {
     // expiry. Presenting a tombstoned token is reuse: the auth hub revokes the chain. See apps/auth
     // src/lib/server/oauth/offline-grant.ts.
     REFRESH_TOMBSTONES: 'packed:oauth:refresh-tombstone',
+    // A ban's mark on a self-only client it disabled: see src/server/services/oauth-ban-marker.ts.
+    BAN_DISABLED: 'oauth:ban-disabled',
   },
   SYSTEM: {
     MODERATED_TAGS: 'packed:system:moderated_tags',
@@ -3291,6 +3316,7 @@ const REDIS_KEYS_UNPREFIXED = {
     // cache cluster can evict a record before its TTL under memory pressure, so 30 days is a
     // maximum. A miss falls back to the upload request log, then the caller's own Image rows.
     UPLOAD_KEY_OWNER: 'system:upload-key-owner',
+    UPLOAD_BYTES_CHECKED: 'system:upload-bytes-checked',
     /** Per-user daily notification-email counters: `<prefix>:<userId>:<YYYY-MM-DD>`. */
     NOTIFICATION_EMAIL_USER_QUOTA: 'system:notification-email-user-quota',
     /** Per-type hourly notification-email counters: `<prefix>:<type>:<YYYY-MM-DDTHH>`. */
@@ -3380,6 +3406,8 @@ const REDIS_KEYS_UNPREFIXED = {
     PROVIDER_DOWNLOAD_TOKENS: 'packed:caches:provider-download-tokens',
     // `<prefix>:<userId>` — the account's standing ({ muted, banned, exists }). See account-standing.service.ts.
     ACCOUNT_STANDING: 'packed:caches:account-standing',
+    // The song ids with the most plays in the last 7 days, for /music's "Rising this week". See song-rising.service.ts.
+    RISING_SONGS: 'packed:caches:rising-songs',
     // `<prefix>:<blobId>` — an App Block media blob's scan verdict. See blobRatings.ts `readBlobState`.
     BLOCK_MEDIA_BLOB_STATE: 'packed:caches:block-media-blob-state',
     // `<prefix>:<blobId>` — set after a failed, timed-out or pending verdict read (see `BLOB_STATE_BACKOFF_SECONDS`).
@@ -3399,7 +3427,8 @@ const REDIS_KEYS_UNPREFIXED = {
     TAG_IDS_FOR_IMAGES: 'packed:caches:tag-ids-for-images',
     PAID_ACCESS: 'packed:caches:paid-access',
     PAID_ACCESS_CAP_TIER: 'packed:caches:paid-access-cap-tier',
-    FEATURE_PAGES_SERVICE_TOKEN: 'packed:caches:feature-pages-service-token',
+    // `<prefix>:<clientId>:<resource>`
+    HUB_SERVICE_TOKEN: 'packed:caches:hub-service-token',
     FEATURE_PAGES_VIEWER_HANDLE: 'packed:caches:feature-pages-viewer-handle',
     // `<prefix>:row:<surface>:<entityType>:<entityId>` (a cached space row) and
     // `<prefix>:written:<surface>:<entityType>:<entityId>` (when that row was last written) —
@@ -3410,6 +3439,9 @@ const REDIS_KEYS_UNPREFIXED = {
     COSMETICS_OLD: 'packed:caches:cosmetics',
     COSMETICS: 'packed:caches:cosmetics2',
     PROFILE_PICTURES: 'packed:caches:profile-pictures:v4',
+    // `<prefix>:<folderId>` — a profile folder's item counts and card items, as visitors see them.
+    // See profile-folder-reads.service.ts.
+    PROFILE_FOLDER_SUMMARIES: 'packed:caches:profile-folder-level-summaries',
     IMAGES_FOR_MODEL_VERSION: 'packed:caches:images-for-model-version-2',
     VERSION_SHOWCASE: 'packed:caches:version-showcase',
     EDGE_CACHED: 'packed:caches:edge-cache',
@@ -3487,6 +3519,11 @@ const REDIS_KEYS_UNPREFIXED = {
     REMIX_APP_QUOTE: 'packed:caches:remix-app-quote',
     // The remix app rows (`app_blocks` with a remix status): `getRemixAppRegistry`, busted on every mod edit.
     REMIX_APP_REGISTRY: 'packed:caches:remix-app-registry',
+    // A user remix app's approved source by its sha256, and the fixed text read off its syntax.
+    REMIX_APP_SOURCE: 'packed:caches:remix-app-source',
+    REMIX_APP_LITERALS: 'packed:caches:remix-app-literals',
+    // A pass on a user remix app's author part, by source sha256 and judged-text sha256. Passes only.
+    REMIX_APP_AUTHOR_VERDICT: 'packed:caches:remix-app-author-verdict',
     // The user-independent active-auction list backing `auction.getAll` (~21.8
     // calls/s at peak, hitting the PRIMARY DB `dbWrite`). Output is a single global
     // `{ id, auctionBase, lowestBidRequired }[]` with no per-user/ctx variance, so
@@ -3572,7 +3609,6 @@ const REDIS_KEYS_UNPREFIXED = {
   COUNTERS: {
     REDEMPTION_ATTEMPTS: 'counters:redemption-attempts',
     EMAIL_VERIFICATIONS: 'counters:email-verifications',
-    HISTORY_DOWNLOADS: 'counters:history-downloads',
     BUG_REPORTS: 'counters:bug-reports',
     FEATURE_PAGES_LIFTS: 'counters:feature-pages-lifts',
   },
@@ -3587,6 +3623,9 @@ const REDIS_KEYS_UNPREFIXED = {
     // writes the map, counts, stamps and feed indexes together. No TTL: the every-5-minute
     // reconcile (reconcileAllTurf) rebuilds all of it from Postgres.
     TURF: 'event-turf',
+    // Holiday Tree Farm boards and goal; key shape and hash-tag rationale in boardKeys
+    // (src/server/events/tree-farm/boards.service.ts).
+    TREE_FARM_BOARDS: 'event-treefarm-boards',
   },
   COSMETICS: {
     IDS: 'cosmeticIds',
@@ -3621,6 +3660,10 @@ const REDIS_KEYS_UNPREFIXED = {
     // Must equal BIRTHDAY_2026_EVENT; birthday2026.event.ts fails to compile otherwise.
     '2026': { BASE: 'birthday2026' },
   },
+  TREE_FARM: {
+    // Must equal TREE_FARM_2026_EVENT; treefarm2026.event.ts fails to compile otherwise.
+    '2026': { BASE: 'treefarm2026' },
+  },
   BEEHIIV: {
     NEWSLETTER: 'newsletter',
   },
@@ -3631,6 +3674,8 @@ const REDIS_KEYS_UNPREFIXED = {
     // one integer per eligible collection, consumed from the front, with an hour's TTL.
     FEATURED_COLLECTIONS_CYCLE: 'home-blocks:featured-collections:cycle',
     FEATURED_COLLECTIONS_CYCLE_LOCK: 'home-blocks:featured-collections:cycle-lock',
+    // Consecutive live auto-feature runs where the curation selector removed every candidate.
+    AUTO_FEATURE_SELECTOR_ZERO_RUNS: 'home-blocks:auto-feature:selector-zero-runs',
   },
   CACHE_LOCKS: 'cache-lock',
   BUZZ: {
@@ -3754,11 +3799,12 @@ const REDIS_KEYS_UNPREFIXED = {
   },
   FEED_GO: {
     /*
-      Use: the Training Data listing rule sets (trainingDataListingRulesId) of the Node builds now
-      answering the public model API, read by feed-go before it serves a body listing a Training
-      Data file (src/server/services/feed-go-training-data-rules.ts).
+      Use: the Training Data listing rule set (trainingDataListingRulesId) of the build running the
+      `training-data-rules-live-writer` job (its only writer, every minute), read by feed-go before
+      it serves a public model API body listing a Training Data file
+      (src/server/services/feed-go-training-data-rules.ts).
       Structure: hash, field = rule set id, value '1'; each field expires
-      FEED_GO_TRAINING_DATA_RULES_TTL_MS after its last write (HPEXPIRE), so the hash holds only the builds still answering.
+      FEED_GO_TRAINING_DATA_RULES_TTL_MS after its last write (HPEXPIRE), so the hash holds only the builds whose job still runs.
      */
     TRAINING_DATA_RULES_LIVE: 'feed-go:training-data-rules-live',
   },

@@ -1,7 +1,8 @@
 import { Button, Center, Group, Loader, LoadingOverlay } from '@mantine/core';
 import { isEqual } from 'lodash-es';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
-import { useRef } from 'react';
+import { useRouter } from 'next/router';
+import { useEffect, useRef } from 'react';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { ModelCard } from '~/components/Cards/ModelCard';
 import { ModelCardContextProvider, useModelSaleBadges } from '~/components/Cards/ModelCardContext';
@@ -19,7 +20,7 @@ import { normalizeFeedQuery } from '~/components/Image/Infinite/image-feed-searc
 import { FeedSearchSummary } from '~/components/Search/FeedSearchSummary';
 import { SearchRefusalNotice } from '~/components/Search/SearchRefusalNotice';
 import { useSearchRefusal } from '~/components/Search/useSearchRefusal';
-import { isSearchRefusedError } from '~/components/Search/search-refusal';
+import { shownRefusalOf } from '~/components/Search/search-refusal';
 import { useScrollToTopOnChange } from '~/hooks/useScrollToTopOnChange';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { NoContent } from '~/components/NoContent/NoContent';
@@ -27,6 +28,7 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useEngagedModelsPrefetch } from '~/hooks/useEngagedModelMembership';
 import type { ModelFilterSchema } from '~/providers/FiltersProvider';
 import { removeEmpty } from '~/utils/object-helpers';
+import { getModelUrl } from '~/utils/string-helpers';
 
 type InfiniteModelsProps = {
   filters?: Partial<Omit<ModelQueryParams, 'view'> & Omit<ModelFilterSchema, 'view'>>;
@@ -71,13 +73,29 @@ function SearchableModelsFeed(props: InfiniteModelsProps) {
   const browsingLevel = useBrowsingLevelDebounced();
   const text = normalizeFeedQuery(filters.query);
   // A ?query= can arrive by link or redirect, past the search bar's own checks.
-  const { refusal, profanityMatches } = useSearchRefusal(text, 'models_semantic', 'semantic');
+  const { refusal } = useSearchRefusal(text, 'models_semantic', 'semantic');
   const search = useSemanticModelFeed({ ...filters, browsingLevel }, refusal ? undefined : text);
   useScrollToTopOnChange(search.searchKey);
-  const shownRefusal = refusal ?? (isSearchRefusedError(search.error) ? 'profanity' : undefined);
-  if (shownRefusal)
-    return <SearchRefusalNotice refusal={shownRefusal} profanityMatches={profanityMatches} />;
+  useOpenHashMatch(search.hashMatch);
+  const shown = shownRefusalOf(refusal, search.error, search.serverRefusal);
+  if (shown) return <SearchRefusalNotice {...shown} />;
   return <ModelsFeed {...props} feedSearch={text ? { text, search } : undefined} />;
+}
+
+/**
+ * A pasted file hash opens its model, on the version holding the file. Replace, not push, so Back
+ * returns to the page before the search instead of re-running it.
+ */
+function useOpenHashMatch(match: ReturnType<typeof useSemanticModelFeed>['hashMatch']) {
+  const router = useRouter();
+  const opened = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!match) return;
+    const url = getModelUrl(match);
+    if (opened.current === url) return;
+    opened.current = url;
+    void router.replace(url);
+  }, [match, router]);
 }
 
 type FeedSearch = { text: string; search: ReturnType<typeof useSemanticModelFeed> };

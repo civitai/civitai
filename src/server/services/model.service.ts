@@ -1,15 +1,20 @@
 import type { withCuratedShowcases } from '~/server/services/version-showcase.service';
 import { queueLeftPrivateForKnights } from '~/server/services/knights/sources';
 import { deletePostRows } from '@civitai/db-queries/content-deletion';
-import { modelNotWithheldSql } from '~/server/utils/model-withheld';
+import { modelNotTakenDownWhere, modelNotWithheldSql } from '~/server/utils/model-withheld';
 import { PLATFORM_REVENUE_SOURCES_SQL } from '@civitai/buzz';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import { isGenerationEligible } from '@civitai/shared/generation-eligibility';
 import { minorContentBrowsingLevelsFlag } from '@civitai/shared/minor-content-gate';
+import { moderatorWithheldSql } from '@civitai/shared/retracted-media-tier';
 import { queueModelCollectionsReindex } from '~/server/services/collection-index-sync';
 import { queueModelArticlesReindex } from '~/server/services/article-cover-reindex';
 import type { ArticleReader } from '~/server/services/article-read';
-import { articleReadSelect, canReadArticle } from '~/server/services/article-read';
+import {
+  articleReadSelect,
+  articleWithinBrowsingLevel,
+  canReadArticle,
+} from '~/server/services/article-read';
 import type { EventViewer } from '~/server/events/event-access';
 import { onStorySparkPostsHidden, onStorySparkPostsRestored } from '~/server/events/points/hooks';
 import {
@@ -29,7 +34,7 @@ import {
   recordModelOwnershipSql,
 } from '~/server/services/model-ownership.sql';
 import type { ManipulateType } from 'dayjs';
-import { uniq } from 'lodash-es';
+import { groupBy, uniq } from 'lodash-es';
 import dayjs from '~/shared/utils/dayjs';
 import { publishedRangeBounds, publishedRangeError } from '~/shared/utils/published-range';
 import type { SearchParams, SearchResponse } from 'meilisearch';
@@ -49,7 +54,11 @@ import {
   isMatureRestricted,
   matureRestrictedBaseModels,
 } from '~/shared/constants/basemodel.constants';
-import { ModelSort, SearchIndexUpdateQueueAction } from '~/server/common/enums';
+import {
+  ImageConnectionType,
+  ModelSort,
+  SearchIndexUpdateQueueAction,
+} from '~/server/common/enums';
 import { toApiModelFile } from '~/server/common/model-helpers';
 import type { Context } from '~/server/createContext';
 import { dbRead, dbWrite } from '~/server/db/client';
@@ -66,6 +75,8 @@ import {
   selectNewlyAddedModelIds,
 } from '~/server/services/model-association.utils';
 import type { AssociationType } from '~/shared/utils/prisma/enums';
+import { connectionImageExists } from '~/server/selectors/image.selector';
+import { articleRegionGate, type ArticleRegionReader } from '~/server/utils/article-region';
 import {
   getDbWithoutLag,
   getKyselyWithoutLag,
@@ -102,7 +113,10 @@ import { syncReviewsOfMovedPosts } from '~/server/services/resourceReview.visibi
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { clusterCacheGuard } from '~/server/redis/cluster-cache-guard';
 import { listModelStake, listRecentlyVersionedModels } from '@civitai/db-queries/model';
-import { getAllHiddenForUser } from '~/server/services/user-preferences.service';
+import {
+  getAllHiddenForUser,
+  getUsersBlockingViewer,
+} from '~/server/services/user-preferences.service';
 import {
   bustModelGallerySettings,
   getCreatorGalleryHiddenUserIds,
@@ -145,6 +159,12 @@ import {
   associatedResourceSelect,
   modelWithDetailsSelect,
 } from '~/server/selectors/model.selector';
+import {
+  associatedModelVisibilitySelect,
+  canListAssociatedModel,
+  type AssociatedModelAddons,
+  type AssociatedModelVisibility,
+} from '~/server/services/associated-model-visibility';
 import { readModelWithDetailsViaKysely } from '~/server/services/model-details.reads';
 import { readModelsWithVersionsStats } from '~/server/services/hot-reads-11.reads';
 import { readSimpleModelWithOwner } from '~/server/services/hot-reads-12.reads';
@@ -182,7 +202,9 @@ import {
   getImagesForModelVersionCache,
   queueImageSearchIndexUpdate,
   deleteImages,
+  ownsFeedRow,
 } from '~/server/services/image.service';
+import { intersectLevels, passesHold } from '~/server/utils/held-level';
 import {
   assertBaseModelAttestations,
   assertNoUnattestedScopeEntry,
@@ -226,6 +248,7 @@ import {
   publishModelVersionsWithEarlyAccess,
   purgePublicModelShowcaseEdgeCache,
 } from '~/server/services/model-version.service';
+import { availabilityToRestoreAfterPublish } from '~/server/services/model-version-availability';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { getHighestTierSubscription } from '~/server/services/subscriptions.service';
 import { getCategoryTags } from '~/server/services/system-cache';
@@ -334,6 +357,7 @@ import {
 import {
   freePublishedVersionExistsSql,
   paidAccessLiveSql,
+  paidAccessPriceSql,
 } from '~/server/services/paid-access-sql';
 import { prepareFile } from '~/utils/file-helpers';
 import { fromJson, toJson } from '~/utils/json-helpers';
@@ -355,8 +379,11 @@ import {
   pickCoverImageId,
   resolveModelFace,
   showsSfwFace,
+  type ModelSfwFaceSource,
 } from '~/shared/utils/model-sfw-face';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
+import { ownerViewOrModerator } from '~/server/auth/full-user-credential';
+import { canViewPoiModel, canViewPostOnModel } from '~/server/utils/poi-model-visibility';
 import {
   updateModelNsfwLevels,
   updateModelVersionNsfwLevels,
@@ -566,7 +593,13 @@ export const getModelsRaw = async ({
   faceBrowsingLevel,
   coverage,
   includeWithheld,
+  ownerView = true,
 }: {
+  /**
+   * Whether `user` reads their own taken-down and POI models as their owner: a session or a
+   * full-access key (`isSessionOrFullUserKey`). Their own drafts follow `user` either way.
+   */
+  ownerView?: boolean;
   input: Omit<GetAllModelsOutput, 'limit' | 'page'> & {
     take?: number;
     skip?: number;
@@ -672,6 +705,8 @@ export const getModelsRaw = async ({
     paidAccess,
     hidePaid,
     onSale,
+    priceMin,
+    priceMax,
     supportsGeneration,
     fromPlatform,
     needsReview,
@@ -771,6 +806,7 @@ export const getModelsRaw = async ({
 
   const userId = sessionUser?.id;
   const isModerator = sessionUser?.isModerator ?? false;
+  const moderationOwnerId = ownerViewOrModerator(sessionUser, ownerView)?.id;
 
   // Determine which query path to use for base model filtering
   // When using base model metrics, we JOIN ModelBaseModelMetric and use mbm.* for denormalized fields
@@ -825,15 +861,15 @@ export const getModelsRaw = async ({
       modelNotWithheldSql({
         mode: Prisma.sql`${pSql}."mode"`,
         ownerId: Prisma.raw('mm."userId"'),
-        signedIn: !!userId,
-        viewerId: userId,
+        signedIn: !!moderationOwnerId,
+        viewerId: moderationOwnerId,
         isModerator,
       })
     );
   }
 
   if (disablePoi) {
-    AND.push(Prisma.sql`(${pSql}."poi" = false OR mm."userId" = ${userId})`);
+    AND.push(Prisma.sql`(${pSql}."poi" = false OR mm."userId" = ${moderationOwnerId})`);
   }
   if (disableMinor) {
     AND.push(
@@ -1123,6 +1159,31 @@ export const getModelsRaw = async ({
           AND s."startsAt" <= NOW() AND s."endsAt" > NOW()
           AND (s."canceledAt" IS NULL OR s."canceledAt" > NOW())
       )`
+    );
+  }
+  if (priceMin || priceMax != null) {
+    // Any live gate, timed or permanent, on a published version priced in range (the paidAccess
+    // filter takes permanent gates only). List price: a sale is not applied. Without a minimum a free
+    // published version is a price of 0. Both arms see the versions the feed shows (publicOnly).
+    const publicOnly = hidePrivateModels || !!publicVersionsOnly;
+    const bounds = [
+      priceMin ? Prisma.sql`${paidAccessPriceSql} >= ${priceMin}` : undefined,
+      priceMax != null ? Prisma.sql`${paidAccessPriceSql} <= ${priceMax}` : undefined,
+    ].filter(isDefined);
+    const gatedInRange = Prisma.sql`EXISTS (
+        SELECT 1 FROM "PaidAccess" pa
+        JOIN "ModelVersion" mv ON mv.id = pa."entityId"
+        WHERE ${paidAccessLiveSql}
+          AND mv."modelId" = m.id
+          ${publicOnly ? Prisma.sql`AND mv.availability = 'Public'::"Availability"` : Prisma.empty}
+          AND ${Prisma.join(bounds, ' AND ')}
+      )`;
+    AND.push(
+      priceMin
+        ? gatedInRange
+        : Prisma.sql`(${freePublishedVersionExistsSql(Prisma.sql`m.id`, {
+            publicOnly,
+          })} OR ${gatedInRange})`
     );
   }
   if (availability) {
@@ -1972,9 +2033,12 @@ export const getModelsWithImagesAndModelVersions = async ({
   excludeModelIds,
   coverage,
   heldViewer,
+  ownerView = heldViewer ?? true,
 }: {
   input: GetAllModelsOutput;
   user?: SessionUser;
+  /** `getModelsRaw`'s `ownerView`; defaults to `heldViewer` when that is set. */
+  ownerView?: boolean;
   /**
    * Set when `user` signed in with a session or a full-access key: only then do a held model's
    * owner and moderators see its showcase whole, as in the gallery (`withoutHeldFromViewer`).
@@ -2016,6 +2080,7 @@ export const getModelsWithImagesAndModelVersions = async ({
   const { items, isPrivate, nextCursor } = await getModelsRaw({
     input: rawInput,
     user,
+    ownerView,
     domain,
     include: ['cosmetics'],
     eventDecorationViewer,
@@ -2057,7 +2122,7 @@ export const getModelsWithImagesAndModelVersions = async ({
         modelVersionImages[image.modelVersionId].images.push(image);
       }
     } else {
-      modelVersionImages = await getImagesForModelVersionCache(modelVersionIds);
+      modelVersionImages = await getImagesForModelVersionCache(modelVersionIds, user);
     }
     if (!holdExempt?.isModerator)
       modelVersionImages = await holdForViewer(modelVersionImages, items, holdExempt);
@@ -2823,6 +2888,14 @@ export async function applyModelFlagSideEffects({
   const poiChanged = after.poi !== before.poi;
   const minorChanged = after.minor !== before.minor || after.sfwOnly !== before.sfwOnly;
 
+  const prevGallerySettings = before.gallerySettings as ModelGallerySettingsSchema;
+  const newGallerySettings = after.gallerySettings as ModelGallerySettingsSchema;
+  const galleryBrowsingLevelChanged = prevGallerySettings?.level !== newGallerySettings?.level;
+
+  // The served level is held by the flags too (see heldGalleryLevel), not only by the stored one.
+  // First, so a failing tag refresh or search enqueue below cannot leave a new hold unserved.
+  if (galleryBrowsingLevelChanged || minorChanged) await bustModelGallerySettings([id]);
+
   // Update search index if listing changes
   const listingChanged = tagsChanged || poiChanged || minorChanged;
   if (listingChanged) {
@@ -2830,13 +2903,6 @@ export async function applyModelFlagSideEffects({
     if (tagsChanged) await modelVotableTagsCache.bust(id);
     await modelsSearchIndex.queueUpdate([{ id, action: SearchIndexUpdateQueueAction.Update }]);
   }
-
-  const prevGallerySettings = before.gallerySettings as ModelGallerySettingsSchema;
-  const newGallerySettings = after.gallerySettings as ModelGallerySettingsSchema;
-  const galleryBrowsingLevelChanged = prevGallerySettings?.level !== newGallerySettings?.level;
-
-  // The served level is held by the flags too (see heldGalleryLevel), not only by the stored one.
-  if (galleryBrowsingLevelChanged || minorChanged) await bustModelGallerySettings([id]);
 
   let modelVersionIds: number[] | undefined;
 
@@ -2856,17 +2922,27 @@ export async function applyModelFlagSideEffects({
       // binding one parameter per image id blows past Postgres' 65535 parameter limit.
       // The value guard keeps a re-toggle from rewriting every row (and re-queueing every
       // id into the search index) when the flags already match.
+      // A lift leaves `minor` on an image withheld from moderators without the CSAM grant: their
+      // review keeps it, whoever lifts the model. Setting `minor` and writing `poi` stay unguarded.
+      const minorWrite = !syncMinor
+        ? Prisma.sql`false`
+        : after.minor
+        ? Prisma.sql`true`
+        : Prisma.sql`NOT ${Prisma.raw(moderatorWithheldSql('i', { csamReview: false }))}`;
       const updatedImages = !syncImageFlags
         ? []
         : await dbWrite.$queryRaw<{ id: number }[]>`
         UPDATE "Image" i
-          SET minor = CASE WHEN ${syncMinor} THEN ${after.minor} ELSE i.minor END,
+          SET minor = CASE WHEN i.minor IS DISTINCT FROM ${after.minor} AND ${minorWrite}
+                THEN ${after.minor} ELSE i.minor END,
               poi = ${after.poi}
         FROM "Post" p
         WHERE i."postId" = p.id
           AND p."modelVersionId" IN (${Prisma.join(modelVersionIds, ',')})
           AND (${
-            syncMinor ? Prisma.sql`i.minor IS DISTINCT FROM ${after.minor} OR` : Prisma.empty
+            syncMinor
+              ? Prisma.sql`(i.minor IS DISTINCT FROM ${after.minor} AND ${minorWrite}) OR`
+              : Prisma.empty
           } i.poi IS DISTINCT FROM ${after.poi})
         RETURNING i.id
       `;
@@ -4268,7 +4344,17 @@ export const upsertModel = async (
   // Checked as it will be stored: a save carrying only one .com field, or only a cover (the step
   // that lists a mature model on .com), still has its whole face checked.
   const storedSfwName = data.sfwName !== undefined ? data.sfwName : beforeUpdate?.sfwName;
-  if (!isModerator && storedSfwName && (sfwFaceChanged || coverChanged)) {
+  // Emptying the .com description or dropping the .com cover adds nothing to check, so it is never
+  // refused; the re-check queued after the save still reads the face that stays.
+  const addsToFace =
+    (data.sfwName !== undefined && data.sfwName !== (beforeUpdate?.sfwName ?? null)) ||
+    (data.sfwDescription != null &&
+      data.sfwDescription !== (beforeUpdate?.sfwDescription ?? null)) ||
+    (data.coverImageId !== undefined &&
+      data.coverImageId !== (beforeUpdate?.coverImageId ?? null)) ||
+    (data.sfwCoverImageId != null &&
+      data.sfwCoverImageId !== (beforeUpdate?.sfwCoverImageId ?? null));
+  if (!isModerator && storedSfwName && addsToFace) {
     const storedSfwDescription =
       data.sfwDescription !== undefined ? data.sfwDescription : beforeUpdate?.sfwDescription;
     const { stamp } = await assertSfwFaceSafe({
@@ -5090,6 +5176,7 @@ export const upsertModel = async (
             isModerator,
             modelId: id,
             type: 'Model',
+            ownerView: false,
           },
         }).catch((error) =>
           logToAxiom({
@@ -5239,6 +5326,7 @@ const publishedModelSelect = {
   userId: true,
   modelVersions: { select: { id: true, baseModel: true } },
   status: true,
+  availability: true,
 } satisfies Prisma.ModelSelect;
 
 // Fails open like the check: a model that cannot be held is published.
@@ -5332,6 +5420,7 @@ export const publishModelById = async ({
   else publishedAt = new Date();
 
   let movedPostIds: number[] = [];
+  let leftPrivateIds: number[] = [];
   const model = await dbWrite.$transaction(
     async (tx) => {
       // The caller read the meta before this: a wipe, a moderator or a scan may have written the
@@ -5408,6 +5497,23 @@ export const publishModelById = async ({
 
       if (includeVersions) {
         if (status === ModelStatus.Published) {
+          // Read before the publish below writes availability = 'Public' over it.
+          const hiddenVersions = await tx.$queryRaw<
+            { id: number; status: ModelStatus; availability: Availability }[]
+          >`
+            SELECT id, status, availability FROM "ModelVersion"
+            WHERE id IN (${Prisma.join(versionIds)}) AND "modelId" = ${id}
+              AND availability IN ('Private', 'Unsearchable')
+            FOR NO KEY UPDATE
+          `;
+          const restores = hiddenVersions.map((v) => ({
+            id: v.id,
+            from: v.availability,
+            to: availabilityToRestoreAfterPublish(v, model.availability),
+          }));
+          leftPrivateIds = restores
+            .filter((v) => v.from === Availability.Private && !v.to)
+            .map((v) => v.id);
           // Publish model versions with early access check. Anti-bump guard
           // for ModelVersion.publishedAt lives inside this call.
           await publishModelVersionsWithEarlyAccess({
@@ -5416,6 +5522,14 @@ export const publishModelById = async ({
             publishedAt,
             tx,
           });
+          for (const availability of [Availability.Private, Availability.Unsearchable]) {
+            const ids = restores.filter((v) => v.to === availability).map((v) => v.id);
+            if (ids.length)
+              await tx.modelVersion.updateMany({
+                where: { id: { in: ids } },
+                data: { availability },
+              });
+          }
         } else if (status === ModelStatus.Scheduled) {
           // Schedule model versions. A version already live stays live: put back to Scheduled with
           // its past date, the job would re-release it at once and take the model with it.
@@ -5482,6 +5596,9 @@ export const publishModelById = async ({
     { timeout: 10000 }
   );
 
+  // First after the commit, so a later step that throws cannot drop it. The publish sweep reads posts by
+  // publishedAt and misses a post that was live before its version left Private.
+  if (leftPrivateIds.length) void queueLeftPrivateForKnights({ modelVersionIds: leftPrivateIds });
   // Flag replica-lag BEFORE any post-commit reader runs so lag-aware lookups
   // (dataForModelsCache.lookupFn, getDbWithoutLag) route to primary during the
   // replication window — otherwise a concurrent feed read can poison
@@ -5807,13 +5924,19 @@ export const getDraftModelsByUserId = async <TSelect extends Prisma.ModelSelect>
   select,
   page,
   limit = DEFAULT_PAGE_SIZE,
+  ownerView,
 }: GetAllSchema & {
   userId: number;
   select: TSelect;
+  /** Without it (a scoped key), models a moderator took down are left out. */
+  ownerView: boolean;
 }) => {
   const { take, skip } = getPagination(limit, page);
   const where: Prisma.ModelFindManyArgs['where'] = {
     userId,
+    ...(!ownerView && {
+      AND: [{ status: { not: ModelStatus.UnpublishedViolation } }, modelNotTakenDownWhere],
+    }),
     OR: [
       {
         status: { notIn: [ModelStatus.Published, ModelStatus.Deleted] },
@@ -6164,8 +6287,11 @@ export const getAllModelsWithCategories = async ({
   limit,
   page,
   viewer,
+  poiViewer,
 }: GetModelsWithCategoriesSchema & {
   viewer?: { id?: number; isModerator?: boolean | null } | null;
+  /** Who reads POI-flagged models as their owner: `ownerOrModeratorViewer(ctx)`. */
+  poiViewer: { id?: number; isModerator?: boolean | null } | null | undefined;
 }) => {
   const { take, skip } = getPagination(limit, page);
   const seesUnpublished = !!viewer?.isModerator || (!!viewer?.id && userId === viewer.id);
@@ -6179,8 +6305,8 @@ export const getAllModelsWithCategories = async ({
     deletedAt: null,
     userId,
     // Same rule as canViewPoiModel, as a query: moderators see all, others only their own.
-    ...(!viewer?.isModerator && {
-      OR: [{ poi: false }, ...(viewer?.id ? [{ userId: viewer.id }] : [])],
+    ...(!poiViewer?.isModerator && {
+      OR: [{ poi: false }, ...(poiViewer?.id ? [{ userId: poiViewer.id }] : [])],
     }),
   };
 
@@ -6264,9 +6390,71 @@ export const setModelsCategory = async ({
 };
 
 // #region [associated models]
+/** The editor lists the same set, so a save never removes an article this hides. */
+async function filterAssociatedArticles(
+  articles: (Parameters<typeof canReadArticle>[0] & {
+    id: number;
+    nsfwLevel: number;
+    userId: number;
+  })[],
+  reader: ArticleRegionReader,
+  viewer: ArticleReader,
+  browsingLevel: number
+) {
+  const [blockedBy, connections] = await Promise.all([
+    getUsersBlockingViewer(reader.viewer),
+    articles.length
+      ? dbRead.imageConnection.findMany({
+          where: {
+            entityType: ImageConnectionType.Article,
+            entityId: { in: articles.map((a) => a.id) },
+            ...connectionImageExists,
+          },
+          select: { entityId: true, image: { select: { nsfwLevel: true } } },
+        })
+      : [],
+  ]);
+  let regionDependent = false;
+  const shown = new Set<number>();
+  const imagesOf = groupBy(connections, (c) => c.entityId);
+  for (const article of articles) {
+    if (
+      !canReadArticle(article, viewer) ||
+      !articleWithinBrowsingLevel(article, viewer, browsingLevel) ||
+      blockedBy.has(article.userId)
+    )
+      continue;
+    // Every connected image, where getById counts those the reader may see: stricter, never looser.
+    const contentImages = (imagesOf[article.id] ?? []).map((c) => c.image);
+    const gate = articleRegionGate(
+      { ...article, contentImages },
+      { ...reader, viewer: viewer ?? {} }
+    );
+    regionDependent ||= gate.regionDependent;
+    if (!gate.withheld) shown.add(article.id);
+  }
+  return { shown, regionDependent };
+}
+
+/** The card read's article ids through the list's rule, so a card never shows what the list hides. */
+export async function shownAssociatedArticleIds(
+  ids: number[],
+  reader: ArticleRegionReader,
+  viewer: ArticleReader,
+  browsingLevel: number
+) {
+  if (!ids.length) return { shown: new Set<number>(), regionDependent: false };
+  const articles = await dbRead.article.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, ...articleReadSelect },
+  });
+  return filterAssociatedArticles(articles, reader, viewer, browsingLevel);
+}
+
 export const getAssociatedResourcesSimple = async (
-  { fromId, type }: GetAssociatedResourcesInput,
-  viewer?: ArticleReader
+  { fromId, type, browsingLevel, ...addons }: GetAssociatedResourcesInput & AssociatedModelAddons,
+  reader: ArticleRegionReader,
+  viewer: ArticleReader
 ) => {
   const associations = await dbWrite.modelAssociations.findMany({
     where: { fromModelId: fromId, type },
@@ -6274,13 +6462,12 @@ export const getAssociatedResourcesSimple = async (
     select: {
       id: true,
       toModel: {
-        select: associatedResourceSelect,
+        select: { ...associatedResourceSelect, ...associatedModelVisibilitySelect, sfwName: true },
       },
       toArticle: {
         select: {
           id: true,
           title: true,
-          nsfwLevel: true,
           user: { select: simpleUserSelect },
           ...articleReadSelect,
         },
@@ -6288,21 +6475,49 @@ export const getAssociatedResourcesSimple = async (
     },
   });
 
+  const { shown, regionDependent } = await filterAssociatedArticles(
+    associations.map((x) => x.toArticle).filter(isDefined),
+    reader,
+    viewer,
+    browsingLevel
+  );
   const items = associations
     .map(({ id, toModel, toArticle }) => {
-      if (toModel) return { id, item: toModel, resourceType: 'model' as const };
-      if (!toArticle || !canReadArticle(toArticle, viewer)) return null;
+      if (toModel) return associatedModelItem(id, toModel, viewer, browsingLevel, addons);
+      if (!toArticle || !shown.has(toArticle.id)) return null;
       const { userId, publishedAt, status, ingestion, availability, ...item } = toArticle;
       return { id, item, resourceType: 'article' as const };
     })
     .filter(isDefined);
 
-  return items;
+  return { items, regionDependent };
 };
 
+function associatedModelItem<T extends AssociatedModelVisibility & ModelSfwFaceSource>(
+  id: number,
+  model: T,
+  viewer: ArticleReader,
+  browsingLevel: number,
+  addons: AssociatedModelAddons
+) {
+  if (!canListAssociatedModel(model, viewer, browsingLevel, addons)) return null;
+  const { userId, status, availability, mode, poi, minor, tagsOnModels, ...item } =
+    resolveModelFace(model, showsSfwFace(browsingLevel));
+  return { id, item, resourceType: 'model' as const };
+}
+
 export const setAssociatedResources = async (
-  { fromId, type, associations, reciprocal }: SetAssociatedResourcesInput,
-  user?: SessionUser
+  {
+    fromId,
+    type,
+    associations,
+    reciprocal,
+    browsingLevel,
+    ...addons
+  }: SetAssociatedResourcesInput & AssociatedModelAddons,
+  user: SessionUser | undefined,
+  reader: ArticleRegionReader,
+  viewer: ArticleReader
 ) => {
   const fromModel = await dbWrite.model.findUnique({
     where: { id: fromId },
@@ -6310,7 +6525,12 @@ export const setAssociatedResources = async (
       userId: true,
       associations: {
         where: { type },
-        select: { id: true, toModelId: true, toArticle: { select: articleReadSelect } },
+        select: {
+          id: true,
+          toModelId: true,
+          toModel: { select: associatedModelVisibilitySelect },
+          toArticle: { select: { id: true, ...articleReadSelect } },
+        },
         orderBy: { index: 'asc' },
       },
     },
@@ -6318,16 +6538,45 @@ export const setAssociatedResources = async (
 
   if (!fromModel) throw throwNotFoundError();
   // only allow moderators or model owners to add/remove associated models
-  if (!user?.isModerator && fromModel.userId !== user?.id) throw throwAuthorizationError();
+  if (!reader.viewer.isModerator && fromModel.userId !== user?.id) throw throwAuthorizationError();
 
-  // The editor never lists an article the caller cannot read, so its absence from the payload
-  // is not a removal.
+  // The editor never lists a link the caller cannot see (an article or a model withheld from
+  // them), so its absence from the payload is not a removal.
+  const { shown } = await filterAssociatedArticles(
+    fromModel.associations.map((x) => x.toArticle).filter(isDefined),
+    reader,
+    viewer,
+    browsingLevel
+  );
   const existingAssociations = fromModel.associations
-    .filter((x) => !x.toArticle || canReadArticle(x.toArticle, user))
+    .filter((x) => !x.toArticle || shown.has(x.toArticle.id))
+    .filter((x) => !x.toModel || canListAssociatedModel(x.toModel, viewer, browsingLevel, addons))
     .map((x) => x.id);
+  const ownIds = new Set(fromModel.associations.map((x) => x.id));
   const existingModelTargets = new Set(
     fromModel.associations.map((x) => x.toModelId).filter(isDefined)
   );
+  // Only a model the editor could list may be newly linked.
+  const newModelTargets = [
+    ...new Set(
+      associations
+        .filter((x) => x.resourceType === 'model' && !existingModelTargets.has(x.resourceId))
+        .map((x) => x.resourceId)
+    ),
+  ];
+  if (newModelTargets.length) {
+    // primary: a check guarding this write
+    const targets = await dbWrite.model.findMany({
+      where: { id: { in: newModelTargets } },
+      select: associatedModelVisibilitySelect,
+    });
+    const linkable = new Set(
+      targets
+        .filter((x) => canListAssociatedModel(x, viewer, browsingLevel, addons))
+        .map((x) => x.id)
+    );
+    if (newModelTargets.some((id) => !linkable.has(id))) throw throwNotFoundError();
+  }
   const associationsToRemove = existingAssociations.filter(
     (existingToId) => !associations.find((item) => item.id === existingToId)
   );
@@ -6348,8 +6597,10 @@ export const setAssociatedResources = async (
           ? { fromModelId: fromId, toModelId: association.resourceId, type }
           : { fromModelId: fromId, toArticleId: association.resourceId, type };
 
+      // An id this model does not hold, foreign or stale, is a new row for this model.
+      const id = association.id !== undefined && ownIds.has(association.id) ? association.id : -1;
       return dbWrite.modelAssociations.upsert({
-        where: { id: association.id ?? -1 },
+        where: { id },
         update: { index },
         create: { ...data, associatedById: user?.id, index },
       });
@@ -6480,8 +6731,10 @@ export const getGallerySettingsByModelId = async ({ id }: GetByIdInput) => {
   const cached = parseCachedGallerySettings(await redis.get(cacheKey));
   if (cached !== undefined) return cached;
 
-  const model = await getModel({
-    id: id,
+  // primary: this entry decides the hold for a week; a replica behind a flag write would cache the
+  // model unheld after the write's bust.
+  const model = await dbWrite.model.findFirst({
+    where: { id },
     select: { id: true, userId: true, gallerySettings: true, minor: true, sfwOnly: true },
   });
   if (!model) return null;
@@ -6520,19 +6773,36 @@ function createVersionModelCache() {
         where: { id: { in: ids } },
         select: { id: true, modelId: true },
       });
-      return Object.fromEntries(versions.map((version) => [version.id, version]));
+      const missing = missingIds(ids, versions);
+      let late: typeof versions = [];
+      if (missing.length)
+        // primary: a version not yet on the replica would leave its model unheld for this request
+        late = await dbWrite.modelVersion.findMany({
+          where: { id: { in: missing } },
+          select: { id: true, modelId: true },
+        });
+      return Object.fromEntries([...versions, ...late].map((version) => [version.id, version]));
     },
   });
+}
+
+function missingIds(ids: number[], found: { id: number }[]) {
+  const foundIds = new Set(found.map(({ id }) => id));
+  return ids.filter((id) => !foundIds.has(id));
 }
 let versionModelCacheInstance: ReturnType<typeof createVersionModelCache> | undefined;
 const versionModelCache = () => (versionModelCacheInstance ??= createVersionModelCache());
 
-/** The post-version cache's lookup: each post's model version id, from the replica. */
+/** The post-version cache's lookup: each post's model version id, from the replica or, for a post
+ * not on it yet, the primary. */
 export async function lookupPostModelVersions(ids: number[]) {
   const posts = (await isFlipt(FLIPT_FEATURE_FLAGS.KYSELY_HOT_READS_7))
     ? await readPostModelVersionIdsViaKysely((await loadKyselyDb()).kyselyRead, ids)
     : await readPostModelVersionIdsViaPrisma(dbRead, ids);
-  return Object.fromEntries(posts.map((post) => [post.id, post]));
+  const missing = missingIds(ids, posts);
+  // primary: a post not yet on the replica would leave its model unheld for this request
+  const late = missing.length ? await readPostModelVersionIdsViaPrisma(dbWrite, missing) : [];
+  return Object.fromEntries([...posts, ...late].map((post) => [post.id, post]));
 }
 
 function createPostVersionCache() {
@@ -6634,27 +6904,95 @@ export async function getHeldGalleryLevel(selector: ImageModelSelector) {
   if (!modelIds) return 0;
 
   const levels = await getShowcaseHeldLevels([...modelIds].map((modelId) => ({ modelId })));
-  let held: number | undefined;
-  for (const level of levels.values())
-    held = Flags.intersection(held ?? allBrowsingLevelsFlag, level);
-  return held;
+  return levels.size ? intersectLevels(levels.values()) : undefined;
 }
 
 /**
- * Whether a request's images come from a taken-down model the viewer does not own, resolved as for
- * the gallery hold, so a version, review or post selects them too. Withheld when a single selector
- * cannot be resolved. Moderators are the caller's to exempt.
+ * Whether a request's images come from a taken-down or owner-only model the viewer does not own,
+ * resolved as for the gallery hold, so a version, review or post selects them too. A post's author
+ * still sees its images on another's owner-only model (`canViewPostOnModel`); the model's own gallery
+ * stays its owner's. Withheld when a single selector cannot be resolved. Moderators are the caller's
+ * to exempt.
  */
 export async function isModelGalleryWithheld(selector: ImageModelSelector, viewerId?: number) {
   const modelIds = await resolveImageModelIds(selector);
   if (!modelIds) return true;
+  if (!(await anyModelWithheld(modelIds, viewerId))) return false;
+  const postIds = uniq([...(selector.postIds ?? []), selector.postId]).filter(isDefined);
+  if (!viewerId || !postIds.length) return true;
+  const galleryIds = await resolveImageModelIds({ ...selector, postId: null, postIds: null });
+  if (!galleryIds || (await anyModelWithheld(galleryIds, viewerId))) return true;
+  return (await getWithheldPostIds(postIds, viewerId)).size > 0;
+}
+
+/**
+ * `isModelGalleryWithheld` for a request that may list posts, dropping a listed post withheld from
+ * the viewer (`getWithheldPostIds`) instead of withholding the whole request. Null when nothing may
+ * be served: the request is withheld, or so is every post it lists. Otherwise the `postIds` to serve
+ * it with, the list unchanged when nothing is dropped. Moderators are the caller's to exempt.
+ */
+export async function getGalleryPostIds(selector: ImageModelSelector, viewerId?: number) {
+  const listed = uniq(selector.postIds ?? []);
+  if (!listed.length)
+    return (await isModelGalleryWithheld(selector, viewerId))
+      ? null
+      : { postIds: selector.postIds };
+  if (await isModelGalleryWithheld({ ...selector, postIds: null }, viewerId)) return null;
+  // A listed post not found yet could be on any model: only the post read below can clear it.
+  const listedPosts = await postVersionCache().fetch(listed);
+  if (listed.every((id) => listedPosts[id])) {
+    const listedModelIds = await resolveImageModelIds({ postIds: listed });
+    if (listedModelIds && !(await anyModelWithheld(listedModelIds, viewerId)))
+      return { postIds: selector.postIds };
+  }
+  const withheld = await getWithheldPostIds(listed, viewerId);
+  const postIds = listed.filter((id) => !withheld.has(id));
+  return postIds.length ? { postIds } : null;
+}
+
+/**
+ * Of the named posts, those whose images are withheld from the viewer: on a taken-down model they do
+ * not own, or on an owner-only model they neither own nor wrote the post for (`canViewPostOnModel`).
+ * A post the replica does not have yet cannot show its author, so it is withheld too.
+ */
+async function getWithheldPostIds(postIds: number[], viewerId?: number) {
+  const posts = await dbRead.post.findMany({
+    where: { id: { in: postIds } },
+    select: {
+      id: true,
+      userId: true,
+      modelVersion: { select: { model: { select: { userId: true, mode: true, poi: true } } } },
+    },
+  });
+  const withheld = new Set(postIds);
+  for (const { id, userId, modelVersion } of posts) {
+    const model = modelVersion?.model;
+    if (
+      !model ||
+      (!isTakenDownFrom(model, viewerId) && canViewPostOnModel(model, userId, { id: viewerId }))
+    )
+      withheld.delete(id);
+  }
+  return withheld;
+}
+
+async function anyModelWithheld(modelIds: Set<number>, viewerId?: number) {
   if (!modelIds.size) return false;
   const models = await dbRead.model.findMany({
     where: { id: { in: [...modelIds] } },
-    select: { userId: true, mode: true },
+    select: { userId: true, mode: true, poi: true },
   });
-  return models.some((model) => isModelWithheld(model) && model.userId !== viewerId);
+  return models.some(
+    (model) =>
+      isTakenDownFrom(model, viewerId) ||
+      !canViewPoiModel(model.poi, model.userId, { id: viewerId })
+  );
 }
+
+const isTakenDownFrom = (
+  model: { userId: number; mode: ModelModifier | null },
+  viewerId?: number
+) => isModelWithheld(model) && model.userId !== viewerId;
 
 /**
  * Of the named versions, those whose model is taken down and not owned by the viewer. A version
@@ -6671,7 +7009,7 @@ export async function getWithheldVersionIds(modelVersionIds: number[], viewerId?
     select: { id: true, userId: true, mode: true },
   });
   const withheldModelIds = new Set(
-    models.filter((m) => isModelWithheld(m) && m.userId !== viewerId).map((m) => m.id)
+    models.filter((m) => isTakenDownFrom(m, viewerId)).map((m) => m.id)
   );
   for (const id of modelVersionIds)
     if (versions[id] && withheldModelIds.has(versions[id].modelId)) withheld.add(id);
@@ -6679,8 +7017,52 @@ export async function getWithheldVersionIds(modelVersionIds: number[], viewerId?
 }
 
 /**
+ * The model of each named version. `modelOf` maps versions whose model the caller already has; the
+ * rest are looked up. A version not found is absent.
+ */
+export async function getModelIdsOfVersions(
+  modelVersionIds: number[],
+  modelOf: ReadonlyMap<number, number> = new Map()
+) {
+  const models = new Map<number, number>();
+  const unknown: number[] = [];
+  for (const id of uniq(modelVersionIds)) {
+    const modelId = modelOf.get(id);
+    if (modelId === undefined) unknown.push(id);
+    else models.set(id, modelId);
+  }
+  if (unknown.length) {
+    const versions = await versionModelCache().fetch(unknown);
+    for (const version of Object.values(versions)) models.set(version.id, version.modelId);
+  }
+  return models;
+}
+
+/** Of the named versions, those whose model is deleted (`modelOf` as in `getModelIdsOfVersions`). */
+export async function getDeletedModelVersionIds(
+  modelVersionIds: number[],
+  modelOf: ReadonlyMap<number, number> = new Map()
+) {
+  const deleted = new Set<number>();
+  if (!modelVersionIds.length) return deleted;
+  const models = await getModelIdsOfVersions(modelVersionIds, modelOf);
+  const modelIds = uniq([...models.values()]);
+  if (!modelIds.length) return deleted;
+  const deletedModels = await dbRead.model.findMany({
+    where: { id: { in: modelIds }, status: ModelStatus.Deleted },
+    select: { id: true },
+  });
+  const deletedModelIds = new Set(deletedModels.map((model) => model.id));
+  for (const id of modelVersionIds) {
+    const modelId = models.get(id);
+    if (modelId !== undefined && deletedModelIds.has(modelId)) deleted.add(id);
+  }
+  return deleted;
+}
+
+/**
  * For each post on a minor or SFW-only model, the level its images may be served at and the model's
- * owner, who sees them whole. A post on no held model, or not yet on the replica, is absent.
+ * owner, who sees them whole. A post on no held model, or not found, is absent.
  */
 export async function getHeldLevelsByPost(
   postIds: number[],
@@ -6792,7 +7174,132 @@ export async function getShowcaseHeldLevels(
 export function withinHeldLevel<T extends { nsfwLevel: number }>(images: T[], level?: number) {
   return level === undefined
     ? images
-    : images.filter((image) => Flags.intersects(level, image.nsfwLevel));
+    : images.filter((image) => passesHold(level, image.nsfwLevel));
+}
+
+/** The versions an image is attributed to: the version it was posted to, and its resources. */
+export type ImageAttribution = {
+  postedTo?: number;
+  /** Resources detected from the generation data. */
+  auto: number[];
+  /** Resources the uploader added by hand. */
+  manual: number[];
+};
+
+/**
+ * The level an image may be served at given the held versions it is attributed to: the intersection
+ * of their held levels, or undefined when it carries none. Every attribution counts, whatever the
+ * viewer's resource filters say: those choose what collects an image, not which hold applies to it.
+ */
+export function heldLevelOf(
+  attribution: ImageAttribution,
+  heldLevels: ReadonlyMap<number, number>
+) {
+  const versionIds = [attribution.postedTo, ...attribution.auto, ...attribution.manual];
+  const held = versionIds.flatMap((versionId) => {
+    const level = versionId === undefined ? undefined : heldLevels.get(versionId);
+    return level === undefined ? [] : [level];
+  });
+  return held.length ? intersectLevels(held) : undefined;
+}
+
+/**
+ * How each image is attributed to the named versions: posted to one, or carrying one as a detected
+ * or hand-added resource. Images attributed to none of them are absent.
+ */
+async function getImageAttributions(
+  images: { id: number; postId?: number | null }[],
+  versionIds: number[]
+) {
+  const attributions = new Map<number, ImageAttribution>();
+  const of = (imageId: number) => {
+    let attribution = attributions.get(imageId);
+    if (!attribution) attributions.set(imageId, (attribution = { auto: [], manual: [] }));
+    return attribution;
+  };
+  const postIds = uniq(images.map((image) => image.postId)).filter(isDefined);
+  const readPosts = async () => {
+    if (!postIds.length) return [];
+    // primary: a post the replica has not caught up on would serve its image unheld
+    return dbWrite.post.findMany({
+      where: { id: { in: postIds }, modelVersionId: { in: versionIds } },
+      select: { id: true, modelVersionId: true },
+    });
+  };
+  const [resources, posts] = await Promise.all([
+    // primary: a resource row the replica has not caught up on would serve its image unheld
+    dbWrite.$queryRaw<{ imageId: number; modelVersionId: number; detected: boolean }[]>`
+      SELECT "imageId", "modelVersionId", detected
+      FROM "ImageResourceNew"
+      WHERE "imageId" IN (${Prisma.join(images.map((image) => image.id))})
+        AND "modelVersionId" IN (${Prisma.join(versionIds)})
+    `,
+    readPosts(),
+  ]);
+  for (const { imageId, modelVersionId, detected } of resources)
+    (detected ? of(imageId).auto : of(imageId).manual).push(modelVersionId);
+  const postedTo = new Map(posts.map((post) => [post.id, post.modelVersionId]));
+  for (const image of images) {
+    const versionId = image.postId ? postedTo.get(image.postId) : undefined;
+    if (versionId) of(image.id).postedTo = versionId;
+  }
+  return attributions;
+}
+
+/**
+ * A page of a hub's images without those above the level of a held version they are attributed to
+ * (see `heldLevelOf`). `heldVersionLevels` is the hub's (`ResolvedHubSources`). When the attributions
+ * cannot be read, every image is held to the intersection of all those levels instead, as if the
+ * whole hub were held: the page is never served unheld. An unrated image (level 0) a held version
+ * would drop still passes for its owner (`ownerId`, as `feedViewer` gives it).
+ */
+export async function holdHubRows<
+  T extends { id: number; user: { id: number }; postId?: number | null; nsfwLevel: number }
+>(rows: T[], heldVersionLevels: [number, number][], ownerId?: number): Promise<T[]> {
+  if (!rows.length || !heldVersionLevels.length) return rows;
+  const heldLevels = new Map(heldVersionLevels);
+  const passes = (row: T, level: number | undefined) =>
+    passesHold(level, row.nsfwLevel) || (row.nsfwLevel === 0 && ownsFeedRow(row.user.id, ownerId));
+  try {
+    const attributions = await getImageAttributions(rows, [...heldLevels.keys()]);
+    return rows.filter((row) => {
+      const attribution = attributions.get(row.id);
+      return !attribution || passes(row, heldLevelOf(attribution, heldLevels));
+    });
+  } catch (error) {
+    const level = intersectLevels(heldLevels.values());
+    logToAxiom({
+      type: 'warning',
+      name: 'hub-hold-attribution-read',
+      message: 'image attributions unreadable; hub page held at every held level for this request',
+      error: safeError(error),
+    });
+    return rows.filter((row) => passes(row, level));
+  }
+}
+
+/**
+ * Every version of each minor or SFW-only model among `modelIds` and the models of `versionIds`, with
+ * the level its images may be served at: the hold is by model, so a version the caller did not
+ * resolve is held too, and so is a deleted model's (its images can still reach a hub).
+ */
+export async function getHeldVersionLevelsOfModels(modelIds: number[], versionIds: number[]) {
+  const held = new Map<number, number>();
+  const ofVersions = versionIds.length ? await getModelIdsOfVersions(versionIds) : new Map();
+  const candidates = uniq([...modelIds, ...ofVersions.values()]);
+  if (!candidates.length) return held;
+  const levels = await getShowcaseHeldLevels(candidates.map((modelId) => ({ modelId })));
+  if (!levels.size) return held;
+  // primary: a version the replica has not caught up on would serve its images unheld
+  const versions = await dbWrite.modelVersion.findMany({
+    where: { modelId: { in: [...levels.keys()] } },
+    select: { id: true, modelId: true },
+  });
+  for (const { id, modelId } of versions) {
+    const level = levels.get(modelId);
+    if (level !== undefined) held.set(id, level);
+  }
+  return held;
 }
 
 /**
@@ -7002,7 +7509,8 @@ export async function getModelsWithVersions({
   curate ??= (await import('~/server/services/version-showcase.service')).withCuratedShowcases;
   const images = await holdShowcaseImages(
     await curate(
-      await getImagesForModelVersionCache(modelVersionIds),
+      // The flag reads only the fields this session-shaped viewer carries.
+      await getImagesForModelVersionCache(modelVersionIds, user as SessionUser | undefined),
       showcaseSiteForBrowsingLevel(input.browsingLevel ?? sfwBrowsingLevelsFlag)
     ),
     new Map(
@@ -7279,7 +7787,14 @@ async function addModelToShowcaseCollection({
     return;
   }
   const status = await saveItemInCollections({
-    input: { collections: [{ collectionId }], modelId, type: 'Model', userId, isModerator },
+    input: {
+      collections: [{ collectionId }],
+      modelId,
+      type: 'Model',
+      userId,
+      isModerator,
+      ownerView: false,
+    },
   });
   if (status !== 'added') throw refused();
 }
@@ -7971,6 +8486,8 @@ export const privateModelFromTraining = async ({
                 ...(restoreCannotPromote && { [RESTORE_CANNOT_PROMOTE_KEY]: true }),
               },
               availability: Availability.Private,
+              // Model publishedAt stays NULL until publishPrivateModel publishes its versions;
+              // dated from then.
               status: ModelStatus.Published,
               sfwOnly: true, // Private models only allow sfw generation
             },
@@ -8818,14 +9335,26 @@ let candidatesRefreshing = false;
 const PERSONAL_LEAD_CANDIDATES_L1_MS = 60 * 1000;
 let candidatesL1: { data: PersonalLeadCandidate[]; at: number } | undefined;
 
-async function refreshPersonalLeadCandidates() {
+/**
+ * Rebuild the global candidate list (`packed:caches:personal-hot-lead-candidates`, `{ data, cachedAt }`
+ * for an hour) under its 60 s refresh lock. Two callers write it the same way: the background refresh a
+ * stale read starts (`getPersonalLeadCandidates`), and the `model-feed-cache-writers` job, which keeps
+ * it fresh for the Go feed service without a Node read. A lock held elsewhere is `lock_held` and writes
+ * nothing; a lock command that failed is `lock_failed` and writes nothing; a write the cluster refused
+ * is `write_failed`. The background refresh ignores the outcome.
+ */
+export async function refreshPersonalLeadCandidates(): Promise<
+  'wrote' | 'lock_held' | 'lock_failed' | 'write_failed'
+> {
   const key = REDIS_KEYS.CACHES.PERSONAL_HOT_LEAD_CANDIDATES;
   const gotLock = await clusterCacheGuard
     .call('personal hot lead candidates lock', () =>
       redis.setNxKeepTtlWithEx(`${REDIS_KEYS.CACHE_LOCKS}:${key}`, '1', 60)
     )
-    .catch(() => false);
-  if (!gotLock) return;
+    .catch(() => 'failed' as const);
+  // The lock command itself failing (the cluster, its guard's deadline or breaker) is not contention.
+  if (gotLock === 'failed') return 'lock_failed';
+  if (!gotLock) return 'lock_held';
   const { kyselyRead } = await loadKyselyDb();
   const data = await listRecentlyVersionedModels(kyselyRead, {
     since: new Date(Date.now() - PERSONAL_LEAD_WINDOW_MS),
@@ -8837,11 +9366,12 @@ async function refreshPersonalLeadCandidates() {
       name: 'personal-hot-lead-candidates-capped',
       payload: { count: data.length },
     });
-  await clusterCacheGuard.writeBestEffort('personal hot lead candidates set', () =>
+  const wrote = await clusterCacheGuard.writeBestEffort('personal hot lead candidates set', () =>
     redis.packed.set(key, { data, cachedAt: Date.now() } satisfies CandidatesEntry, {
       EX: PERSONAL_LEAD_CANDIDATES_TTL_S,
     })
   );
+  return wrote ? 'wrote' : 'write_failed';
 }
 
 /**

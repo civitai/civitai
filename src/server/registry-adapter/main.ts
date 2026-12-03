@@ -18,6 +18,11 @@
  *                                  app search service entity is published on the `service`
  *                                  stream. Unset or empty publishes none; any other value refuses
  *                                  to start (`parseAppSearchUrl` in `entities.ts`)
+ *   REGISTRY_ADAPTER_APP_DATA_URL  the public app data API endpoint (app-data-go's `/v1`, e.g.
+ *                                  https://apps.civitai.com/data/v1); when set (an https: URL),
+ *                                  the app data service entity is published on the `service`
+ *                                  stream. Unset or empty publishes none; any other value refuses
+ *                                  to start (`parseAppDataUrl` in `entities.ts`)
  *   REGISTRY_ADAPTER_RESOURCE_URL  this source's public URL, its OAuth resource identifier; when
  *                                  set (with AUTH_JWT_ISSUER, the issuer whose tokens it
  *                                  accepts), protected resource metadata is served and named by
@@ -45,7 +50,10 @@
  *                                  token's `act.sub`; comma- or space-separated) whose users'
  *                                  tokens may read authorized PRIVATE document streams
  *                                  (`private-feed.ts`). Unset or empty, the default: no private
- *                                  stream exists, and every document stream is public
+ *                                  stream exists, and every document stream is public. Set, each
+ *                                  private stream's time to live by step is served on /metrics
+ *                                  (REGISTRY_ADAPTER_METRICS_PORT), and a slow one logs its steps
+ *                                  (`private-feed-timing.ts`)
  *   REGISTRY_ADAPTER_LISTING_RELAYS
  *                                  the relays (OAuth client ids, a token's `act.sub`; comma- or
  *                                  space-separated) whose subscriptions may read the `store-listing@v1`
@@ -96,20 +104,18 @@
  * stream's set of collection schemas (the fixed entity schemas go to everyone); the `service`
  * stream is the same for everyone.
  */
-import { readCatalog } from '~/server/registry-adapter/catalog-source';
-import { liveCatalogReadDeps } from '~/server/registry-adapter/catalog-source.live';
+import { readCatalog, readDocStreamApps } from '~/server/registry-adapter/catalog-source';
+import {
+  liveCatalogReadDeps,
+  liveDocStreamReadDeps,
+} from '~/server/registry-adapter/catalog-source.live';
 import { createPollingAdapter, sharedRead } from '~/server/registry-adapter/cursor';
 import { abortableSleep } from '~/utils/errorHandling';
 import { createDocFeed } from '~/server/registry-adapter/doc-feed';
 import { createGrpcServer, listenGrpc } from '~/server/registry-adapter/grpc';
 import { liveLevelDocSource, liveSharedDocSource } from '~/server/registry-adapter/doc-source.live';
-import {
-  composeAdapter,
-  resolveFromCatalog,
-  resolvePrivateFromCatalog,
-  resolveSharedLevelFromCatalog,
-  resolveViewerFromCatalog,
-} from '~/server/registry-adapter/doc-streams';
+import { composeAdapter, docStreamResolvers } from '~/server/registry-adapter/doc-streams';
+import { createReadHookedMetrics } from '~/server/registry-adapter/read-hooked';
 import {
   createLevelFeed,
   createLevelStreamFill,
@@ -129,6 +135,10 @@ import {
   liveViewerDocSource,
 } from '~/server/registry-adapter/private-feed.live';
 import {
+  createPrivateFeedTimingMetrics,
+  privateFeedTiming,
+} from '~/server/registry-adapter/private-feed-timing';
+import {
   createViewerFeed,
   parseViewerStreamMaxRecords,
   viewerStreamsOn,
@@ -136,9 +146,11 @@ import {
 import { STATES_KEPT_PER_STREAM } from '~/server/registry-adapter/cursor';
 import { isSharedDocLevelsOn } from '~/server/services/apps/doc-levels';
 import {
+  APP_DATA_URN,
   APP_SEARCH_URN,
+  BLOCK_TOKEN_EXCHANGE_URN,
   buildEntitiesPerRead,
-  parseAppSearchUrl,
+  entityOptionsFromEnv,
   servedSchemas,
 } from '~/server/registry-adapter/entities';
 import {
@@ -158,6 +170,10 @@ import {
   createSubscriptionLimiter,
   subscriptionLimitsFromEnv,
 } from '~/server/registry-adapter/limits';
+import {
+  createNeverServedMetrics,
+  reportNeverServed,
+} from '~/server/registry-adapter/never-served';
 import { startPolicy } from '~/server/registry-adapter/policy-enforce';
 import { DEFAULT_METRICS_PORT, createMetricsServer } from '~/server/registry-adapter/policy-shadow';
 import { createRegistryServer, keepAliveTimeoutFromEnv } from '~/server/registry-adapter/serve';
@@ -177,16 +193,28 @@ function main() {
   const port = positiveNumber('REGISTRY_ADAPTER_PORT', 7130);
   const grpcPort = positiveNumber('REGISTRY_ADAPTER_GRPC_PORT', 7131);
   const pollMs = positiveNumber('REGISTRY_ADAPTER_POLL_SECONDS', 60) * 1000;
-  const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || 'https://civitai.com').replace(/\/$/, '');
   const onError = (err: unknown) => console.error('registry-adapter:', err);
-  const appSearchUrl = parseAppSearchUrl(process.env.REGISTRY_ADAPTER_APP_SEARCH_URL);
+  const entityOptions = entityOptionsFromEnv(process.env);
+  const { appSearchUrl, appDataUrl, blockTokenExchangeUrl } = entityOptions;
   console.log(
     appSearchUrl
       ? `registry-adapter: service ${APP_SEARCH_URN} at ${appSearchUrl}`
       : 'registry-adapter: app search not published (REGISTRY_ADAPTER_APP_SEARCH_URL unset)'
   );
+  console.log(
+    appDataUrl
+      ? `registry-adapter: service ${APP_DATA_URN} at ${appDataUrl}`
+      : 'registry-adapter: app data not published (REGISTRY_ADAPTER_APP_DATA_URL unset)'
+  );
   const resourceUrl = process.env.REGISTRY_ADAPTER_RESOURCE_URL;
   const issuer = process.env.AUTH_JWT_ISSUER;
+  // An unusable issuer skips the entity instead of refusing to start (unlike the *_URL vars); unset
+  // publishes nothing even though the verifier defaults the issuer.
+  console.log(
+    blockTokenExchangeUrl
+      ? `registry-adapter: service ${BLOCK_TOKEN_EXCHANGE_URN} at ${blockTokenExchangeUrl}`
+      : 'registry-adapter: block token exchange not published (AUTH_JWT_ISSUER unset or not an https: URL)'
+  );
   const resource: ResourceConfig | undefined =
     resourceUrl && issuer
       ? { resource: resourceUrl, issuers: [issuer.replace(/\/+$/, '')] }
@@ -233,7 +261,14 @@ function main() {
     enforce: policyEnforce,
     registry: policyRegistry,
   } = startPolicy(process.env);
-  const auth = { verifyToken, resource, limiter, onRegion, policyShadow, policyEnforce };
+  const auth = {
+    verifyToken,
+    resource,
+    limiter,
+    onRegion,
+    policyShadow,
+    policyEnforce,
+  };
 
   const listingRelays = parseListingRelays(process.env.REGISTRY_ADAPTER_LISTING_RELAYS);
   const listings = listingRelays.size > 0;
@@ -243,10 +278,19 @@ function main() {
       : 'registry-adapter: listing stream off (REGISTRY_ADAPTER_LISTING_RELAYS unset)'
   );
   const served = servedSchemas({ listings });
-  // The listing stream's cap counter and the level streams' fill gauges, on the policy shadow's
-  // /metrics when it is on, else on one /metrics of their own (REGISTRY_ADAPTER_METRICS_PORT),
-  // only while either of them is on.
+  // The listing stream's cap counter, the level streams' fill gauges and the private streams' step
+  // timings, on the policy shadow's /metrics when it is on, else on one /metrics of their own
+  // (REGISTRY_ADAPTER_METRICS_PORT), only while any of them is on.
   const metricsRegistry = policyRegistry ?? new Registry();
+  // Requests answered `end` before the caps and the token: counted on /metrics whenever it is
+  // served, and logged at most once a minute per binding (`never-served.ts`).
+  const onNeverServed = reportNeverServed({
+    counter: createNeverServedMetrics(metricsRegistry).neverServed,
+    log: (line) => console.log('registry-adapter:', line),
+  });
+  // Streams ended `read_hooked` (`read-hooked.ts`), per feed: on the same /metrics, served once any
+  // feed that can end one is on.
+  const { onReadHooked } = createReadHookedMetrics(metricsRegistry);
   let metricsServed = !!policyRegistry;
   const serveMetrics = (what: string) => {
     if (metricsServed) return;
@@ -277,13 +321,21 @@ function main() {
   const deps = liveCatalogReadDeps({ listings, onSubListingsCapped });
   // Every subscription polls; they share one catalog read per half poll interval.
   const readApps = sharedRead(() => readCatalog(deps, { listings, onError }), pollMs / 2);
+  // The private, per-viewer and level streams read every approved app, not the public catalog
+  // (see readDocStreamApps).
+  const docStreamDeps = liveDocStreamReadDeps();
+  const readDocApps = sharedRead(() => readDocStreamApps(docStreamDeps), pollMs / 2);
+  const resolvers = docStreamResolvers({
+    readCatalogApps: readApps,
+    readDocStreamApps: readDocApps,
+    docLevelsOn: isSharedDocLevelsOn,
+  });
   const store = createRedisSnapshotStore();
   const polling = createPollingAdapter({
     namespace: REGISTRY_NAMESPACE,
     serves: served,
     read: buildEntitiesPerRead(readApps, {
-      baseUrl,
-      appSearchUrl,
+      ...entityOptions,
       listings,
       onSkip: (reason) => console.warn('registry-adapter:', reason),
     }),
@@ -296,10 +348,7 @@ function main() {
   const docs = createDocFeed({
     source: liveSharedDocSource(),
     // Export only what content levels gate: an app whose levels flag is off publishes nothing.
-    resolve: resolveFromCatalog(readApps, undefined, {
-      docLevelsOn: isSharedDocLevelsOn,
-      requireDocLevels: true,
-    }),
+    resolve: resolvers.exported,
     store,
     pollMs,
     sleep: abortableSleep,
@@ -311,12 +360,20 @@ function main() {
       ? `registry-adapter: private streams ON for relays: ${[...privateRelays].join(', ')}`
       : 'registry-adapter: private streams off (REGISTRY_ADAPTER_PRIVATE_RELAYS unset)'
   );
+  // Each private subscription's time to live, by step, on /metrics; a slow one logs its steps.
+  let privateTiming: ReturnType<typeof privateFeedTiming> | undefined;
+  if (privateRelays.size > 0) {
+    privateTiming = privateFeedTiming(createPrivateFeedTimingMetrics(metricsRegistry), (line) =>
+      console.warn(line)
+    );
+    serveMetrics('private feed timing');
+  }
   const privateDocs =
     privateRelays.size > 0
       ? createPrivateDocFeed({
           relays: privateRelays,
           source: livePrivateDocSource(),
-          resolve: resolvePrivateFromCatalog(readApps),
+          resolve: resolvers.private,
           decide: liveDecideCollectionRead,
           runGateReadable: liveRunGateReadable,
           instanceRevoked: liveInstanceRevoked,
@@ -328,6 +385,8 @@ function main() {
           pollMs,
           sleep: abortableSleep,
           onError,
+          timing: privateTiming,
+          onReadHooked,
         })
       : undefined;
   // The bound is read only while the allowlist names a client: a bad value cannot stop the
@@ -351,13 +410,14 @@ function main() {
     levelDocs = createLevelFeed({
       clients: levelConfig.clients,
       source: liveLevelDocSource(),
-      resolve: resolveSharedLevelFromCatalog(readApps, isSharedDocLevelsOn),
+      resolve: resolvers.level,
       store,
       pollMs,
       sleep: abortableSleep,
       maxRecords: levelConfig.maxRecords,
       fill,
       onError,
+      onReadHooked,
     });
   }
   const viewerOn = viewerStreamsOn(process.env.REGISTRY_ADAPTER_VIEWER_STREAMS);
@@ -373,7 +433,7 @@ function main() {
       ? createViewerFeed({
           relays: privateRelays,
           source: liveViewerDocSource(),
-          resolve: resolveViewerFromCatalog(readApps, isSharedDocLevelsOn),
+          resolve: resolvers.viewer,
           maxRecords: parseViewerStreamMaxRecords(
             process.env.REGISTRY_ADAPTER_VIEWER_STREAM_MAX_RECORDS
           ),
@@ -388,6 +448,7 @@ function main() {
           pollMs,
           sleep: abortableSleep,
           onError,
+          onReadHooked,
         })
       : undefined;
   const adapter = composeAdapter(entities, docs, privateDocs, levelDocs, viewerDocs);
@@ -395,12 +456,13 @@ function main() {
   const server = createRegistryServer(adapter, {
     onError,
     ...auth,
+    onNeverServed,
     keepAliveTimeoutMs: keepAliveTimeoutFromEnv(process.env),
   });
   server.listen(port, () =>
     console.log(`registry-adapter: ${REGISTRY_NAMESPACE} serving ${served.join(', ')} on :${port}`)
   );
-  const grpcServer = createGrpcServer(adapter, { onError, ...auth });
+  const grpcServer = createGrpcServer(adapter, { onError, ...auth, onNeverServed });
   listenGrpc(grpcServer, grpcPort).then(
     (bound) => console.log(`registry-adapter: gRPC on :${bound}`),
     (err: unknown) => {

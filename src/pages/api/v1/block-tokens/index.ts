@@ -2,7 +2,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import * as z from 'zod';
 import { env } from '~/env/server';
 import { withAxiom } from '@civitai/next-axiom';
-import { dbWrite } from '~/server/db/client';
+import { dbRead, dbWrite } from '~/server/db/client';
 import { emitMintAuditToStdout } from '~/server/logging/mint-audit-stdout';
 
 // H2 (audit-10): cap the request body BEFORE Next's default 1MB parse runs.
@@ -18,9 +18,14 @@ export const config = {
 import { isSystemAccountMeta } from '@civitai/auth';
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
 import { requireFullScopeSession } from '~/server/utils/require-full-scope-session';
+import {
+  handleRunnerMint,
+  isRunnerMintRequest,
+} from '~/server/services/blocks/runner-mint-handler';
 import { refuseWhileImpersonating } from '~/server/auth/refuse-while-impersonating';
 import { getTrustedClientIp } from '~/server/utils/client-ip';
 import { BlockRegistry } from '~/server/services/block-registry.service';
+import { resolveDevPreviewMintGrant } from '~/server/services/blocks/dev-preview-mint.service';
 import { BLOCK_TOKEN_MINT_RATE_LIMIT } from '~/server/common/block-token-mint-rate-limit';
 import { BlockTokenService } from '~/server/services/block-token.service';
 import { resolveAppDataInit } from '~/server/services/apps/app-data-writes-routing';
@@ -45,11 +50,11 @@ import {
   validateBlockScopesAgainstOauthClient,
 } from '~/shared/constants/block-scope.constants';
 import { isLaunchSlot, isPageSlot, PAGE_FORBIDDEN_SCOPES } from '~/shared/constants/slot-registry';
+import { canMountModelSlot } from '~/shared/utils/app-blocks-access';
 import {
   getGrantedScopes,
   partitionByConsent,
   consentGatedScopes,
-  CONSENT_SPEND_SCOPE,
 } from '~/server/services/blocks/scope-grant.service';
 import {
   isAppTokenRefusedError,
@@ -66,6 +71,7 @@ import {
   resolveDevBuzzBudget,
   signDevScopedPageToken,
   signPrivateRunPageToken,
+  withoutSpendScope,
 } from '~/server/services/blocks/dev-scoped-mint.service';
 import type { SessionUser } from '~/types/session';
 import {
@@ -77,7 +83,51 @@ import {
   withholdUncoveredImportScope,
 } from '~/server/services/apps/storage-import-grant.service';
 import type { Logger } from '@civitai/next-axiom';
+import { blockOutputCeilingFromClaims } from '~/server/services/blocks/block-output-restriction';
+import {
+  blockViewerImageUserSelect,
+  projectBlockViewerImage,
+  type BlockViewerImage,
+} from '~/server/services/blocks/block-viewer-image';
 import { appRateLimitMeta, sendAppRateLimited } from '~/server/utils/app-rate-limit';
+
+/**
+ * `BLOCK_INIT.viewer.image` for this mint, as `{ viewerImage }` — or `{}` (the key ABSENT)
+ * for an anonymous viewer, a token without `user:read:self`, or a failed read.
+ *
+ * The rule is `projectBlockViewerImage`, the one `/api/v1/blocks/me` and
+ * `blocks.getMyViewer` apply, against the ceiling `blockOutputCeilingFromClaims` derives
+ * from the `maxBrowsingLevel` / viewer level this response reports — so a block reading
+ * its avatar from BLOCK_INIT and from `/blocks/me` gets the same answer. `scopes` is the
+ * set the token was SIGNED with: the avatar rides the same consent as the REST read.
+ * A failed read never fails the mint; the block can still ask `/blocks/me`.
+ */
+async function mintViewerImage(args: {
+  userId: number | null;
+  scopes: readonly string[];
+  maxBrowsingLevel: number | undefined;
+  viewerBrowsingLevel: number | undefined;
+  log?: Logger;
+}): Promise<{ viewerImage?: BlockViewerImage }> {
+  if (args.userId == null || !args.scopes.includes('user:read:self')) return {};
+  try {
+    const user = await dbRead.user.findUnique({
+      where: { id: args.userId },
+      select: blockViewerImageUserSelect,
+    });
+    const ceiling = blockOutputCeilingFromClaims({
+      sub: `user:${args.userId}`,
+      maxBrowsingLevel: args.maxBrowsingLevel,
+      viewerBrowsingLevel: args.viewerBrowsingLevel,
+    });
+    return { viewerImage: projectBlockViewerImage(user, ceiling) };
+  } catch (err) {
+    args.log?.warn?.('app-blocks.mint.viewer-image-failed', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return {};
+  }
+}
 
 /** Call only after the host gate: the site rule takes precedence over the level. */
 function hiddenByViewerBrowsingLevel(
@@ -186,11 +236,6 @@ const PER_IP_RATE_LIMIT_MAX = 120;
 /** `scopes` minus the whole `isAppStorageScope` family, legacy scopes included. */
 function withoutDocumentStoreScopes(scopes: readonly string[]): string[] {
   return scopes.filter((s) => !isAppStorageScope(s));
-}
-
-/** A restricted account keeps its read scopes; only spend is withheld. */
-function withoutSpendScope(scopes: readonly string[]): string[] {
-  return scopes.filter((s) => s !== CONSENT_SPEND_SCOPE);
 }
 
 function projectClientCtx(slotContext: Record<string, unknown>): Record<string, unknown> {
@@ -530,29 +575,27 @@ async function tryDevTunnelScopedMint(args: {
     user: sessionUser,
   });
 
-  // OWNERSHIP + ANTI-SHADOW resolve (any refusal → the same bare null → 404). The
-  // resolver is the SINGLE scope authority: `app.scopes` is the clamped granted set
-  // for BOTH the pending (own submission → server-read manifest) and brand-new
-  // (session-declared, flag-gated) cases — so this JWT and the SSR `declaredScopes`
-  // derive from the same function and can NEVER diverge. A resolved approved/owned
-  // row (real appBlockId, status !== 'ephemeral') fails closed here.
-  const app = await BlockRegistry.resolveDevPageBlockForAuthor(slug, userId, {
-    db: 'write',
-    sessionGrantedScopes: tunnel?.grantedScopes,
+  // OWNERSHIP + ANTI-SHADOW resolve, SCOPES and BUDGET in ONE call (any refusal → the
+  // same bare null → 404). The resolver is the SINGLE scope authority: `app.scopes` is
+  // the clamped granted set for BOTH the pending (own submission → server-read manifest)
+  // and brand-new (session-declared, flag-gated) cases — so this JWT and the SSR
+  // `declaredScopes` derive from the same function and can NEVER diverge. The budget is
+  // the app's declared `page.buzzBudgetPerGen` from that same source, clamped to the dev
+  // cap. A resolved approved/owned row (status !== 'ephemeral') fails closed. See
+  // `resolveDevPreviewMintGrant`.
+  const grant = await resolveDevPreviewMintGrant({
+    slug,
+    userId,
+    tunnel,
     unsubmittedSpendAllowed,
+    muted: !!userRow.muted,
   });
-  if (!app || app.status !== 'ephemeral') return 'continue';
+  if (!grant) return 'continue';
+  const { app, granted, buzzBudget } = grant;
 
   // Belt-and-suspenders: the page slot must be a real page slot (the caller
   // already validated this, but the dev branch re-asserts before signing).
   if (!isPageSlot(slotId)) return 'continue';
-
-  // Re-clamp idempotently as defense-in-depth over the resolver's output (the
-  // authority boundary re-enforces the tunnel allowlist even if the stored/returned
-  // set were ever tampered). Never re-adds a stripped scope — the source lacks it.
-  const clamped = clampTunnelDeclaredScopes(app.scopes);
-  const granted = userRow.muted ? withoutSpendScope(clamped) : clamped;
-  const buzzBudget = resolveDevBuzzBudget(granted);
 
   const wantsOauth = tunnel?.declaredAuth ? tunnel.declaredAuth === 'oauth' : app.auth === 'oauth';
   const oauth =
@@ -596,10 +639,30 @@ async function tryDevTunnelScopedMint(args: {
     sessionId: tunnel?.sessionId,
     scopes: granted,
     spendGranted: granted.includes('ai:write:budgeted'),
+    // The per-call budget granted, now the app's own declaration (up to the dev cap)
+    // rather than always the flat default: the one spend input this grant took from
+    // the author.
+    buzzBudget,
     kind: oauth ? 'oauth' : 'block',
   };
   req.log?.info('app-blocks.dev-tunnel.mint', mintAudit);
   emitMintAuditToStdout('app-blocks.dev-tunnel.mint', mintAudit);
+
+  // Still narrowed by the author's OWN browsing level: forced-SFW caps the
+  // domain half, it says nothing about the viewer half. An author with NSFW
+  // off dogfoods at PG here, exactly as they would on the public run page.
+  const effectiveBrowsingLevel = viewerEffectiveBrowsingLevel({
+    req,
+    sessionUser,
+    maxBrowsingLevel: FORCED_SFW_CEILING,
+  });
+  const viewerImage = await mintViewerImage({
+    userId,
+    scopes: granted,
+    maxBrowsingLevel: FORCED_SFW_CEILING,
+    viewerBrowsingLevel: effectiveBrowsingLevel,
+    log: req.log,
+  });
 
   res.setHeader('Cache-Control', 'no-store');
   res.status(200).json({
@@ -614,14 +677,8 @@ async function tryDevTunnelScopedMint(args: {
     // Forced-SFW: the dev mint never reads the request host.
     domain: null,
     maxBrowsingLevel: FORCED_SFW_CEILING,
-    // Still narrowed by the author's OWN browsing level: forced-SFW caps the
-    // domain half, it says nothing about the viewer half. An author with NSFW
-    // off dogfoods at PG here, exactly as they would on the public run page.
-    effectiveBrowsingLevel: viewerEffectiveBrowsingLevel({
-      req,
-      sessionUser,
-      maxBrowsingLevel: FORCED_SFW_CEILING,
-    }),
+    effectiveBrowsingLevel,
+    ...viewerImage,
   });
   return 'handled';
 }
@@ -810,6 +867,20 @@ async function tryDevTunnelOwnedNonApprovedMint(args: {
   req.log?.info('app-blocks.dev-tunnel.owned-nonapproved-mint', mintAudit);
   emitMintAuditToStdout('app-blocks.dev-tunnel.owned-nonapproved-mint', mintAudit);
 
+  // See the ephemeral branch above: forced-SFW is the DOMAIN half only.
+  const effectiveBrowsingLevel = viewerEffectiveBrowsingLevel({
+    req,
+    sessionUser,
+    maxBrowsingLevel: FORCED_SFW_CEILING,
+  });
+  const viewerImage = await mintViewerImage({
+    userId,
+    scopes: granted,
+    maxBrowsingLevel: FORCED_SFW_CEILING,
+    viewerBrowsingLevel: effectiveBrowsingLevel,
+    log: req.log,
+  });
+
   res.setHeader('Cache-Control', 'no-store');
   res.status(200).json({
     token: result.token,
@@ -821,12 +892,8 @@ async function tryDevTunnelOwnedNonApprovedMint(args: {
     missingScopes: [],
     domain: null,
     maxBrowsingLevel: FORCED_SFW_CEILING,
-    // See the ephemeral branch above: forced-SFW is the DOMAIN half only.
-    effectiveBrowsingLevel: viewerEffectiveBrowsingLevel({
-      req,
-      sessionUser,
-      maxBrowsingLevel: FORCED_SFW_CEILING,
-    }),
+    effectiveBrowsingLevel,
+    ...viewerImage,
   });
   return 'handled';
 }
@@ -1088,6 +1155,20 @@ async function tryPrivateRunMint(args: {
   req.log?.info('app-blocks.private-run.mint', mintAudit);
   emitMintAuditToStdout('app-blocks.private-run.mint', mintAudit);
 
+  // Forced-SFW is the DOMAIN half only; see PHASE 2's identical note.
+  const effectiveBrowsingLevel = viewerEffectiveBrowsingLevel({
+    req,
+    sessionUser,
+    maxBrowsingLevel: FORCED_SFW_CEILING,
+  });
+  const viewerImage = await mintViewerImage({
+    userId,
+    scopes: granted,
+    maxBrowsingLevel: FORCED_SFW_CEILING,
+    viewerBrowsingLevel: effectiveBrowsingLevel,
+    log: req.log,
+  });
+
   res.setHeader('Cache-Control', 'no-store');
   res.status(200).json({
     token: result.token,
@@ -1102,12 +1183,8 @@ async function tryPrivateRunMint(args: {
     missingScopes: [],
     domain: null,
     maxBrowsingLevel: FORCED_SFW_CEILING,
-    // Forced-SFW is the DOMAIN half only; see PHASE 2's identical note.
-    effectiveBrowsingLevel: viewerEffectiveBrowsingLevel({
-      req,
-      sessionUser,
-      maxBrowsingLevel: FORCED_SFW_CEILING,
-    }),
+    effectiveBrowsingLevel,
+    ...viewerImage,
   });
   return 'handled';
 }
@@ -1133,7 +1210,10 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
   // caller — including moderators — before the per-user gate ran (the H2
   // divergence). Removing it lets the per-user gate be authoritative: a mod
   // passes, a non-mod / anon caller is still refused (403) before any DB read.
-  // The cheap per-IP rate limit below still runs first to throttle probing.
+
+  // A recipe runner's mint takes its own path, before the per-IP limit: one runner address
+  // serves many users, and it authenticates with its OAuth token, never a session.
+  if (isRunnerMintRequest(req.body)) return handleRunnerMint(req, res);
 
   const parsed = requestSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
@@ -1258,7 +1338,28 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
       return;
     }
     const appBlockId = blockInstanceId.slice(PAGE_INSTANCE_PREFIX.length);
-    const page = await BlockRegistry.resolvePageBlock(appBlockId, { db: 'write' });
+    const resolvedPage = await BlockRegistry.resolvePageBlock(appBlockId, { db: 'write' });
+    // 🔴 THE LISTING'S VISIBILITY LEVEL — the same gate the `/apps/run/<slug>` SSR applies
+    // (`pageAppRunVisibleTo`). A viewer the level excludes is folded into the resolver's own
+    // `null`, so they fall through the same PHASE 2/3 branches as a missing app (each refuses
+    // an approved app for a non-owner) to the same bare 404. Without this the run page would
+    // 404 while a hand-built `page_<id>` request still minted a token for the app.
+    // Imported here, like the PHASE 2/3 branches, so the listing modules stay off the mint's
+    // import path.
+    let page: typeof resolvedPage = null;
+    if (resolvedPage) {
+      const [{ pageAppRunVisibleTo }, { readAppBlockListingVisibility }] = await Promise.all([
+        import('~/server/services/blocks/page-run-visibility.service'),
+        import('~/server/services/blocks/app-listing-visibility.service'),
+      ]);
+      const admitted = await pageAppRunVisibleTo({
+        appBlockId,
+        level: await readAppBlockListingVisibility({ appBlockId }, dbWrite),
+        viewer: session?.user,
+        db: 'write',
+      });
+      if (admitted) page = resolvedPage;
+    }
     if (!page) {
       // PHASE 2 — before the bare 404, try the App Dev Tunnel author-own SCOPED
       // mint (pre-approval ephemeral app the caller OWNS). Any non-match / refusal
@@ -1351,6 +1452,25 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     // `bus_pub_*`, viewer subscription `bus_view_*`) and re-validates the
     // caller's (modelId, slotId) claim against the source row — for synthetic
     // ids that's the only cross-check, since the row itself isn't per-model.
+    //
+    // 🔴 A `page_<appBlockId>` id is minted ONLY by the page branch above. `resolveBlockInstance`
+    // also resolves `page_` ids (for buzz-attribution re-derivation), but without the page
+    // branch's gates — above all the listing-level run gate (`pageAppRunVisibleTo`) — so a body
+    // that leaves out `entityType: 'none'` must not reach it here. Refused as the same 404 an
+    // unknown install gets. Every in-repo page host sends `entityType: 'none'`.
+    if (blockInstanceId.startsWith(PAGE_INSTANCE_PREFIX)) {
+      res.status(404).json({ error: 'Block install not found' });
+      return;
+    }
+    // Gate: the model-page slot's own flag (`canMountModelSlot` = `appBlocks &&
+    // appBlocksModelSlots`, the predicate `BlockSlot` and `blocks.listForModel` read),
+    // checked BEFORE the resolveBlockInstance read so a caller outside the slot's cohort
+    // can neither mint a model-slot token nor probe install existence. Mirrors the page
+    // branch's `appBlocksPages` gate above.
+    if (!canMountModelSlot(getFeatureFlags({ user: session?.user, req }))) {
+      res.status(403).json({ error: 'Model-page apps are not available to this account' });
+      return;
+    }
     const install = await BlockRegistry.resolveBlockInstance({
       blockInstanceId,
       modelId: slotContext.modelId,
@@ -1779,6 +1899,13 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
       : buzzBudget;
 
   const tokenKind = oauth?.outcome === 'minted' ? 'oauth' : 'block';
+  const viewerImage = await mintViewerImage({
+    userId,
+    scopes: manifestScopes,
+    maxBrowsingLevel,
+    viewerBrowsingLevel: effectiveBrowsingLevel,
+    log: (req as { log?: Logger }).log,
+  });
   // The App Storage writes cutover: `{ appData: { url, slug } }` only for a production page run
   // of an app the `app-data-writes-via-service` flag is on for, with a block token; `{}` (the key
   // ABSENT) otherwise. Decided here, never by the host. See app-data-writes-routing.ts.
@@ -1788,6 +1915,7 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     tokenKind,
     appBlockId: block.id,
     blockId: block.blockId,
+    manifest: block.manifest,
   });
 
   // A6: surface the consent signal alongside the token. The token carries only
@@ -1819,6 +1947,9 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     // it is what a block should render mature affordances against. Always a
     // subset of `maxBrowsingLevel` — see `viewerEffectiveBrowsingLevel`.
     effectiveBrowsingLevel,
+    // The viewer's avatar (`BLOCK_INIT.viewer.image`) when the token carries
+    // `user:read:self`; the key is ABSENT otherwise. See `mintViewerImage`.
+    ...viewerImage,
     ...appDataInit,
   });
 });

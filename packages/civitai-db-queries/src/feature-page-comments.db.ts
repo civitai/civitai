@@ -1,6 +1,6 @@
 import { CompiledQuery, type Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
-import { csamQueueHeldText } from '@civitai/shared/held-url';
+import { csamHoldLockKey, csamQueueHeldText } from '@civitai/shared/held-url';
 
 /**
  * The Feature Pages comment mirror's reads and writes. Every read is driven from
@@ -10,6 +10,13 @@ import { csamQueueHeldText } from '@civitai/shared/held-url';
 
 const rows = async <R>(db: Kysely<DB>, text: string, parameters: unknown[] = []) =>
   (await db.executeQuery<R>(CompiledQuery.raw(text, parameters))).rows;
+
+/**
+ * Whether the comment author `u` (a "User" alias, possibly from a LEFT JOIN) is in standing: there,
+ * not deleted, banned or muted. False, never null, for a missing author.
+ */
+const fpAuthorInStanding = (u: string) =>
+  `(${u}.id IS NOT NULL AND ${u}."deletedAt" IS NULL AND ${u}."bannedAt" IS NULL AND NOT ${u}.muted)`;
 
 export type FpMirrorFactsRow = {
   commentId: number;
@@ -37,8 +44,7 @@ export type FpMirrorFactsRow = {
   parentUrn: string | null;
   authorExists: boolean;
   authorDeletedAt: Date | null;
-  bannedAt: Date | null;
-  muted: boolean | null;
+  authorInStanding: boolean;
   username: string | null;
   csamHeld: boolean;
   /**
@@ -54,19 +60,51 @@ export type FpMirrorFactsRow = {
   goneAt: Date | null;
   /** The text's own event time (post or edit): the `at` a text post carries. */
   contentAt: Date | null;
+  /** The current hide is the scan's own: a moderator hide sent now is sent for the scan. */
+  scanHide: boolean;
+  /** The `at` of the last moderator hide sent. */
+  modHideSentAt: Date | null;
+  /** Whose hide that was: 'foreign' (hidden there first by another) stays until shown again. */
+  modHideOrigin: string | null;
+  /** The text version a moderator lifted the scan's hide for. */
+  liftGrantedVersion: number | null;
+  /**
+   * A moderator lifted the last moderator hide sent from here, after it was sent: a moderator's own
+   * hide, or the scan's for this text version. Never another's.
+   */
+  liftGranted: boolean;
 };
+
+/** SQL: the current hide of comment `c` is the scan's own (mirror row `m`). */
+const FP_SCAN_HIDE = `COALESCE(c."hiddenAt" = m."scanHiddenAt" AND NOT c."tosViolation", false)`;
+
+/**
+ * SQL: the scan of a comment's current text, from its verdict row `em` joined on that text's
+ * contentHash (no row: not scanned yet). 'pending' until it finished; 'not clean' when it failed or
+ * finished with a label; otherwise 'clean'.
+ */
+const fpTextScan = (em: string) =>
+  `CASE WHEN ${em}.status IS NULL OR ${em}.status::text NOT IN ('Succeeded', 'Failed') THEN 'pending'
+     WHEN ${em}.status::text = 'Failed'
+       OR coalesce(cardinality(${em}."triggeredLabels"), 0) > 0 THEN 'not clean'
+     ELSE 'clean' END`;
 
 const FACTS = `
   SELECT m."commentId", m."userId", m."requestId", m.urn, m."goneCause", m.version, m."pushedState",
          m."pushedDigest", m."platformDigest", m."pendingDigest", m."pushAttempts", m."nextPushAt",
          m."updatedAt"::text AS "mirrorUpdatedAt", m."postAttemptedAt", m."subjectMissingAt",
          m."removeWantedAt", m."restrictedAt", m."postSeq", m."goneAt", m."contentAt",
+         m."modHideSentAt", m."modHideOrigin", m."liftGrantedVersion",
+         COALESCE(m."liftGrantedAt" > m."modHideSentAt" AND (m."modHideOrigin" = 'moderator'
+           OR (m."modHideOrigin" = 'scan' AND m."liftGrantedVersion" = m.version)), false)
+           AS "liftGranted",
+         ${FP_SCAN_HIDE} AS "scanHide",
          c.id IS NOT NULL AS "commentExists", c.hidden, c."tosViolation", c."deletedAt", c.content,
          c."createdAt", c."entityId" AS "topicId",
          COALESCE(c."replyToId", c."parentId") AS "parentId",
          t.urn AS "subjectUrn", pm.urn AS "parentUrn",
-         u.id IS NOT NULL AS "authorExists", u."deletedAt" AS "authorDeletedAt", u."bannedAt",
-         u.muted, u.username,
+         u.id IS NOT NULL AS "authorExists", u."deletedAt" AS "authorDeletedAt",
+         ${fpAuthorInStanding('u')} AS "authorInStanding", u.username,
          ${csamQueueHeldText('CommentV3', 'm."commentId"')} AS "csamHeld"
   FROM "FeaturePageCommentMirror" m
   LEFT JOIN "CommentV3" c ON c.id = m."commentId"
@@ -219,6 +257,8 @@ export type FpPushRecord = {
   clearPostAttempted?: boolean;
   /** The platform holds a removal. */
   removeWanted?: boolean;
+  /** A moderator hide was sent at this `at`, for the scan's hide or not. */
+  modHide?: { at: Date; origin: 'scan' | 'moderator' | 'foreign' };
 };
 
 /**
@@ -249,6 +289,8 @@ export async function recordFpPush(db: Kysely<DB>, commentId: number, r: FpPushR
        "postAttemptedAt" = CASE WHEN $14::boolean THEN NULL ELSE "postAttemptedAt" END,
        "removeWantedAt" = CASE WHEN $15::boolean THEN COALESCE("removeWantedAt", now())
          ELSE "removeWantedAt" END,
+       "modHideSentAt" = COALESCE($18::timestamptz, "modHideSentAt"),
+       "modHideOrigin" = CASE WHEN $18::timestamptz IS NULL THEN "modHideOrigin" ELSE $19 END,
        "leaseUntil" = NULL,
        "updatedAt" = now()
      WHERE "commentId" = $1`,
@@ -270,6 +312,8 @@ export async function recordFpPush(db: Kysely<DB>, commentId: number, r: FpPushR
       !!r.removeWanted,
       r.parkedWant ?? null,
       !!r.parkedRestricting,
+      r.modHide?.at ?? null,
+      r.modHide?.origin ?? null,
     ]
   );
 }
@@ -430,16 +474,17 @@ export async function countFpSubjectWaits(db: Kysely<DB>) {
   return { waiting: row?.n ?? 0, oldestMinutes: row?.oldestMinutes ?? 0 };
 }
 
-/** The comment's scan verdict as stored: its status, the text it was for, and whether it flagged. */
-export async function readFpScanVerdict(db: Kysely<DB>, commentId: number) {
-  const [row] = await rows<{ status: string; contentHash: string | null; flagged: boolean }>(
+/** The scan of the comment's text with this contentHash (fpTextScan). */
+export async function readFpTextScan(db: Kysely<DB>, commentId: number, contentHash: string) {
+  const [row] = await rows<{ scan: 'clean' | 'not clean' | 'pending' }>(
     db,
-    `SELECT status::text AS status, "contentHash",
-            coalesce(cardinality("triggeredLabels"), 0) > 0 AS flagged
-     FROM "EntityModeration" WHERE "entityType" = 'CommentV3' AND "entityId" = $1`,
-    [commentId]
+    `SELECT ${fpTextScan('em')} AS scan
+     FROM (SELECT 1) one
+     LEFT JOIN "EntityModeration" em ON em."entityType" = 'CommentV3' AND em."entityId" = $1
+       AND em."contentHash" = $2`,
+    [commentId, contentHash]
   );
-  return row;
+  return row.scan;
 }
 
 /** By urn, for the reconcile. */
@@ -513,4 +558,324 @@ export async function readFpRunbookCounts(db: Kysely<DB>) {
     unreachable: counts?.unreachable ?? 0,
     targets: counts?.targets ?? 0,
   };
+}
+
+/**
+ * SQL predicate: an open report on the comment id expression `comment` from anyone but the user id
+ * expression `system`, other than the report id expression `except`.
+ */
+const openPersonReport = (comment: string, system: string, except = 'NULL') => `EXISTS (
+  SELECT 1 FROM "CommentV3Report" pcr JOIN "Report" pr ON pr.id = pcr."reportId"
+  WHERE pcr."commentId" = ${comment} AND pr.status IN ('Pending', 'Processing')
+    AND pr."userId" <> ${system} AND pr.id IS DISTINCT FROM ${except})`;
+
+/** Whether anyone but the system user still has an open report on this comment. */
+export async function hasOpenPersonFpReport(
+  db: Kysely<DB>,
+  { commentId, systemUserId }: { commentId: number; systemUserId: number }
+) {
+  const [row] = await rows<{ open: boolean }>(
+    db,
+    `SELECT ${openPersonReport('$1', '$2')} AS open`,
+    [commentId, systemUserId]
+  );
+  return !!row?.open;
+}
+
+/** The details.comment of the report the scan files when it hides a Feature Pages comment. */
+export const FP_AUTO_HIDE_REPORT_COMMENT = 'auto-hidden by scan';
+
+function recordModActivity(
+  trx: Kysely<DB>,
+  userId: number,
+  activity: string,
+  entities: [entityType: string, entityId: number][]
+) {
+  const values = entities.map((_, i) => `($1, $2, $${i * 2 + 3}, $${i * 2 + 4}::int)`).join(', ');
+  return rows(
+    trx,
+    `INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId")
+     VALUES ${values} ON CONFLICT DO NOTHING`,
+    [userId, activity, ...entities.flat()]
+  );
+}
+
+/**
+ * Takes, in the order an edit takes them, the hold decision's lock, the comment and its mirror row,
+ * each in a statement of its own, so what is read after sees what any writer it waited on committed.
+ */
+async function lockFpCommentForLift(trx: Kysely<DB>, commentId: number) {
+  await rows(trx, `SELECT pg_advisory_xact_lock(hashtext($2), $1::int)`, [
+    commentId,
+    csamHoldLockKey('CommentV3'),
+  ]);
+  await rows(trx, `SELECT id FROM "CommentV3" WHERE id = $1 FOR UPDATE`, [commentId]);
+  await rows(trx, `SELECT 1 FROM "FeaturePageCommentMirror" WHERE "commentId" = $1 FOR UPDATE`, [
+    commentId,
+  ]);
+}
+
+/**
+ * SQL select columns: what holds any lift of a hide on mirror row `m` (comment author `u`) now. The
+ * system user is `system`; an open report `except` does not hold it.
+ */
+const fpLiftHolds = (system: string, except = 'NULL') => `
+  COALESCE(m."modHideOrigin" = 'foreign', false) AS foreign,
+  ${openPersonReport('m."commentId"', system, except)} AS reported,
+  COALESCE(m."leaseUntil" > now(), false) AS pushing,
+  NOT ${fpAuthorInStanding('u')} AS author,
+  ${csamQueueHeldText('CommentV3', 'm."commentId"')} AS held`;
+
+const FP_LIFT_HOLDS = ['foreign', 'reported', 'pushing', 'author', 'held'] as const;
+
+/** SQL SET: a lift granted at `at` by `by` for text version `version`, due for a push now. */
+const fpLiftGrantSet = (at: string, by: string, version: string) =>
+  `"liftGrantedAt" = ${at}, "liftGrantedBy" = ${by}, "liftGrantedVersion" = ${version},
+   "nextPushAt" = now(), "pushAttempts" = 0, "pendingDigest" = NULL, "updatedAt" = now()`;
+
+/**
+ * A moderator sets one report Unactioned. When it is the report the scan filed with its current hide
+ * and it moves from open to Unactioned here, it also lifts that hide, in the same transaction.
+ * `changed`: the status moved; `lifted`: the comment shown again, or null. `held`: that report is
+ * left open, unchanged, because the lift cannot be made now, and why. `superseded`: it was the
+ * scan's report, but its hide has since been replaced (another hide, or the comment removed).
+ */
+export async function unactionReportLiftingScanHide(
+  db: Kysely<DB>,
+  { reportId, actorId, systemUserId }: { reportId: number; actorId: number; systemUserId: number }
+) {
+  return db.transaction().execute(async (trx) => {
+    const [link] = await rows<{ commentId: number }>(
+      trx,
+      `SELECT "commentId" FROM "CommentV3Report" WHERE "reportId" = $1`,
+      [reportId]
+    );
+    const commentId = link?.commentId;
+    if (commentId !== undefined) await lockFpCommentForLift(trx, commentId);
+    const [prior] = await rows<{ status: string }>(
+      trx,
+      `SELECT status::text AS status FROM "Report" WHERE id = $1 FOR UPDATE`,
+      [reportId]
+    );
+    if (!prior || prior.status === 'Unactioned') return { changed: false, lifted: null };
+    const opened = prior.status === 'Pending' || prior.status === 'Processing';
+    // The scan's own report whose hide something else has since replaced: closed, and said so.
+    let superseded: 'removed' | 'hidden' | undefined;
+    if (commentId !== undefined && opened && actorId !== systemUserId) {
+      // The scan's own report on the scan's current hide: a lift it cannot make now leaves it open
+      // and says why, so the hide is never left with nobody told.
+      const [wait] = await rows<{
+        foreign: boolean;
+        reported: boolean;
+        pushing: boolean;
+        author: boolean;
+        held: boolean;
+        version: boolean;
+      }>(
+        trx,
+        `SELECT ${fpLiftHolds('$2')},
+           m."scanHiddenVersion" IS DISTINCT FROM m.version AS version
+         FROM "FeaturePageCommentMirror" m
+         JOIN "CommentV3" c ON c.id = m."commentId"
+         JOIN "Report" r ON r.id = m."scanHideReportId"
+         LEFT JOIN "User" u ON u.id = c."userId"
+         WHERE m."commentId" = $1 AND m."scanHideReportId" = $3
+           AND r."userId" = $2 AND r.reason = 'AdminAttention' AND r.details->>'comment' = $4
+           AND c."deletedAt" IS NULL AND c.hidden AND ${FP_SCAN_HIDE} AND m."goneCause" IS NULL
+           AND m."removeWantedAt" IS NULL`,
+        [commentId, systemUserId, reportId, FP_AUTO_HIDE_REPORT_COMMENT]
+      );
+      const held = ([...FP_LIFT_HOLDS, 'version'] as const).find((why) => wait?.[why]);
+      if (held) return { changed: false, lifted: null, held };
+      if (!wait) {
+        const [bound] = await rows<{ removed: boolean }>(
+          trx,
+          `SELECT (c.id IS NULL OR c."deletedAt" IS NOT NULL OR m."goneCause" IS NOT NULL
+             OR m."removeWantedAt" IS NOT NULL) AS removed
+           FROM "FeaturePageCommentMirror" m
+           JOIN "Report" r ON r.id = m."scanHideReportId"
+           LEFT JOIN "CommentV3" c ON c.id = m."commentId"
+           WHERE m."commentId" = $1 AND m."scanHideReportId" = $3
+             AND r."userId" = $2 AND r.reason = 'AdminAttention' AND r.details->>'comment' = $4`,
+          [commentId, systemUserId, reportId, FP_AUTO_HIDE_REPORT_COMMENT]
+        );
+        if (bound) superseded = bound.removed ? 'removed' : 'hidden';
+      }
+    }
+    await rows(
+      trx,
+      `UPDATE "Report" SET status = 'Unactioned', "statusSetAt" = now(), "statusSetBy" = $2
+       WHERE id = $1`,
+      [reportId, actorId]
+    );
+    if (commentId === undefined || !opened || actorId === systemUserId || superseded)
+      return { changed: true, lifted: null, superseded };
+    // A push may send the scan's hide again after the lift, and the platform keeps it, so the lease
+    // and person-report conditions repeat the checks above.
+    const [lifted] = await rows<{ commentId: number; version: number }>(
+      trx,
+      `WITH ok AS (
+         SELECT m."commentId", m.version FROM "FeaturePageCommentMirror" m
+         JOIN "CommentV3" c ON c.id = m."commentId"
+         JOIN "User" u ON u.id = c."userId"
+         JOIN "Report" r ON r.id = $4
+         WHERE m."commentId" = $1 AND c."entityType"::text = 'featurePage'
+           AND m."scanHideReportId" = r.id AND r."userId" = $3 AND r.reason = 'AdminAttention'
+           AND r.details->>'comment' = $5
+           AND c."deletedAt" IS NULL AND c.hidden AND ${FP_SCAN_HIDE} AND m."scanHiddenVersion" = m.version
+           AND m."goneCause" IS NULL AND m."removeWantedAt" IS NULL
+           AND m."modHideOrigin" IS DISTINCT FROM 'foreign'
+           AND (m."leaseUntil" IS NULL OR m."leaseUntil" < now())
+           AND ${fpAuthorInStanding('u')}
+           AND NOT ${csamQueueHeldText('CommentV3', 'm."commentId"')}
+           AND NOT ${openPersonReport('m."commentId"', '$3')}
+       ), shown AS (
+         UPDATE "CommentV3" SET hidden = false, "hiddenAt" = NULL, "updatedAt" = now()
+         WHERE id = (SELECT "commentId" FROM ok)
+         RETURNING id
+       )
+       UPDATE "FeaturePageCommentMirror" m SET ${fpLiftGrantSet(
+         'clock_timestamp()',
+         '$2',
+         'ok.version'
+       )}
+       FROM ok, shown WHERE m."commentId" = ok."commentId" AND shown.id = ok."commentId"
+       RETURNING m."commentId", m."liftGrantedVersion" AS version`,
+      [commentId, actorId, systemUserId, reportId, FP_AUTO_HIDE_REPORT_COMMENT]
+    );
+    if (!lifted) return { changed: true, lifted: null };
+    await recordModActivity(trx, actorId, 'scanLift', [
+      ['commentV3', commentId],
+      ['report', reportId],
+    ]);
+    return { changed: true, lifted };
+  });
+}
+
+/** Of these reports, those the scan filed for a hide of its comment, current or since replaced: each is dismissed one at a time. */
+export async function scanHideReportIds(db: Kysely<DB>, reportIds: number[]) {
+  if (!reportIds.length) return new Set<number>();
+  const found = await rows<{ id: number }>(
+    db,
+    `SELECT "scanHideReportId" AS id FROM "FeaturePageCommentMirror"
+     WHERE "scanHideReportId" = ANY($1::int[])`,
+    [reportIds]
+  );
+  return new Set(found.map((r) => r.id));
+}
+
+/** Why a moderator's unhide of a Feature Pages comment was not made. */
+export type FpUnhideHeld =
+  | 'gone'
+  | 'changed'
+  | 'scan'
+  | 'tos'
+  | 'foreign'
+  | 'held'
+  | 'flagged'
+  | 'scanning'
+  | 'author'
+  | 'reported'
+  | 'pushing';
+
+/**
+ * A moderator shows again a Feature Pages comment a moderator hid, bound to the hide and text version
+ * they saw (`seenHiddenAt` is `hiddenAt::text`). Made only over a finished scan of the current text
+ * (`contentHash`) that is clean, or not clean but already lifted for this version by its report's
+ * dismissal; grants no version itself, so a later scan of the text still hides it. Never lifts
+ * the scan's own hide: its report's Unactioned does (unactionReportLiftingScanHide).
+ * `exceptReportId` does not hold the unhide.
+ * `held`: nothing was written, and why.
+ */
+export async function liftModeratorFpHide(
+  db: Kysely<DB>,
+  {
+    commentId,
+    actorId,
+    systemUserId,
+    seenHiddenAt,
+    seenVersion,
+    exceptReportId,
+    contentHash,
+  }: {
+    commentId: number;
+    actorId: number;
+    systemUserId: number;
+    seenHiddenAt: string;
+    seenVersion: number;
+    exceptReportId?: number;
+    contentHash: string | null;
+  }
+): Promise<{ lifted: { commentId: number; version: number } } | { held: FpUnhideHeld }> {
+  return db.transaction().execute(async (trx) => {
+    await lockFpCommentForLift(trx, commentId);
+    const [f] = await rows<
+      Record<Exclude<FpUnhideHeld, 'gone'> | 'sentLater', boolean> & { at: string }
+    >(
+      trx,
+      `SELECT n.t::text AS at,
+         (NOT c.hidden OR c."hiddenAt" IS DISTINCT FROM NULLIF($3, '')::timestamptz OR m.version <> $4
+           OR n.t <= c."hiddenAt") AS changed,
+         ${FP_SCAN_HIDE} AS scan,
+         c."tosViolation" AS tos,
+         ${fpTextScan('em')} = 'not clean'
+           AND m."liftGrantedVersion" IS DISTINCT FROM m.version AS flagged,
+         ${fpTextScan('em')} = 'pending' AS scanning,
+         ${fpLiftHolds('$2', '$5::int')},
+         COALESCE(n.t <= m."modHideSentAt", false) AS "sentLater"
+       FROM (SELECT clock_timestamp() AS t) n, "FeaturePageCommentMirror" m
+       JOIN "CommentV3" c ON c.id = m."commentId"
+       LEFT JOIN "User" u ON u.id = c."userId"
+       LEFT JOIN "EntityModeration" em ON em."entityType" = 'CommentV3'
+         AND em."entityId" = m."commentId" AND em."contentHash" = $6
+       WHERE m."commentId" = $1 AND c."entityType"::text = 'featurePage'
+         AND c."deletedAt" IS NULL AND m."goneCause" IS NULL AND m."removeWantedAt" IS NULL`,
+      [commentId, systemUserId, seenHiddenAt, seenVersion, exceptReportId ?? null, contentHash]
+    );
+    if (!f) return { held: 'gone' as const };
+    const held = (
+      ['changed', 'scan', 'tos', 'flagged', 'scanning', ...FP_LIFT_HOLDS, 'sentLater'] as const
+    ).find((why) => f[why]);
+    // A hide sent at or after now: a lift must be strictly later, so hold it as a push in flight.
+    if (held) return { held: held === 'sentLater' ? 'pushing' : held };
+    await rows(
+      trx,
+      `UPDATE "CommentV3" SET hidden = false, "hiddenAt" = NULL, "updatedAt" = now() WHERE id = $1`,
+      [commentId]
+    );
+    const [lifted] = await rows<{ commentId: number; version: number }>(
+      trx,
+      `UPDATE "FeaturePageCommentMirror"
+       SET ${fpLiftGrantSet('$3::timestamptz', '$2', '"liftGrantedVersion"')}
+       WHERE "commentId" = $1
+       RETURNING "commentId", version`,
+      [commentId, actorId, f.at]
+    );
+    await recordModActivity(trx, actorId, 'fpUnhide', [['commentV3', commentId]]);
+    return { lifted };
+  });
+}
+
+/**
+ * What a moderator sees of each live Feature Pages comment's hide, and posts back to hide or unhide
+ * it: `hiddenAt` as text, microseconds kept. A comment gone, or owed a removal, has no entry.
+ */
+export function readFpHideStates(db: Kysely<DB>, commentIds: number[]) {
+  if (!commentIds.length) return Promise.resolve([]);
+  return rows<{
+    commentId: number;
+    hidden: boolean;
+    hiddenAt: string | null;
+    version: number;
+    scanHide: boolean;
+    tosViolation: boolean;
+  }>(
+    db,
+    `SELECT m."commentId", c.hidden, c."hiddenAt"::text AS "hiddenAt", m.version,
+       ${FP_SCAN_HIDE} AS "scanHide", c."tosViolation"
+     FROM "FeaturePageCommentMirror" m JOIN "CommentV3" c ON c.id = m."commentId"
+     WHERE m."commentId" = ANY($1::int[]) AND c."deletedAt" IS NULL
+       AND m."goneCause" IS NULL AND m."removeWantedAt" IS NULL`,
+    [commentIds]
+  );
 }

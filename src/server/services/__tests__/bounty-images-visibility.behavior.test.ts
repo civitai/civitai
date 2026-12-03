@@ -94,8 +94,9 @@ const images: ImageRow[] = [
   image(ACCEPTABLE_MINOR, { acceptableMinor: true }),
   image(TOS_VIOLATION, { tosViolation: true }),
   image(REPORT_LISTED),
-  image(FIRST_OF_TWO),
+  // Out of id order, so a read with no order returns the higher id first.
   image(SECOND_OF_TWO),
+  image(FIRST_OF_TWO),
 ];
 const connections = images.map((i) => ({
   imageId: i.id,
@@ -163,8 +164,15 @@ beforeAll(async () => {
   (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(raw.queryRaw);
   (
     dbMock.dbRead.imageConnection.findMany as unknown as ReturnType<typeof vi.fn>
-  ).mockImplementation(async ({ where }: { where: Record<string, unknown> }) =>
-    connections.filter((c) => matches(where, c as never))
+  ).mockImplementation(
+    async ({ where, orderBy }: { where: Record<string, unknown>; orderBy?: unknown }) => {
+      const rows = connections.filter((c) => matches(where, c as never));
+      if (orderBy === undefined) return rows;
+      const dir = (orderBy as { imageId?: unknown }).imageId;
+      if (Object.keys(orderBy as object).length !== 1 || (dir !== 'asc' && dir !== 'desc'))
+        throw new Error(`unsupported orderBy ${JSON.stringify(orderBy)}`);
+      return [...rows].sort((a, b) => (a.imageId - b.imageId) * (dir === 'asc' ? 1 : -1));
+    }
   );
 });
 
@@ -187,8 +195,16 @@ describe.each(Object.keys(readers) as (keyof typeof readers)[])('%s', (reader) =
     }
   );
 
+  describe('an image with a block reason', () => {
+    it.each(['anonymous', 'stranger', 'owner'] as const)('is withheld from the %s', async (who) => {
+      expect(await imagesOf(BLOCKED_FOR, viewers[who])).toEqual([]);
+    });
+    it('is served to a moderator', async () => {
+      expect(await imagesOf(BLOCKED_FOR, viewers.moderator)).toEqual([BLOCKED_FOR]);
+    });
+  });
+
   describe.each([
-    ['an image with a block reason', BLOCKED_FOR],
     ['an unrated image', UNRATED],
     ['a minor-flagged image rated R', MINOR_R],
     ['an image held for review', HELD],
@@ -251,6 +267,14 @@ describe.each(Object.keys(readers) as (keyof typeof readers)[])('%s', (reader) =
       SECOND_OF_TWO,
     ]);
   });
+});
+
+// The share card (/api/og) picks the first image the signed-out page shows, by ascending image id.
+it("getBountyImages lists a bounty's images by ascending id, the share card's order", async () => {
+  expect(await readers.getBountyImages(TWO_IMAGES, viewers.anonymous)).toEqual([
+    FIRST_OF_TWO,
+    SECOND_OF_TWO,
+  ]);
 });
 
 describe('getImagesForBounties over several bounties', () => {

@@ -8,7 +8,8 @@ import {
   ensureMonthPartition,
   lockItemVoters,
   lockPlayerVoting,
-  notHiddenCreator,
+  servedTo,
+  paceLimits,
   pacingGate,
   staffedRanks,
   type QueueDeps,
@@ -39,6 +40,7 @@ export async function castYesNoVote(
 ): Promise<YesNoVoteResult> {
   const now = deps.now();
   await ensureMonthPartition(db, { year: now.getUTCFullYear(), month: now.getUTCMonth() + 1 });
+  const limits = await paceLimits(input, deps);
 
   const { result, xp } = await db
     .transaction()
@@ -50,7 +52,7 @@ export async function castYesNoVote(
 
       // Serialises one player's answers even when pacing is skipped, so the same-words check below cannot be raced.
       await lockPlayerVoting(trx, input.userId);
-      const until = await pacingGate(trx, input, now, deps);
+      const until = await pacingGate(trx, input.userId, now, limits);
       if (until) return { result: { status: 'limited', until }, xp: [] };
 
       const locked = await trx
@@ -65,7 +67,7 @@ export async function castYesNoVote(
       const item = await readWithoutJit(trx, (trx) =>
         playableItems(trx, { tagReview })
           .where('i.id', '=', input.itemId)
-          .where(notHiddenCreator(input.userId))
+          .where(servedTo(input.userId))
           .select(['i.id', 'i.questionKey', 'i.imageId', 'i.minRank', 'i.prompt', 'i.meta'])
           .executeTakeFirst()
       );

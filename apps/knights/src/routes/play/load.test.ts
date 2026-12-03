@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { LATEST_UPDATE_ID } from '$lib/server/whats-new/entries';
 
 const getPlayerStatus = vi.hoisted(() => vi.fn());
 const getApprentice = vi.hoisted(() => vi.fn());
@@ -14,6 +15,7 @@ const pickYesNo = vi.hoisted(() => vi.fn());
 const burstDue = vi.hoisted(() => vi.fn());
 const servedHistory = vi.hoisted(() => vi.fn());
 const yesNoSettings = vi.hoisted(() => ({ share: 0.7, stretch: 8 }));
+const playerPrefs = vi.hoisted(() => vi.fn());
 const queueDeps = vi.hoisted(() => ({
   now: () => new Date('2026-12-15T12:00:00Z'),
 }));
@@ -31,8 +33,10 @@ vi.mock('$lib/server/skill-check/runtime', () => ({
     serveJudged: inquisitorQueue.serveJudged,
   }),
 }));
-vi.mock('./inquisitor.server', () => ({
-  inquisitorView: async () => ({ mode: 'inquisitor' }),
+const inquisitorView = vi.hoisted(() => vi.fn(async () => ({ mode: 'inquisitor' })));
+vi.mock('./inquisitor.server', async (original) => ({
+  inquisitorView,
+  inquisitorLevel: (await original<typeof import('./inquisitor.server')>()).inquisitorLevel,
   inquisitorActions: {},
 }));
 // Consent has its own tests (membership.test.ts); these cover what /play does once it is given.
@@ -73,6 +77,7 @@ vi.mock('$lib/server/yesno/cadence', () => ({
 }));
 vi.mock('$lib/server/yesno/vote', () => ({ castYesNoVote: vi.fn() }));
 vi.mock('$lib/server/yesno/runtime', () => ({ yesNoConfig: () => yesNoSettings }));
+vi.mock('$lib/server/player-prefs', () => ({ playerPrefs }));
 vi.mock('$lib/server/apprenticeship/runtime', () => ({
   apprenticeDeps: { now: () => new Date('2026-12-15T12:00:00Z') },
 }));
@@ -97,7 +102,7 @@ vi.mock('$lib/server/standing', async (original) => ({
 
 const { load, actions } = await import('./+page.server');
 
-const run = (user: Record<string, unknown> = {}) => {
+const run = (user: Record<string, unknown> = {}, path = '/play') => {
   // The load reads the player's rating for the gold a vote records; each test gives only the status fields it checks.
   const given = getPlayerStatus.getMockImplementation();
   if (given)
@@ -105,9 +110,11 @@ const run = (user: Record<string, unknown> = {}) => {
       const status = await given(...args);
       return status && { rating: { belowBar: false }, ...status };
     });
-  return load({ locals: { user: { id: 7, ...user } }, depends: vi.fn() } as never) as Promise<
-    Record<string, any>
-  >;
+  return load({
+    locals: { user: { id: 7, ...user } },
+    depends: vi.fn(),
+    url: new URL(`http://knights.test${path}`),
+  } as never) as Promise<Record<string, any>>;
 };
 
 beforeEach(() => {
@@ -149,6 +156,8 @@ beforeEach(() => {
   servedHistory.mockReset();
   servedHistory.mockResolvedValue([]);
   yesNoSettings.share = 0.7;
+  playerPrefs.mockReset();
+  playerPrefs.mockResolvedValue({ yesNo: true });
 });
 
 describe('play load', () => {
@@ -314,6 +323,7 @@ describe('play load', () => {
       voteWeight: 1.5,
       goldMultiplier: 1.25,
       dailyGoldCap: { from: 140_000, to: 180_000 },
+      shieldCap: 2,
     });
     expect(page.progress).not.toHaveProperty('previous');
   });
@@ -423,8 +433,19 @@ describe('play load vote pacing', () => {
   it('serves a moderator the inquisitor queue instead of the feed, unpaced', async () => {
     const data = await run({ isModerator: true });
     expect(data).toMatchObject({ mode: 'inquisitor' });
+    expect(inquisitorView).toHaveBeenLastCalledWith(7, null);
     expect(pauseFor).not.toHaveBeenCalled();
     expect(getFeed).not.toHaveBeenCalled();
+  });
+});
+
+describe('play load: the inquisitor level filter', () => {
+  it.each([
+    ['/play?level=16', '16'],
+    ['/play?level=32', null],
+  ])('passes %s to the queue as level %s', async (path, level) => {
+    await run({ isModerator: true }, path);
+    expect(inquisitorView).toHaveBeenLastCalledWith(7, level);
   });
 });
 
@@ -693,6 +714,17 @@ describe('play load yes/no questions', () => {
     expect((await run()).item).toBeNull();
     expect(pickYesNo).not.toHaveBeenCalled();
   });
+
+  it('serves the rating, never a question, to a player who turned questions off in Knights settings', async () => {
+    playerPrefs.mockResolvedValue({ yesNo: false });
+    pickYesNo.mockResolvedValue(offer);
+
+    const page = await run();
+
+    expect(pickYesNo).not.toHaveBeenCalled();
+    expect(page.question.kind).not.toBe('bool');
+    expect(page.banner).toBeNull();
+  });
 });
 
 describe('play load notices', () => {
@@ -768,6 +800,7 @@ describe("play load: what's new", () => {
       level: 4,
       guide: false,
       whatsNew: true,
+      updatesSeen: LATEST_UPDATE_ID,
     });
   });
 

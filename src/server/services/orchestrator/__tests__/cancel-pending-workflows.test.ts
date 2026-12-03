@@ -5,6 +5,8 @@ const env = vi.hoisted(() => ({
   ORCHESTRATOR_ENDPOINT: 'https://orchestrator.test' as string | undefined,
   ORCHESTRATOR_ACCESS_TOKEN: 'svc' as string | undefined,
   ORCHESTRATOR_MODE: 'prod',
+  // hub-service-token -> cache-helpers -> createLogger reads env.LOGGING at load.
+  LOGGING: [] as string[],
 }));
 vi.mock('~/env/server', () => ({ env }));
 const updateWorkflow = vi.hoisted(() =>

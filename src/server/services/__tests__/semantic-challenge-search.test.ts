@@ -5,8 +5,10 @@ import {
   type CandidateFilter,
   type CandidateSource,
 } from '~/server/services/semantic-search-client';
+import type { GuardRead } from '~/server/services/semantic-search-client';
 import type { SessionUser } from '~/types/session';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { describeUnauditedRefusedPage } from './semantic-audit.harness';
 loggingMock.logToAxiom.mockImplementation(async () => undefined);
 
 const h = vi.hoisted(() => ({
@@ -93,18 +95,20 @@ const run = (
     isGreen = false,
     cap,
     correctedQuery,
+    guard,
   }: {
     input?: Record<string, unknown>;
     user?: SessionUser;
     isGreen?: boolean;
     cap?: number;
     correctedQuery?: string;
+    guard?: GuardRead;
   } = {}
 ) => {
   const filters: CandidateFilter[] = [];
   const candidateSource: CandidateSource = async ({ filter, offset, limit }) => {
     filters.push(filter);
-    return { ids: ranked.slice(offset, offset + limit), correctedQuery };
+    return { ids: ranked.slice(offset, offset + limit), correctedQuery, guard };
   };
   const result = searchSemanticChallenges({
     input: {
@@ -321,4 +325,14 @@ describe('searchSemanticChallenges', () => {
     const page = await result;
     expect(page.items).toEqual([]);
   });
+});
+
+describeUnauditedRefusedPage({
+  index: 'challenges',
+  run,
+  refuseWords: () => h.includesInappropriate.mockReturnValue('poi' as never),
+  refuseCorrection: () =>
+    h.includesInappropriate.mockImplementation(({ prompt }) =>
+      prompt === 'corrected' ? ('blocked' as never) : false
+    ),
 });

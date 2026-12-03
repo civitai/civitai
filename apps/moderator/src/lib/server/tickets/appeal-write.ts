@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { int4Id, parseForm } from '../query';
 import { AppealRestoreRefusedError, APPEAL_RESTORE_REFUSED } from '../image-moderation.service';
 import { WITHHELD_REFUSED } from '$lib/held-media';
+import { holdsCsamReview } from '../held-media';
 import { classifyAppeal } from '$lib/tickets/appeals';
 import {
   NOT_PERMITTED,
@@ -30,6 +31,8 @@ export type AppealWriteDeps = TicketActionDeps & {
   withheld: (user: App.Locals['user'], imageId: number) => Promise<boolean>;
   /** The image's `needsReview` flag, read from the database. */
   needsReviewOf: (imageId: number) => Promise<string | null>;
+  /** Whether the image is a song or a song's own cover, whose appeal Audio review decides. */
+  songImage: (imageId: number) => Promise<boolean>;
   /** The image queue's own reason rules, so a ruling from a ticket records what the queue would. */
   parseReason: (
     form: FormData,
@@ -42,6 +45,7 @@ export type AppealWriteDeps = TicketActionDeps & {
     resolvedReason: string;
     internalNotes: string | undefined;
     userId: number;
+    csamReview: boolean;
   }) => Promise<{ id: number } | undefined>;
 };
 
@@ -88,6 +92,11 @@ export function createTicketAppealActions(deps: AppealWriteDeps) {
       const owned = await loadOwnedAppeal(deps.appealOf, input.appealId, ok.userId);
       if (owned.refused) return owned.refused;
       const { appeal } = owned;
+      if (classifyAppeal(appeal) === 'image' && (await deps.songImage(appeal.entityId)))
+        return fail(409, {
+          error:
+            'That is a song or cover appeal; it is decided on Audio review — nothing was changed.',
+        });
       if (classifyAppeal(appeal) !== 'image')
         return fail(409, {
           error:
@@ -110,6 +119,7 @@ export function createTicketAppealActions(deps: AppealWriteDeps) {
           status: input.status,
           ...reason,
           userId: event.locals.user.id,
+          csamReview: holdsCsamReview(event.locals.user),
         });
       } catch (e) {
         if (e instanceof AppealRestoreRefusedError)

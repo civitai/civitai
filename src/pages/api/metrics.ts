@@ -80,6 +80,7 @@ import {
   seedAppBlockMediaMetrics,
 } from '~/server/metrics/app-block-runtime.metrics';
 import { refreshDocStoreEnabled } from '~/server/services/apps/doc-store.instance';
+import { refreshReadHookRunnerConfigured } from '~/server/services/apps/doc-store-read-hook';
 import { seedAppBlockSourceMetrics } from '~/server/prom/app-block-source.metrics';
 // Seeds civitai_app_block_builds_total's reachable series at 0, so "no failed builds" reads
 // as zeros rather than as an absent series on every pod that has not received a callback.
@@ -96,7 +97,7 @@ import { ensureRegisterThreadCpuMetrics } from '~/server/prom/thread-cpu.metrics
 // Seeds civitai_provider_download_total at 0 for every live provider. The providers are read on each
 // scrape, so a new one is seeded by the first scrape after it is minted.
 import { seedProviderDownloadMetrics } from '~/server/prom/provider-download.metrics';
-import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
+import { ProbeEndpoint } from '~/server/utils/endpoint-helpers';
 
 ensureRegisterGenerationModelSubstitutionMetrics();
 seedGenerationValidationMetrics();
@@ -239,13 +240,14 @@ async function collectRegistryMetrics(
   }
 }
 
-const handler = WebhookEndpoint(async (_, res: NextApiResponse) => {
+const handler = ProbeEndpoint(async (_, res: NextApiResponse) => {
   await seedAppBlockStorageMetrics();
   await seedAppBlockSharedStorageMetrics();
   seedAppBlockDocStoreMetrics();
   seedAppBlockMediaMetrics();
   seedAppBlockSourceMetrics();
   await refreshDocStoreEnabled();
+  refreshReadHookRunnerConfigured();
   await seedProviderDownloadMetrics();
 
   const metrics = await collectRegistryMetrics(client.register, 'default');

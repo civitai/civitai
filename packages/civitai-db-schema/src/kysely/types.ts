@@ -105,6 +105,7 @@ import type {
   TechniqueType,
   AppealStatus,
   AppealCategory,
+  TrackLyricsSource,
   AuctionType,
   ModerationRuleAction,
   ChangelogType,
@@ -429,6 +430,14 @@ export type AppBlockPublishRequest = {
   deploy_updated_at: Timestamp | null;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
+};
+export type AppBlockPush = {
+  id: Generated<string>;
+  slug: string;
+  before_sha: string | null;
+  after_sha: string;
+  pusher_user_id: number | null;
+  created_at: Generated<Timestamp>;
 };
 export type AppBlockUploadBatch = {
   id: Generated<number>;
@@ -804,6 +813,16 @@ export type AppReviewAgentReportCheck = {
   publish_request_id: string;
   checks: unknown;
   fingerprint: string;
+  created_at: Generated<Timestamp>;
+};
+export type AppReviewMessage = {
+  id: Generated<number>;
+  publish_request_id: string | null;
+  listing_publish_request_id: string | null;
+  author_user_id: number | null;
+  author_role: string;
+  body: string;
+  recipient_user_id: number | null;
   created_at: Generated<Timestamp>;
 };
 export type AppSubListing = {
@@ -2574,6 +2593,11 @@ export type CollectionItem = {
   rejectionReason: CollectionItemRejectionReason | null;
   rejectionDetail: string | null;
   tagId: number | null;
+  /**
+   * Folders only: when the owner showcased this item; null = not showcased. Ordered oldest first.
+   * Partial index "CollectionItem_showcase_idx" lives only in its migration.
+   */
+  showcasedAt: Timestamp | null;
 };
 export type CollectionItemScore = {
   userId: number;
@@ -2771,6 +2795,10 @@ export type CommentV3 = {
   pinnedAt: Timestamp | null;
   reactionCount: Generated<number>;
   legacyV1Id: number | null;
+  /**
+   * Server-built only. A song's timed comment holds `{ timestampSec }`.
+   */
+  metadata: unknown | null;
 };
 export type CommentV3Reaction = {
   id: Generated<number>;
@@ -2989,6 +3017,9 @@ export type Crucible = {
   takenDownById: number | null;
   takedownReason: string | null;
   takedownRefundsCreator: Generated<boolean>;
+  bannerAbove: Generated<boolean>;
+  startingImageMode: string | null;
+  startingImageNsfwLevel: Generated<number>;
 };
 export type CrucibleEngagement = {
   userId: number;
@@ -3006,6 +3037,10 @@ export type CrucibleEntry = {
   position: number | null;
   buzzTransactionId: string | null;
   createdAt: Generated<Timestamp>;
+  referenceVerdict: string | null;
+  referenceAttempts: Generated<number>;
+  referenceCheckedAt: Timestamp | null;
+  referenceDetail: unknown | null;
 };
 export type CrucibleReport = {
   crucibleId: number;
@@ -3300,6 +3335,39 @@ export type EventCosmeticScoreDaily = {
   points: Generated<number>;
   updatedAt: Generated<Timestamp>;
 };
+export type EventTree = {
+  id: Generated<number>;
+  event: string;
+  /**
+   * generating | ready | line | full | shipped | failed
+   */
+  status: string;
+  /**
+   * The recipe that made it, as key@version.
+   */
+  recipe: string;
+  /**
+   * The North Pole time band (dawn | day | dusk | night) its sky was generated for.
+   */
+  band: string | null;
+  workflowId: string | null;
+  postId: number | null;
+  imageId: number | null;
+  /**
+   * 0..2 while the tree is on the line (line or full); null otherwise.
+   */
+  slot: number | null;
+  failReason: string | null;
+  createdAt: Generated<Timestamp>;
+  readyAt: Timestamp | null;
+  stagedAt: Timestamp | null;
+  fullAt: Timestamp | null;
+  shippedAt: Timestamp | null;
+  /**
+   * Every ship side effect finished; the job repairs shipped trees without it.
+   */
+  shipDoneAt: Timestamp | null;
+};
 export type EventTurfFlagSticker = {
   id: Generated<string>;
   event: string;
@@ -3358,6 +3426,14 @@ export type FeaturePageCommentMirror = {
   contentAt: Generated<Timestamp>;
   removeWantedAt: Timestamp | null;
   restrictedAt: Timestamp | null;
+  scanHiddenAt: Timestamp | null;
+  scanHiddenVersion: number | null;
+  scanHideReportId: number | null;
+  modHideSentAt: Timestamp | null;
+  modHideOrigin: string | null;
+  liftGrantedAt: Timestamp | null;
+  liftGrantedBy: number | null;
+  liftGrantedVersion: number | null;
   nextPushAt: Timestamp | null;
   leaseUntil: Timestamp | null;
   createdAt: Generated<Timestamp>;
@@ -3750,6 +3826,10 @@ export type ImageRemovalConfirmation = {
   source: string;
   reportIds: Generated<number[]>;
   /**
+   * Moderators whose removal joined this request while Pending; like the requester, they may not confirm it.
+   */
+  joinedByIds: Generated<number[]>;
+  /**
    * Pending | Confirmed | Declined | Void
    */
   status: Generated<string>;
@@ -3953,6 +4033,19 @@ export type KnightsHarvestCursor = {
   lastActivityId: Generated<number>;
   updatedAt: Timestamp;
 };
+export type KnightsImagePull = {
+  id: Generated<number>;
+  imageId: number;
+  itemId: number;
+  reason: string;
+  reportId: number | null;
+  filing: Generated<string>;
+  attempts: Generated<number>;
+  lastAttemptAt: Timestamp | null;
+  createdAt: Generated<Timestamp>;
+  resolvedAt: Timestamp | null;
+  resolvedBy: number | null;
+};
 export type KnightsInquisitorReview = {
   id: Generated<number>;
   queueItemId: number;
@@ -3999,6 +4092,14 @@ export type KnightsPlayer = {
    * The player ticked "Don't show this again": the daily recap popup stays closed; the header button still opens it.
    */
   recapPopupOptOut: Generated<boolean>;
+  /**
+   * The yes/no questions switch in Knights settings. Null follows the default saved on the moderator Config page.
+   */
+  yesNoQuestions: boolean | null;
+  /**
+   * Keys of the preset tag groups the player hides in Knights settings.
+   */
+  hiddenTagGroups: Generated<string[]>;
 };
 export type KnightsPlayerDay = {
   playerId: number;
@@ -4020,6 +4121,22 @@ export type KnightsQuestion = {
   threshold: Generated<number>;
   active: Generated<boolean>;
   createdAt: Generated<Timestamp>;
+};
+export type KnightsQuestionReport = {
+  id: Generated<string>;
+  playerId: number;
+  itemId: number;
+  reason: string;
+  questionKey: string;
+  imageId: number;
+  createdAt: Generated<Timestamp>;
+  resolvedAt: Timestamp | null;
+  resolvedBy: number | null;
+  counted: Generated<boolean>;
+  /**
+   * The player's optional note, trimmed; at most 500 characters (a CHECK in the migration).
+   */
+  note: string | null;
 };
 export type KnightsQueueItem = {
   id: Generated<number>;
@@ -4132,6 +4249,15 @@ export type KnightsShopPurchase = {
   createdAt: Generated<Timestamp>;
   lastAttemptAt: Timestamp | null;
   grantedAt: Timestamp | null;
+};
+export type KnightsUnsure = {
+  id: Generated<string>;
+  playerId: number;
+  itemId: number | null;
+  yesNoReferenceId: number | null;
+  questionKey: string;
+  imageId: number;
+  createdAt: Generated<Timestamp>;
 };
 export type KnightsVote = {
   itemId: number;
@@ -4262,6 +4388,11 @@ export type ModActivity = {
    * Whether that batch was declared suspect at mint. NULL on every other row.
    */
   declaredSuspect: boolean | null;
+  /**
+   * What the action decided, per activity: `setNsfwLevel` stores `{ from, to }`, an Audio review Held
+   * decision `{ decision, flag, songId, coverId }`. NULL on rows written before it and on every other activity.
+   */
+  details: unknown | null;
 };
 export type Model = {
   id: Generated<number>;
@@ -5732,6 +5863,15 @@ export type ScanLabelClaim = {
   userId: number;
   expiresAt: Timestamp;
   token: Generated<string | null>;
+  /**
+   * Set when the moderator skipped the card or it was dropped from their queue; it never comes back to them.
+   */
+  releasedAt: Timestamp | null;
+  /**
+   * Why it was released: 'skip' or 'media-error' (the moderator), 'image-missing' or 'withheld' (the
+   * server). Null on claims released before the column existed.
+   */
+  releaseReason: string | null;
 };
 export type ScanLabelCopyObject = {
   key: string;
@@ -5996,6 +6136,10 @@ export type ServiceDealFileEntry = {
   scanStatus: Generated<ServiceDealFileScanStatus>;
   failReason: string | null;
   createdAt: Generated<Timestamp>;
+  /**
+   * Set just before our own delete of the scan copy, so a retry can tell that delete from another.
+   */
+  copyDeleteStartedAt: Timestamp | null;
 };
 export type ServiceDealFilePurge = {
   id: Generated<number>;
@@ -6661,6 +6805,29 @@ export type Tool = {
   metadata: Generated<unknown>;
   alias: string | null;
 };
+export type Track = {
+  imageId: number;
+  /**
+   * The song's cover: its owner's own image, outside any post.
+   */
+  coverImageId: number | null;
+  /**
+   * One of `SONG_GENRES` (src/shared/constants/song-genres.ts), checked in code.
+   */
+  genre: string | null;
+};
+export type TrackLyrics = {
+  imageId: number;
+  text: string;
+  /**
+   * `[{ t, text }]`: `t` is the line's offset in milliseconds, or null until a timed source exists.
+   */
+  lines: unknown;
+  source: TrackLyricsSource;
+  language: string | null;
+  createdAt: Generated<Timestamp>;
+  updatedAt: Timestamp;
+};
 export type TrustedSpokeDomain = {
   id: Generated<number>;
   domain: string;
@@ -6862,6 +7029,26 @@ export type UserProfile = {
   profileSectionsSettings: Generated<unknown>;
   showcaseItems: Generated<unknown>;
   showcaseSections: Generated<unknown>;
+  /**
+   * Profile folder rows: [{ id, name, folders: [{ id, hidden? }] }]. Not part of the general profile read.
+   */
+  folderRows: unknown | null;
+  backgroundImageId: number | null;
+  sfwBackgroundImageId: number | null;
+  /**
+   * Members-only card colours: { dark?: { color, opacity? }, light?: { color, opacity? } }.
+   * Light mode falls back to dark when unset. Shape: profilePageThemeSchema.
+   */
+  pageTheme: unknown | null;
+  /**
+   * civitai.com's own page colours; null shows `pageTheme` there too.
+   */
+  sfwPageTheme: unknown | null;
+  /**
+   * Up to three of the owner's own images or models, shown on the About tab. Shape: showcaseItemSchema[].
+   */
+  pinnedItems: Generated<unknown>;
+  about: string | null;
 };
 export type UserPurchasedRewards = {
   buzzTransactionId: string;
@@ -7118,6 +7305,7 @@ export type DB = {
   app_assistant_session_links: AppAssistantSessionLink;
   app_block_build_attempts: AppBlockBuildAttempt;
   app_block_publish_requests: AppBlockPublishRequest;
+  app_block_pushes: AppBlockPush;
   app_block_upload_batches: AppBlockUploadBatch;
   app_blocks: AppBlock;
   app_collaborators: AppCollaborator;
@@ -7136,6 +7324,7 @@ export type DB = {
   app_publish_request_traces: AppPublishRequestTrace;
   app_review_agent_report_checks: AppReviewAgentReportCheck;
   app_review_agent_reports: AppReviewAgentReport;
+  app_review_messages: AppReviewMessage;
   app_sub_listing_parents: AppSubListingParent;
   app_sub_listings: AppSubListing;
   app_user_scope_grants: AppUserScopeGrant;
@@ -7290,6 +7479,7 @@ export type DB = {
   EventAwardResult: EventAwardResult;
   EventCosmeticPlacement: EventCosmeticPlacement;
   EventCosmeticScoreDaily: EventCosmeticScoreDaily;
+  EventTree: EventTree;
   EventTurfFlagSticker: EventTurfFlagSticker;
   EventTurfSticker: EventTurfSticker;
   EventTurfStock: EventTurfStock;
@@ -7342,6 +7532,7 @@ export type DB = {
   KnightsApprenticeAnswer: KnightsApprenticeAnswer;
   KnightsGoldConversion: KnightsGoldConversion;
   KnightsHarvestCursor: KnightsHarvestCursor;
+  KnightsImagePull: KnightsImagePull;
   KnightsInquisitorReview: KnightsInquisitorReview;
   KnightsInquisitorVote: KnightsInquisitorVote;
   KnightsLegacyPlayerDay: KnightsLegacyPlayerDay;
@@ -7349,11 +7540,13 @@ export type DB = {
   KnightsPlayer: KnightsPlayer;
   KnightsPlayerDay: KnightsPlayerDay;
   KnightsQuestion: KnightsQuestion;
+  KnightsQuestionReport: KnightsQuestionReport;
   KnightsQueueItem: KnightsQueueItem;
   KnightsReferenceImage: KnightsReferenceImage;
   KnightsShopItem: KnightsShopItem;
   KnightsShopItemChange: KnightsShopItemChange;
   KnightsShopPurchase: KnightsShopPurchase;
+  KnightsUnsure: KnightsUnsure;
   KnightsVote: KnightsVote;
   KnightsYesNoReference: KnightsYesNoReference;
   Leaderboard: Leaderboard;
@@ -7527,6 +7720,8 @@ export type DB = {
   TextScanPrompt: TextScanPrompt;
   TipConnection: TipConnection;
   Tool: Tool;
+  Track: Track;
+  TrackLyrics: TrackLyrics;
   TrustedSpokeDomain: TrustedSpokeDomain;
   User: User;
   UserAnnouncementMute: UserAnnouncementMute;

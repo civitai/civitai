@@ -1,3 +1,4 @@
+import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { TRPCError } from '@trpc/server';
 import { FLIPT_FEATURE_FLAGS, readFliptBoolean } from '~/server/flipt/client';
 import { toPublicApiVersionFlags } from '~/shared/constants/model-version-flags.constants';
@@ -116,7 +117,15 @@ import {
   getViewableModelVersionIds,
 } from '~/server/services/model-version-visibility.service';
 import { getRequestBrowsingLevel } from '~/server/utils/browsing-level';
-import { resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import {
+  modelFaceSite,
+  resolveModelFace,
+  servedModelFace,
+  servedModelText,
+  showsSfwFace,
+} from '~/shared/utils/model-sfw-face';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
+import { getDisplayName } from '~/utils/string-helpers';
 import {
   Availability,
   LicensingFeeSettlementCurrency,
@@ -134,7 +143,6 @@ import { createFile } from '../services/model-file.service';
 import { getLinkedFileData } from '~/server/services/linked-file-data.service';
 import { assertBountyEntryFileUrlAllowed } from '~/server/utils/model-file-url-bound';
 import { getResourceData } from './../services/generation/generation.service';
-import { env } from '~/env/server';
 import { getWorkflow } from '~/server/services/orchestrator/workflows';
 import { assertBaseModelAttestations } from '~/server/services/base-model-attestation.service';
 import {
@@ -247,6 +255,8 @@ const loadModelVersion = async ({
             id: true,
             name: true,
             sfwName: true,
+            sfwCoverImageId: true,
+            nsfwLevel: true,
             type: true,
             status: true,
             mode: true,
@@ -317,12 +327,14 @@ const loadModelVersion = async ({
     const regularResources = allResources.filter((r) => !isLinkedComponent(r.settings));
 
     // Batch-fetch file data for linked components to enrich sizeKB/fileName at read time
-    const linkedFileIds = [
-      ...new Set(
-        linkedComponentResources.map((r) => (r.settings as LinkedComponentSettings).fileId)
-      ),
-    ].filter(Boolean);
-    const linkedFileDataMap = await getLinkedFileData(linkedFileIds);
+    const linkedFileDataMap = await getLinkedFileData(
+      linkedComponentResources
+        .map((r) => ({
+          fileId: (r.settings as LinkedComponentSettings).fileId,
+          modelVersionId: r.resource.id,
+        }))
+        .filter((l) => !!l.fileId)
+    );
 
     const linkedComponents = selectLiveLinkedComponents(
       linkedComponentResources.map((r) => {
@@ -421,20 +433,25 @@ const loadModelVersion = async ({
 
     // The version editor shows what the model's hide/show settings make each metric. Only those
     // settings leave here, and only to the owner or a moderator: the rest of the meta is internal.
-    const { meta: modelMeta, ...model } = version.model;
+    const { meta: modelMeta, nsfwLevel, sfwCoverImageId, ...model } = version.model;
     const editorModelMeta: ModelMeta | null = isOwnerOrMod
       ? { metricVisibility: getMetaMetricVisibility(modelMeta) }
       : null;
-    // As on the model page: owners and moderators keep the .red listing, since this seeds the editor.
-    const withSfwFace = !isOwnerOrMod && model.sfwName != null && showsSfwFace(browsingLevel);
+    // Owners and moderators keep the .red listing, since this seeds the editor.
+    const servedFace = servedModelFace(
+      { ...model, nsfwLevel, sfwCoverImageId, meta: modelMeta },
+      modelFaceSite(getRequestBoardDomainColor(ctx.req)),
+      { kind: 'viewer', showSfwFace: showsSfwFace(browsingLevel), editorRead: isOwnerOrMod }
+    );
 
     return {
       ...version,
       flags: ctx?.user?.isModerator ? version.flags : toPublicApiVersionFlags(version.flags),
-      // A .com face has no per-version description; the .red one is not shown in its place.
-      description: withSfwFace ? null : version.description,
+      // Only the stored .red pair shows version notes.
+      description: servedFace === 'own' ? version.description : null,
       model: {
-        ...resolveModelFace(model, withSfwFace),
+        ...resolveModelFace(model, servedFace === 'face'),
+        name: servedModelText(model, servedFace, getDisplayName(model.type)).name,
         meta: editorModelMeta,
         ownerMetricPrivacyDefaults,
       },
@@ -1557,7 +1574,7 @@ export async function recheckModelVersionTrainingStatusHandler({
   if (!workflowId) throw throwBadRequestError('No workflowId found for this model version');
 
   const workflow = await getWorkflow({
-    token: env.ORCHESTRATOR_ACCESS_TOKEN,
+    client: internalOrchestratorClient,
     path: { workflowId },
   });
 

@@ -6,6 +6,7 @@ import (
 	"runtime/pprof"
 	"testing"
 
+	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
@@ -36,6 +37,42 @@ func TestStartPhaseSampled(t *testing.T) {
 	}
 	if kv := ended[0].Attributes(); len(kv) != 1 || kv[0].Key != "feed_go.items" || kv[0].Value.AsInt64() != 42 {
 		t.Fatalf("attributes %v, want feed_go.items=42", kv)
+	}
+}
+
+// Set and Recording: on a sampled request Recording is true and Set puts every attribute on the
+// phase's span; unsampled, Recording is false and Set records nothing.
+func TestPhaseSetAndRecording(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()), sdktrace.WithSpanProcessor(rec))
+	ctx, root := tp.Tracer("test").Start(context.Background(), "serve site-search")
+	_, p := StartPhase(ctx, PhaseSearchUpstream)
+	if !p.Recording() {
+		t.Fatal("a phase under a recording span reads not recording")
+	}
+	p.Set(attribute.String("feed_go.upstream.encoding", "br"), attribute.Bool("feed_go.upstream.conn_reused", true))
+	p.End()
+	root.End()
+	ended := rec.Ended()
+	if len(ended) != 2 || ended[0].Name() != "search upstream" {
+		t.Fatalf("spans %v, want `search upstream` first", ended)
+	}
+	got := map[attribute.Key]string{}
+	for _, kv := range ended[0].Attributes() {
+		got[kv.Key] = kv.Value.String()
+	}
+	if len(got) != 2 || got["feed_go.upstream.encoding"] != "br" || got["feed_go.upstream.conn_reused"] != "true" {
+		t.Fatalf("attributes %v, want encoding=br conn_reused=true", got)
+	}
+
+	_, q := StartPhase(context.Background(), PhaseSearchWrite)
+	if q.Recording() {
+		t.Fatal("a phase with no request span reads recording")
+	}
+	q.Set(attribute.Int("feed_go.response.bytes", 1))
+	q.End()
+	if n := len(rec.Ended()); n != 2 {
+		t.Fatalf("%d spans after an unsampled phase, want still 2", n)
 	}
 }
 

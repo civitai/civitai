@@ -18,6 +18,7 @@ vi.mock('~/utils/s3-utils', () => ({
 
 import type { CoverImageDeps, ReusableCoverImageCandidate } from '../cover-image.service';
 import {
+  COVER_IMAGE_BLURHASH_TIMEOUT_MS,
   COVER_IMAGE_EXISTS_TIMEOUT_MS,
   COVER_IMAGE_UNAVAILABLE_MESSAGE,
   isReusableCoverImage,
@@ -28,6 +29,7 @@ import {
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { imageUrlOwnersFake } from '~/server/services/__tests__/image-url-ownership.fake';
+import { dealCopyCheckFor } from '~/server/services/__tests__/deal-file-copy.fake';
 
 const dbWriteMock = dbMock.dbWrite;
 
@@ -40,7 +42,8 @@ function makeDeps(overrides: Partial<CoverImageDeps> = {}): CoverImageDeps {
     assertUrlUsable: vi.fn().mockResolvedValue(undefined),
     createImage: vi.fn().mockResolvedValue({ id: 999 }),
     logExistenceUnknown: vi.fn(),
-    assertNotRestricted: vi.fn().mockResolvedValue(undefined),
+    assertUsableAsCover: vi.fn().mockResolvedValue(undefined),
+    computeBlurhash: vi.fn().mockResolvedValue(null),
     ...overrides,
   };
 }
@@ -94,18 +97,28 @@ describe('resolveCoverImageId — an image restricted by its base model', () => 
   const refuse = () => vi.fn().mockRejectedValue(new Error(RESTRICTED_COVER_IMAGE_MESSAGE));
 
   it('refuses a client-supplied id', async () => {
-    const deps = makeDeps({ assertNotRestricted: refuse() });
+    const deps = makeDeps({ assertUsableAsCover: refuse() });
     await expect(
       resolveCoverImageId({ coverImage: { ...coverImage, id: 42 }, userId: 7 }, deps)
     ).rejects.toThrow(RESTRICTED_COVER_IMAGE_MESSAGE);
-    expect(deps.assertNotRestricted).toHaveBeenCalledWith(42);
+    expect(deps.assertUsableAsCover).toHaveBeenCalledWith(42);
   });
 
   it("keeps the entity's current cover, so a later flag doesn't block unrelated edits", async () => {
-    const deps = makeDeps({ assertNotRestricted: refuse() });
+    const deps = makeDeps({ assertUsableAsCover: refuse() });
     await expect(
       resolveCoverImageId(
         { coverImage: { ...coverImage, id: 42 }, userId: 7, currentCoverId: 42 },
+        deps
+      )
+    ).resolves.toBe(42);
+  });
+
+  it('keeps the current cover sent back with no url, as an editor who may not see it sends it', async () => {
+    const deps = makeDeps({ assertUsableAsCover: refuse() });
+    await expect(
+      resolveCoverImageId(
+        { coverImage: { ...coverImage, id: 42, url: '' }, userId: 7, currentCoverId: 42 },
         deps
       )
     ).resolves.toBe(42);
@@ -135,9 +148,32 @@ describe('resolveCoverImageId — an image restricted by its base model', () => 
     ['a mature unrestricted image', { nsfwLevel: 8, modelRestricted: false }, false],
   ])('in production, decides %s (refused: %s)', async (_, row, refused) => {
     dbWriteMock.image.findUnique.mockResolvedValue(row as never);
-    const result = productionCoverImageDeps.assertNotRestricted(42);
+    const result = productionCoverImageDeps.assertUsableAsCover(42);
     if (refused) await expect(result).rejects.toThrow(RESTRICTED_COVER_IMAGE_MESSAGE);
     else await expect(result).resolves.toBeUndefined();
+  });
+
+  it("in production, refuses a deal file's scan copy, which no cover may use", async () => {
+    dbWriteMock.image.findUnique.mockResolvedValue({
+      nsfwLevel: 1,
+      modelRestricted: false,
+    } as never);
+    dbWriteMock.$queryRaw.mockImplementationOnce(dealCopyCheckFor(42));
+    await expect(productionCoverImageDeps.assertUsableAsCover(42)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  it('runs the same check on a reused row that is not the current cover', async () => {
+    const deps = makeDeps({
+      findReusableImageId: vi.fn().mockResolvedValue({ id: 1234, restricted: false }),
+      assertUsableAsCover: refuse(),
+    });
+    await expect(resolveCoverImageId({ coverImage, userId: 7 }, deps)).rejects.toThrow();
+    expect(deps.assertUsableAsCover).toHaveBeenCalledWith(1234);
+    await expect(
+      resolveCoverImageId({ coverImage, userId: 7, currentCoverId: 1234 }, deps)
+    ).resolves.toBe(1234);
   });
 });
 
@@ -205,6 +241,59 @@ describe('resolveCoverImageId — no id (a raw upload key)', () => {
     const payload = vi.mocked(deps.createImage).mock.calls[0][0];
     expect(payload).toMatchObject({ url: coverImage.url, userId: 7 });
     expect(payload).not.toHaveProperty('id');
+  });
+
+  it('computes the blurhash for a key that arrived without one, so a blurred cover has a placeholder', async () => {
+    const blur = { hash: 'LKO2?U%2Tw=w]~RBVZRi};RPxuwH', width: 640, height: 480 };
+    const deps = makeDeps({ computeBlurhash: vi.fn().mockResolvedValue(blur) });
+
+    await resolveCoverImageId(
+      { coverImage: { ...coverImage, metadata: { size: 1 } }, userId: 7 },
+      deps
+    );
+
+    expect(deps.computeBlurhash).toHaveBeenCalledWith(coverImage.url);
+    expect(vi.mocked(deps.createImage).mock.calls[0][0]).toMatchObject({
+      hash: blur.hash,
+      width: 640,
+      height: 480,
+      metadata: { size: 1, hash: blur.hash, width: 640, height: 480 },
+    });
+  });
+
+  it('keeps a size the client sent over the computed one', async () => {
+    const blur = { hash: 'LKO2?U%2Tw=w]~RBVZRi};RPxuwH', width: 640, height: 480 };
+    const deps = makeDeps({ computeBlurhash: vi.fn().mockResolvedValue(blur) });
+
+    await resolveCoverImageId(
+      { coverImage: { ...coverImage, width: 1280, height: 960 }, userId: 7 },
+      deps
+    );
+
+    expect(vi.mocked(deps.createImage).mock.calls[0][0]).toMatchObject({
+      width: 1280,
+      height: 960,
+      metadata: { width: 640, height: 480 },
+    });
+  });
+
+  it('keeps a client-computed hash and never hashes a video', async () => {
+    const deps = makeDeps({
+      computeBlurhash: vi.fn().mockResolvedValue({ hash: 'x', width: 1, height: 1 }),
+    });
+
+    await resolveCoverImageId({ coverImage: { ...coverImage, hash: 'client' }, userId: 7 }, deps);
+    await resolveCoverImageId({ coverImage: { ...coverImage, type: 'video' }, userId: 7 }, deps);
+
+    expect(deps.computeBlurhash).not.toHaveBeenCalled();
+    expect(vi.mocked(deps.createImage).mock.calls[0][0]).toMatchObject({ hash: 'client' });
+  });
+
+  it('still creates the cover when no blurhash could be computed', async () => {
+    const deps = makeDeps();
+
+    await expect(resolveCoverImageId({ coverImage, userId: 7 }, deps)).resolves.toBe(999);
+    expect(vi.mocked(deps.createImage).mock.calls[0][0]).not.toHaveProperty('hash');
   });
 
   it('fails OPEN when the bucket could not be consulted at all', async () => {
@@ -326,6 +415,11 @@ describe('productionCoverImageDeps.objectExists', () => {
     expect(COVER_IMAGE_EXISTS_TIMEOUT_MS).toBeGreaterThan(0);
     expect(COVER_IMAGE_EXISTS_TIMEOUT_MS).toBeLessThanOrEqual(5000);
   });
+
+  it('keeps the blurhash read small enough to stack on the probe', () => {
+    expect(COVER_IMAGE_BLURHASH_TIMEOUT_MS).toBeGreaterThan(0);
+    expect(COVER_IMAGE_BLURHASH_TIMEOUT_MS).toBeLessThanOrEqual(5000);
+  });
 });
 
 describe('resolveCoverImageId with its production deps', () => {
@@ -336,6 +430,19 @@ describe('resolveCoverImageId with its production deps', () => {
     createImageMock.mockResolvedValue({ id: 31 });
   });
   afterEach(() => dbWriteMock.$queryRaw.mockReset());
+
+  it('creates the cover without a hash when the stored object cannot be read', async () => {
+    dbWriteMock.$queryRaw.mockImplementation(
+      imageUrlOwnersFake([{ url: coverImage.url, userId: 7 }])
+    );
+    getImageUploadBackendMock.mockResolvedValue({
+      s3: { send: vi.fn().mockRejectedValue(new Error('SlowDown')) },
+      bucket: 'uploads',
+    });
+
+    await expect(resolveCoverImageId({ coverImage, userId: 7 })).resolves.toBe(31);
+    expect(createImageMock.mock.calls[0][0]).not.toHaveProperty('hash');
+  });
 
   it('refuses a url owned by another user, and creates the row for one the caller owns', async () => {
     dbWriteMock.$queryRaw.mockImplementation(

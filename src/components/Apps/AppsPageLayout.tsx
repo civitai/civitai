@@ -1,20 +1,16 @@
-import { Box, Button, Container, Drawer, Group, Stack, Text, Title } from '@mantine/core';
+import { Box, Container, Group, Stack, Text, Title } from '@mantine/core';
 import { Tooltip } from '~/components/MantineOverlays';
-import { useDisclosure } from '@mantine/hooks';
-import {
-  IconLayoutSidebarLeftCollapse,
-  IconLayoutSidebarLeftExpand,
-  IconMenu2,
-} from '@tabler/icons-react';
+import { IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand } from '@tabler/icons-react';
 import { useRouter } from 'next/router';
-import { useEffect, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
-import { APPS_NAV_MIN_SECTIONS } from '~/components/Apps/apps-sections';
+import { activeAppsSection, APPS_NAV_MIN_SECTIONS } from '~/components/Apps/apps-sections';
+import { AppsHeaderSlotContext } from '~/components/Apps/appsHeaderSlot';
 import { AppsRailNavView } from '~/components/Apps/AppsRailNav';
+import { AppsSectionsMenu } from '~/components/Apps/AppsSectionsMenu';
 import classes from '~/components/Apps/AppsPageLayout.module.scss';
 import {
   APPS_RAIL_COLLAPSED_WIDTH,
-  APPS_RAIL_MIN_VIEWPORT,
   APPS_RAIL_WIDTH,
   useAppsRail,
 } from '~/components/Apps/appsRailState';
@@ -60,6 +56,10 @@ import { SUBNAV_STICKY_GAP, useSubnavBottom } from '~/hooks/useSubnavBottom';
  * rail on every click and would break the 12-route alignment ledger by design. See
  * `appsRailState.tsx`.
  *
+ * THE PAGE TITLE IS THE SECTION SWITCHER (`AppsSectionsMenu`), and a title-less page gets its
+ * compact form below the rail's breakpoint. Below `APPS_NAV_MIN_SECTIONS` the title renders
+ * plain: there is nowhere to switch to.
+ *
  * Flag-gating + any per-page access redirect stay on the page
  * (`getServerSideProps` / the in-component `NotFound` guard) — this layout is
  * presentational chrome only and assumes the page already passed its gate.
@@ -71,6 +71,7 @@ export function AppsPageLayout({
   measure,
   align = 'start',
   railFooter,
+  workspace = false,
   children,
 }: {
   /** Page heading (omit for a header with just the chrome, e.g. the marketplace). */
@@ -127,68 +128,22 @@ export function AppsPageLayout({
    * — not a second centring mechanism the alignment guards cannot see.
    */
   align?: 'start' | 'center';
-  /** Rendered at the foot of the rail (and of the mobile drawer); told whether the rail is collapsed. */
+  /** Rendered at the foot of the rail; told whether the rail is collapsed. */
   railFooter?: (state: { collapsed: boolean }) => ReactNode;
+  /**
+   * The body is a full-height WORKSPACE (the App Assistant on `/apps/build`), whose content must
+   * be on screen without scrolling. On a phone the subtitle is hidden and the band→body gap
+   * tightens, and the title row gets a slot at its right (`useAppsHeaderSlot`) that the body
+   * portals its own header controls into, so they share the title's row.
+   */
+  workspace?: boolean;
   children: ReactNode;
 }) {
   const router = useRouter();
   const sections = useAppsNavSections();
   const { collapsed, toggle } = useAppsRail();
   const subnavBottom = useSubnavBottom();
-  const [drawerOpened, drawer] = useDisclosure(false);
-  /**
-   * 🔴 HOISTED SO THE EFFECT BELOW CAN DEPEND ON A PLAIN FUNCTION, NOT A MEMBER.
-   * `useDisclosure` returns a FRESH OBJECT LITERAL every render, and `toggle`'s identity
-   * moves with `opened`, so depending on `drawer` re-runs that effect on every render of
-   * this layout — which `useSubnavBottom` triggers on every scroll. Nothing leaked (the
-   * cleanup is correct), but it cost a `removeEventListener` + `matchMedia()` +
-   * `addEventListener` per frame while the drawer was open.
-   *
-   * `close` is the one member that IS stable: Mantine defines it as
-   * `useCallback(…, [onClose])` and `useDisclosure(false)` passes no handlers, so
-   * `onClose` is permanently `undefined`. It is also an arrow closure that never reads
-   * `this`, so calling it unbound is safe.
-   *
-   * Depending on this binding rather than on `drawer.close` keeps
-   * `react-hooks/exhaustive-deps` ARMED on that effect. The member form needs an
-   * `eslint-disable` — the rule reads `drawer.close()` as a method call and demands the
-   * receiver — and a disable there would also silence any genuinely missing dependency a
-   * later edit introduces. Verified with ESLint 8.57.1: clean here, no directive needed.
-   */
-  const closeDrawer = drawer.close;
-
-  /**
-   * 🔴 CLOSE THE DRAWER WHEN THE RAIL TAKES OVER. The rail/drawer swap is a CSS media
-   * query (see the stylesheet), so React never learns the breakpoint was crossed —
-   * meaning an OPEN drawer stays open when the viewport widens past
-   * `APPS_RAIL_MIN_VIEWPORT`. The result is both `<nav aria-label="App sections">`
-   * landmarks exposed at once, with the drawer's focus trap and overlay sitting over a
-   * fully usable rail. Reachable by rotating a tablet or dragging a window wider.
-   *
-   * 🔴 THIS IS THE ONE PLACE A MEDIA QUERY IS READ IN JS, AND IT IS NOT THE SWAP. It runs
-   * only in an EFFECT and only ever CLOSES something — it can never decide what to
-   * render, so it cannot reintroduce the SSR/first-paint divergence the stylesheet exists
-   * to avoid. `matchMedia` is absent during SSR and the effect does not run there; a
-   * browser without `addEventListener` on the list falls through harmlessly.
-   */
-  useEffect(() => {
-    if (!drawerOpened || typeof window === 'undefined' || !window.matchMedia) return;
-    const mql = window.matchMedia(`(min-width: ${APPS_RAIL_MIN_VIEWPORT}px)`);
-    if (mql.matches) {
-      closeDrawer();
-      return;
-    }
-    const onChange = (event: MediaQueryListEvent) => {
-      if (event.matches) closeDrawer();
-    };
-    mql.addEventListener('change', onChange);
-    return () => mql.removeEventListener('change', onChange);
-    // 🔴 `closeDrawer`, NOT `drawer` — see the hoist's docstring at its declaration for
-    // why depending on the whole object re-runs this on every scroll. The binding form is
-    // deliberate: it keeps `react-hooks/exhaustive-deps` armed on this effect, where
-    // `drawer.close` would need a disable that also hides future missing dependencies.
-  }, [drawerOpened, closeDrawer]);
-
+  const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
   /**
    * 🔴 THE `< 2 SECTIONS ⇒ NO NAV` COLLAPSE, CARRIED OVER FROM THE TAB STRIP AND
    * RESTATED FOR A RAIL: no rail, and the body takes the FULL container.
@@ -263,48 +218,49 @@ export function AppsPageLayout({
   // side in Mantine v7 (there is no responsive step), which is why
   // `APPS_CONTAINER_GUTTER = 32` is right at every breakpoint, not only at wide ones.
   return (
-    <Container size={APPS_PAGE_CONTAINER_WIDTH} pb="md">
-      <div className={classes.railRow} data-apps-chrome="row">
-        {hasRail && (
-          <aside
-            className={classes.rail}
-            data-apps-chrome="rail"
-            // The WIDTH is inline because the collapse state is React's, and the node
-            // tier reads it off a rendered tree. Only the rail's PRESENCE (the ≥1300px
-            // switch) lives in the stylesheet — see the module stylesheet imported above.
-            //
-            // 🔴 THE STICKY LIVES ON THIS ASIDE — THE FLEX ITEM — NOT ON A DIV INSIDE IT,
-            // AND THE DIFFERENCE IS THE WHOLE FEATURE. `position: sticky` is constrained
-            // to its CONTAINING BLOCK. An earlier revision put it on the inner wrapper,
-            // whose containing block is this aside, and `.railRow { align-items:
-            // flex-start }` shrink-wraps the aside to its content height — so the travel
-            // range was `aside.height − wrapper.height` ≈ 0 and the rail scrolled off with
-            // the page. Measured: viewport top 0 → −600 after a 600px scroll, i.e. fully
-            // inert, which is WORSE than the tab strip it replaced (that could at least
-            // never be scrolled past).
-            //
-            // A sticky FLEX ITEM's containing block is the flex CONTAINER, which is
-            // full-height, so it travels the length of the row. `alignSelf: 'flex-start'`
-            // keeps it shrink-wrapped vertically while it does. This is exactly what
-            // `CollectionsLayout` does (`.container { align-items: flex-start }` +
-            // `.sidebar { position: sticky; align-self: flex-start }`) — the precedent
-            // this component's own docstring already cites.
-            //
-            // `top` follows the subnav's real bottom edge rather than a fixed header
-            // offset: the global subnav hides by TRANSLATING, so it keeps its layout box
-            // and a static `top` strands the rail a subnav-height below where it belongs.
-            // Both in-repo rail precedents pin to this pair; do not substitute a constant.
-            style={{
-              width: collapsed ? APPS_RAIL_COLLAPSED_WIDTH : APPS_RAIL_WIDTH,
-              position: 'sticky',
-              top: subnavBottom + SUBNAV_STICKY_GAP,
-              alignSelf: 'flex-start',
-            }}
-          >
-            {/* 🔴 THE RAIL'S PAINTED SURFACE GOES HERE — ON THE LAYOUT'S OWN WRAPPER, NOT
-                INSIDE `AppsRailNavView`. That component is also rendered into the mobile
-                `Drawer` below, which is already a panel; a surface inside it would be a
-                panel within a panel. This is the existing wrapper, not a new node — the
+    <AppsHeaderSlotContext.Provider value={headerSlot}>
+      <Container size={APPS_PAGE_CONTAINER_WIDTH} pb="md">
+        <div className={classes.railRow} data-apps-chrome="row">
+          {hasRail && (
+            <aside
+              className={classes.rail}
+              data-apps-chrome="rail"
+              // The WIDTH is inline because the collapse state is React's, and the node
+              // tier reads it off a rendered tree. Only the rail's PRESENCE (the ≥1300px
+              // switch) lives in the stylesheet — see the module stylesheet imported above.
+              //
+              // 🔴 THE STICKY LIVES ON THIS ASIDE — THE FLEX ITEM — NOT ON A DIV INSIDE IT,
+              // AND THE DIFFERENCE IS THE WHOLE FEATURE. `position: sticky` is constrained
+              // to its CONTAINING BLOCK. An earlier revision put it on the inner wrapper,
+              // whose containing block is this aside, and `.railRow { align-items:
+              // flex-start }` shrink-wraps the aside to its content height — so the travel
+              // range was `aside.height − wrapper.height` ≈ 0 and the rail scrolled off with
+              // the page. Measured: viewport top 0 → −600 after a 600px scroll, i.e. fully
+              // inert, which is WORSE than the tab strip it replaced (that could at least
+              // never be scrolled past).
+              //
+              // A sticky FLEX ITEM's containing block is the flex CONTAINER, which is
+              // full-height, so it travels the length of the row. `alignSelf: 'flex-start'`
+              // keeps it shrink-wrapped vertically while it does. This is exactly what
+              // `CollectionsLayout` does (`.container { align-items: flex-start }` +
+              // `.sidebar { position: sticky; align-self: flex-start }`) — the precedent
+              // this component's own docstring already cites.
+              //
+              // `top` follows the subnav's real bottom edge rather than a fixed header
+              // offset: the global subnav hides by TRANSLATING, so it keeps its layout box
+              // and a static `top` strands the rail a subnav-height below where it belongs.
+              // Both in-repo rail precedents pin to this pair; do not substitute a constant.
+              style={{
+                width: collapsed ? APPS_RAIL_COLLAPSED_WIDTH : APPS_RAIL_WIDTH,
+                position: 'sticky',
+                top: subnavBottom + SUBNAV_STICKY_GAP,
+                alignSelf: 'flex-start',
+              }}
+            >
+              {/* 🔴 THE RAIL'S PAINTED SURFACE GOES HERE — ON THE LAYOUT'S OWN WRAPPER, NOT
+                INSIDE `AppsRailNavView`. That component is also rendered into the section
+                switcher's popover (`AppsSectionsMenu`), which is already a panel; a surface
+                inside it would be a panel within a panel. This is the existing wrapper, not a new node — the
                 vertical-geometry pins are measured against this DOM shape.
 
                 The class is layout-NEUTRAL by construction (`margin: -8px` cancelling
@@ -314,8 +270,8 @@ export function AppsPageLayout({
                 asserts the nav's rect to the pixel. The full constraint list — and the
                 measured red the naive `border` + `padding` form produces — is on the class
                 itself in `src/components/Apps/AppsPageLayout.module.scss`. */}
-            <div className={classes.railSurface} data-apps-chrome="rail-surface">
-              {/* ⚠️ THE TOGGLE SITS INSIDE THE RAIL, NOT IN THE GUTTER — a deliberate
+              <div className={classes.railSurface} data-apps-chrome="rail-surface">
+                {/* ⚠️ THE TOGGLE SITS INSIDE THE RAIL, NOT IN THE GUTTER — a deliberate
                   deviation from `CollectionsLayout`, which absolutely-positions its
                   toggle at `right: -32px`. That works there because the gutter it
                   overhangs is 8px of a card's margin; a gutter toggle here
@@ -330,44 +286,43 @@ export function AppsPageLayout({
                   It is now passed INTO the nav as `headerAction` and shares that
                   heading's row. Two consequences worth stating because neither is
                   visible from this call site:
-                    • the mobile `Drawer` below renders the same component and does NOT
-                      pass an action, so it gets no toggle — the drawer is always full
-                      width and has nothing to collapse. That is why this is a prop and
-                      not a flag inside the nav.
+                    • the section switcher's popover renders the same component and does
+                      NOT pass an action, so it gets no toggle — it has nothing to collapse.
+                      That is why this is a prop and not a flag inside the nav.
                     • `AppsRailNavView` owns the heading, so the row's padding and its
                       collapsed centring live there, not here. */}
-              <AppsRailNavView
-                sections={sections}
-                currentPath={router.pathname}
-                collapsed={collapsed}
-                headerAction={
-                  <Tooltip
-                    label={collapsed ? 'Expand navigation' : 'Collapse navigation'}
-                    position="right"
-                    openDelay={300}
-                  >
-                    <LegacyActionIcon
-                      variant="subtle"
-                      color="gray"
-                      onClick={toggle}
-                      aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'}
-                      aria-expanded={!collapsed}
+                <AppsRailNavView
+                  sections={sections}
+                  currentPath={router.pathname}
+                  collapsed={collapsed}
+                  headerAction={
+                    <Tooltip
+                      label={collapsed ? 'Expand navigation' : 'Collapse navigation'}
+                      position="right"
+                      openDelay={300}
                     >
-                      {collapsed ? (
-                        <IconLayoutSidebarLeftExpand size={18} />
-                      ) : (
-                        <IconLayoutSidebarLeftCollapse size={18} />
-                      )}
-                    </LegacyActionIcon>
-                  </Tooltip>
-                }
-              />
-              {railFooter?.({ collapsed })}
-            </div>
-          </aside>
-        )}
+                      <LegacyActionIcon
+                        variant="subtle"
+                        color="gray"
+                        onClick={toggle}
+                        aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'}
+                        aria-expanded={!collapsed}
+                      >
+                        {collapsed ? (
+                          <IconLayoutSidebarLeftExpand size={18} />
+                        ) : (
+                          <IconLayoutSidebarLeftCollapse size={18} />
+                        )}
+                      </LegacyActionIcon>
+                    </Tooltip>
+                  }
+                />
+                {railFooter?.({ collapsed })}
+              </div>
+            </aside>
+          )}
 
-        {/* 🔴 THE BODY COLUMN'S GEOMETRY IS AN INLINE STYLE, NOT `flex-1 min-w-0`, AND
+          {/* 🔴 THE BODY COLUMN'S GEOMETRY IS AN INLINE STYLE, NOT `flex-1 min-w-0`, AND
             THAT IS NOT A STYLE PREFERENCE. Tailwind utilities live in the UNLAYERED
             cascade that `_document`'s `@layer tailwind-preflight, theme, mantine, modules`
             declaration sits above, so they work in production — but they are a SEPARATE
@@ -379,14 +334,16 @@ export function AppsPageLayout({
             never renders. The two numbers this layout exists to guarantee are the rail's
             width and the body's; neither may depend on a stylesheet that can be absent.
             Presentation (colours, hover, spacing inside the rail) stays on utilities. */}
-        <div style={{ flex: '1 1 0%', minWidth: 0 }} data-apps-chrome="body-column">
-          {/* `xl` (32px), not `lg` (20px). The ONLY thing telling a viewer where the
+          <div style={{ flex: '1 1 0%', minWidth: 0 }} data-apps-chrome="body-column">
+            {/* `xl` (32px), not `lg` (20px). The ONLY thing telling a viewer where the
               header ends and the page begins is the size of this gap relative to the
               `md` (16px) gap INSIDE the band. At `lg` that contrast was 20 vs 16 —
               measured off a render, four pixels, which is not a grouping anyone
               perceives. `xl` makes it 32 vs 16, a clean 2:1. */}
-          <Stack gap="xl">
-            {/*
+            {/* `workspace` tightens this gap on a phone only (the module class), so the body
+              starts right under the title row there. */}
+            <Stack gap="xl" className={workspace ? classes.workspaceStack : undefined}>
+              {/*
               🔴 NO `borderBottom` here. It was once a DOUBLE RULE (Mantine's `Tabs.List`
               already drew its own bottom border, so this band's hairline landed ~8px
               below it). The tab strip is gone, so there is no second rule to duplicate —
@@ -397,43 +354,81 @@ export function AppsPageLayout({
                   rule-less band must not have.
                 - `gap="md"` (16px) INSIDE the band, vs the parent `Stack gap="xl"`
                   (32px) from the band to the content — the title is measurably closer to
-                  the drawer trigger above it than to the body below.
+                  what is above it in the band than to the body below.
               🔴 THIS PAIR IS THE GROUPING. Change either number and the title starts
               floating; the vertical padding around the band is free to move, these two
               are not.
             */}
-            <div className={hasHeader ? undefined : classes.bandBare}>
-              <Stack gap="md" data-apps-chrome="band">
-                {hasRail && (
-                  <div className={classes.railDrawerTrigger} data-apps-chrome="drawer-trigger">
-                    <Button
-                      variant="default"
-                      size="compact-sm"
-                      leftSection={<IconMenu2 size={16} />}
-                      onClick={drawer.open}
-                    >
-                      App sections
-                    </Button>
-                  </div>
-                )}
-                {hasHeader &&
-                  bounded(
-                    <Group justify="space-between" align="flex-end" wrap="nowrap" gap="md">
-                      <Stack gap={4} style={{ minWidth: 0 }}>
-                        {title && <Title order={2}>{title}</Title>}
-                        {subtitle && (
-                          <Text c="dimmed" size="sm">
-                            {subtitle}
-                          </Text>
-                        )}
-                      </Stack>
-                      {actions && <div style={{ flexShrink: 0 }}>{actions}</div>}
-                    </Group>
+              <div className={hasHeader ? undefined : classes.bandBare}>
+                <Stack gap="md" data-apps-chrome="band">
+                  {/* A title-less page's section switcher, named after the current section.
+                    Shown only below the rail's breakpoint (the stylesheet), where the rail is
+                    hidden; a titled page's switcher is its title. */}
+                  {hasRail && !title && (
+                    <div className={classes.sectionsTrigger} data-apps-chrome="sections-fallback">
+                      <AppsSectionsMenu
+                        sections={sections}
+                        currentPath={router.pathname}
+                        label={activeAppsSection(router.pathname)?.label ?? 'Apps'}
+                        variant="compact"
+                        footer={railFooter?.({ collapsed: false })}
+                      />
+                    </div>
                   )}
-              </Stack>
-            </div>
+                  {hasHeader &&
+                    bounded(
+                      <Group
+                        justify="space-between"
+                        align={workspace ? 'center' : 'flex-end'}
+                        wrap="nowrap"
+                        gap="md"
+                        className={workspace ? classes.workspaceHeaderRow : undefined}
+                      >
+                        <Stack
+                          gap={4}
+                          style={{ minWidth: 0 }}
+                          className={workspace ? classes.workspaceTitle : undefined}
+                        >
+                          {title &&
+                            (hasRail ? (
+                              <AppsSectionsMenu
+                                sections={sections}
+                                currentPath={router.pathname}
+                                label={title}
+                                variant="title"
+                                footer={railFooter?.({ collapsed: false })}
+                              />
+                            ) : (
+                              <Title order={2}>{title}</Title>
+                            ))}
+                          {subtitle && (
+                            <Text
+                              c="dimmed"
+                              size="sm"
+                              className={workspace ? classes.workspaceSubtitle : undefined}
+                            >
+                              {subtitle}
+                            </Text>
+                          )}
+                        </Stack>
+                        {actions && <div style={{ flexShrink: 0 }}>{actions}</div>}
+                        {/* The workspace's header controls are portalled in here (see
+                          `useAppsHeaderSlot`): the app switcher, plus Chat | Preview on a phone.
+                          It may shrink, so a long app name truncates instead of pushing the
+                          title off the row. */}
+                        {workspace && (
+                          <div
+                            ref={setHeaderSlot}
+                            className={classes.headerSlot}
+                            data-apps-chrome="header-slot"
+                          />
+                        )}
+                      </Group>
+                    )}
+                </Stack>
+              </div>
 
-            {/*
+              {/*
               The BODY, optionally capped. 🔴 THE CAP IS HERE, INSIDE THE `Stack gap="xl"`,
               AND NOT ONE LEVEL OUT — that placement is the entire fix. A narrower box
               around the whole column would be a per-page width again; the rail is in a
@@ -444,38 +439,11 @@ export function AppsPageLayout({
               wrapper is a DOM node the vertical-geometry pins would have to be re-derived
               against for no benefit.
             */}
-            {bounded(children)}
-          </Stack>
+              {bounded(children)}
+            </Stack>
+          </div>
         </div>
-      </div>
-
-      {/*
-        THE NARROW-SCREEN FORM. Below `APPS_RAIL_MIN_VIEWPORT` the rail is
-        `display: none` and this drawer is the only route between apps pages — the same
-        shape `CollectionsLayout` uses, and the same shape `AccountLayout` uses for its
-        mobile index.
-
-        It is rendered unconditionally (closed) rather than behind a media-query hook,
-        for the reason written out on the stylesheet: a hook has no server answer, and a
-        differing tree between the SSR render and the first client paint is the hydration
-        mismatch this surface has already paid for once.
-      */}
-      {hasRail && (
-        <Drawer
-          opened={drawerOpened}
-          onClose={drawer.close}
-          size="xs"
-          title="App sections"
-          classNames={{ body: 'px-2' }}
-        >
-          <AppsRailNavView
-            sections={sections}
-            currentPath={router.pathname}
-            onNavigate={drawer.close}
-          />
-          {railFooter?.({ collapsed: false })}
-        </Drawer>
-      )}
-    </Container>
+      </Container>
+    </AppsHeaderSlotContext.Provider>
   );
 }

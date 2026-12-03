@@ -31,10 +31,11 @@ import {
   withSharedClickhouseFallback,
 } from '~/server/services/downloads-clickhouse';
 import { dbRead, dbWrite } from '~/server/db/client';
-import { hasBlockMarkerSql } from '~/server/common/image-visibility';
+import { hasBlockMarkerSql, ownerMediaAllowedSql } from '~/server/common/image-visibility';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
 import { readImageTagsViaKysely } from '~/server/redis/image-tags.reads';
 import { userImageVideoCountQuery } from '~/server/redis/user-image-video-count.sql';
+import { imageResourcesQuery } from '~/server/redis/image-resources.sql';
 import { getDbWithoutLagBatch } from '~/server/db/db-lag-helpers';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { REDIS_KEYS, redis, type RedisKeyTemplateCache } from '~/server/redis/client';
@@ -61,6 +62,7 @@ import { getWithheldCosmeticIds } from '~/server/services/creator-shop-withheld'
 import { visibleReviewSql } from '~/server/services/resourceReview.visibility';
 import type { CachedObject } from '~/server/utils/cache-helpers';
 import { createCachedObject } from '~/server/utils/cache-helpers';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { getImageTagRows } from '~/server/redis/image-tag-rows';
 import { getImageTagGateIds } from '~/server/redis/image-tag-gate-ids';
 import { L1_CACHE_BYTE_BUDGETS } from '~/server/redis/l1-cache-budget';
@@ -87,6 +89,7 @@ import {
   TagSource,
   TagType,
 } from '~/shared/utils/prisma/enums';
+import { isOrnamentData } from '~/shared/utils/ornament';
 import { isDefined } from '~/utils/type-guards';
 import { styleTags, subjectTags } from '~/libs/tags';
 
@@ -255,10 +258,12 @@ export const lookupOwnedSticker = async (ids: number[], fromWrite?: boolean) => 
   const db = fromWrite ? dbWrite : dbRead;
   const owned = await db.userCosmetic.findMany({
     where: { userId: { in: goodIds }, cosmetic: { type: CosmeticType.Sticker } },
-    select: { userId: true, cosmeticId: true },
+    select: { userId: true, cosmeticId: true, cosmetic: { select: { data: true } } },
   });
-  return owned.reduce((acc, { userId, cosmeticId }) => {
+  // Tree Farm ornaments hang on trees only, so the chat send and the sticker pickers never see them.
+  return owned.reduce((acc, { userId, cosmeticId, cosmetic }) => {
     acc[userId] ??= { userId, cosmeticIds: [] };
+    if (isOrnamentData(cosmetic?.data)) return acc;
     if (!acc[userId].cosmeticIds.includes(cosmeticId)) acc[userId].cosmeticIds.push(cosmeticId);
     return acc;
   }, {} as Record<number, UserOwnedStickerLookup>);
@@ -344,16 +349,26 @@ export async function lookupProfilePictures(ids: (number | undefined)[], fromWri
     WHERE u.id IN (${Prisma.join(goodIds)})
       AND ${servableProfilePictureSql}
   `;
-  return Object.fromEntries(profilePictures.map((x) => [x.userId, x]));
+  return Object.fromEntries(profilePictures.map((x) => [x.userId, imageForViewer(x, false)]));
 }
 
-export const profilePictureCache = createCachedObject<ProfileImage>({
+const profilePictureRawCache = createCachedObject<ProfileImage>({
   key: REDIS_KEYS.CACHES.PROFILE_PICTURES,
   idKey: 'userId',
   staleWhileRevalidate: false, // To avoid delay in creator seeing their new profile picture
   lookupFn: (ids, fromWrite) => lookupProfilePictures(ids as (number | undefined)[], fromWrite),
   ttl: CacheTTL.day,
 });
+/** Strips on read as well as on fill, so what it serves does not depend on how the entry was filled. */
+export const profilePictureCache = {
+  ...profilePictureRawCache,
+  fetch: async (...args: Parameters<typeof profilePictureRawCache.fetch>) => {
+    const pictures = await profilePictureRawCache.fetch(...args);
+    return Object.fromEntries(
+      Object.entries(pictures).map(([id, picture]) => [id, imageForViewer(picture, false)])
+    ) as typeof pictures;
+  },
+};
 
 type EntityCosmeticLookupRaw = {
   equippedToId: number;
@@ -1004,7 +1019,13 @@ export const userModel3DCountPublicCache = createUserContentCountCache<UserModel
   `
 );
 
-type UserImageVideoCount = { id: number; imageCount: number; videoCount: number };
+type UserImageVideoCount = {
+  id: number;
+  imageCount: number;
+  videoCount: number;
+  /** Absent on an entry cached before songs were counted. */
+  audioCount?: number;
+};
 export const userImageVideoCountCache = createUserContentCountCache<UserImageVideoCount>(
   'imageVideoCount',
   async (userIds, fromWrite) =>
@@ -1171,6 +1192,7 @@ export const userCollectionCountCache = createUserContentCountCache<UserCollecti
     WHERE "userId" IN (${Prisma.join(userIds)})
       AND "read" = 'Public'
       AND availability != 'Private'
+      AND "type" IS DISTINCT FROM 'Music'
     GROUP BY "userId"
   `
 );
@@ -1184,6 +1206,7 @@ export const userCollectionCountSfwCache = createUserContentCountCache<UserColle
     WHERE "userId" IN (${Prisma.join(userIds)})
       AND "read" = 'Public'
       AND availability != 'Private'
+      AND "type" IS DISTINCT FROM 'Music'
       AND ("nsfwLevel" & ${sfwBrowsingLevelsFlag}) != 0
     GROUP BY "userId"
   `
@@ -1198,6 +1221,7 @@ export const userCollectionCountPublicCache = createUserContentCountCache<UserCo
     WHERE "userId" IN (${Prisma.join(userIds)})
       AND "read" = 'Public'
       AND availability != 'Private'
+      AND "type" IS DISTINCT FROM 'Music'
       AND ("nsfwLevel" & ${publicBrowsingLevelsFlag}) != 0
     GROUP BY "userId"
   `
@@ -1284,6 +1308,7 @@ type UserContentOverview = {
   modelCount: number;
   imageCount: number;
   videoCount: number;
+  audioCount: number;
   postCount: number;
   articleCount: number;
   bountyCount: number;
@@ -1316,6 +1341,7 @@ function mergeOverviewResults(
         postCount: postCounts[id]?.postCount ?? 0,
         imageCount: imageVideoCounts[id]?.imageCount ?? 0,
         videoCount: imageVideoCounts[id]?.videoCount ?? 0,
+        audioCount: imageVideoCounts[id]?.audioCount ?? 0,
         articleCount: articleCounts[id]?.articleCount ?? 0,
         bountyCount: bountyCounts[id]?.bountyCount ?? 0,
         bountyEntryCount: bountyEntryCounts[id]?.bountyEntryCount ?? 0,
@@ -1588,7 +1614,8 @@ export const imageMetadataCache = createCachedObject<ImageWithMetadata>({
 /** The thumbnail rows `thumbnailCache` hands out. */
 export const thumbnailRowsSql = (thumbnailIds: (number | string)[]) => Prisma.sql`
   SELECT id, url, width, height, "nsfwLevel", cast(metadata->'parentId' as int) as "parentId",
-    ${hasBlockMarkerSql('Image')} AS "blockMarked"
+    ${hasBlockMarkerSql('Image')} AS "blockMarked",
+    ${ownerMediaAllowedSql('Image')} AS "ownerMediaAllowed"
   FROM "Image"
   WHERE id IN (${Prisma.join(thumbnailIds)})
 `;
@@ -1600,6 +1627,8 @@ export type ThumbnailCacheItem = {
   height: number | null;
   nsfwLevel: NsfwLevel;
   blockMarked: boolean;
+  /** `ownerMediaAllowed`; absent on an entry cached before it was read, which counts as false. */
+  ownerMediaAllowed?: boolean;
   parentId?: number;
 };
 
@@ -1635,6 +1664,7 @@ export const thumbnailCache = createCachedObject<ThumbnailCacheItem>({
         height: number | null;
         nsfwLevel: NsfwLevel;
         blockMarked: boolean;
+        ownerMediaAllowed: boolean;
         parentId: number;
       }[]
     >(thumbnailRowsSql(thumbnailIds));
@@ -2032,24 +2062,9 @@ export const imageResourcesCache = createCachedObject<ImageResourcesCacheItem>({
     // image-resource-use-write Flipt flag forces reads to the writer.
     const forceWrite = fromWrite || (await isFlipt(FLIPT_FEATURE_FLAGS.IMAGE_RESOURCE_USE_WRITE));
     const db = forceWrite ? dbWrite : await getDbWithoutLagBatch('imageResource', imageIds);
-    const resources = await db.$queryRaw<ImageResourceCacheItem[]>`
-      SELECT
-        ir."imageId",
-        ir."modelVersionId",
-        ir.strength,
-        ir.detected,
-        m.id as "modelId",
-        m.name as "modelName",
-        m.type as "modelType",
-        mv.name as "versionName",
-        mv."baseModel",
-        m.poi,
-        m.minor
-      FROM "ImageResourceNew" ir
-      JOIN "ModelVersion" mv ON ir."modelVersionId" = mv.id
-      JOIN "Model" m ON mv."modelId" = m.id
-      WHERE ir."imageId" IN (${Prisma.join(imageIds)})
-    `;
+    // Ordered by image then model version: the grouping below keeps row order, and that order is
+    // the cached order (`modelVersionIds`, and the first Checkpoint's `baseModel`).
+    const resources = await db.$queryRaw<ImageResourceCacheItem[]>(imageResourcesQuery(imageIds));
 
     // Group resources by imageId
     const grouped = resources.reduce((acc, resource) => {

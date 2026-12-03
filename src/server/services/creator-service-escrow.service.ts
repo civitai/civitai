@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { isSafeToRetry } from '@civitai/buzz';
 import { dbWrite } from '~/server/db/client';
-import { liveFile } from '~/server/services/creator-service-deal-file-sql';
+import { fileImageGone, liveFile } from '~/server/services/creator-service-deal-file-sql';
 import { logToAxiom } from '~/server/logging/client';
 import {
   serviceDealExhaustedLegsGauge,
@@ -124,17 +124,27 @@ export async function claimRefund(tx: Db, dealId: number) {
 /** Why a deal went to the moderators instead of being paid out. */
 export const SELLER_UNAVAILABLE = SERVICE_DEAL_HOLD_REASONS.sellerUnavailable;
 export const FINAL_SCAN_FAILED = SERVICE_DEAL_HOLD_REASONS.finalScanFailed;
+export const FINAL_IMAGE_GONE = SERVICE_DEAL_HOLD_REASONS.finalImageGone;
 /** Only these: the deal view hides exactly this list from the parties. */
 type ServiceDealHoldReason =
   (typeof SERVICE_DEAL_HOLD_REASONS)[keyof typeof SERVICE_DEAL_HOLD_REASONS];
 
 /**
- * The deal's current round has at least one final, and every final in it is Ready and passed
- * scanning: a final not yet Ready blocks, as it blocks delivery (`dealReadyToDeliver`). The
- * buyer downloads the finals only once the deal completes, so completing it and paying the seller
- * both wait on this. `deal` names the deal row in the surrounding statement.
+ * The deal's current round has at least one final, and every final in it is Ready, passed scanning
+ * and none of its scanned images is gone (`fileImageGone`): a final not yet Ready blocks, as it blocks
+ * delivery (`dealReadyToDeliver`). The buyer downloads the finals only once the deal completes, so
+ * completing it and paying the seller both wait on this. `deal` names the deal row in the surrounding statement.
  */
-export const dealFinalsClear = (deal: Prisma.Sql = Prisma.sql`"ServiceDeal"`) => Prisma.sql`(
+export const dealFinalsClear = (
+  deal: Prisma.Sql = Prisma.sql`"ServiceDeal"`,
+  {
+    imageGone = true,
+    ...options
+  }: NonNullable<Parameters<typeof fileImageGone>[1]> & {
+    /** False: a final whose scanned image is gone still counts as clear. */
+    imageGone?: boolean;
+  } = {}
+) => Prisma.sql`(
   EXISTS (
     SELECT 1 FROM "ServiceDealFile" f
     WHERE f."dealId" = ${deal}."id" AND f."round" = ${deal}."revisionsUsed"
@@ -145,7 +155,9 @@ export const dealFinalsClear = (deal: Prisma.Sql = Prisma.sql`"ServiceDeal"`) =>
     WHERE f."dealId" = ${deal}."id" AND f."round" = ${deal}."revisionsUsed"
       AND f."kind" = 'Final'::"ServiceDealFileKind" AND ${liveFile(Prisma.sql`f`)}
       AND (f."scanStatus" <> 'Passed'::"ServiceDealFileScanStatus"
-        OR f."status" <> 'Ready'::"ServiceDealFileStatus")
+        OR f."status" <> 'Ready'::"ServiceDealFileStatus"${
+          imageGone ? Prisma.sql` OR ${fileImageGone(Prisma.sql`f`, options)}` : Prisma.empty
+        })
   )
 )`;
 
@@ -225,14 +237,27 @@ export async function claimRelease(tx: Db, dealId: number): Promise<'held' | boo
   const releasable = Prisma.sql`"id" = ${dealId}::int AND "status" = 'Completed'::"ServiceDealStatus"
       AND "releaseAt" <= now() AND "settledAt" IS NULL AND "heldAt" IS NOT NULL`;
   const unclaimed = Prisma.sql`${releasable} AND ${noReleaseLeg}`;
-  // Finals that have not all passed scanning are never paid for, whatever a moderator decided.
+  // Finals that have not all passed scanning are never paid for, whatever a moderator decided. Our
+  // own scan-copy delete still settling does not hold the deal: the claim below waits for it, and a
+  // settle that never lands holds once its window ends.
   if (
     await holdForReview(
       tx,
       dealId,
       FINAL_SCAN_FAILED,
       Prisma.sql`${unclaimed}
-      AND NOT ${dealFinalsClear(Prisma.sql`d`)}`
+      AND NOT ${dealFinalsClear(Prisma.sql`d`, { exceptSettling: true, imageGone: false })}`
+    )
+  )
+    return 'held';
+  // Every final passed, but one lost an image it was scanned with.
+  if (
+    await holdForReview(
+      tx,
+      dealId,
+      FINAL_IMAGE_GONE,
+      Prisma.sql`${unclaimed}
+      AND NOT ${dealFinalsClear(Prisma.sql`d`, { exceptSettling: true })}`
     )
   )
     return 'held';
@@ -270,7 +295,7 @@ export async function claimRelease(tx: Db, dealId: number): Promise<'held' | boo
     FROM "ServiceDeal" d
     JOIN "ServiceDealTransaction" h
       ON h."dealId" = d."id" AND h."leg" = 'Hold'::"ServiceDealLeg" AND h."transactionId" IS NOT NULL
-    WHERE d."id" = ${dealId}::int
+    WHERE d."id" = ${dealId}::int AND ${dealFinalsClear(Prisma.sql`d`)}
     ON CONFLICT ("dealId", "leg") DO NOTHING`;
   return claimed > 0;
 }

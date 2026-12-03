@@ -14,6 +14,13 @@ export type AppAccessReviewSource = (typeof APP_ACCESS_REVIEW_SOURCES)[number];
 export const APP_ACCESS_REQUEST_DECISIONS = ['approved', 'declined'] as const;
 export type AppAccessRequestDecision = (typeof APP_ACCESS_REQUEST_DECISIONS)[number];
 
+/**
+ * How old an account must be, in days, before `app-access-auto-approve` may approve its request on
+ * submit. A younger account still gets a request, PENDING, for a moderator to decide: the age check
+ * routes it to the queue, it never declines it.
+ */
+export const APP_ACCESS_AUTO_APPROVE_MIN_ACCOUNT_AGE_DAYS = 7;
+
 /** "What do you want to build?" — optional, and short enough to read in a queue. */
 export const APP_ACCESS_WHAT_TO_BUILD_MAX = 2000;
 
@@ -30,3 +37,10 @@ export const APP_ACCESS_REQUESTS_REVIEW_HREF = '/apps/review?tab=access-requests
  * needed). Linked from outside the site (the CLI README), so the name is a public contract: keep it.
  */
 export const REQUEST_ACCESS_PARAM = 'request-access';
+
+/**
+ * `/apps/build?request-access=1&returnTo=<path>`: where an instant approval sends the viewer. Set by
+ * the `/apps` pages that send a viewer without store access to Request access
+ * (`resolveStorePageGate`), and read only through `safeAppsReturnTo`.
+ */
+export const REQUEST_ACCESS_RETURN_TO_PARAM = 'returnTo';

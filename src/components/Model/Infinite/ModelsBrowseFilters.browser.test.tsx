@@ -29,16 +29,16 @@ import { IsClientProvider } from '~/providers/IsClientProvider';
 const mocks = vi.hoisted(() => ({
   requested: [] as Record<string, unknown>[],
   versionRedirect: [] as (boolean | undefined)[],
+  features: {} as Record<string, boolean>,
 }));
 
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
 vi.mock('~/hooks/useIsMobile', async (importOriginal) => ({
   ...(await importOriginal<typeof UseIsMobile>()),
   useIsMobile: () => false,
 }));
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof FeatureFlagsProvider>()),
-  useFeatureFlags: () => ({ imageGeneration: true, canViewNsfw: true }),
+  useFeatureFlags: () => mocks.features,
 }));
 vi.mock('~/providers/BrowserSettingsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof BrowserSettingsProvider>()),
@@ -128,6 +128,7 @@ beforeEach(() => {
   localStorage.clear();
   mocks.requested.length = 0;
   mocks.versionRedirect.length = 0;
+  mocks.features = { imageGeneration: true, canViewNsfw: true };
   router.query = {};
   router.isReady = true;
   router.pathname = '/models';
@@ -351,6 +352,66 @@ describe('/models filters and the address bar', () => {
 
     await expect.poll(() => lastRequest().onSale).toBe(true);
   });
+
+  test('a price range typed in the menu is written to the URL and sent with the feed request', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.fill(page.getByLabelText('Minimum price'), '100');
+    await userEvent.fill(page.getByLabelText('Maximum price'), '500');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect.poll(() => lastRequest().priceMin).toBe(100);
+    expect(lastRequest().priceMax).toBe(500);
+    expect(String(router.query.priceMin)).toBe('100');
+    expect(String(router.query.priceMax)).toBe('500');
+  });
+
+  // A minimum selects paid models and Hide Paid hides them: together the feed would be empty.
+  test('a price clears Hide Paid, and Hide Paid clears the price', async () => {
+    router.query = { hidePaid: 'true' };
+    await mount();
+    await expect.poll(() => lastRequest().hidePaid).toBe(true);
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.fill(page.getByLabelText('Minimum price'), '100');
+    await expect.element(page.getByRole('checkbox', { name: 'Hide Paid' })).not.toBeChecked();
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+    await expect.poll(() => lastRequest().priceMin).toBe(100);
+    expect(lastRequest().hidePaid).toBeUndefined();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters', exact: true }));
+    await userEvent.click(page.getByText('Hide Paid', { exact: true }));
+    await expect.element(page.getByLabelText('Minimum price')).toHaveValue('');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+    await expect.poll(() => lastRequest().hidePaid).toBe(true);
+    expect(lastRequest().priceMin).toBeUndefined();
+  });
+
+  test('a commercial use picked in the menu sends every license value it stands for', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.click(page.getByText('Run on generation services', { exact: true }));
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect
+      .poll(() => [...((lastRequest().allowCommercialUse as string[]) ?? [])].sort())
+      .toEqual(['Rent', 'RentCivit']);
+  });
+
+  // The URL's order is the visitor's, not the menu's.
+  test('a URL carrying a commercial use loads with its chip picked, whatever the order', async () => {
+    router.query = { allowCommercialUse: ['SellMerge', 'Sell'], allowNoCredit: 'true' };
+    await mount();
+
+    await expect.poll(() => lastRequest().allowNoCredit).toBe(true);
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await expect
+      .element(page.getByRole('radio', { name: 'Sell the model or merges' }))
+      .toBeChecked();
+    await expect.element(page.getByRole('checkbox', { name: 'No credit required' })).toBeChecked();
+  });
 });
 
 // The same menu on the pages that keep their filters in the URL (user models) or lock Early Access on
@@ -442,5 +503,58 @@ describe('the Hide Paid notice', () => {
     await mount();
     await expect.poll(() => mocks.requested.length).toBeGreaterThan(0);
     await expect.element(notice()).not.toBeInTheDocument();
+  });
+});
+
+describe('the models toolbar while the semantic search answers a query', () => {
+  // The toolbar alone: the page would run the search itself.
+  const mountToolbar = () =>
+    renderWithProviders(
+      <IsClientProvider>
+        <FiltersProvider>
+          <ModelFeedFilters />
+        </FiltersProvider>
+      </IsClientProvider>
+    );
+  const periodNotice = () => page.getByRole('button', { name: 'Period filter disabled' });
+
+  beforeEach(() => {
+    mocks.features = { modelFeedSearch: true, canViewNsfw: true };
+    router.query = { query: 'anime' };
+  });
+
+  test('sorts by Best match until another sort is picked, which goes to its own URL param', async () => {
+    await mountToolbar();
+    await userEvent.click(page.getByRole('button', { name: 'Best match' }));
+    await userEvent.click(page.getByRole('menuitem', { name: 'Most Liked' }));
+
+    const written = router.replace.mock.calls.at(-1)?.[0];
+    expect(written.query).toMatchObject({ query: 'anime', searchSort: 'Most Liked' });
+    // The saved feed sort is not the search's.
+    expect(written.query).not.toHaveProperty('sort');
+  });
+
+  test('shows the sort the URL holds', async () => {
+    router.query = { query: 'anime', searchSort: 'Most Downloaded' };
+    await mountToolbar();
+    await expect.element(page.getByRole('button', { name: 'Most Downloaded' })).toBeVisible();
+  });
+
+  test('shows Best match for a sort it does not offer', async () => {
+    router.query = { query: 'anime', searchSort: 'Bogus' };
+    await mountToolbar();
+    await expect.element(page.getByRole('button', { name: 'Best match' })).toBeVisible();
+  });
+
+  test('drops the period-disabled notice, which the keyword search keeps', async () => {
+    await mountToolbar();
+    await expect.element(page.getByRole('button', { name: 'Best match' })).toBeVisible();
+    expect(periodNotice().query()).toBeNull();
+  });
+
+  test('control: without the flag the keyword search shows the period-disabled notice', async () => {
+    mocks.features = { canViewNsfw: true };
+    await mountToolbar();
+    await expect.element(periodNotice()).toBeVisible();
   });
 });

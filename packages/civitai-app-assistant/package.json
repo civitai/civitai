@@ -6,6 +6,9 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./theme-evidence": "./src/theme-evidence.ts"
+    "./theme-evidence": "./src/theme-evidence.ts",
+    "./native-dialogs": "./src/native-dialogs.ts",
+    "./build-check": "./src/build-check.ts",
+    "./sdk-floor": "./src/sdk-floor.ts"
   }
 }

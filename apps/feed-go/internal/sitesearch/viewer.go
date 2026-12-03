@@ -57,29 +57,22 @@ type Session struct {
 	ShowNsfw      bool
 	// CanViewNsfw is the request's `canViewNsfw` feature (browsing.CanViewNsfw).
 	CanViewNsfw bool
+	// KeyUser marks a signed-in user read through an API key that is not a full-scope personal key
+	// (FEED_GO_SEARCH_SERVE_OAUTH_KEY: an OAuth client's key, an `Access` token;
+	// FEED_GO_SEARCH_SERVE_SCOPED_KEY: a cached scoped key, a `System` key, a `User` key holding Full
+	// plus another bit). The handler's
+	// restOwnerOrModeratorViewer reads no one for it and restModeratorViewer withholds the moderator
+	// flag (rest-viewer.ts, full-user-credential.ts), so the viewer has neither UserID nor IsModerator;
+	// the features and the browsing level (getFeatureFlagsLazy, getRequestBrowsingLevel,
+	// requestDomainBrowsingLevelCap) still read the session user as the wrapper resolved it, so
+	// IsModerator, BrowsingLevel and ShowNsfw above are that user's.
+	KeyUser bool
 }
 
-// ViewerLevel is getRequestBrowsingLevel (src/server/utils/browsing-level.ts, getServerBrowsingLevel):
-// where NSFW is not viewable, SFW signed in and PG signed out; elsewhere the saved level (held to the
-// selectable levels unless a moderator's) when showNsfw is on and the level is set, else PG.
+// ViewerLevel is getRequestBrowsingLevel for a session (browsing.RequestLevel, which model.getAll's
+// absent-level fill reads too).
 func ViewerLevel(s Session) int {
-	if !s.CanViewNsfw {
-		if s.SignedIn {
-			return browsing.SFWLevels
-		}
-		return browsing.PublicLevels
-	}
-	if !s.SignedIn {
-		return browsing.PublicLevels
-	}
-	saved := s.BrowsingLevel
-	if saved != 0 && !s.IsModerator {
-		saved = browsing.OnlySelectable(saved)
-	}
-	if s.ShowNsfw && saved != 0 {
-		return saved
-	}
-	return browsing.PublicLevels
+	return browsing.RequestLevel(s.SignedIn, s.IsModerator, s.BrowsingLevel, s.ShowNsfw, s.CanViewNsfw)
 }
 
 // ViewerOf is the handler's SiteSearchViewer for a session.
@@ -93,13 +86,16 @@ func ViewerOf(s Session) Viewer {
 		// !Flags.intersects(level, nsfwBrowsingLevelsFlag)
 		ShowSfwFace: level&browsing.NSFWLevels == 0,
 	}
-	if s.SignedIn {
+	// restOwnerOrModeratorViewer / restModeratorViewer: a key user (KeyUser) is neither owner nor
+	// moderator.
+	if s.SignedIn && !s.KeyUser {
 		v.UserID = s.ID
 		v.IsModerator = s.IsModerator
 	}
-	// collectionImageLevelFor: only where the site caps nothing, for a signed-in non-moderator, and only
-	// when the level is not every level (effectiveBrowsingCeiling(all, level) = all & level).
-	if cap == 0 && s.SignedIn && !s.IsModerator {
+	// collectionImageLevelFor: only where the site caps nothing, for a signed-in non-moderator (the
+	// handler's restModeratorViewer flag, v.IsModerator), and only when the level is not every level
+	// (effectiveBrowsingCeiling(all, level) = all & level).
+	if cap == 0 && s.SignedIn && !v.IsModerator {
 		if l := browsing.AllLevels & level; l|browsing.AllLevels != l {
 			v.CollectionImageLevel = l
 		}
