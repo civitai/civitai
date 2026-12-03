@@ -30,6 +30,8 @@ import type { NewFeedbackBadge } from '~/components/Apps/appFeedbackInbox';
 import { newFeedbackBadge } from '~/components/Apps/appFeedbackInbox';
 import { ListingCoverThumb, ListingIconThumb } from '~/components/Apps/ListingMediaThumb';
 import { ListingProblemsIndicator } from '~/components/Apps/ListingProblemsIndicator';
+import { useWorkGate, workAssistantHref } from '~/components/Apps/WorkOnAppAction';
+import { WORK_ACTION_LABEL } from '~/shared/constants/app-work.constants';
 import { showModRemovedNotice } from '~/components/Apps/listingPublishingActions';
 import { AppListingScreenshotViewer } from '~/components/Apps/AppListingScreenshotViewer';
 import {
@@ -190,6 +192,28 @@ function ListingName({ row }: { row: MyAppRow }) {
     <Text fw={600} c="dimmed" data-testid={`apps-mine-unlinked-${row.appListingId}`}>
       {row.name}
     </Text>
+  );
+}
+
+/**
+ * "Work on this app": opens the app's code in App Assistant (`/apps/build?work=<slug>`). Every
+ * row here is the viewer's own or an accepted seat, so the link needs no per-row query: it shows
+ * for an on-site listing whose kind lets a version be submitted, to a viewer with App Assistant and
+ * the `app-blocks-work-on-app` flag. The page reads the server's target on arrival and says so when
+ * there is nothing to load yet.
+ */
+function WorkOnAppRowLink({ row }: { row: MyAppRow }) {
+  const offered = useWorkGate();
+  if (!offered || row.kind !== 'onsite' || !row.capabilities.submitVersion) return null;
+  return (
+    <Anchor
+      component={Link}
+      href={workAssistantHref(row.slug)}
+      size="xs"
+      data-testid={`apps-mine-work-${row.appListingId}`}
+    >
+      {WORK_ACTION_LABEL}
+    </Anchor>
   );
 }
 
@@ -372,6 +396,7 @@ function AppTableRow(props: RowRenderProps) {
               <Text size="xs" c="dimmed">
                 {row.slug}
               </Text>
+              <WorkOnAppRowLink row={row} />
             </Stack>
           </Group>
         </Table.Td>
@@ -415,6 +440,7 @@ function AppCardRow(props: RowRenderProps) {
             <Text size="xs" c="dimmed">
               {row.slug}
             </Text>
+            <WorkOnAppRowLink row={row} />
           </Stack>
           <ListingCover row={row} onOpenMedia={props.onOpenMedia} />
         </Group>

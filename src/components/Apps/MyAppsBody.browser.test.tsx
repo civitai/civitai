@@ -44,12 +44,19 @@ const mocks = vi.hoisted(() => ({
   orphansLoading: false,
   appBlocksFlag: true,
   feedbackCounts: undefined as Record<string, number> | undefined,
+  workFlags: {} as Record<string, boolean>,
 }));
 
 vi.mock('~/providers/FeatureFlagsProvider', () => ({
   // The container reads `appBlocks` for the WRITE gate only — the page itself is
   // `appBlocksAuthor`-gated. See the note at its use site.
   useFeatureFlags: () => ({ appBlocks: mocks.appBlocksFlag, appBlocksAuthor: true }),
+  // "Work on this app" reads the optional flags (App Assistant and its own rollout flag).
+  useOptionalFeatureFlags: () => ({
+    appBlocks: mocks.appBlocksFlag,
+    appBlocksAuthor: true,
+    ...mocks.workFlags,
+  }),
 }));
 
 vi.mock('~/utils/trpc', async (importOriginal) => ({
@@ -129,6 +136,7 @@ beforeEach(() => {
   mocks.orphansLoading = false;
   mocks.appBlocksFlag = true;
   mocks.feedbackCounts = undefined;
+  mocks.workFlags = {};
 });
 
 /* ------------------------------------------------------------------ *
@@ -1759,5 +1767,50 @@ describe('the new-feedback badge links each row to its own Feedback tab', () => 
     renderWithProviders(<MyAppsBody />);
     await expect.element(page.getByTestId('apps-mine-row-apl_live')).toBeInTheDocument();
     expect(page.getByTestId('apps-mine-feedback-apl_live').elements()).toHaveLength(0);
+  });
+});
+
+describe('"Work on this app" on each row', () => {
+  const WORK = { appAssistant: true, appBlocksWorkOnApp: true };
+  const SIGNED_IN = { user: { id: 9501, username: 'row_owner' } };
+  const rows = () => [
+    row({ appListingId: 'apl_w_own', kind: 'onsite', role: 'owner', status: 'approved' }),
+    row({ appListingId: 'apl_w_edit', kind: 'onsite', role: 'editor', status: 'pending' }),
+    row({ appListingId: 'apl_w_off', kind: 'offsite', role: 'owner', status: 'approved' }),
+  ];
+  const link = (id: string) => page.getByTestId(`apps-mine-work-${id}`);
+
+  for (const compact of [false, true]) {
+    test(`owner and editor rows of an on-site app link to App Assistant (${
+      compact ? 'card' : 'table'
+    })`, async () => {
+      mocks.workFlags = WORK;
+      renderWithProviders(<MyAppsBodyView rows={rows()} compact={compact} />, SIGNED_IN);
+      await expect.element(link('apl_w_own')).toBeInTheDocument();
+      expect(link('apl_w_own').element().getAttribute('href')).toBe(
+        '/apps/build?work=slug-apl_w_own'
+      );
+      expect(link('apl_w_own').element().textContent).toBe('Work on this app');
+      await expect.element(link('apl_w_edit')).toBeInTheDocument();
+      // An off-site listing has no code here to open.
+      await expect
+        .element(
+          page
+            .getByTestId('apps-mine-row-apl_w_off')
+            .or(page.getByTestId('apps-mine-inactive-row-apl_w_off'))
+        )
+        .toBeInTheDocument();
+      expect(link('apl_w_off').elements()).toHaveLength(0);
+    });
+  }
+
+  test.each([
+    ['the rollout flag is off', { appAssistant: true }],
+    ['the viewer has no App Assistant', { appBlocksWorkOnApp: true }],
+  ] as const)('hidden when %s', async (_why, flags) => {
+    mocks.workFlags = flags;
+    renderWithProviders(<MyAppsBodyView rows={rows()} compact={false} />, SIGNED_IN);
+    await expect.element(page.getByTestId('apps-mine-row-apl_w_own')).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-testid^="apps-mine-work-"]')).toHaveLength(0);
   });
 });

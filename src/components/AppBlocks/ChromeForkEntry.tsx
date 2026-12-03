@@ -1,6 +1,7 @@
 import { IconGitFork } from '@tabler/icons-react';
 
 import { FORK_HOST_SURFACES, useForkGate, useStartFork } from '~/components/Apps/ForkAppAction';
+import { useWorkGate, useWorkTarget } from '~/components/Apps/WorkOnAppAction';
 import { FORK_ACTION_LABEL } from '~/shared/constants/app-fork.constants';
 import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { canAccessAppAssistant } from '~/shared/utils/app-blocks-access';
@@ -41,7 +42,10 @@ export function ChromeForkMenuItem({
 function ChromeForkMenuItemBody({ slug }: { slug: string }) {
   const { detail } = useChromeListingDetail(slug);
   const offered = useForkGate(detail);
-  if (!detail || !offered) return null;
+  // The app's team gets "Work on this app" instead (`ChromeWorkMenuItem`): the same target read,
+  // shared by the query cache.
+  const workTarget = useWorkTarget(detail?.id, useWorkGate() && detail?.kind === 'onsite');
+  if (!detail || !offered || workTarget) return null;
   return <ChromeForkMenuItemAction listingId={detail.id} />;
 }
 
