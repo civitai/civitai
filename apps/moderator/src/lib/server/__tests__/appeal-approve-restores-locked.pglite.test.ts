@@ -81,6 +81,7 @@ const { syncSearchIndex } = await import('../search-index');
 const SCHEMA = `
 -- The real enum, so a write that does not cast to it fails here as it would in production.
 CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
+CREATE TABLE IF NOT EXISTS "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL);
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY,
   "type" TEXT NOT NULL DEFAULT 'image',
@@ -432,6 +433,75 @@ describe('approving an appeal on an image a rule held', () => {
       [IMAGE_ID]
     );
     expect(rows[0]).toEqual({ metadata: { keep: 1 } });
+  });
+});
+
+// Deliberate: approving any review other than the rule's own puts an image a Hold rule still holds
+// back under that Hold. Before deleting this, know that the lift used to strip the rule's keys and
+// put the image live with the Hold never reviewed. Twin of the main app's cases in
+// src/server/services/__tests__/image-block-appeal-flag.behavior.test.ts.
+describe('a lift keeps the review of a rule that still holds the image', () => {
+  const HOLD = 1;
+  const BLOCK = 2;
+  const DELETED = 99;
+  const KEPT = { keep: 1, ruleId: HOLD, ruleReason: 'held' };
+
+  beforeEach(async () => {
+    await db.exec(
+      `ALTER TABLE "Image" ADD COLUMN "minor" BOOLEAN NOT NULL DEFAULT FALSE,
+         ADD COLUMN "poi" BOOLEAN NOT NULL DEFAULT FALSE;
+       INSERT INTO "ModerationRule" (id, action) VALUES (${HOLD}, 'Hold'), (${BLOCK}, 'Block');`
+    );
+  });
+
+  const withRule = (ruleId: number | null, needsReview: string) =>
+    db.query(
+      `UPDATE "Image" SET "needsReview" = $3,
+         metadata = CASE WHEN $2::int IS NULL THEN '{"keep": 1}'::jsonb
+           ELSE jsonb_build_object('ruleId', $2::int, 'ruleReason', 'held', 'keep', 1) END
+       WHERE id = $1`,
+      [IMAGE_ID, ruleId, needsReview]
+    );
+  const row = async () =>
+    (
+      await db.query<{ needsReview: string | null; ingestion: string; metadata: unknown }>(
+        `SELECT "needsReview", "ingestion", "metadata" FROM "Image" WHERE "id" = $1`,
+        [IMAGE_ID]
+      )
+    ).rows[0];
+  const accept = () => acceptImage({ csamReview: true, imageId: IMAGE_ID, userId: 2 });
+
+  it.each(['minor', 'poi', 'appeal', 'tag'])(
+    'accepting out of the %s review puts a Hold back under review',
+    async (review) => {
+      await withRule(HOLD, review);
+      await accept();
+      expect(await row()).toEqual({ needsReview: 'modRule', ingestion: 'Scanned', metadata: KEPT });
+    }
+  );
+
+  it.each([
+    ['a Block rule', BLOCK, 'minor'],
+    ['a deleted rule', DELETED, 'minor'],
+    ['no rule', null, 'minor'],
+    ["the Hold's own review", HOLD, 'modRule'],
+  ])('accepting lifts as before under %s', async (_, ruleId, review) => {
+    await withRule(ruleId, review);
+    await accept();
+    expect(await row()).toEqual({ needsReview: null, ingestion: 'Scanned', metadata: { keep: 1 } });
+  });
+
+  it('an approved appeal puts a Hold back under review', async () => {
+    await withRule(HOLD, 'appeal');
+    await approve();
+    expect(await row()).toEqual({ needsReview: 'modRule', ingestion: 'Scanned', metadata: KEPT });
+  });
+
+  it('an approved appeal lifts as before under a rule edited away from Hold', async () => {
+    await withRule(HOLD, 'appeal');
+    await db.query(`UPDATE "ModerationRule" SET action = 'Block' WHERE id = $1`, [HOLD]);
+    await approve();
+    expect(await row()).toEqual({ needsReview: null, ingestion: 'Scanned', metadata: { keep: 1 } });
   });
 });
 

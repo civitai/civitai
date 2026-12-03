@@ -58,6 +58,11 @@ import { queueDocumentsForImageMinorChanges } from './image-models-reindex';
 import { queueArticlesForCoverImages } from './article-cover-reindex';
 import type { DB } from '@civitai/db-schema/kysely';
 import { confirmedLyricsHoldSql, releaseSongCsamHold } from '@civitai/shared/song-csam-hold';
+import {
+  RULE_HOLD_REVIEW,
+  liftedRuleKeysSql,
+  ruleHoldKeptSql,
+} from '@civitai/shared/rule-hold-review';
 import { csamHeldImageSql } from '@civitai/shared/csam-held';
 
 // The negation of `isFlagOnlyRemaining`, written null-safe: `NOT (needsReview = x AND ...)` is NULL,
@@ -135,9 +140,16 @@ const BANNED_OWNER_BLOCKED = sql<boolean>`("ingestion" = 'Blocked' AND NOT ${CSA
 const KEPT_BY_REMOVE = sql<boolean>`(NOT COALESCE("metadata" ? ${KEPT_HIDE_MARKER}::text, false)
   AND (${MODERATION_BLOCKED} OR (${BANNED_OWNER_BLOCKED} AND ("metadata" -> ${GRACE_PRIOR_INGESTION_KEY}::text) IS NULL)))`;
 
-/** `needsReview` for a row a moderator lifts (an unblock or an approved appeal): the review a grace
- *  block recorded, when lifting does not settle it, else none. The main app's `reviewKeptWhenLiftedSql`. */
+/** A lift puts the row back under its rule's Hold (`ruleHoldKeptSql`). */
+const RULE_HOLD_KEPT = sql<boolean>`${sql.raw(ruleHoldKeptSql('"Image"'))}`;
+/** The metadata keys a lift strips: the rule's, unless its Hold is kept. */
+const LIFTED_RULE_KEYS = sql`${sql.raw(liftedRuleKeysSql('"Image"'))}`;
+
+/** `needsReview` for a row a moderator lifts (an unblock or an approved appeal): its rule's Hold when
+ *  kept, else the review a grace block recorded, when lifting does not settle it, else none. The main
+ *  app's `reviewKeptWhenLiftedSql`. */
 const reviewKeptWhenLifted = sql<string | null>`(CASE
+  WHEN ${RULE_HOLD_KEPT} THEN ${RULE_HOLD_REVIEW}::text
   WHEN "metadata"->>${GRACE_PRIOR_NEEDS_REVIEW_KEY}::text = ANY(${[
   ...REVIEWS_KEPT_WHEN_LIFTED,
 ]}::text[])
@@ -196,9 +208,9 @@ const liftedMetadata = (stripped: RawBuilder<unknown>) => sql`(CASE WHEN ${OWNER
     ${GRACE_PRIOR_NEEDS_REVIEW_KEY}::text, ${reviewKeptWhenLifted}) || ${RATING_KEPT_WHEN_LIFTED}
   ELSE ${stripped} END)`;
 
-/** `metadata` without the rule that held the image; a non-object value is left as it is. */
+/** `metadata` without the rule that held the image, unless its Hold is kept; a non-object value is left as it is. */
 const WITHOUT_RULE_KEYS = sql`(CASE WHEN jsonb_typeof("metadata") = 'object'
-  THEN "metadata" - 'ruleId' - 'ruleReason'
+  THEN "metadata" - ${LIFTED_RULE_KEYS}
   ELSE "metadata" END)`;
 
 const recompute = async (imageId: number) => {
@@ -388,8 +400,8 @@ async function acceptImageUnder(
   // The account-deletion breadcrumbs come off too: a lifted row is not the deletion's to put back.
   const metadataExpr = withoutGraceMarkers(
     nr === 'remixSource'
-      ? sql`(COALESCE("metadata", '{}'::jsonb) - 'ruleId' - 'ruleReason') || '{"remixSourceReviewed": true}'::jsonb`
-      : sql`"metadata" - 'ruleId' - 'ruleReason'`
+      ? sql`(COALESCE("metadata", '{}'::jsonb) - ${LIFTED_RULE_KEYS}) || '{"remixSourceReviewed": true}'::jsonb`
+      : sql`"metadata" - ${LIFTED_RULE_KEYS}`
   );
   // Refused in the statement itself, not off the replica read above. The row lock is taken in a
   // statement of its own first, so the UPDATE reads every refusal (a lyrics hold included) as
