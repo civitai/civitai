@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 export const V3_LAB_LIMITS = {
   perRun: 10,
   perModeratorPerHour: 100,
@@ -26,3 +28,37 @@ export type LabScore =
   | { imageId: number; state: 'failed' }
   /** Not submitted: the breaker tripped or the batch stopped partway. */
   | { imageId: number; state: 'skipped' };
+
+export const V3_LAB_PATH = '/images/v3-lab';
+export const DAY_OPTIONS = [7, 14, 30, 90] as const;
+export const DEFAULT_DAYS = 14;
+export const PAGE_SIZE = 50;
+
+// Query params are hand-editable: anything unrecognised degrades to the default, never a 500.
+export const browseSchema = z.object({
+  days: z.coerce
+    .number()
+    .int()
+    .refine((n) => (DAY_OPTIONS as readonly number[]).includes(n))
+    .catch(DEFAULT_DAYS),
+  /** `<head>@<sha>`; empty = the newest image sourceRef in the window. */
+  ref: z.string().max(200).catch(''),
+  /** Empty = every surface. */
+  surface: z.string().max(64).catch(''),
+  page: z.coerce.number().int().min(1).max(10_000).catch(1),
+});
+export type Browse = z.infer<typeof browseSchema>;
+
+/** What the window holds, for the filter pickers. Names only, no counts. */
+export type BrowseOptions = { refs: string[]; surfaces: string[]; ref: string | null };
+export type DailyRow = { day: string; predicted: number; compared: number; agreed: number };
+/** One cell of V1 × V3: how many predictions had this pair. */
+export type AgreementCell = { v1: string; v3: string; count: number };
+export type DisagreementRow = {
+  imageId: number;
+  surface: string;
+  v1: string;
+  v3: string;
+  confidence: number;
+  createdAt: string;
+};

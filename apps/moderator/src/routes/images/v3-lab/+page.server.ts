@@ -2,13 +2,18 @@ import { fail } from '@sveltejs/kit';
 import { z } from 'zod';
 import type { Actions, PageServerLoad } from './$types';
 import { isSuper, requiresGrant } from '$lib/server/access';
-import { parseForm, parseIdPaste } from '$lib/server/query';
+import { parseForm, parseIdPaste, parseQueryKeys } from '$lib/server/query';
+import { getAgreement, getBrowseOptions, getDaily } from '$lib/server/v3-lab/browse';
 import { loadLabHead, producerHeadSha } from '$lib/server/v3-lab/head';
 import { labDb, resetBreaker, trippedRuns } from '$lib/server/v3-lab/runs';
 import { labEnabled, runLab, type LabRefusal } from '$lib/server/v3-lab/service';
-import { V3_LAB_LIMITS } from '$lib/v3-lab';
+import { V3_LAB_LIMITS, browseSchema } from '$lib/v3-lab';
 
-export const load: PageServerLoad = async ({ locals }) => {
+// Reads only the keys these panels use, so paging the disagreement list (its own endpoint, `./list`)
+// does not rerun them.
+const panelFilters = browseSchema.omit({ page: true });
+
+export const load: PageServerLoad = async ({ locals, url }) => {
   let headSha: string | null = null;
   let headError = false;
   try {
@@ -17,7 +22,8 @@ export const load: PageServerLoad = async ({ locals }) => {
     console.error('[v3-lab] head is malformed', e);
     headError = true;
   }
-  const [producer, tripped] = await Promise.all([
+  const browse = parseQueryKeys(url, panelFilters);
+  const [producer, tripped, options] = await Promise.all([
     producerHeadSha().catch((e) => {
       console.error('[v3-lab] producer sha read failed', e);
       return null;
@@ -26,7 +32,12 @@ export const load: PageServerLoad = async ({ locals }) => {
       console.error('[v3-lab] breaker read failed', e);
       return null;
     }),
+    getBrowseOptions(browse).catch((e) => {
+      console.error('[v3-lab] browse options read failed', e);
+      return null;
+    }),
   ]);
+  const scope = options?.ref ? { ...browse, ref: options.ref } : null;
   const admin = isSuper(locals.user);
   return {
     headSha,
@@ -39,6 +50,10 @@ export const load: PageServerLoad = async ({ locals }) => {
     canReset: admin,
     enabled: labEnabled(),
     limits: V3_LAB_LIMITS,
+    options,
+    // Streamed: each panel renders its own pending and failure state.
+    daily: scope ? getDaily(scope) : null,
+    agreement: scope ? getAgreement(scope) : null,
   };
 };
 

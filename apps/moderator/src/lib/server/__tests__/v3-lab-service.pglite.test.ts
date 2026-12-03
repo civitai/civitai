@@ -26,6 +26,8 @@ const h = vi.hoisted(() => ({
   nextSubmit: [] as ('THROW' | 'NO_ID')[],
   onSubmit: null as null | (() => Promise<void>),
   producerRefs: [] as { question: string; latestRef: string }[],
+  /** Rows the fake ClickHouse returns for the disagreement list. */
+  listRows: [] as Record<string, unknown>[],
 }));
 
 vi.mock('../db', () => ({
@@ -42,7 +44,16 @@ vi.mock('../orchestrator', () => ({
   isGoneStatus: (status: number) => status === 404 || status === 410,
 }));
 vi.mock('../clickhouse', () => ({
-  getClickhouse: () => ({ query: async () => ({ json: async () => h.producerRefs }) }),
+  getClickhouse: () => ({
+    query: async ({ query }: { query: string }) => ({
+      json: async () =>
+        query.includes('ORDER BY createdAt DESC, subjectId')
+          ? h.listRows
+          : query.includes('count() AS total')
+          ? [{ total: String(h.listRows.length) }]
+          : h.producerRefs,
+    }),
+  }),
 }));
 let wf = 0;
 vi.mock('@civitai/orchestration-client', () => ({
@@ -78,6 +89,7 @@ const HEAD_JSON = JSON.stringify({ classes: ['a', 'b'], dimensions: D, W });
 const SHA = ratingHeadSha(parseRatingHead(JSON.parse(HEAD_JSON)));
 
 const { runLab } = await import('../v3-lab/service');
+const { getDisagreements } = await import('../v3-lab/browse');
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const LAB_DDL = executableSchemaSql(
@@ -227,5 +239,31 @@ describe('runLab', () => {
     expect(h.submits).toHaveLength(1);
     expect(await runLab(MODERATOR, [2])).toMatchObject({ ok: false, reason: 'breaker' });
     expect(h.submits).toHaveLength(1);
+  });
+});
+
+describe('getDisagreements', () => {
+  const row = (subjectId: string) => ({
+    subjectId,
+    surface: 'uploads',
+    v1Value: 'pg',
+    value: 'r',
+    confidence: 0.9,
+    createdAt: '2026-12-03 10:00:00.000',
+  });
+  const filters = { days: 14, ref: `rating@${SHA}`, surface: '', page: 1 };
+
+  // 🔴 A hold can land after a row is written and before the sweep deletes it: the list must not
+  // show that image, whatever ClickHouse still holds.
+  it('leaves out every image the allow-list no longer passes', async () => {
+    h.listRows = [row('1'), row(String(MINOR)), row('2')];
+    const { rows } = await getDisagreements(filters);
+    expect(rows.map((r) => r.imageId)).toEqual([1, 2]);
+  });
+
+  it('shows nothing while the allow-list routine does not exist', async () => {
+    await mainPg.exec('DROP FUNCTION label_store.v3_allowed(integer)');
+    h.listRows = [row('1')];
+    expect((await getDisagreements(filters)).rows).toEqual([]);
   });
 });

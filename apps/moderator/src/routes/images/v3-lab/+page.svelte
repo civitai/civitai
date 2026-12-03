@@ -7,7 +7,13 @@
   import { Label } from '@civitai/ui/components/ui/label/index.js';
   import { Textarea } from '@civitai/ui/components/ui/textarea/index.js';
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
-  import { NOT_AVAILABLE } from '$lib/v3-lab';
+  import { LINK_CLASS } from '$lib/format';
+  import { page } from '$app/state';
+  import { NOT_AVAILABLE, browseSchema } from '$lib/v3-lab';
+  import Agreement from './Agreement.svelte';
+  import BrowseFilters from './BrowseFilters.svelte';
+  import Daily from './Daily.svelte';
+  import Disagreements from './Disagreements.svelte';
   import type { ActionData, PageData } from './$types';
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
@@ -31,6 +37,8 @@
   const refused = $derived(form && 'refused' in form ? (form.refused ?? []) : []);
   const scores = $derived(form && 'scores' in form ? (form.scores ?? []) : []);
   const classes = $derived(form && 'classes' in form ? (form.classes ?? []) : []);
+  // The same schema the server parses with, so both sides agree on the defaults.
+  const browse = $derived(browseSchema.parse(Object.fromEntries(page.url.searchParams)));
   const matched = $derived(!!data.headSha && data.headSha === data.producerSha);
 
   const level = (value: number) => browsingLevelLabels[value as BrowsingLevel] ?? String(value);
@@ -131,7 +139,7 @@
           {#each scores as score (score.imageId)}
             <tr class="border-t border-dark-4">
               <td class="p-2 font-mono">
-                <a class="text-blue-400 hover:underline" href="/images/{score.imageId}">{score.imageId}</a>
+                <a class="font-mono {LINK_CLASS}" href="/retool/image-lookup?q={score.imageId}">{score.imageId}</a>
               </td>
               {#if score.state === 'scored'}
                 {@const [cls, p] = top(score.probs)}
@@ -161,6 +169,52 @@
           {/each}
         </tbody>
       </table>
+    </div>
+  {/if}
+
+  <h2 class="mt-4 text-lg text-white">Browse the shadow</h2>
+  <p class="text-sm text-dark-2">
+    What the V3 producers predicted, beside V1's answer at the time. Counts only, except the
+    disagreement list, which leaves out any image no longer allowed.
+  </p>
+
+  {#snippet failed(what: string)}
+    <ErrorAlert message={`Could not load ${what}.`} />
+  {/snippet}
+
+  {#if data.options === null}
+    {@render failed('the V3 predictions')}
+  {:else if !data.options.ref}
+    <p class="text-sm text-dark-2">No V3 predictions in this window.</p>
+  {:else}
+    <BrowseFilters filters={browse} options={data.options} />
+
+    <section class="rounded-xl border border-dark-4 bg-dark-6 p-5">
+      <h3 class="mb-3 text-base font-semibold text-white">By day</h3>
+      {#await data.daily}
+        <p class="text-sm text-dark-2">Counting…</p>
+      {:then rows}
+        <Daily rows={rows ?? []} />
+      {:catch}
+        {@render failed('the daily counts')}
+      {/await}
+    </section>
+
+    <div class="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+      <section class="rounded-xl border border-dark-4 bg-dark-6 p-5">
+        <h3 class="mb-3 text-base font-semibold text-white">Disagreements</h3>
+        <Disagreements currentPage={browse.page} />
+      </section>
+      <section class="rounded-xl border border-dark-4 bg-dark-6 p-5">
+        <h3 class="mb-3 text-base font-semibold text-white">Agreement</h3>
+        {#await data.agreement}
+          <p class="text-sm text-dark-2">Counting…</p>
+        {:then cells}
+          <Agreement cells={cells ?? []} />
+        {:catch}
+          {@render failed('the agreement table')}
+        {/await}
+      </section>
     </div>
   {/if}
 </div>
