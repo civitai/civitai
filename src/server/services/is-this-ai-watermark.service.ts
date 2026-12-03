@@ -1,15 +1,18 @@
 import type { WorkflowStepTemplate } from '@civitai/orchestration-client';
 import { TRPCError } from '@trpc/server';
 import { randomUUID } from 'crypto';
+import type { NextApiRequest } from 'next';
 import { logToAxiom } from '~/server/logging/client';
 import { redis, REDIS_KEYS, type RedisKeyTemplateCache } from '~/server/redis/client';
 import { uploadedSourceBlobId } from '~/server/services/blocks/block-generation-source.service';
-import { assertWorkflowOwner } from '~/server/services/orchestrator/assert-workflow-owner';
 import { readBlobState } from '~/server/services/orchestrator/blobRatings';
+import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { blobAir } from '~/server/services/orchestrator/consumer-blob-scan';
 import { systemOrchestratorFetch } from '~/server/services/orchestrator/system-token';
-import { getWorkflow, submitWorkflow } from '~/server/services/orchestrator/workflows';
+import { getWorkflow, submitWorkflowWithRetry } from '~/server/services/orchestrator/workflows';
+import { claimRateLimitAttempt } from '~/server/utils/rate-limit-bucket';
 import { id3TagLength, isMpegFrameSync } from '~/shared/utils/mp3-magic-bytes';
+import type { SessionUser } from '~/types/session';
 
 /** The only thing a refused check's owner is told: never why. */
 export const WATERMARK_CHECK_REFUSED_MESSAGE = "We can't check this file.";
@@ -20,6 +23,9 @@ export const WATERMARK_CHECK_TTL_MS = 60 * 60 * 1000;
 export const WATERMARK_CHECK_SCAN_TIMEOUT_MS = 10 * 60 * 1000;
 
 export const WATERMARK_CHECK_TAG = 'is-this-ai';
+
+/** New checks per user per 24 hours. The site's system account pays for each one. */
+export const WATERMARK_CHECK_DAILY_LIMIT = 100;
 
 /** The blob key ends in an extension the orchestrator takes from the declared type. */
 const SCANNED_KEY = /\.(jpg|jpeg|png|webp|mp4)$/i;
@@ -36,16 +42,14 @@ export type WatermarkCheckStatus =
   | { status: 'pending' }
   | { status: 'done'; found: boolean }
   | { status: 'cannot_check' }
-  | { status: 'quota' }
-  | { status: 'busy' };
+  | { status: 'quota' };
 
 /** How a check ended, kept server-side; `refused` and `unavailable` both reach the caller as `cannot_check`. */
 type Terminal =
   | { status: 'done'; found: boolean }
   | { status: 'refused' }
   | { status: 'unavailable' }
-  | { status: 'quota' }
-  | { status: 'busy' };
+  | { status: 'quota' };
 
 function toStatus(result: Terminal): WatermarkCheckStatus {
   return result.status === 'refused' || result.status === 'unavailable'
@@ -70,13 +74,31 @@ const refKey = (userId: number, blobId: string) =>
 const secondsLeft = (createdAt: number) =>
   Math.max(1, Math.ceil((createdAt + WATERMARK_CHECK_TTL_MS - Date.now()) / 1000));
 
+/**
+ * One of the user's daily checks, counted before anything is submitted and never given back. The
+ * scope is fail-closed, so an unreadable store refuses rather than admits.
+ */
+async function claimDailyCheck(userId: number, req: NextApiRequest) {
+  const record = await claimRateLimitAttempt({
+    rules: [{ limit: WATERMARK_CHECK_DAILY_LIMIT, period: 24 * 60 * 60 }],
+    keyName: 'isThisAi:daily-check',
+    scope: 'isThisAi.checkWatermark',
+    // Only the id, so moderators are counted too.
+    user: { id: userId } as SessionUser,
+    req,
+  });
+  await record();
+}
+
 /** Registers a check of an uploaded blob and returns at once; the client polls its status. */
 export async function startWatermarkCheck({
   userId,
   uploadUrl,
+  req,
 }: {
   userId: number;
   uploadUrl: string;
+  req: NextApiRequest;
 }) {
   const blobId = uploadedSourceBlobId(uploadUrl);
   if (!blobId || !(SCANNED_KEY.test(blobId) || MP3_KEY.test(blobId)))
@@ -86,8 +108,20 @@ export async function startWatermarkCheck({
   if (existing && (await redis.packed.get<CheckRecord>(recordKey(existing))))
     return { checkId: existing };
 
+  let result: Terminal | undefined;
+  try {
+    await claimDailyCheck(userId, req);
+  } catch (error) {
+    if (!(error instanceof TRPCError && error.code === 'TOO_MANY_REQUESTS')) throw error;
+    result = { status: 'quota' };
+  }
+
   const checkId = randomUUID();
   const record: CheckRecord = { userId, blobId, createdAt: Date.now() };
+  if (result) {
+    await finish(checkId, record, result);
+    return { checkId };
+  }
   const ttl = secondsLeft(record.createdAt);
   await Promise.all([
     redis.packed.set(recordKey(checkId), record, { EX: ttl }),
@@ -155,21 +189,16 @@ async function scanGate(record: CheckRecord): Promise<Gate> {
   return Date.now() - record.createdAt > WATERMARK_CHECK_SCAN_TIMEOUT_MS ? 'refused' : 'pending';
 }
 
-function submitFailure(error: unknown): Terminal {
-  if (error instanceof TRPCError && error.code === 'TOO_MANY_REQUESTS')
-    return /free tier quota/i.test(error.message) ? { status: 'quota' } : { status: 'busy' };
-  return { status: 'unavailable' };
-}
-
-async function submitCheck(record: CheckRecord, checkId: string, token: string) {
-  const workflow = await submitWorkflow({
-    token,
+/** Submitted as the site's system account, which pays; the user's own Buzz is never touched. */
+async function submitCheck(record: CheckRecord, checkId: string) {
+  const { data } = await submitWorkflowWithRetry({
+    client: internalOrchestratorClient,
     body: {
-      // The orchestrator documents free-tier steps as costing no Buzz, against a per-user quota.
-      tier: 'free',
-      // The orchestrator dedupes on (user, externalId) and allows only [A-Za-z0-9_-].
+      // The orchestrator dedupes on (user, externalId), so a retried submit is not run twice. It
+      // allows only [A-Za-z0-9_-].
       externalId: `${WATERMARK_CHECK_TAG}-${checkId}`,
       tags: [WATERMARK_CHECK_TAG],
+      metadata: { purpose: WATERMARK_CHECK_TAG, userId: record.userId },
       currencies: [],
       // The client's step union predates watermarkDetection.
       steps: [
@@ -177,17 +206,16 @@ async function submitCheck(record: CheckRecord, checkId: string, token: string) 
       ] as unknown as WorkflowStepTemplate[],
     },
   });
-  await assertWorkflowOwner(workflow, record.userId, token);
-  return workflow.id ?? undefined;
+  return data?.id ?? undefined;
 }
 
 type DetectionOutput = { detected?: boolean };
 
-async function readResult(
-  workflowId: string,
-  token: string
-): Promise<Terminal | { status: 'pending' }> {
-  const workflow = await getWorkflow({ token, path: { workflowId } });
+async function readResult(workflowId: string): Promise<Terminal | { status: 'pending' }> {
+  const workflow = await getWorkflow({
+    client: internalOrchestratorClient,
+    path: { workflowId },
+  });
   switch (workflow.status) {
     case 'succeeded': {
       const output = (workflow.steps?.[0] as { output?: DetectionOutput } | undefined)?.output;
@@ -234,13 +262,12 @@ async function finish(
 export async function getWatermarkCheckStatus({
   userId,
   checkId,
-  token,
 }: {
   userId: number;
   checkId: string;
-  token: string;
 }): Promise<WatermarkCheckStatus> {
   const record = await redis.packed.get<CheckRecord>(recordKey(checkId));
+  // The system account can read every check's workflow, so this is the only owner check.
   if (!record || record.userId !== userId)
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Check not found. Upload the file again.' });
   if (record.result) return toStatus(record.result);
@@ -251,9 +278,9 @@ export async function getWatermarkCheckStatus({
     if (gate === 'refused') return finish(checkId, record, { status: 'refused' });
     let workflowId: string | undefined;
     try {
-      workflowId = await submitCheck(record, checkId, token);
-    } catch (error) {
-      return finish(checkId, record, submitFailure(error));
+      workflowId = await submitCheck(record, checkId);
+    } catch {
+      return finish(checkId, record, { status: 'unavailable' });
     }
     if (!workflowId) return finish(checkId, record, { status: 'unavailable' });
     record.workflowId = workflowId;
@@ -261,6 +288,6 @@ export async function getWatermarkCheckStatus({
     return { status: 'pending' };
   }
 
-  const result = await readResult(record.workflowId, token);
+  const result = await readResult(record.workflowId);
   return result.status === 'pending' ? result : finish(checkId, record, result);
 }

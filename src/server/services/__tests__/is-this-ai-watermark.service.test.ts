@@ -1,22 +1,35 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as OrchestrationClient from '@civitai/orchestration-client';
+import type { NextApiRequest } from 'next';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { envMock } from '~/__tests__/mocks/env.mock';
-import { encodeOwnedToken } from '~/server/orchestrator/orchestrator-token-identity';
 import { isThisAiRouter } from '~/server/routers/is-this-ai.router';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import {
   getWatermarkCheckStatus,
   startWatermarkCheck,
+  WATERMARK_CHECK_DAILY_LIMIT,
   WATERMARK_CHECK_SCAN_TIMEOUT_MS,
 } from '~/server/services/is-this-ai-watermark.service';
+
+// Rate limits are off under test; the daily-cap tests turn them on.
+const runtime = vi.hoisted(() => ({ isTest: true }));
+vi.mock('~/env/other', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    get isTest() {
+      return runtime.isTest;
+    },
+  };
+});
 
 // Everything from the service down to the orchestrator client is real; the boundaries are the
 // client package, fetch and the redis store.
 
 const USER = 990000101;
-const TOKEN = 'user-orchestrator-token';
+const req = { headers: {} } as NextApiRequest;
 const ORCH = 'http://localhost:8080';
 const HASH = '0123456789abcdef0123456789abcdef';
 // Upload URLs come back on the public orchestrator host, which is trusted.
@@ -29,8 +42,7 @@ const routes = {
   bytes: undefined as Route | undefined,
   submitStatus: undefined as number | undefined,
   submitDetail: undefined as string | undefined,
-  // The orchestrator names a workflow `<owning userId>-<timestamp>`.
-  workflowId: `${USER}-1700000000000`,
+  workflowId: 'system-1700000000000',
 };
 const submitted: Record<string, unknown>[] = [];
 const workflow = { status: 'processing', output: undefined as unknown };
@@ -110,13 +122,14 @@ vi.stubGlobal(
 const store = new Map<string, unknown>();
 beforeEach(() => {
   envMock.reset();
+  runtime.isTest = true;
   store.clear();
   submitted.length = 0;
   routes.head = undefined;
   routes.bytes = undefined;
   routes.submitStatus = undefined;
   routes.submitDetail = undefined;
-  routes.workflowId = `${USER}-1700000000000`;
+  routes.workflowId = 'system-1700000000000';
   workflow.status = 'processing';
   workflow.output = undefined;
   redisMock.redis.packed.get.mockImplementation(async (key: string) => store.get(key) ?? null);
@@ -134,11 +147,8 @@ beforeEach(() => {
 });
 
 async function poll(ext: string) {
-  const { checkId } = await startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl(ext) });
-  return {
-    checkId,
-    status: () => getWatermarkCheckStatus({ userId: USER, checkId, token: TOKEN }),
-  };
+  const { checkId } = await startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl(ext), req });
+  return { checkId, status: () => getWatermarkCheckStatus({ userId: USER, checkId }) };
 }
 
 const headWith = (headers: Record<string, string>) => () =>
@@ -192,7 +202,7 @@ describe('the scan gate', () => {
 
   it('refuses a file the check does not offer before reading anything', async () => {
     await expect(
-      startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('wav') })
+      startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('wav'), req })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 });
@@ -259,11 +269,13 @@ describe('the submit', () => {
     routes.head = headWith(verdictHeaders.clean);
   });
 
-  it('submits on the free tier, with an externalId per check the orchestrator accepts', async () => {
+  it('submits as the system account, not on the free tier, with an externalId per check the orchestrator accepts', async () => {
     const check = await poll('mp4');
     await check.status();
+    // The free tier refuses this step on prod, so a free-tier submit would never answer.
+    expect(submitted[0]).not.toHaveProperty('tier');
     expect(submitted[0]).toMatchObject({
-      tier: 'free',
+      metadata: { userId: USER },
       externalId: expect.stringMatching(/^[A-Za-z0-9_-]{1,128}$/),
       tags: expect.arrayContaining(['is-this-ai']),
       steps: [
@@ -287,28 +299,40 @@ describe('the submit', () => {
     expect(await check.status()).toEqual({ status: 'done', found: detected });
   });
 
-  it('tells an exhausted free quota from a full queue', async () => {
-    routes.submitStatus = 429;
-    routes.submitDetail = "Free tier quota for 'watermark-detection' is exhausted";
-    expect(await (await poll('jpg')).status()).toEqual({ status: 'quota' });
-
-    store.clear();
-    routes.submitDetail = 'Too many unfinished jobs for this account.';
-    expect(await (await poll('jpg')).status()).toEqual({ status: 'busy' });
-  });
-
-  it("refuses another user's check", async () => {
-    const { checkId } = await startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('jpg') });
-    await expect(
-      getWatermarkCheckStatus({ userId: USER + 1, checkId, token: TOKEN })
-    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-  });
-
-  it('reports a workflow the orchestrator gave to another account as unavailable', async () => {
-    // Dev mode shares one token across users, so the owner check runs only outside it.
-    envMock.set({ ORCHESTRATOR_MODE: 'prod' });
-    routes.workflowId = `${USER + 1}-1700000000000`;
+  it('reports a refused submit as cannot_check', async () => {
+    routes.submitStatus = 400;
     expect(await (await poll('jpg')).status()).toEqual({ status: 'cannot_check' });
+  });
+});
+
+describe('the daily cap', () => {
+  beforeEach(() => {
+    runtime.isTest = false;
+    routes.head = headWith(verdictHeaders.clean);
+    // An admitting claim-script reply.
+    redisMock.redis.eval.mockResolvedValue([1] as never);
+  });
+  const usedToday = (n: number) =>
+    redisMock.redis.packed.hGet.mockResolvedValue(
+      Array.from({ length: n }, () => Date.now() - 60_000) as never
+    );
+
+  it('answers quota past the cap and submits nothing', async () => {
+    usedToday(WATERMARK_CHECK_DAILY_LIMIT);
+    expect(await (await poll('jpg')).status()).toEqual({ status: 'quota' });
+    expect(submitted).toHaveLength(0);
+  });
+
+  it('submits the last check under the cap (control)', async () => {
+    usedToday(WATERMARK_CHECK_DAILY_LIMIT - 1);
+    expect(await (await poll('jpg')).status()).toEqual({ status: 'pending' });
+    expect(submitted).toHaveLength(1);
+  });
+
+  it('refuses when the count cannot be read, rather than admitting', async () => {
+    redisMock.redis.packed.hGet.mockRejectedValue(new Error('cluster down'));
+    await expect(poll('jpg')).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(submitted).toHaveLength(0);
   });
 });
 
@@ -320,12 +344,12 @@ describe('a check that could not answer', () => {
   it('is reused while open, and replaced by a new check once it fails', async () => {
     const check = await poll('jpg');
     await check.status();
-    const again = await startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('jpg') });
+    const again = await startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('jpg'), req });
     expect(again.checkId).toBe(check.checkId);
 
     workflow.status = 'failed';
     expect(await check.status()).toEqual({ status: 'cannot_check' });
-    const retry = await startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('jpg') });
+    const retry = await startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('jpg'), req });
     expect(retry.checkId).not.toBe(check.checkId);
   });
 
@@ -333,17 +357,17 @@ describe('a check that could not answer', () => {
     routes.head = headWith(verdictHeaders.blocked);
     const refused = await poll('png');
     expect(await refused.status()).toEqual({ status: 'cannot_check' });
-    const retry = await startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('png') });
+    const retry = await startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('png'), req });
     expect(retry.checkId).not.toBe(refused.checkId);
   });
 });
 
 describe('what the caller can tell apart', () => {
-  // Through the real router and token lookup, as the page calls it.
-  const caller = () =>
+  // Through the real router, as the page calls it.
+  const caller = (id = USER) =>
     isThisAiRouter.createCaller({
       acceptableOrigin: true,
-      user: { id: USER, username: 'Fox', isModerator: false, muted: false, onboarding: 0x1f },
+      user: { id, username: 'Fox', isModerator: false, muted: false, onboarding: 0x1f },
       tokenScope: TokenScope.Full,
       req: { headers: {} },
       features: { trpcFlagGuardPerRequest: true, isThisAiWatermark: true },
@@ -352,7 +376,8 @@ describe('what the caller can tell apart', () => {
 
   beforeEach(() => {
     dbMock.dbWrite.user.findUnique.mockResolvedValue({ muted: false, bannedAt: null } as never);
-    redisMock.sysRedis.hGet.mockResolvedValue(encodeOwnedToken(USER, TOKEN) as never);
+    // No user has an orchestrator token: the check runs on the system account alone.
+    redisMock.sysRedis.hGet.mockResolvedValue(null as never);
   });
 
   async function check() {
@@ -372,5 +397,17 @@ describe('what the caller can tell apart', () => {
     const failed = await failing();
 
     expect(JSON.stringify(blocked)).toBe(JSON.stringify(failed));
+  });
+
+  it('gives another user nothing for a check, even in dev mode', async () => {
+    envMock.set({ ORCHESTRATOR_MODE: 'dev' });
+    routes.head = headWith(verdictHeaders.clean);
+    const { checkId } = await caller().checkWatermark({ uploadUrl: uploadUrl('jpg') });
+    await expect(caller(USER + 1).watermarkStatus({ checkId })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    // Control: the owner gets the check, and only the owner's poll submitted it.
+    expect(await caller().watermarkStatus({ checkId })).toEqual({ status: 'pending' });
+    expect(submitted).toHaveLength(1);
   });
 });
