@@ -188,7 +188,8 @@ name: Lint
 # !github.event.pull_request.draft || <the PR has the full-ci label>` in its `if`
 # (`unit`, `component` and `component-ledger` never run on a pull_request event at all, and
 # `related-tests` skips drafts outright), so on a draft they skip and start
-# when the PR is marked ready, or when it gets the `full-ci` label (below). Measured over 24h (2026-10): 92 of 308 PR
+# when the PR is marked ready, or on a PR opened carrying the `full-ci` label (below; adding the
+# label later starts the separate full-ci dispatch instead). Measured over 24h (2026-10): 92 of 308 PR
 # Lint runs (30%), about 31% of PR job-minutes, ran while the PR was a draft,
 # mostly agents iterating, on the same concurrent-job limit as everything else.
 # Push and dispatch runs are unaffected.
@@ -1196,8 +1197,8 @@ jobs:
   # its tests are scripts/__tests__/related-tests.test.ts.
   #
   # A FAST SIGNAL, NOT THE VERDICT: it never replaces the batch, which runs every unit file on
-  # `main` after the merge. Not on a draft. A PR carrying `full-ci` runs it too: the label's full
-  # run is a separate dispatch on one commit (header), so every later push still needs this tier.
+  # `main` after the merge. Not on a draft, labelled or not. The label's full run is a separate
+  # dispatch on one commit (header), so every later push to a ready PR still needs this tier.
   # The selection diffs HEAD against its first parent: on a PR that is the merge
   # commit against the base. A dispatch with `only: related` runs it on a branch for the branch
   # head's last commit alone (`HEAD^1..HEAD`), to see what the PR tier would run for one change.
