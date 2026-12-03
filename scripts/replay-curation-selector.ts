@@ -38,7 +38,8 @@
  * are not judgements: every image reads as noVector).
  *
  * Environment (the app's server env, loaded the usual `tsscript` way): the read database, and
- * QDRANT_URL / QDRANT_API_KEY for the vector reads.
+ * QDRANT_URL / QDRANT_API_KEY for the vector reads. Before anything else it prints
+ * `dbRead replica=<bool> host=<ip>` and exits 1 unless the read database is a replica.
  *
  * What it never does: write. It reads through `dbRead` only, and the selector's one write (the
  * exclusion rows) is replaced by a function that throws; dry run never calls it.
@@ -60,7 +61,7 @@ import type { SelectorDeps } from '~/server/services/curation-selector.service';
 import { runSelector, SELECTOR_MODEL } from '~/server/services/curation-selector.service';
 import { readCurationVectors } from '~/server/services/curation-vectors';
 import { outboundFetch } from '~/server/utils/fetch-timeout';
-import { pacedVectorReader, StoppedByControl } from './replay-curation-pacing';
+import { onReplicaOnly, pacedVectorReader, StoppedByControl } from './replay-curation-pacing';
 
 const READ_TIMEOUT_MS = 2_000;
 // Kubernetes kills the pod 30 s after SIGTERM; end before that even if no retrieve comes first.
@@ -186,6 +187,15 @@ function stopFileExists(path: string | undefined) {
 }
 
 async function main() {
+  return onReplicaOnly(
+    () =>
+      dbRead.$queryRaw<{ replica: boolean | null; host: string | null }[]>`
+        SELECT pg_is_in_recovery() AS replica, host(inet_server_addr()) AS host`,
+    replay
+  );
+}
+
+async function replay() {
   const { values } = parseArgs({
     options: {
       days: { type: 'string', default: '7' },

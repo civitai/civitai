@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { readCurationVectors } from '~/server/services/curation-vectors';
 import { runSelector, type SelectorDeps } from '~/server/services/curation-selector.service';
-import { pacedVectorReader, ReplayStopped, StoppedByControl } from '../replay-curation-pacing';
+import {
+  onReplicaOnly,
+  pacedVectorReader,
+  ReplayStopped,
+  StoppedByControl,
+} from '../replay-curation-pacing';
 
 /** A Qdrant that answers every retrieve after `delayMs`, recording when each call started and ended. */
 function fakeQdrant(delayMs = 20) {
@@ -187,5 +192,55 @@ describe('replay vector reads are paced and capped', () => {
       await expect(pass()).rejects.toThrow(StoppedByControl);
       expect(q.calls).toHaveLength(0);
     });
+  });
+});
+
+// The run's credentials can write; it may only read, so it must prove dbRead is a replica first.
+describe('replica check before any other query', () => {
+  const guarded = async (
+    check: () => Promise<{ replica: boolean | null; host: string | null }[]>
+  ) => {
+    const lines: string[] = [];
+    let ranRest = false;
+    const run = onReplicaOnly(
+      check,
+      async () => {
+        ranRest = true;
+        return 0;
+      },
+      (line) => lines.push(line)
+    );
+    const outcome = await run.then(
+      () => 'ran',
+      (e: Error) => e.name
+    );
+    return { outcome, lines, ranRest };
+  };
+
+  it('a replica proceeds, and prints only the flag and the host', async () => {
+    expect(await guarded(async () => [{ replica: true, host: '10.0.0.7' }])).toEqual({
+      outcome: 'ran',
+      lines: ['dbRead replica=true host=10.0.0.7'],
+      ranRest: true,
+    });
+  });
+
+  it.each([
+    ['the primary', async () => [{ replica: false, host: '10.0.0.1' }]],
+    ['a null answer', async () => [{ replica: null, host: null }]],
+    ['no row', async () => []],
+    [
+      'a failed check',
+      async () => {
+        throw new Error('connect failed postgres://user:secret@db');
+      },
+    ],
+  ])('%s stops the run before anything else runs', async (_, check) => {
+    const r = await guarded(
+      check as () => Promise<{ replica: boolean | null; host: string | null }[]>
+    );
+    expect(r.outcome).toBe('ReplayStopped');
+    expect(r.ranRest).toBe(false);
+    expect(r.lines.join('\n')).not.toContain('secret');
   });
 });

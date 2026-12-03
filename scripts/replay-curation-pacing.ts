@@ -103,3 +103,27 @@ export function pacedVectorReader({
 
   return { readVectors, untilStopped, retrieves: () => retrieves };
 }
+
+type ReplicaRow = { replica: boolean | null; host: string | null };
+
+/**
+ * Runs `rest` only when `dbRead` reached a read replica, checked before any other query and printed
+ * as `dbRead replica=<bool> host=<ip>` (never the URL). The run's credentials can write; this is the
+ * readback that its reads went to the replica. Not a replica, null, or a failed check: no `rest`.
+ */
+export async function onReplicaOnly<T>(
+  check: () => Promise<ReplicaRow[]>,
+  rest: () => Promise<T>,
+  print: (line: string) => void = console.log
+) {
+  let row: ReplicaRow | undefined;
+  try {
+    [row] = await check();
+  } catch {
+    print('dbRead replica=error');
+    throw new ReplayStopped('dbRead replica check failed; replay stopped');
+  }
+  print(`dbRead replica=${row?.replica ?? null} host=${row?.host ?? null}`);
+  if (row?.replica !== true) throw new ReplayStopped('dbRead is not a replica; replay stopped');
+  return rest();
+}
