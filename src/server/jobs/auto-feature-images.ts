@@ -44,6 +44,7 @@ export const autoFeatureImages = createJob('auto-feature-images', '20 * * * *', 
       blockedByCreatorCap: result.blocked.creatorWindow,
       blockedByCollectionCap: result.blocked.collectionWindow,
       payload: {
+        gate: result.gate,
         excluded: result.excluded,
         exclusionFlag: result.exclusionFlag,
         selector: result.selector,
