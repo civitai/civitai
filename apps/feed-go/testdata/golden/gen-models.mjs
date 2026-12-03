@@ -82,9 +82,10 @@ const { publishedDateSchema, publishedRangeBounds, publishedRangeError } = await
   'src/shared/utils/published-range.ts'
 );
 // getAllModelsSchema's `priceMin` / `priceMax` (src/server/schema/model.schema.ts, civitai#11385):
-// numericString over a bounded int, MAX_PRICE_FILTER = 10_000_000. Transcribed rather than imported:
-// the schema module's import graph reaches workspace package subpaths a worktree's linked
-// node_modules may not export.
+// numericString over a bounded int. The member is rebuilt here from the real numericString and zod,
+// with MAX_PRICE_FILTER (10_000_000) copied: the schema module's import graph reaches workspace
+// package subpaths a worktree's linked node_modules may not export. modelfeed's
+// TestPriceNodeSourcePinned fails if the schema's lines change.
 const { numericString } = await repo('src/utils/zod-helpers.ts');
 const { z } = await importDep('zod');
 const priceBoundSchema = numericString(z.number().int().min(0).max(10_000_000)).optional();

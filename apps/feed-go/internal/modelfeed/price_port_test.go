@@ -1,6 +1,7 @@
 package modelfeed
 
 import (
+	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -240,5 +241,51 @@ func TestServePriceReachesQuery(t *testing.T) {
 	}
 	if strings.Contains(e.queries[0], "terms->") {
 		t.Errorf("no price, yet a price clause:\n%s", norm(e.queries[0]))
+	}
+}
+
+// Invariant guard against drift (true at this port): the Node text this port transcribes is still
+// the app's. The schema's bounds and the clause's condition are pinned as whole lines, and Go's
+// paidAccessPriceSQL must equal paidAccessPriceSql's text, whitespace normalized. A change to any of
+// them fails here, so the port is re-read rather than silently answering with an old bound.
+func TestPriceNodeSourcePinned(t *testing.T) {
+	const root = "../../../../"
+	read := func(path string) string {
+		b, err := os.ReadFile(root + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	schema := read("src/server/schema/model.schema.ts")
+	for _, line := range []string{
+		"const MAX_PRICE_FILTER = 10_000_000;",
+		"  priceMin: numericString(z.number().int().min(0).max(MAX_PRICE_FILTER)).optional(),",
+		"  priceMax: numericString(z.number().int().min(0).max(MAX_PRICE_FILTER)).optional(),",
+	} {
+		if !strings.Contains(schema, "\n"+line+"\n") {
+			t.Errorf("model.schema.ts no longer has the line %q", line)
+		}
+	}
+	if maxPriceFilter != 10_000_000 {
+		t.Errorf("maxPriceFilter %d, want MAX_PRICE_FILTER 10_000_000", maxPriceFilter)
+	}
+	if svc := read("src/server/services/model.service.ts"); strings.Count(svc, "\n  if (priceMin || priceMax != null) {\n") != 1 {
+		t.Error("getModelsRaw no longer has the line `if (priceMin || priceMax != null) {` once")
+	}
+	sqlSrc := read("src/server/services/paid-access-sql.ts")
+	const head = "export const paidAccessPriceSql = Prisma.sql`"
+	i := strings.Index(sqlSrc, head)
+	if i < 0 {
+		t.Fatal("paid-access-sql.ts no longer exports paidAccessPriceSql as a Prisma.sql template")
+	}
+	body := sqlSrc[i+len(head):]
+	end := strings.Index(body, "`")
+	if end < 0 {
+		t.Fatal("paidAccessPriceSql's template does not end")
+	}
+	body = body[:end]
+	if norm(body) != norm(paidAccessPriceSQL) || norm(body) != priceExpr {
+		t.Errorf("paidAccessPriceSql is now\n%s\nfeed-go's\n%s", norm(body), norm(paidAccessPriceSQL))
 	}
 }

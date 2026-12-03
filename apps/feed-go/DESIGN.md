@@ -3895,8 +3895,11 @@ official pin) carry the same clause. Still handed back: a value the schema certa
 when `FEED_GO_GETALL_NULL_PARITY` does not answer it first, a non-number, a fraction, below 0, above
 the maximum, not finite) as `input-price-invalid` (Node's ZodError 400, whose body is not written
 here), and any other string (blanks, a sign, a hex, exponent or fractional spelling) as
-`input-price-unread`. The clause runs against Postgres in `TestIntegrationModelPriceRange`; the binds
-and arms are held to Node by the `price-*` golden fixtures.
+`input-price-unread`. The clause runs against Postgres in `TestIntegrationModelPriceRange` (the
+expectations of #11385's pglite test over the same rows); the binds and arms are held to
+`gen-models.mjs`'s transcription of the clause by the `price-*` golden fixtures, and
+`TestPriceNodeSourcePinned` fails if the schema's bounds, the clause's condition or
+`paidAccessPriceSql`'s text change in the app.
 
 ### 15.3 Flags
 
