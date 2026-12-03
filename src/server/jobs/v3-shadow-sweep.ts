@@ -1,0 +1,95 @@
+import type { Kysely } from 'kysely';
+import type { DB } from '@civitai/db-schema/kysely';
+import {
+  deleteExpiredV3Batch,
+  deleteV3SubjectBatch,
+  erasedV3SubjectPage,
+  v3StoreApplied,
+  v3SubjectPage,
+} from '@civitai/db-queries/v3-shadow';
+
+/** How long V3 predictions live in label_store; the ClickHouse table's TTL matches. */
+export const V3_RETENTION_DAYS = 180;
+/** Erasures read back this far each run; a ClickHouse delete is idempotent, so the overlap is harmless. */
+export const V3_ERASURE_WINDOW_DAYS = 7;
+/** A gap between successful runs longer than this fails the job. */
+export const V3_MAX_GAP_HOURS = 48;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export type V3Subject = { subjectType: string; subjectId: string };
+
+export type V3SweepDeps = {
+  db: Kysely<DB>;
+  /** Deletes these subjects' rows from the V3 ClickHouse table. */
+  deleteClickHouse: (subjects: V3Subject[]) => Promise<void>;
+  lastSuccess: () => Promise<Date | null>;
+  recordSuccess: (at: Date) => Promise<void>;
+  now: () => Date;
+};
+
+/**
+ * Deletes V3 shadow predictions, in label_store and ClickHouse, for subjects that now fail the allow-list or were
+ * erased with their owner, and label_store rows past retention. Every statement is bounded; each loop runs until
+ * its pages are empty. Throws, after doing the work, when the previous success is too old for the erasure window
+ * to have covered the gap.
+ */
+export async function sweepV3Shadow(deps: V3SweepDeps) {
+  const { db } = deps;
+  // Applied but not granted to this role fails loudly on the first call, as it should.
+  if (!(await v3StoreApplied(db))) return { disallowed: 0, expired: 0, erased: 0 };
+  const now = deps.now();
+  const last = await deps.lastSuccess();
+
+  let disallowed = 0;
+  for (let after = '0'; ; ) {
+    const page = await v3SubjectPage(db, after);
+    if (!page.length) break;
+    after = page[page.length - 1].id;
+    const refused = page
+      .filter((s) => !s.allowed)
+      .map(({ subjectType, subjectId }) => ({ subjectType, subjectId }));
+    if (!refused.length) continue;
+    // ClickHouse first: until label_store lets go, the next run finds the subject again.
+    await deps.deleteClickHouse(refused);
+    for (const [subjectType, ids] of groupIds(refused))
+      while (true) {
+        const n = await deleteV3SubjectBatch(db, subjectType, ids);
+        disallowed += n;
+        if (n === 0) break;
+      }
+  }
+
+  let expired = 0;
+  const before = new Date(now.getTime() - V3_RETENTION_DAYS * DAY_MS);
+  while (true) {
+    const n = await deleteExpiredV3Batch(db, before);
+    expired += n;
+    if (n === 0) break;
+  }
+
+  // Reaches back over any gap, so nothing is missed; the gap still fails the run below.
+  const windowStart = new Date(now.getTime() - V3_ERASURE_WINDOW_DAYS * DAY_MS);
+  const since = last && last < windowStart ? new Date(last.getTime() - DAY_MS) : windowStart;
+  let erased = 0;
+  for (let after: V3Subject = { subjectType: '', subjectId: '' }; ; ) {
+    const page = await erasedV3SubjectPage(db, since, after);
+    if (!page.length) break;
+    after = page[page.length - 1];
+    await deps.deleteClickHouse(page);
+    erased += page.length;
+  }
+
+  await deps.recordSuccess(now);
+  if (last && now.getTime() - last.getTime() > V3_MAX_GAP_HOURS * 60 * 60 * 1000)
+    throw new Error(
+      `V3 shadow sweep: last success ${last.toISOString()} is over ${V3_MAX_GAP_HOURS}h ago; erasures were swept from ${since.toISOString()}`
+    );
+  return { disallowed, expired, erased };
+}
+
+function groupIds(subjects: V3Subject[]) {
+  const byType = new Map<string, string[]>();
+  for (const s of subjects)
+    byType.set(s.subjectType, [...(byType.get(s.subjectType) ?? []), s.subjectId]);
+  return byType;
+}

@@ -7,6 +7,8 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import type { Removal } from '~/server/jobs/appeal-decision-records';
+import type { V3SweepDeps } from '~/server/jobs/v3-shadow-sweep';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -25,6 +27,15 @@ vi.mock('~/server/clickhouse/client', async (importOriginal) => ({
 // PGlite infers parameter types where Prisma binds JS numbers as int8, so binding mistakes (the
 // make_interval kind) are invisible here; the no-bound-make-interval guard covers those.
 type Raw = ReturnType<typeof pgliteRaw>;
+
+/** The V3 leg against this database, which lacks its migration, so the leg does nothing. */
+const v3Deps = (): V3SweepDeps => ({
+  db: pgliteKysely(() => holder.db),
+  deleteClickHouse: async () => undefined,
+  lastSuccess: async () => null,
+  recordSuccess: async () => undefined,
+  now: () => new Date(),
+});
 dbMock.dbWrite.$executeRaw.mockImplementation(((...a: Parameters<Raw['executeRaw']>) =>
   pgliteRaw(holder.db).executeRaw(...a)) as never);
 dbMock.dbWrite.$queryRaw.mockImplementation(((...a: Parameters<Raw['queryRaw']>) =>
@@ -812,12 +823,13 @@ describe('the nightly run', () => {
       async (ids: number[]) => new Map(ids.map((id) => [id, { label: 'spam', nsfw: null }]))
     );
 
-    expect(await runAppealDecisionRecords(lookup)).toEqual({
+    expect(await runAppealDecisionRecords(lookup, v3Deps())).toEqual({
       swept: 1,
       labels: 0,
       expired: 0,
       objects: 0,
       storeExcluded: 1,
+      v3: { disallowed: 0, expired: 0, erased: 0 },
       labelled: 1,
       restored: 1,
       corrected: 1,
@@ -853,7 +865,12 @@ describe('the store sweep, absent or failing', () => {
     );
     vi.mocked(loggingMock.logToAxiom).mockClear();
     try {
-      expect(await runAppealDecisionRecords(vi.fn(async () => new Map()))).toMatchObject({
+      expect(
+        await runAppealDecisionRecords(
+          vi.fn(async () => new Map()),
+          v3Deps()
+        )
+      ).toMatchObject({
         swept: 1,
         storeExcluded: 0,
       });

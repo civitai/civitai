@@ -1,7 +1,7 @@
 -- Mod v3 shadow producers: what they need from the label store before the first one writes.
 --
--- - label_store.v3_allowed(image) and v3_allowed_owner(user): the one allow-list every V3 producer, the sweep and
---   the moderator Lab call. False, never NULL, when any leg is unknown.
+-- - label_store.v3_allowed(image), v3_allowed_owner(user) and v3_subject_allowed(type, id): the one allow-list every
+--   V3 producer, the sweep and the moderator Lab call. False, never NULL, when any leg is unknown.
 -- - label_store.subject_owner(type, id): the owner of every subject type V3 writes, so submit_prediction stores an
 --   ownerHash for each and erase_owner reaches them.
 -- - label_store.delete_predictions(sourceRef, limit) and delete_v3_subject_predictions(type, ids): delete V3
@@ -10,8 +10,9 @@
 --
 -- Apply MANUALLY, per environment, as the owner of the label_store schema, after 20271231210400. Re-runnable.
 -- CREATE OR REPLACE keeps the owner and grants of submit_prediction and of the two views. The new routines are
--- revoked from PUBLIC below; the app writes as the schema owner and needs no grant. The moderator app's EXECUTE grant
--- on v3_allowed is not in this file: the apply package adds it for that environment's role.
+-- revoked from PUBLIC below and granted by the apply package, per environment: to the main app's role, EXECUTE on
+-- v3_subject_allowed, delete_v3_subject_predictions and delete_v3_predictions (the producers and the nightly sweep);
+-- to the moderator app's role, EXECUTE on v3_allowed. delete_predictions is for an operator running the undo.
 --
 -- The two indexes at the end are CONCURRENTLY: run them outside a transaction, after the rest.
 
@@ -119,6 +120,20 @@ AS $$
     FROM public."Image" i
     WHERE i."id" = p_image_id
   ), false)
+$$;
+
+-- Any subject V3 may score or keep: an image by v3_allowed, every other type by its owner. False, never NULL.
+CREATE OR REPLACE FUNCTION label_store.v3_subject_allowed(p_subject_type TEXT, p_subject_id TEXT)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = label_store, pg_temp
+AS $$
+  SELECT COALESCE(CASE
+    WHEN p_subject_type = 'image' THEN label_store.v3_allowed(label_store.int_id(p_subject_id))
+    ELSE label_store.v3_allowed_owner(label_store.subject_owner(p_subject_type, p_subject_id))
+  END, false)
 $$;
 
 -- Deletes the V3 predictions among p_ids (at most 5000), their change rows, and re-runs consensus for each subject
@@ -275,6 +290,7 @@ REVOKE EXECUTE ON FUNCTION
   label_store.subject_owner(TEXT, TEXT),
   label_store.v3_allowed_owner(INTEGER),
   label_store.v3_allowed(INTEGER),
+  label_store.v3_subject_allowed(TEXT, TEXT),
   label_store.delete_v3_predictions(BIGINT[]),
   label_store.delete_predictions(TEXT, INTEGER),
   label_store.delete_v3_subject_predictions(TEXT, TEXT[])

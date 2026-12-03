@@ -178,6 +178,33 @@ describe('v3_allowed_owner', () => {
   });
 });
 
+describe('v3_subject_allowed', () => {
+  const subjectAllowed = async (subjectType: string, subjectId: string) =>
+    (
+      await db.pg.query<{ ok: boolean | null }>(
+        `SELECT label_store.v3_subject_allowed($1, $2) AS ok`,
+        [subjectType, subjectId]
+      )
+    ).rows[0].ok;
+
+  it('judges an image by v3_allowed and a text subject by its owner', async () => {
+    await run(`INSERT INTO "Article" VALUES (5, ${OWNER})`);
+    expect(await subjectAllowed('image', String(IMAGE))).toBe(true);
+    expect(await subjectAllowed('article_text', '5')).toBe(true);
+    await run(`UPDATE "Image" SET "poi" = true`);
+    expect(await subjectAllowed('image', String(IMAGE))).toBe(false);
+    expect(await subjectAllowed('article_text', '5')).toBe(true);
+    await run(`INSERT INTO "CsamReport" ("userId") VALUES (${OWNER})`);
+    expect(await subjectAllowed('article_text', '5')).toBe(false);
+  });
+
+  it('refuses an unknown type, a missing row and a malformed id', async () => {
+    expect(await subjectAllowed('shop_pack', '5')).toBe(false);
+    expect(await subjectAllowed('article_text', '404')).toBe(false);
+    expect(await subjectAllowed('image', 'abc')).toBe(false);
+  });
+});
+
 describe('subject_owner and the ownerHash submit_prediction stores', () => {
   const submit = (subjectType: string, subjectId: string, ref = `${subjectType}:${subjectId}`) =>
     db.pg.query(
@@ -224,6 +251,28 @@ describe('subject_owner and the ownerHash submit_prediction stores', () => {
     await submit('article_text', '404');
     const { rows } = await db.pg.query(`SELECT "ownerHash" FROM label_store.subject`);
     expect(rows).toEqual([{ ownerHash: null }, { ownerHash: null }]);
+  });
+});
+
+describe('grants', () => {
+  it.each([
+    'int_id(text)',
+    'subject_owner(text, text)',
+    'v3_allowed_owner(integer)',
+    'v3_allowed(integer)',
+    'v3_subject_allowed(text, text)',
+    'delete_v3_predictions(bigint[])',
+    'delete_predictions(text, integer)',
+    'delete_v3_subject_predictions(text, text[])',
+  ])('a role with no grant cannot run label_store.%s', async (routine) => {
+    await run(
+      `DO $$ BEGIN CREATE ROLE v3_ungranted; EXCEPTION WHEN duplicate_object THEN NULL; END $$`
+    );
+    const { rows } = await db.pg.query<{ ok: boolean }>(
+      `SELECT has_function_privilege('v3_ungranted', $1, 'EXECUTE') AS ok`,
+      [`label_store.${routine}`]
+    );
+    expect(rows[0].ok).toBe(false);
   });
 });
 

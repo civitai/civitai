@@ -32,6 +32,7 @@
     "./child-safety-case": "./src/child-safety-case.db.ts",
     "./pending-deletes": "./src/pending-deletes.db.ts",
     "./profile-picture-clear": "./src/profile-picture-clear.db.ts",
+    "./v3-shadow": "./src/v3-shadow.db.ts",
     "./test-harness": "./src/test/compile-harness.ts",
     "./test/image-uses": "./src/test/image-uses.ts"
   },
