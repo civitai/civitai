@@ -212,7 +212,7 @@ export const redisCacheMetrics = {
 export const excludedUsersMetrics = {
   size: new Gauge({
     name: 'mew_metric_excluded_users',
-    help: 'Number of users in this pod's in-memory reaction-farm exclusion list',
+    help: 'Number of users in this pod\'s in-memory reaction-farm exclusion list',
     registers: [register],
   }),
   skipped: new Counter({
