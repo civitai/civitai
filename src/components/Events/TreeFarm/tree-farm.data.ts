@@ -116,10 +116,19 @@ export function useTreeFarmShipped() {
   };
 }
 
+/**
+ * After a starter is claimed: the event's own read, and the owned cosmetics the sticker draft draws
+ * its art from. Without the second, the new ornament shows as ready but hanging it draws nothing.
+ */
+export const afterStarterClaimed = (utils: {
+  treeFarm: { getMine: { invalidate: () => Promise<void> } };
+  user: { getCosmetics: { invalidate: () => Promise<void> } };
+}) => Promise.all([utils.treeFarm.getMine.invalidate(), utils.user.getCosmetics.invalidate()]);
+
 export function useClaimStarter() {
   const utils = trpc.useUtils();
   const mutation = trpc.treeFarm.claimStarter.useMutation({
-    onSuccess: () => utils.treeFarm.getMine.invalidate(),
+    onSuccess: () => afterStarterClaimed(utils),
     onError: (error) =>
       showErrorNotification({
         title: 'Unable to keep that ornament',
