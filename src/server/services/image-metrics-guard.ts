@@ -109,7 +109,7 @@ export function createCircuitBreaker({
   };
 }
 
-export type Bulkhead = { tryAcquire: () => (() => void) | null; active: () => number };
+export type Bulkhead = { tryAcquire: () => (() => void) | null };
 
 /** A concurrency cap that never queues: full answers null at once. */
 export function createBulkhead(limit: () => number): Bulkhead {
@@ -125,7 +125,6 @@ export function createBulkhead(limit: () => number): Bulkhead {
         active -= 1;
       };
     },
-    active: () => active,
   };
 }
 
@@ -187,8 +186,9 @@ export function withGuardedReadAbortSignal(client: IClickhouseClient): IClickhou
 }
 
 /**
- * Run `read` under `mode`'s breaker and bulkhead, for at most `timeoutMs`. Past the deadline its
- * ClickHouse queries are aborted. With `cancelAfter`, they are aborted once the read settles too,
+ * Run `read` under `mode`'s breaker and bulkhead, for at most `timeoutMs`. With `abortOnTimeout`,
+ * its ClickHouse queries are aborted past the deadline; without it they run on and still fill the
+ * cache, holding the slot. With `cancelAfter`, they are aborted once the read settles too,
  * so nothing it started in the background (a repopulate) keeps running.
  *
  * The bulkhead slot is held until `read` itself settles, not until this returns, so the cap counts
@@ -198,7 +198,10 @@ export async function runGuardedImageMetricsRead<T>(
   mode: ImageMetricsReadMode,
   timeoutMs: number,
   read: () => Promise<T>,
-  { cancelAfter = false }: { cancelAfter?: boolean } = {}
+  {
+    abortOnTimeout = true,
+    cancelAfter = false,
+  }: { abortOnTimeout?: boolean; cancelAfter?: boolean } = {}
 ): Promise<GuardedReadResult<T>> {
   const { breakers, bulkheads } = guardState();
   const breaker = breakers[mode];
@@ -232,7 +235,7 @@ export async function runGuardedImageMetricsRead<T>(
   try {
     const settled = await Promise.race([work.then((value) => ({ value })), deadline]);
     if (settled === 'timeout') {
-      controller.abort();
+      if (abortOnTimeout) controller.abort();
       breaker.record(false, admission);
       return finish({ ok: false, outcome: 'timeout' });
     }
@@ -253,13 +256,7 @@ export function imageMetricsBreakerOpen(mode: ImageMetricsReadMode) {
 }
 
 const readGuardFlag = readFliptSwitch(() => FLIPT_FEATURE_FLAGS.IMAGE_METRICS_SSR_GUARD);
-let guardGate = createCachedFlagGate(readGuardFlag);
+const guardGate = createCachedFlagGate(readGuardFlag);
 
 /** `image-metrics-ssr-guard`, read at most once per 5s per process; unknown or a throw reads as OFF. */
 export const imageMetricsGuardEnabled = () => guardGate();
-
-/** Tests only: forget the cached flag read and every breaker and bulkhead. */
-export function resetImageMetricsGuardForTests() {
-  guardGate = createCachedFlagGate(readGuardFlag);
-  globalThis.__civitaiImageMetricsGuard = undefined;
-}

@@ -4812,7 +4812,9 @@ const getGuardedImageMetricsObject = async (
     guard.mode,
     timeoutMs,
     () => getImageMetricService().fetch('Image', ids),
-    { cancelAfter: suppressesCacheWarming(guard) }
+    // The client's fill-in is the read that warms the cache for a slow image: a lookup past its
+    // budget still lands, so the next view has counts. A server render's is cancelled.
+    { abortOnTimeout: guard.mode === 'ssr', cancelAfter: suppressesCacheWarming(guard) }
   );
   if (read.ok) {
     const result: ImageMetricsObject = {};
@@ -5196,6 +5198,10 @@ export const getImageStats = async ({
   ownerSeesHeld?: boolean;
   music?: boolean;
 }) => {
+  // Off, the fill-in reads nothing: without the guard it would add unbounded ClickHouse reads
+  // exactly when reads are already timing out. An unknown answer is drawn as no answer.
+  if (!imageMetricsGuardEnabled())
+    return { stats: toImageV2Stats(undefined), visibleSignedOut: false };
   const { visibleSignedOut } = await assertImageVisibleToViewer({
     id,
     userId: ownerViewerId(viewer?.id, ownerView),
