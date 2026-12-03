@@ -151,6 +151,7 @@ import {
   getImage,
   getImageContestCollectionDetails,
   getImageResources,
+  getImageStats,
   getReportViolationDetailsForImages,
   getResourceIdsForImages,
   filterPinnedImagesToVersion,
@@ -1270,6 +1271,7 @@ export const getImageHandler = async ({ input, ctx }: { input: GetImageInput; ct
         music: !!ctx.features?.music,
         ownerReviewedBlocks: ownerBlockedMedia,
         seesReportListed: seesReportListed(ctx),
+        metricsGuard: { mode: ctx.ssr ? 'ssr' : 'fill', anonymous: !ctx.user },
       }),
       // The hat the image detail draws when it is opened on its own, with no feed to seed it.
       // Safe per viewer only while image.get caches nothing per URL.
@@ -1380,6 +1382,32 @@ export const getImagePublishedWithAppHandler = async ({
     // `ctx.features` and `ctx.user`.
     viewerBrowsingLevel: getRequestBrowsingLevel(ctx),
   });
+
+/** An image's counts, for the image page to fill in when its own read could not answer them. */
+export const getImageStatsHandler = async ({
+  input,
+  ctx,
+}: {
+  input: GetByIdInput;
+  ctx: Context;
+}) => {
+  try {
+    const { stats, visibleSignedOut } = await getImageStats({
+      ...input,
+      viewer: ctx.user,
+      ownerView: credentialViews(ctx).asOwner,
+      ownerSeesHeld: isSessionOrFullUserKey(ctx),
+      music: !!ctx.features?.music,
+    });
+    // The edge replays this body to every caller of the URL: keep out an image a signed-out
+    // visitor cannot open, and an unknown answer, which would hide the counts for the whole TTL.
+    if (ctx.cache && (!visibleSignedOut || stats.statsUnknown)) ctx.cache.skip = true;
+    return stats;
+  } catch (error) {
+    if (error instanceof TRPCError) throw error;
+    else throw throwDbError(error);
+  }
+};
 
 export type ImageResourceModel = AsyncReturnType<typeof getImageResourcesHandler>[0];
 export const getImageResourcesHandler = async ({

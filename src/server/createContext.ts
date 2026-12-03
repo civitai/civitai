@@ -121,6 +121,8 @@ export const createContext = async ({
     subject,
     // Optional, so the contexts built outside a session (public API, server-side helpers) omit it.
     ...(session?.impersonatedBy != null ? { impersonatedBy: session.impersonatedBy } : {}),
+    // Set only by the server render's helpers (`getServerProxySSGHelpers`), never from a request.
+    ...({} as { ssr?: true }),
   };
 };
 
