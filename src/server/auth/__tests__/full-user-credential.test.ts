@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isFullScopeUserKey } from '~/server/auth/full-user-credential';
+import { isFullScopeUserKey, isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 const REDUCED = TokenScope.Full & ~TokenScope.UserRead;
@@ -43,5 +43,22 @@ describe('isFullScopeUserKey', () => {
   it('refuses no credential at all', () => {
     expect(isFullScopeUserKey(undefined)).toBe(false);
     expect(isFullScopeUserKey(null)).toBe(false);
+  });
+});
+
+// A session's context carries tokenScope Full too, so a bearer is known only by these three
+// fields. Each is pinned alone: dropping any one lets that credential read as a session.
+describe('isSessionOrFullUserKey', () => {
+  it('accepts a session and a full-scope personal key', () => {
+    expect(isSessionOrFullUserKey({ tokenScope: TokenScope.Full })).toBe(true);
+    expect(isSessionOrFullUserKey({ ...personal, apiKeyId: 1 })).toBe(true);
+  });
+
+  it.each([
+    ['apiKeyId', { apiKeyId: 9 }],
+    ['subject', { subject: { type: 'oauth', id: 'c' } }],
+    ['apiKeyType', { apiKeyType: 'Access' }],
+  ] as const)('refuses a bearer known only by its %s', (_term, bearer) => {
+    expect(isSessionOrFullUserKey({ tokenScope: TokenScope.Full, ...bearer } as never)).toBe(false);
   });
 });

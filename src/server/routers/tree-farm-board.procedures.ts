@@ -1,6 +1,7 @@
 import * as z from 'zod';
 import { CacheTTL } from '~/server/common/constants';
 import { getEventAccess } from '~/server/events/event-access';
+import { eventViewerOf } from '~/server/events/event-viewer';
 import {
   getMyTreeFarmMilestones,
   getMyTreeFarmRanks,
@@ -27,23 +28,24 @@ import { throwNotFoundError } from '~/server/utils/errorHandling';
 import { canPlayEvent, canReadEvent } from '~/shared/constants/event-access.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
-type Ctx = { user?: { id: number; isModerator?: boolean }; cache?: { skip?: boolean } | null };
+type Ctx = Parameters<typeof eventViewerOf>[0] & { cache?: { skip?: boolean } | null };
 
 /** 404 when the viewer cannot read the event. Every Tree Farm read goes through this one gate. */
-export async function assertTreeFarmReadable(user?: Ctx['user']) {
-  const access = await getEventAccess(treefarm2026, user);
+export async function assertTreeFarmReadable(ctx: Ctx) {
+  const access = await getEventAccess(treefarm2026, eventViewerOf(ctx));
   if (!canReadEvent(access)) throw throwNotFoundError();
   return access;
 }
 
 /** A viewer who sees more than a signed-out one is not edge-cached. */
 async function assertReadable(ctx: Ctx) {
-  const access = await assertTreeFarmReadable(ctx.user);
+  const access = await assertTreeFarmReadable(ctx);
   if (ctx.user && access !== (await getEventAccess(treefarm2026, undefined))) skipEdgeCache(ctx);
 }
 
-async function assertPlayable(user: { id: number; isModerator?: boolean }) {
-  if (!canPlayEvent(await getEventAccess(treefarm2026, user))) throw throwNotFoundError();
+async function assertPlayable(ctx: Ctx) {
+  if (!canPlayEvent(await getEventAccess(treefarm2026, eventViewerOf(ctx))))
+    throw throwNotFoundError();
 }
 
 const leaderboardInput = z.object({
@@ -90,7 +92,7 @@ export const treeFarmBoardProcedures = {
   claimStarter: guardedProcedure
     .input(z.object({ cosmeticId: z.number().int().positive() }))
     .mutation(async ({ ctx, input }) => {
-      await assertPlayable(ctx.user);
+      await assertPlayable(ctx);
       return claimTreeFarmStarter({ userId: ctx.user.id, cosmeticId: input.cosmeticId });
     }),
   setMilestoneTarget: moderatorProcedure

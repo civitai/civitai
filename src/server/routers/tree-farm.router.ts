@@ -4,6 +4,7 @@ import {
   getLine,
   getLineHealth,
 } from '~/server/events/tree-farm/line.service';
+import { eventViewerOf } from '~/server/events/event-viewer';
 import { getMyTreeFarm } from '~/server/events/tree-farm/tree-farm.service';
 import { protectedProcedure, publicProcedure, router } from '~/server/trpc';
 import { domainServableLevels, viewerBrowsingLevel } from '~/server/utils/browsing-level';
@@ -22,7 +23,7 @@ export const treeFarmRouter = router({
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(z.object({ browsingLevel: z.number().int() }))
     .query(async ({ ctx, input }) => {
-      await assertTreeFarmReadable(ctx.user);
+      await assertTreeFarmReadable(ctx);
       const line = await getLine();
       const domainLevels = domainServableLevels(ctx);
       const viewerLevels = viewerBrowsingLevel(ctx, input.browsingLevel);
@@ -32,20 +33,20 @@ export const treeFarmRouter = router({
           ...tree,
           image: toQueueImage(tree.image, domainLevels, viewerLevels),
         })),
-        health: ctx.user?.isModerator ? await getLineHealth() : undefined,
+        health: eventViewerOf(ctx).isModerator ? await getLineHealth() : undefined,
       };
     }),
   getShipped: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .query(async ({ ctx }) => {
-      await assertTreeFarmReadable(ctx.user);
+      await assertTreeFarmReadable(ctx);
       return { collectionId: await getFreshTreesCollectionId() };
     }),
   // The viewer's ornaments of this event and which already hung today.
   getMine: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .query(async ({ ctx }) => {
-      await assertTreeFarmReadable(ctx.user);
+      await assertTreeFarmReadable(ctx);
       return getMyTreeFarm(ctx.user.id);
     }),
 });
