@@ -4880,8 +4880,8 @@ values), and is `v1-models-key-none` without that switch. The headers stay the c
 `FEED_GO_V1_MODELS_SERVE_CREDENTIAL`).** When the Authorization header gives `readRequestBearerToken` a
 token (one non-empty line whose `split(' ')[1]` is non-empty, whatever the scheme; the `?token=` is then
 not read), `resolveSession` takes the session from `getSessionFromBearerToken` alone and returns: neither
-the hub cookie nor the preview cookie is read, and a null bearer session is memoized as null, so a later
-resolve does not reach the cookies either. `requestCarriesCallerCredentials` is already true on the
+the hub cookie nor the preview cookie is read (a null bearer session is falsy, so a later resolve runs
+the bearer lookup again, and still never reaches the cookies). `requestCarriesCallerCredentials` is already true on the
 header, so `Vary` and `Cache-Control` are the credentialed arm with or without the cookie, and nothing
 else the route runs reads it (`addCorsHeaders` without `allowCredentials`, the banned check, which a
 bearer session never trips, `getRegion`, the handler's `getRequestCredential`). On, such a request

@@ -211,6 +211,24 @@ func TestServeV1ModelsListBearerWithCookieMatchesBearerAlone(t *testing.T) {
 	}
 }
 
+// The positive control for the cookie-read counter the tests above hold at 0: a session cookie with no
+// API credential, sessions on, is read by v1ListSession (auth.Resolver.Resolve asks CookieNames), so
+// the counter moves. "civ-token" is a session cookie name to requestCarriesCallerCredentials but not
+// one this resolver reads, so the read finds no token and the answer is the signed-out body.
+func TestServeV1ModelsListBearerWithCookieCounterSeesARead(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	s, up, computes, cookieReads, _ := bearerCookieServer(t, reg, true)
+	s.V1ListAnonSessions = true
+	w := httptest.NewRecorder()
+	s.ServeV1ModelsHTTP(w, v1Request("/api/v1/models?limit=2", map[string]string{"Cookie": "civ-token=x"}))
+	if w.Code != http.StatusOK || *computes != 1 || up.count() != 0 {
+		t.Fatalf("code=%d computes=%d proxied=%d, want 200, 1, 0", w.Code, *computes, up.count())
+	}
+	if n := cookieReads.Load(); n == 0 {
+		t.Fatal("a session read the counter did not see: the counter cannot detect a cookie read")
+	}
+}
+
 // X-Feed-Go-No-Handback (the forwarder's own requests) grants nothing: a shape this switch does not
 // serve gets the 503 the header asks for instead of a hand-back, never a computed answer; a shape it
 // serves is served as without the header.
