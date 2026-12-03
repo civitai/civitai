@@ -196,9 +196,10 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	m := NewMetrics(reg)
 	// The sum, in order: each serve route x (bulkhead, error, deadline, canceled, panic); each
 	// shadow endpoint x (deadline, canceled, panic); each probe endpoint x the same three; and the
-	// request-determined serve series (TestRequestFallbackReasonsAreSeeded); and the key-state serve
-	// series (TestKeyStateFallbackReasonsAreSeeded).
-	const want = 7*5 + 8*3 + 4*3 + 237 + 2
+	// request-determined serve series (TestRequestFallbackReasonsAreSeeded); the key-state serve
+	// series (TestKeyStateFallbackReasonsAreSeeded); and the viewer-state serve series
+	// (TestViewerStateFallbackReasonsAreSeeded).
+	const want = 7*5 + 8*3 + 4*3 + 237 + 2 + 1
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}

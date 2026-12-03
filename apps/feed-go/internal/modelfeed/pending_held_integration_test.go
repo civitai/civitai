@@ -20,7 +20,8 @@ import (
 //	model 3106001 (owner 3106901), version 3106101, post 3106301 by the owner:
 //	  3106201 index 0 needsReview minor; 3106202 index 1 needsReview csam; 3106203 index 2 clean
 //	model 3106002 (userId -1, so another user's post counts), version 3106102, post 3106302 by 3106902:
-//	  3106205 index 0 needsReview minor; 3106206 index 1 needsReview csam; 3106207 index 2 clean
+//	  3106205 index 0 needsReview minor; 3106206 index 1 needsReview csam; 3106207 index 2 clean;
+//	  3106208 index 3 needsReview csam, uploaded by the moderator 3106903
 //
 // 3106903 is a moderator.
 func TestIntegrationPendingHeldImages(t *testing.T) {
@@ -41,7 +42,8 @@ func TestIntegrationPendingHeldImages(t *testing.T) {
 		  (3106203, 'integ-ph3', 3106901, 1, 3106301, 2, 'Scanned', NULL),
 		  (3106205, 'integ-ph5', 3106902, 1, 3106302, 0, 'Scanned', 'minor'),
 		  (3106206, 'integ-ph6', 3106902, 1, 3106302, 1, 'Scanned', 'csam'),
-		  (3106207, 'integ-ph7', 3106902, 1, 3106302, 2, 'Scanned', NULL);`)
+		  (3106207, 'integ-ph7', 3106902, 1, 3106302, 2, 'Scanned', NULL),
+		  (3106208, 'integ-ph8', 3106903, 1, 3106302, 3, 'Scanned', 'csam');`)
 	versions := []int{3106101, 3106102}
 	const owner, moderator = 3106901, 3106903
 	for _, c := range []struct {
@@ -63,10 +65,15 @@ func TestIntegrationPendingHeldImages(t *testing.T) {
 			map[int][]int{3106101: {3106203}, 3106102: {3106207}}},
 		// Without the rule a moderator's read keeps every hold, csam included.
 		{"moderator, rule off", pendingImageQuery{VersionIDs: versions, ViewerID: moderator, IsModerator: true, Level: 1, OwnerSeesHeld: true},
-			map[int][]int{3106101: {3106201, 3106202, 3106203}, 3106102: {3106205, 3106206, 3106207}}},
-		// A moderator on a session: minor holds shown, csam ones not.
+			map[int][]int{3106101: {3106201, 3106202, 3106203}, 3106102: {3106205, 3106206, 3106207, 3106208}}},
+		// A moderator on a session: minor holds shown, another user's csam ones not, their own csam-held
+		// image shown (the owner exception).
 		{"moderator on a session", pendingImageQuery{VersionIDs: versions, ViewerID: moderator, IsModerator: true, Level: 1, Held: true, OwnerSeesHeld: true},
-			map[int][]int{3106101: {3106201, 3106203}, 3106102: {3106205, 3106207}}},
+			map[int][]int{3106101: {3106201, 3106203}, 3106102: {3106205, 3106207, 3106208}}},
+		// Without the owner's view (asModerator false, no owner): every owner-hidden hold stays, their own
+		// included.
+		{"moderator without the owner's view", pendingImageQuery{VersionIDs: versions, ViewerID: moderator, IsModerator: true, Level: 1, Held: true},
+			map[int][]int{3106101: {3106203}, 3106102: {3106207}}},
 	} {
 		got, err := pendingImages(integtest.Ctx(t), &Deps{DB: pool}, c.q, false)
 		if err != nil {
