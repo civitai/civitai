@@ -763,6 +763,15 @@ var keyStateFallbackReasons = map[string][]string{
 	EndpointModelGetAll: {"getall-key-scope-envelope"},
 }
 
+// viewerStateFallbackReasons are, per public route, the hand-back reasons seeded at 0 for mode serve
+// that the session's viewer (signed in, moderator, key user) decides with the input, not the request
+// alone: on model.getAll, a `pending` page whose image read the review-hold rule changes
+// (modelfeed.ReasonPendingHeld, FEED_GO_GETALL_HANDBACK_PENDING_HELD). Seeded so the switch's first
+// such hand-back is an increase from 0.
+var viewerStateFallbackReasons = map[string][]string{
+	EndpointModelGetAll: {modelfeed.ReasonPendingHeld},
+}
+
 // RequestFallbackReasons is, per public route, every fallback reason the request alone decides (its
 // method, region, user agent, headers, credential form, path, query or input, never a store's state
 // or this process's config) that the route's serve path can reach: the series seedOutcomes creates at
@@ -938,6 +947,11 @@ func (m *Metrics) seedOutcomes() {
 		}
 	}
 	for e, reasons := range keyStateFallbackReasons {
+		for _, r := range reasons {
+			m.Fallbacks.WithLabelValues(e, "serve", r)
+		}
+	}
+	for e, reasons := range viewerStateFallbackReasons {
 		for _, r := range reasons {
 			m.Fallbacks.WithLabelValues(e, "serve", r)
 		}
