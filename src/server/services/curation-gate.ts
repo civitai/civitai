@@ -75,14 +75,18 @@ export async function nonImageIds(
   return new Set(rows.map((r) => r.imageId));
 }
 
-/** Parses the private excluded-tag list (comma-separated integers; blank is empty). Throws on anything else. */
-export function parseExcludedTagIds(raw: string) {
-  const ids = raw
+/**
+ * Parses the private excluded-tag list: comma-separated integers, or `none` for configured with no
+ * exclusions. Unset or blank is null (unconfigured). Throws on anything else.
+ */
+export function parseExcludedTagIds(raw: string | undefined) {
+  if (raw?.trim().toLowerCase() === 'none') return [];
+  const ids = (raw ?? '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean)
     .map(Number);
   if (!ids.every((id) => Number.isInteger(id) && id > 0))
-    throw new Error('excluded tag ids: comma-separated positive integers only');
-  return ids;
+    throw new Error("excluded tag ids: comma-separated positive integers, or 'none'");
+  return ids.length ? ids : null;
 }

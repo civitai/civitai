@@ -113,5 +113,12 @@ describe('parseExcludedTagIds', () => {
   it('reads a comma list and refuses anything else', () => {
     expect(parseExcludedTagIds(' 3, 4,')).toEqual([3, 4]);
     expect(() => parseExcludedTagIds('3,x')).toThrow();
+    expect(() => parseExcludedTagIds('none,3')).toThrow();
+  });
+
+  it("tells unset from an explicit 'none'", () => {
+    expect(parseExcludedTagIds(undefined)).toBeNull();
+    expect(parseExcludedTagIds(' , ')).toBeNull();
+    expect(parseExcludedTagIds(' none ')).toEqual([]);
   });
 });
