@@ -59,7 +59,7 @@ const HOST = 'review-abc123def4567890.civit.ai';
 // Text only the app's page can produce: wherever it shows up, the browser error went there.
 const MARKER = 'zq-boot-marker-7f3a91';
 // A secret shape the app printed: the redaction must remove it before anyone reads it.
-const SECRET = 'sk-live0123456789abcdefXYZ';
+const SECRET = 'sk-live0123456789abcdefXYZ'; // gitleaks:allow
 const CONSOLE_ERROR = `TypeError: ${MARKER} is not a function (key ${SECRET})`;
 const FAILED = {
   result: 'failed',
