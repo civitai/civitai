@@ -791,3 +791,60 @@ describe('install and subscription writes while impersonating', () => {
     }
   );
 });
+
+describe('install settings writes while impersonating', () => {
+  const as = (impersonatedBy?: number) =>
+    blocksRouter.createCaller({ ...authedCtx(100), impersonatedBy } as never);
+  const pinnedInstall = { appBlockId: 'ab_x', slotId: 'model.sidebar_top', targetModelIds: [7] };
+  const mockDbReadSubscriptionFindUnique = dbMock.dbRead.blockUserSubscription.findUnique;
+  const mockDbWriteSubscriptionUpdate = dbMock.dbWrite.blockUserSubscription.update;
+
+  beforeEach(() => {
+    mockDbWriteSubscriptionFindUnique.mockReset();
+    mockDbWriteSubscriptionFindUnique.mockResolvedValue(pinnedInstall as never);
+    mockDbReadSubscriptionFindUnique.mockReset();
+    mockDbReadSubscriptionFindUnique.mockResolvedValue({
+      id: 'sub_1',
+      appBlockId: 'ab_x',
+      userId: 100,
+    } as never);
+    mockDbWriteSubscriptionUpdate.mockReset();
+  });
+
+  it.each([
+    {
+      name: 'updateSettings',
+      call: (c: ReturnType<typeof as>) =>
+        c.updateSettings({ blockInstanceId: 'bi_1', settings: { theme: 'dark' } }),
+      firstRead: () => mockDbWriteSubscriptionFindUnique,
+      write: () => mockUpdateSettings,
+    },
+    {
+      name: 'toggleEnabled',
+      call: (c: ReturnType<typeof as>) =>
+        c.toggleEnabled({ blockInstanceId: 'bi_1', enabled: true }),
+      firstRead: () => mockDbWriteSubscriptionFindUnique,
+      write: () => mockToggleEnabled,
+    },
+    {
+      name: 'setSubscriptionPinnedVersion',
+      call: (c: ReturnType<typeof as>) =>
+        c.setSubscriptionPinnedVersion({ subscriptionId: 'sub_1', version: null }),
+      firstRead: () => mockDbReadSubscriptionFindUnique,
+      write: () => mockDbWriteSubscriptionUpdate,
+    },
+  ])(
+    '$name refuses before it reads anything; the own session writes',
+    async ({ call, firstRead, write }) => {
+      await expect(call(as(5))).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: "App settings can't be changed while impersonating",
+      });
+      expect(firstRead()).not.toHaveBeenCalled();
+      expect(write()).not.toHaveBeenCalled();
+
+      await call(as(undefined));
+      expect(write()).toHaveBeenCalledTimes(1);
+    }
+  );
+});
