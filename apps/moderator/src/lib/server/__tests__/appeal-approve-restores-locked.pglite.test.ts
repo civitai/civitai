@@ -490,16 +490,20 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
     expect(await row()).toEqual({ needsReview: null, ingestion: 'Scanned', metadata: { keep: 1 } });
   });
 
-  // The CSAM review keeps its own handling: its accept clears the flag as before.
-  it('the CSAM review accept lifts as before under a Hold', async () => {
-    await withRule(HOLD, 'csam');
+  // A decision lifts only what it reviewed. The CSAM accept settles the CSAM question, not the rule
+  // that held the image, so the Hold comes back. Do not restore the old "lifts as before" here.
+  it.each([
+    ['puts a Hold back under review', HOLD, { needsReview: 'modRule', metadata: KEPT }],
+    ['lifts as before with no Hold', BLOCK, { needsReview: null, metadata: { keep: 1 } }],
+  ])('the CSAM review accept %s', async (_, ruleId, expected) => {
+    await withRule(ruleId, 'csam');
     // Live under the flag: the CSAM accept never restores a removed image.
     await db.query(
       `UPDATE "Image" SET ingestion = 'Scanned', "blockedFor" = NULL, "nsfwLevel" = 1 WHERE id = $1`,
       [IMAGE_ID]
     );
     await acceptCsamReviewedImage({ csamReview: true, imageId: IMAGE_ID, userId: 2 });
-    expect(await row()).toEqual({ needsReview: null, ingestion: 'Scanned', metadata: { keep: 1 } });
+    expect(await row()).toEqual({ ...expected, ingestion: 'Scanned' });
   });
 
   it('an approved appeal puts a Hold back under review', async () => {

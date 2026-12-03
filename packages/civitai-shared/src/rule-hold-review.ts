@@ -1,7 +1,6 @@
 import { GRACE_PRIOR_NEEDS_REVIEW_KEY } from './account-deletion-grace';
 import { imageAlias } from './csam-held';
 import {
-  CSAM_REVIEW_FLAG,
   IMAGE_REVIEW_PRECEDENCE,
   REVIEWS_KEPT_WHEN_LIFTED,
   type ImageReviewType,
@@ -41,9 +40,9 @@ const textList = (values: readonly string[]) => values.map((value) => `'${value}
 /**
  * Whether a lift of the "Image" row aliased `image` (an alias, or `"Image"`) leaves it under its
  * rule's Hold: it carries the keys of a rule whose current action is Hold, and the review being
- * cleared, if any, is neither the Hold's own (unless `settlesAppeal`) nor the CSAM review. A rule
- * since deleted or edited away from Hold keeps nothing. Every lift in both apps reads it, through the
- * two functions below.
+ * cleared, if any, is not the Hold's own (unless `settlesAppeal`). A decision lifts only what it
+ * reviewed, so clearing any other review, the CSAM review included, keeps the Hold. A rule since
+ * deleted or edited away from Hold keeps nothing.
  */
 export function ruleHoldKeptSql(
   image: string,
@@ -55,8 +54,7 @@ export function ruleHoldKeptSql(
     : `${i}."needsReview" IS DISTINCT FROM '${RULE_HOLD_REVIEW}'
     AND `;
   // Reads the rule's action only, not `enabled`, as the rule-block check does.
-  return `(${ownReview}${i}."needsReview" IS DISTINCT FROM '${CSAM_REVIEW_FLAG}'
-    AND jsonb_typeof(${i}."metadata") = 'object'
+  return `(${ownReview}jsonb_typeof(${i}."metadata") = 'object'
     AND EXISTS (SELECT 1 FROM "ModerationRule" hold_rule
       WHERE hold_rule.id::text = ${i}."metadata"->>'ruleId' AND hold_rule.action::text = 'Hold'))`;
 }
