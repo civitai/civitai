@@ -327,7 +327,18 @@ func (s *Server) v1Method(r *http.Request, endpoint string) (*http.Request, erro
 // (`v1-models-origin-unparsed`, `-list`, `-session`). With the switch off, or the decision not
 // available, every such preflight is `method`, as before.
 func (s *Server) v1ModelsIDPreflightOrigin(r *http.Request, origins []string) error {
-	return errMethod() // red-first stub: the decision lands in the next commit
+	if !s.V1ModelsIDServeOriginPreflight || !s.V1ModelsServeOrigin || s.BlockOrigins == nil {
+		return errMethod()
+	}
+	allowed, err := s.BlockOrigins.Allowed(r.Context(), origins)
+	if err != nil {
+		return err
+	}
+	if allowed {
+		// setBlockCors's own 204: not written here.
+		return errMethod()
+	}
+	return nil
 }
 
 // bodyless reports whether Next's body parser cannot refuse r: it declares no body (no Content-Length
