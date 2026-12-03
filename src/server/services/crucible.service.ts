@@ -36,6 +36,7 @@ import {
 } from '~/shared/utils/prisma/enums';
 import { homeBlockCacheBust } from '~/server/services/home-block-cache.service';
 import {
+  crucibleCoverListedSql,
   crucibleCoverListedWhere,
   crucibleCoverScanSelect,
   crucibleScannedSql,
@@ -1014,8 +1015,8 @@ type CrucibleVisibilityRow = {
 
 /**
  * Until its text and cover pass their scans, while its cover is unrated or in review or marked a
- * ToS violation, only its creator and moderators see a crucible. List surfaces apply the same cover
- * rule (crucibleCoverListedWhere).
+ * ToS violation, only its creator and moderators see a crucible. List surfaces apply this cover rule
+ * and more (crucibleCoverListedWhere).
  */
 export const isCrucibleHiddenByScan = (
   crucible: Omit<CrucibleVisibilityRow, 'nsfwLevel' | 'textNsfw'>,
@@ -1146,6 +1147,7 @@ const greenSiteSql = (isGreen: boolean) =>
 /** Crucible `c` with cover `i`, as list surfaces may show it to a viewer at `viewerLevel`. */
 const crucibleListedSql = (viewerLevel: number) => Prisma.sql`
   ${crucibleScannedSql}
+  AND ${crucibleCoverListedSql}
   AND ${imageNotRestrictedSql()}
   ${
     viewerLevel > 0 && !Flags.intersects(viewerLevel, nsfwBrowsingLevelsFlag)

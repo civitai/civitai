@@ -172,11 +172,9 @@ export const CLEANUP_INDEXES: IndexConfig[] = [
     indexName: COMICS_SEARCH_INDEX,
     tableName: 'ComicProject',
     alias: 'cp',
-    // MUST mirror `comics.search-index.ts:WHERE`. Cleanup compares
-    // index docs against this predicate to decide which still belong
-    // — a permissive predicate here means newly TOS-violated, banned-
-    // user, or tainted-image projects are kept "valid" and never
-    // pruned from Meilisearch.
+    // Looser than `comicSearchEligibleWhere`: cleanup prunes only projects failing these checks.
+    // The rest leave the index through `search-index-comics-refresh`, which re-indexes every comic
+    // against the full rule.
     where: (ids) => Prisma.sql`
       cp.id IN (${Prisma.join(ids)})
       AND cp.status = 'Active'::"ComicProjectStatus"

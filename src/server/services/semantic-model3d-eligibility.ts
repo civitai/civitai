@@ -16,7 +16,7 @@ export const model3dSemanticEligibleText = ({ m = 'm', u = 'u' } = {}) =>
   AND EXISTS (SELECT 1 FROM "Image" ti WHERE ti.id = ${m}."thumbnailImageId"
     AND ti.ingestion = 'Scanned' AND ti."needsReview" IS NULL AND NOT ti."tosViolation"
     AND ti."blockedFor" IS NULL AND ti."nsfwLevel" NOT IN (0, ${NsfwLevel.Blocked})
-    AND ti."userId" = ${m}."userId" AND NOT ti.minor AND NOT ti.poi
+    AND ti."userId" = ${m}."userId" AND NOT ti.minor AND NOT ti."acceptableMinor" AND NOT ti.poi
     AND NOT ${semanticImageCsamFlaggedText('ti')}))`;
 
 /**

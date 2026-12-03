@@ -10,7 +10,7 @@ const SCHEMA = `
   CREATE TABLE "User" (id int PRIMARY KEY, username text, "bannedAt" timestamp, "deletedAt" timestamp);
   CREATE TABLE "Image" (id int PRIMARY KEY, "userId" int, url text, ingestion text,
     "needsReview" text, "tosViolation" boolean, "blockedFor" text, "nsfwLevel" int DEFAULT 1,
-    minor boolean DEFAULT false, poi boolean DEFAULT false);
+    minor boolean DEFAULT false, poi boolean DEFAULT false, "acceptableMinor" boolean DEFAULT false);
   CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, details jsonb NOT NULL DEFAULT '{}',
     images jsonb NOT NULL DEFAULT '[]');
   CREATE TABLE "Model3DLicense" (id int PRIMARY KEY, name text);

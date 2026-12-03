@@ -21,6 +21,7 @@ import type * as NotificationService from '~/server/services/notification.servic
 import { dbMock, loggingMock } from '~/__tests__/mocks';
 import { CrucibleSort, NotificationCategory } from '~/server/common/enums';
 import { imageNotRestrictedWhere } from '~/server/common/image-visibility';
+import { crucibleCoverListedWhere } from '~/server/services/crucible-visibility.sql';
 import { createCrucibleInputSchema } from '~/server/schema/crucible.schema';
 
 // `~/server/db/client` and `~/server/redis/client` are registered globally by the setup file
@@ -765,15 +766,7 @@ describe('getCrucibles — browsing level', () => {
       expect(where.AND[0].AND[0]).toEqual({
         ingestion: CrucibleIngestionStatus.Scanned,
         image: {
-          AND: [
-            {
-              ingestion: ImageIngestionStatus.Scanned,
-              nsfwLevel: { notIn: [0, 32] },
-              needsReview: null,
-              tosViolation: false,
-            },
-            imageNotRestrictedWhere(),
-          ],
+          AND: [crucibleCoverListedWhere, imageNotRestrictedWhere()],
         },
       });
     }
