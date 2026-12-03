@@ -29,6 +29,7 @@ export const labDb = (): V3LabDb =>
 
 export const UNKNOWN_SUBMIT = 'unknown-submit';
 const ABANDONED = 'abandoned';
+const NOT_SENT = 'not-sent';
 
 export type ReserveRefusal = 'breaker' | 'moderator-hourly' | 'global-daily';
 
@@ -97,8 +98,8 @@ export type RunOutcome =
   | { rejected: number }
   /** Sent, and no id came back: it may have run, so it trips the breaker. */
   | { unknown: true }
-  /** Never sent. */
-  | { skipped: true };
+  /** Never sent: `v3_allowed` stopped passing it, or the batch stopped first. */
+  | { notSent: 'held' | 'stopped' };
 
 /** Settles a `pending` row. False when it was no longer pending (swept as abandoned meanwhile). */
 export async function settleRun(db: V3LabDb, runId: string, outcome: RunOutcome): Promise<boolean> {
@@ -116,7 +117,9 @@ export async function settleRun(db: V3LabDb, runId: string, outcome: RunOutcome)
         ? { status: 'submit-failed' as const, workflow_status: `rejected:${outcome.rejected}` }
         : 'unknown' in outcome
         ? { status: 'submit-failed' as const, workflow_status: UNKNOWN_SUBMIT, tripped: true }
-        : { status: 'submit-failed' as const }),
+        : outcome.notSent === 'held'
+        ? { status: 'refused' as const }
+        : { status: 'submit-failed' as const, workflow_status: NOT_SENT }),
     })
     .where('id', '=', runId)
     .where('status', '=', 'pending')

@@ -13,6 +13,13 @@ import { V3_LAB_LIMITS, browseSchema } from '$lib/v3-lab';
 // does not rerun them.
 const panelFilters = browseSchema.omit({ page: true });
 
+// The panel shows the failure; this keeps the cause in the server log.
+const logged = <T>(promise: Promise<T>, what: string) =>
+  promise.catch((e) => {
+    console.error(`[v3-lab] ${what} read failed`, e);
+    throw e;
+  });
+
 export const load: PageServerLoad = async ({ locals, url }) => {
   let headSha: string | null = null;
   let headError = false;
@@ -37,7 +44,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
       return null;
     }),
   ]);
-  const scope = options?.ref ? { ...browse, ref: options.ref } : null;
+  const scope = options?.ref ? { ...browse, ref: options.ref, surface: options.surface } : null;
   const admin = isSuper(locals.user);
   return {
     headSha,
@@ -52,8 +59,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
     limits: V3_LAB_LIMITS,
     options,
     // Streamed: each panel renders its own pending and failure state.
-    daily: scope ? getDaily(scope) : null,
-    agreement: scope ? getAgreement(scope) : null,
+    daily: scope ? logged(getDaily(scope), 'daily') : null,
+    agreement: scope ? logged(getAgreement(scope), 'agreement') : null,
   };
 };
 
@@ -105,6 +112,7 @@ export const actions: Actions = {
       scores: result.scores,
       refused: result.refused,
       stopped: result.stopped,
+      rejected: result.rejected,
     };
   }),
 

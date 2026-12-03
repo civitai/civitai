@@ -23,7 +23,7 @@ const h = vi.hoisted(() => ({
   lab: null as unknown,
   submits: [] as { body: Record<string, unknown> }[],
   /** What each submit answers; default a succeeded embed. */
-  nextSubmit: [] as ('THROW' | 'NO_ID' | 'REJECT')[],
+  nextSubmit: [] as ('THROW' | 'NO_ID' | 'REJECT' | 'UNFINISHED')[],
   configured: true,
   onSubmit: null as null | (() => Promise<void>),
   producerRefs: [] as { question: string; latestRef: string }[],
@@ -62,6 +62,8 @@ vi.mock('@civitai/orchestration-client', () => ({
     if (next === 'THROW') throw new Error('timeout');
     if (next === 'NO_ID') return { data: undefined };
     if (next === 'REJECT') return { data: undefined, response: { status: 400 } };
+    if (next === 'UNFINISHED')
+      return { data: { id: `0-wf-${++wf}`, status: 'processing', steps: [] } };
     return {
       data: {
         id: `0-wf-${++wf}`,
@@ -136,12 +138,21 @@ beforeEach(async () => {
   h.producerRefs = [{ question: 'v3.uploads.rating', latestRef: `rating@${SHA}` }];
 });
 
+/** Each image's audit row as `status:workflow_status` (first run's row per image). */
+async function auditStatus() {
+  const { rows } = await labPg.query<{ image_id: number; s: string }>(
+    `SELECT DISTINCT ON (image_id) image_id, status || ':' || coalesce(workflow_status, '') AS s
+     FROM v3_lab_run ORDER BY image_id, id`
+  );
+  return Object.fromEntries(rows.map((r) => [r.image_id, r.s]));
+}
+
 const sentUrls = () =>
   h.submits.map((s) => (s.body.steps as { input: { imageUrl: string } }[])[0].input.imageUrl);
 
 describe('runLab', () => {
   // 🔴 A Lab submit without `ephemeral: true` puts the embedding of a held item in the orchestrator's
-  // 31-day telemetry store. This is the test the Lead's condition asks for: it reads what was SENT.
+  // telemetry store. A condition of shipping the Lab (civitai/civitai#11520): it reads what was SENT.
   it('sends every workflow ephemeral, one wemm-2b/256/float32 step on the vector-sync url', async () => {
     const result = await runLab(MODERATOR, [1, 2]);
     expect(result.ok).toBe(true);
@@ -195,7 +206,7 @@ describe('runLab', () => {
     expect(h.submits).toHaveLength(0);
   });
 
-  // Decision (the project lead's): every requested id is audited and counts toward the limits,
+  // Decision (civitai/civitai#11520): every requested id is audited and counts toward the limits,
   // refused or not. Do not move the refusal back in front of reserveRuns.
   it('records a refused id in the audit table and counts it toward the hourly limit', async () => {
     await runLab(MODERATOR, [MINOR]);
@@ -241,13 +252,49 @@ describe('runLab', () => {
     const result = await runLab(MODERATOR, [1, 2]);
     expect(sentUrls()).toEqual([expect.stringContaining('/key-1.png/')]);
     expect(result).toMatchObject({ ok: true, refused: [2] });
+    // Its audit row says it never left: refused, not a failed submit.
+    expect(await auditStatus()).toEqual({ 1: expect.stringMatching(/^submitted:/), 2: 'refused:' });
+  });
+
+  // The refused list keeps paste order: one that a hold caught mid-batch, listed after the rest,
+  // would show when the hold landed.
+  it('lists refused ids in paste order, whenever each was refused', async () => {
+    h.onSubmit = async () => {
+      await mainPg.exec(`CREATE OR REPLACE FUNCTION label_store.v3_allowed(p_image_id integer)
+        RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT p_image_id NOT IN (2, ${MINOR}) $$;`);
+    };
+    expect(await runLab(MODERATOR, [1, 2, MINOR])).toMatchObject({ refused: [2, MINOR] });
+  });
+
+  it('keeps the scores when the context read fails after the submits', async () => {
+    await mainPg.exec('ALTER TABLE "KnightsQueueItem" RENAME TO kqi_away');
+    try {
+      expect(await runLab(MODERATOR, [1])).toMatchObject({
+        ok: true,
+        scores: [{ imageId: 1, state: 'scored', context: null }],
+      });
+    } finally {
+      await mainPg.exec('ALTER TABLE kqi_away RENAME TO "KnightsQueueItem"');
+    }
   });
 
   it('does not trip on a submit the orchestrator refused, but stops the batch', async () => {
     h.nextSubmit = ['REJECT'];
-    expect(await runLab(MODERATOR, [1, 2])).toMatchObject({ ok: true, stopped: true });
+    expect(await runLab(MODERATOR, [1, 2])).toMatchObject({
+      ok: true,
+      stopped: true,
+      rejected: true,
+    });
     expect(h.submits).toHaveLength(1);
-    expect(await runLab(MODERATOR, [2])).toMatchObject({ ok: true, stopped: false });
+    expect(await auditStatus()).toEqual({
+      1: 'submit-failed:rejected:400',
+      2: 'submit-failed:not-sent',
+    });
+    expect(await runLab(MODERATOR, [2])).toMatchObject({
+      ok: true,
+      stopped: false,
+      rejected: false,
+    });
   });
 
   it.each([
@@ -270,13 +317,46 @@ describe('runLab', () => {
     expect(h.submits).toHaveLength(0);
   });
 
-  it('trips on a submit with no id back, stops the batch, and refuses the next run', async () => {
-    h.nextSubmit = ['NO_ID'];
-    const first = await runLab(MODERATOR, [1, 2]);
-    expect(first).toMatchObject({ ok: true, stopped: true });
-    expect(h.submits).toHaveLength(1);
-    expect(await runLab(MODERATOR, [2])).toMatchObject({ ok: false, reason: 'breaker' });
-    expect(h.submits).toHaveLength(1);
+  it.each(['NO_ID', 'THROW'] as const)(
+    'trips on a submit with no id back (%s), stops the batch, and refuses the next run',
+    async (answer) => {
+      h.nextSubmit = [answer];
+      const first = await runLab(MODERATOR, [1, 2]);
+      expect(first).toMatchObject({ ok: true, stopped: true });
+      expect(h.submits).toHaveLength(1);
+      expect(await runLab(MODERATOR, [2])).toMatchObject({ ok: false, reason: 'breaker' });
+      expect(h.submits).toHaveLength(1);
+    }
+  );
+
+  // A `pending` row past any submit's lifetime is one whose process died mid-submit: it may have spent.
+  it('trips on a pending row abandoned by a dead process, with no submit', async () => {
+    await labPg.exec(`INSERT INTO v3_lab_run (moderator_id, image_id, head_sha, created_at)
+      VALUES (${MODERATOR}, 1, 'x', now() - interval '11 minutes')`);
+    expect(await runLab(MODERATOR, [1])).toMatchObject({ ok: false, reason: 'breaker' });
+    expect(h.submits).toHaveLength(0);
+  });
+
+  it('refuses a request that would pass the global daily limit, with no submit', async () => {
+    await labPg.exec(`INSERT INTO v3_lab_run (moderator_id, image_id, head_sha, status)
+      SELECT 1, 1, 'x', 'refused' FROM generate_series(1, 499)`);
+    expect(await runLab(MODERATOR, [1, 2])).toEqual({
+      ok: false,
+      reason: 'global-daily',
+      refused: [],
+    });
+    expect(h.submits).toHaveLength(0);
+  });
+
+  // Ephemeral: a workflow that finishes between the submit and the poll is gone, and reads as failed.
+  it('reads a workflow gone before its poll as failed, without tripping', async () => {
+    h.nextSubmit = ['UNFINISHED'];
+    expect(await runLab(MODERATOR, [1])).toMatchObject({
+      ok: true,
+      scores: [{ imageId: 1, state: 'failed' }],
+    });
+    expect(await auditStatus()).toEqual({ 1: 'submitted:gone' });
+    expect(await runLab(MODERATOR, [2])).toMatchObject({ ok: true });
   });
 });
 

@@ -44,7 +44,14 @@
 
   // Held here, not read from `form`: SvelteKit clears `form` on any navigation, and changing a browse
   // filter must not throw away a run that already counted against the limits.
-  type LastRun = { scores: LabScore[]; classes: string[]; refused: number[]; stopped: boolean };
+  type LastRun = {
+    headSha: string | null;
+    scores: LabScore[];
+    classes: string[];
+    refused: number[];
+    stopped: boolean;
+    rejected: boolean;
+  };
   let lastRun = $state<LastRun | null>(null);
 
   const runAndKeep: SubmitFunction = () => {
@@ -54,7 +61,14 @@
       try {
         if (result.type === 'success' && result.data?.scores) lastRun = result.data as LastRun;
         else if (result.type === 'failure' && result.data?.refused?.length)
-          lastRun = { scores: [], classes: [], refused: result.data.refused, stopped: false };
+          lastRun = {
+            headSha: null,
+            scores: [],
+            classes: [],
+            refused: result.data.refused,
+            stopped: false,
+            rejected: false,
+          };
         await applyAction(result);
         await invalidateAll();
       } finally {
@@ -62,8 +76,12 @@
       }
     };
   };
-  // The same schema the server parses with, so both sides agree on the defaults.
-  const browse = $derived(browseSchema.parse(Object.fromEntries(page.url.searchParams)));
+  // The same schema the server parses with, so both sides agree on the defaults; the surface is the
+  // one the server resolved, which drops a surface the shown head does not have.
+  const browse = $derived({
+    ...browseSchema.parse(Object.fromEntries(page.url.searchParams)),
+    surface: data.options?.surface ?? '',
+  });
   const matched = $derived(!!data.headSha && data.headSha === data.producerSha);
 
   const level = (value: number) => browsingLevelLabels[value as BrowsingLevel] ?? String(value);
@@ -140,7 +158,9 @@
   {:else if form && 'reset' in form}
     <p class="text-sm text-dark-2">The Lab is reset.</p>
   {/if}
-  {#if lastRun?.stopped}
+  {#if lastRun?.rejected}
+    <ErrorAlert message="The orchestrator refused a submit, so the batch stopped. The server log has the status." />
+  {:else if lastRun?.stopped}
     <p class="text-sm text-dark-2">The batch stopped early; the rest were not submitted.</p>
   {/if}
   {#if lastRun?.refused.length}
@@ -150,6 +170,7 @@
   {#if lastRun?.scores.length}
     {@const classes = lastRun.classes}
     <div class="rounded-xl border border-dark-4 bg-dark-6 p-5">
+      <p class="mb-3 text-sm text-dark-2">Scored with head <span class="font-mono">{lastRun.headSha}</span></p>
       <Table>
         <TableHeader>
           <TableRow>
@@ -230,7 +251,10 @@
     <div class="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
       <section class="rounded-xl border border-dark-4 bg-dark-6 p-5">
         <h3 class="mb-3 text-base font-semibold text-white">Disagreements</h3>
-        <Disagreements currentPage={browse.page} headRef={data.options.ref} />
+        <!-- Remounted per subject: the last page is worth keeping while paging, not under new filters. -->
+        {#key `${browse.days}|${data.options.ref}|${browse.surface}`}
+          <Disagreements currentPage={browse.page} headRef={data.options.ref} surface={browse.surface} />
+        {/key}
       </section>
       <section class="rounded-xl border border-dark-4 bg-dark-6 p-5">
         <h3 class="mb-3 text-base font-semibold text-white">Agreement</h3>

@@ -3,7 +3,7 @@ import { scoreRatingHead } from '@civitai/shared/rating-head';
 import { env } from '$env/dynamic/private';
 import { dbWrite } from '../db';
 import { getOrchestratorClient, isGoneStatus, isOrchestratorConfigured } from '../orchestrator';
-import type { LabScore } from '$lib/v3-lab';
+import type { LabContext, LabScore } from '$lib/v3-lab';
 import { v3AllowedIds } from './allowed';
 import { readLabContext } from './context';
 import { loadLabHead, producerHeadSha } from './head';
@@ -44,12 +44,16 @@ export type RunLabResult =
       scores: LabScore[];
       refused: number[];
       stopped: boolean;
+      /** The orchestrator refused a submit (a 4xx), which stopped the batch. */
+      rejected: boolean;
     }
   | { ok: false; reason: LabRefusal; refused: number[] };
 
 /**
- * Embeds and scores `imageIds` with the Lab's head. Every refusal below is decided before anything
- * is submitted, and an id `v3_allowed` does not pass is never sent.
+ * Embeds and scores `imageIds` with the Lab's head, one submit at a time. A refusal of the request
+ * is decided before anything is submitted. Inside the batch each id is checked against `v3_allowed`
+ * again right before its own submit, and a stop (breaker, time budget, a failed submit) leaves the
+ * rest unsent. An id `v3_allowed` does not pass is never sent.
  */
 export async function runLab(moderatorId: number, imageIds: number[]): Promise<RunLabResult> {
   if (!labEnabled()) return { ok: false, reason: 'disabled', refused: [] };
@@ -77,7 +81,9 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
     if (url) urlById.set(image.id, url);
   }
   const eligible = imageIds.filter((id) => urlById.has(id));
-  const refused = imageIds.filter((id) => !urlById.has(id));
+  const refused = new Set(imageIds.filter((id) => !urlById.has(id)));
+  // In paste order whatever the reason or the moment, so the list says nothing about when.
+  const inOrder = () => imageIds.filter((id) => refused.has(id));
 
   const db = labDb();
   const reserved = await reserveRuns(
@@ -88,13 +94,14 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
   );
   // Refused ids are reported only with a request that was recorded.
   if (!reserved.ok) return { ok: false, reason: reserved.reason, refused: [] };
-  if (!eligible.length) return { ok: false, reason: 'nothing-eligible', refused };
+  if (!eligible.length) return { ok: false, reason: 'nothing-eligible', refused: inOrder() };
 
   const started = Date.now();
   const vectors = new Map<number, number[]>();
   const done = new Set<number>();
   const heldMidBatch = new Set<number>();
   let stopped = false;
+  let rejected = false;
   for (const run of reserved.runs) {
     if (!stopped && (Date.now() - started > BATCH_BUDGET_MS || (await isTripped(db))))
       stopped = true;
@@ -103,14 +110,15 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
     const held = !stopped && !!url && !(await v3AllowedIds([run.imageId])).has(run.imageId);
     if (held) heldMidBatch.add(run.imageId);
     if (stopped || held || !url) {
-      await settleRun(db, run.id, { skipped: true });
+      await settleRun(db, run.id, { notSent: held || !url ? 'held' : 'stopped' });
       continue;
     }
     const { outcome, workflow } = await embedOne(url);
     if (!(await settleRun(db, run.id, outcome)))
       console.error('[v3-lab] run row did not settle', { runId: run.id, outcome });
+    if ('rejected' in outcome) rejected = true;
     if ('unknown' in outcome || 'rejected' in outcome) stopped = true;
-    if ('skipped' in outcome || 'rejected' in outcome) continue;
+    if ('rejected' in outcome) continue;
     done.add(run.imageId);
     const vector = workflow ? readEmbedding(workflow.steps) : null;
     if (vector) vectors.set(run.imageId, vector);
@@ -118,12 +126,16 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
 
   // And again before anything is shown.
   const stillAllowed = await v3AllowedIds([...vectors.keys()]);
-  const context = await readLabContext([...stillAllowed]);
+  // The context is optional per row: a failed read must not throw away embeddings already paid for.
+  const context = await readLabContext([...stillAllowed]).catch((e) => {
+    console.error('[v3-lab] context read failed', e);
+    return new Map<number, LabContext>();
+  });
   const scores: LabScore[] = [];
   for (const id of eligible) {
     const vector = vectors.get(id);
     if (heldMidBatch.has(id) || (vector && !stillAllowed.has(id))) {
-      refused.push(id);
+      refused.add(id);
       continue;
     }
     if (vector) {
@@ -136,7 +148,15 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
       });
     } else scores.push({ imageId: id, state: done.has(id) ? 'failed' : 'skipped' });
   }
-  return { ok: true, headSha: lab.sha, classes: lab.head.classes, scores, refused, stopped };
+  return {
+    ok: true,
+    headSha: lab.sha,
+    classes: lab.head.classes,
+    scores,
+    refused: inOrder(),
+    stopped,
+    rejected,
+  };
 }
 
 async function embedOne(

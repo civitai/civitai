@@ -37,7 +37,7 @@ export type ProducerSha =
 
 /**
  * The head sha in every image producer's newest sourceRef (`<head>@<sha>`). Each surface writes its
- * own `v3.<surface>.<head>` question; a producer that has not written for 2 days counts as retired,
+ * own `v3.<surface>.<head>` question; a producer that has not written inside the window below counts as retired,
  * so a head left behind by one does not block the Lab for the table's whole TTL.
  */
 export async function producerHeadSha(): Promise<ProducerSha> {

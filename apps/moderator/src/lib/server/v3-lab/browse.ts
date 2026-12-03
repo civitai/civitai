@@ -35,10 +35,10 @@ function scoped(filters: Scoped) {
   };
 }
 
-/** The heads and surfaces in the window, and the head the panels show: the one asked for if it is
- *  there, else the newest. */
+/** The heads and surfaces in the window, and what the panels show: the head asked for if it is there,
+ *  else the newest; the surface asked for if that head has it, else every surface. */
 export async function getBrowseOptions(
-  filters: Pick<Browse, 'days' | 'ref'>
+  filters: Pick<Browse, 'days' | 'ref' | 'surface'>
 ): Promise<BrowseOptions> {
   const rows = await run({
     query: `SELECT sourceRef AS ref, groupUniqArray(surface) AS surfaces, max(createdAt) AS newest
@@ -48,7 +48,8 @@ export async function getBrowseOptions(
   const refs = rows.map((r) => String(r.ref));
   const ref = refs.includes(filters.ref) ? filters.ref : refs[0] ?? null;
   const surfaces = (rows.find((r) => r.ref === ref)?.surfaces ?? []) as string[];
-  return { refs, surfaces: [...surfaces].sort(), ref };
+  const surface = surfaces.includes(filters.surface) ? filters.surface : '';
+  return { refs, surfaces: [...surfaces].sort(), ref, surface };
 }
 
 // ClickHouse's JSON format quotes 64-bit integers, so counts arrive as strings.

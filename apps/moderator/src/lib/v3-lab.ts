@@ -50,7 +50,13 @@ export const browseSchema = z.object({
 export type Browse = z.infer<typeof browseSchema>;
 
 /** What the window holds, for the filter pickers. Names only, no counts. */
-export type BrowseOptions = { refs: string[]; surfaces: string[]; ref: string | null };
+export type BrowseOptions = {
+  refs: string[];
+  surfaces: string[];
+  ref: string | null;
+  /** The surface the panels show; '' = every surface. */
+  surface: string;
+};
 export type DailyRow = { day: string; predicted: number; compared: number; agreed: number };
 /** One cell of V1 × V3: how many predictions had this pair. */
 export type AgreementCell = { v1: string; v3: string; count: number };

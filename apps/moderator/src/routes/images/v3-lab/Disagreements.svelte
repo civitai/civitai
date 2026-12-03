@@ -15,13 +15,18 @@
   import { V3_LAB_PATH, type DisagreementRow } from '$lib/v3-lab';
   import { urlWith } from '$lib/url';
 
-  let { currentPage, headRef }: { currentPage: number; headRef: string } = $props();
+  let {
+    currentPage,
+    headRef,
+    surface,
+  }: { currentPage: number; headRef: string; surface: string } = $props();
 
   // keepLast, not a derived promise: paging refines a list the moderator is reading.
   const list = keepLast(() => {
     if (!browser) return null;
     const params = new URLSearchParams(page.url.search);
     params.set('ref', headRef);
+    params.set('surface', surface);
     return fetch(`${V3_LAB_PATH}/list?${params}`).then(
       (r): Promise<{ rows: DisagreementRow[]; more: boolean }> => {
         if (!r.ok) throw new Error(String(r.status));
