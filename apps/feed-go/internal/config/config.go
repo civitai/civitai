@@ -108,11 +108,6 @@ type Config struct {
 	// public route (`/api/trpc/homeBlock.getHomeBlock`; DESIGN.md §21). Off, every request there is the
 	// `home-block-off` fallback, proxied to the Node app unchanged.
 	ServeHomeBlock bool
-	// HomeBlockServeFlagged is FEED_GO_HOME_BLOCK_SERVE_FLAGGED (default off; inert without
-	// FEED_GO_SERVE_HOME_BLOCK and FLIPT_URL): a home block whose metadata names a `featureFlag` is
-	// decided for the request's viewer, as canViewHomeBlock decides it, through Flipt (DESIGN.md §21.5).
-	// Off, it is the `home-block-gated` hand-back, as before.
-	HomeBlockServeFlagged bool
 	// HomeBlockServeUserCollections is FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS (default off; inert
 	// without FEED_GO_SERVE_HOME_BLOCK): a user's own Collection block whose collection every viewer may
 	// read is answered from the shared entry (DESIGN.md §21.5). Off, it is the
@@ -883,7 +878,6 @@ func Load() (*Config, error) {
 		HeapDump:                         boolEnv("FEED_GO_HEAP_DUMP", false),
 		ServeModelGetAll:                 boolEnv("FEED_GO_SERVE_MODEL_GETALL", false),
 		ServeHomeBlock:                   boolEnv("FEED_GO_SERVE_HOME_BLOCK", false),
-		HomeBlockServeFlagged:            boolEnv("FEED_GO_HOME_BLOCK_SERVE_FLAGGED", false),
 		HomeBlockServeUserCollections:    boolEnv("FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS", false),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),
 		HandBackOff:                      setEnv("FEED_GO_HANDBACK_OFF"),

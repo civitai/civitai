@@ -1,18 +1,13 @@
-// Generates home-block-viewer/: the Node answer to `homeBlock.getHomeBlock` for the shapes whose
-// answer or cache policy depends on the caller (DESIGN.md §21.5): a signed-in caller on an ungated
-// block, a block with a `featureFlag` decided for the viewer (signed in, a moderator, signed out on a
-// public flag), in both response write formats, and a user's own Collection block whose collection
-// every viewer may read. Also writes internal/homeblock/flipt_keys.json, the FeatureFlagKey -> Flipt
-// key table, from the real registry.
+// Generates home-block-viewer/: the Node answer to `homeBlock.getHomeBlock` for the shapes whose answer
+// or cache policy could depend on the caller (DESIGN.md §21.5): a signed-in caller on an ungated block,
+// and a user's own Collection block whose collection every viewer may read (for a signed-in and a
+// signed-out caller).
 //
-// Real Node code: msgpackr, superjson, the devalue writer the transformer picks for a non-edge-cached
-// web-bundle answer (writeSerializeWithFallback), tRPC's resolveResponse, getHomeBlockByIdInputSchema,
-// getRequestBoardDomainColor, buildTrpcCacheHeaders, canDecodeDevalueResponse, PRIVATE_CACHE_CONTROL,
-// featureFlags' Flipt keys. Transcribed (each naming its source): createContext's cache for a signed-in
-// and a signed-out request, edgeCacheIt({ ttl: 60 }), getHomeBlocksByIdHandler's `ctx.cache.skip` for
-// a gated block, isHomeBlockGated / canViewHomeBlock / isFlagOnFor / isFliptOnForTesters /
-// isFliptPublic over the fixture's recorded Flipt answers (`flags`), getCollectionBlockAudience's
-// shared cases over the fixture's Collection row, responseMeta's private default, and the hit spread.
+// Real Node code: msgpackr, superjson, tRPC's resolveResponse, getHomeBlockByIdInputSchema,
+// getRequestBoardDomainColor, buildTrpcCacheHeaders, PRIVATE_CACHE_CONTROL. Transcribed (each naming
+// its source): createContext's cache for a signed-in and a signed-out request, edgeCacheIt({ ttl: 60 }),
+// getCollectionBlockAudience's shared cases over the fixture's Collection row, responseMeta's private
+// default, and the hit spread.
 //
 //   TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-home-block-viewer.mjs   # from the repo root
 //
@@ -50,29 +45,8 @@ const { fetchRequestHandler } = await importDep('@trpc/server/adapters/fetch');
 const { getRequestBoardDomainColor } = await repo('src/server/utils/server-domain.ts');
 const { buildTrpcCacheHeaders } = await repo('src/server/trpc/edge-cache-headers.ts');
 const { getHomeBlockByIdInputSchema } = await repo('src/server/schema/home-block.schema.ts');
-const { unionDeserialize, writeSerializeWithFallback } = await repo(
-  'src/shared/utils/trpc-union-transformer.ts'
-);
-const { canDecodeDevalueResponse, PHASE1_CLIENT_VERSION } = await repo(
-  'src/server/utils/client-version-saturation.ts'
-);
+const { unionDeserialize } = await repo('src/shared/utils/trpc-union-transformer.ts');
 const { PRIVATE_CACHE_CONTROL } = await repo('src/server/middleware/middleware-utils.ts');
-const { featureFlagKeys, getFeatureFliptKey } = await repo(
-  'src/server/services/feature-flags.service.ts'
-);
-
-// The FeatureFlagKey -> Flipt key table (fliptKeyOfHomeBlockFlag's lookup), keys sorted.
-const fliptKeys = {};
-for (const k of [...featureFlagKeys].sort()) {
-  const f = getFeatureFliptKey(k);
-  if (f) fliptKeys[k] = f;
-}
-writeFileSync(
-  join(HERE, '..', '..', 'internal', 'homeblock', 'flipt_keys.json'),
-  JSON.stringify(fliptKeys, null, 2) + '\n'
-);
-console.log('wrote flipt_keys.json', Object.keys(fliptKeys).length);
-
 /** The text Postgres prints for a jsonb holding v: keys shorter first, then bytewise. */
 function jsonbText(v) {
   if (Array.isArray(v)) return '[' + v.map(jsonbText).join(', ') + ']';
@@ -94,11 +68,6 @@ const cacheKey = (row, metadata, domain) => {
 };
 
 const d = (iso) => new Date(iso);
-// A real FeatureFlagKey with a Flipt key, so the table lookup is exercised.
-const FLAG = 'feedGoTransportInfinite';
-const FLIPT_KEY = fliptKeys[FLAG];
-if (!FLIPT_KEY) throw new Error(`${FLAG} has no Flipt key`);
-
 const feedEntry = (id) => ({
   id,
   metadata: { title: 'old' },
@@ -118,15 +87,6 @@ const feedEntry = (id) => ({
     ],
   },
 });
-const gatedRow = {
-  id: 107,
-  metadata: { title: 'Testers only', featureFlag: FLAG, feed: { entity: 'images' } },
-  type: 'Feed',
-  userId: -1,
-  sourceId: null,
-};
-const webClient = { 'x-client': 'web', 'x-client-version': PHASE1_CLIENT_VERSION };
-
 const cases = [
   {
     name: 'signed-in-ungated',
@@ -141,44 +101,6 @@ const cases = [
       sourceId: null,
     },
     entry: feedEntry(101),
-  },
-  {
-    name: 'gated-signed-in-on',
-    description:
-      'A flagged block, the flag on for the signed-in viewer (isFliptOnForTesters: entity and userId the user id, isModerator "false"): served, the controller sets ctx.cache.skip, so no TTL and the private default.',
-    viewer: { id: 1001, isModerator: false },
-    flags: [{ fliptKey: FLIPT_KEY, entity: '1001', on: true }],
-    row: gatedRow,
-    entry: feedEntry(107),
-  },
-  {
-    name: 'gated-signed-in-on-devalue',
-    description:
-      'The same, for a web bundle that reads devalue, on a pool that writes it (TRPC_WRITE_DEVALUE): a non-edge-cached answer is written as devalue, with the private Cache-Control responseMeta adds.',
-    viewer: { id: 1001, isModerator: false },
-    flags: [{ fliptKey: FLIPT_KEY, entity: '1001', on: true }],
-    headers: webClient,
-    writeDevalue: true,
-    row: gatedRow,
-    entry: feedEntry(107),
-  },
-  {
-    name: 'gated-moderator',
-    description:
-      'A flagged block for a moderator: on without asking Flipt (isFliptOnForTesters), private.',
-    viewer: { id: 1002, isModerator: true },
-    flags: [],
-    row: gatedRow,
-    entry: feedEntry(107),
-  },
-  {
-    name: 'gated-signed-out-public',
-    description:
-      "A flagged block for a signed-out caller, the flag public (isFliptPublic: entity and userId '0'): served, private.",
-    viewer: null,
-    flags: [{ fliptKey: FLIPT_KEY, entity: '0', on: true }],
-    row: gatedRow,
-    entry: feedEntry(107),
   },
   {
     name: 'user-collection-public',
@@ -240,15 +162,12 @@ const cases = [
 
 /** Node's answer to one case, through resolveResponse. */
 async function nodeAnswer(c, host, input, rowText, packed) {
-  const serialize =
-    c.writeDevalue && canDecodeDevalueResponse(c.headers ?? {})
-      ? writeSerializeWithFallback
-      : superjson.serialize;
   const t = initTRPC.context().create({
     isDev: false,
     transformer: {
       input: { serialize: superjson.serialize, deserialize: unionDeserialize },
-      output: { serialize, deserialize: unionDeserialize },
+      // An edge-cached answer is always superjson (responseMeta's pinResponseWriteToSuperjson).
+      output: { serialize: superjson.serialize, deserialize: unionDeserialize },
     },
   });
   const boardDomain = t.middleware(async (opts) => {
@@ -268,37 +187,17 @@ async function nodeAnswer(c, host, input, rowText, packed) {
     }
     return result;
   });
-  // isFlagOnFor over the recorded answers (an unrecorded evaluation is an error here: the fixture must
-  // name every one the viewer needs).
-  const isFlipt = (key, entity) => {
-    const f = (c.flags ?? []).find((x) => x.fliptKey === key && x.entity === entity);
-    if (!f) throw new Error(`${c.name}: no recorded Flipt answer for ${key}/${entity}`);
-    return f.on;
-  };
-  const viewer = c.viewer
-    ? { id: c.viewer.id, isModerator: c.viewer.isModerator }
-    : { id: undefined, isModerator: false };
-  const canView = (row, metadata) => {
-    const gated = metadata.featureFlag !== undefined || row.type === 'Event';
-    if (!gated) return true;
-    const key = fliptKeys[metadata.featureFlag];
-    if (!key) return false;
-    if (viewer.id || viewer.isModerator) {
-      if (viewer.isModerator) return true;
-      return isFlipt(key, String(viewer.id));
-    }
-    return isFlipt(key, '0');
-  };
   const router = t.router({
     homeBlock: t.router({
       getHomeBlock: t.procedure
         .input(getHomeBlockByIdInputSchema)
         .use(boardDomain)
         .use(edgeCacheIt)
-        .query(({ input, ctx }) => {
+        .query(({ input }) => {
           const row = { ...rowText, metadata: JSON.parse(rowText.metadata) };
           const metadata = row.metadata || {};
-          if (!canView(row, metadata)) throw new Error(`${c.name}: denied`);
+          if (metadata.featureFlag !== undefined || row.type === 'Event')
+            throw new Error(`${c.name}: gated`);
           if (row.type === 'Collection' && row.userId !== -1) {
             const col = c.collection;
             const shared =
@@ -308,8 +207,6 @@ async function nodeAnswer(c, host, input, rowText, packed) {
           const key = cacheKey(row, metadata, input.domain);
           if (key !== c.key) throw new Error(`${c.name}: key ${key}, recorded ${c.key}`);
           const block = { ...unpack(Buffer.from(packed, 'base64')), ...row, metadata };
-          // getHomeBlocksByIdHandler: a gated block's answer is kept off the edge.
-          if (metadata.featureFlag !== undefined || row.type === 'Event') ctx.cache.skip = true;
           return block;
         }),
     }),
@@ -344,8 +241,7 @@ async function nodeAnswer(c, host, input, rowText, packed) {
         errorCount: errors.length,
         paths: info?.calls.map((call) => call.path) ?? paths,
       });
-      // applyApiRequestPolicy's default, which every answer carries unless responseMeta sets one (and
-      // responseMeta's own for a devalue answer): the same value.
+      // applyApiRequestPolicy's default, which every answer carries unless responseMeta sets one.
       if (!edgeCached && !headers['Cache-Control'])
         headers['Cache-Control'] = PRIVATE_CACHE_CONTROL;
       return { headers };
@@ -371,8 +267,6 @@ for (const c of cases) {
     name: c.name,
     description: c.description,
     viewer: c.viewer,
-    flags: c.flags ?? [],
-    writeDevalue: !!c.writeDevalue,
     request: { host, input, headers: c.headers ?? {} },
     db: { homeBlock: rowText, ...(c.collection ? { collection: c.collection } : {}) },
     redis: { key: c.key, packed, value: mark(c.entry) },

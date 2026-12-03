@@ -40,19 +40,17 @@ func (s *Server) ServeHomeBlockHTTP(w http.ResponseWriter, r *http.Request) {
 // computeHomeBlock answers a `homeBlock.getHomeBlock` request (getHomeBlocksByIdHandler) from the
 // shared entry (homeblock.Serve), or returns a fallback.
 //
-// The viewer is resolved to hand back a credential the app would refuse or read otherwise (a bearer
-// this service does not decide, a session it cannot read; the procedure's `UserRead` scope is held by
-// every key Resolve answers), and as eventViewerOf(ctx) for the one decision that depends on it: a
-// block's `featureFlag` (homeblock.Deps.ServeFlagged). A banned session has no ctx.user (trpcViewer
-// moves it to bannedUser), so it is decided as signed out. Every other answer is the same for every
-// viewer.
+// The viewer is resolved only to hand back a credential the app would refuse or read otherwise (a
+// bearer this service does not decide, a session it cannot read; the procedure's `UserRead` scope is
+// held by every key Resolve answers): every answer served here is the same for every viewer, signed in
+// or not, which is why a block gated per viewer (a `featureFlag`, an Event) is handed back
+// (homeblock.Serve).
 //
 // Cache policy: edgeCacheIt({ ttl: 60 }) sets the public 60/60/30 TTL on every answer that is not a
 // batch, not a verified crawler's and not skipped by the controller, signed in or not (createContext's
-// canCache is always true). The controller skips a gated block's answer (homeblock.Answer.Private),
-// and a verified crawler's carries no TTL (edgeCacheIt's reqTTL 0): both take the private default
-// (and devalue for a web bundle that reads it, on a pool that writes it). Announcement and viewer-only
-// blocks are handed back.
+// canCache is always true); the blocks answered here are never skipped (Announcement, gated and
+// viewer-only blocks are handed back). A verified crawler's answer carries no TTL (edgeCacheIt's
+// reqTTL 0), so the private default.
 func (s *Server) computeHomeBlock(ctx context.Context, r *http.Request) (*computed, error) {
 	if s.HomeBlock == nil || s.Resolver == nil {
 		return nil, fallback.New("home-block-unconfigured")
@@ -75,20 +73,15 @@ func (s *Server) computeHomeBlock(ctx context.Context, r *http.Request) (*comput
 	if err := s.verifiedBotFallback(r); err != nil {
 		return nil, err
 	}
-	user, err := s.Resolver.Resolve(ctx, r)
+	if _, err := s.Resolver.Resolve(ctx, r); err != nil {
+		return nil, err
+	}
+	v, err := homeblock.Serve(ctx, s.HomeBlock, homeblock.Request{ID: id, Domain: domain})
 	if err != nil {
 		return nil, err
 	}
-	var viewer *homeblock.Viewer
-	if user != nil && !user.Banned {
-		viewer = &homeblock.Viewer{ID: user.ID, IsModerator: user.IsModerator, APIKey: user.APIKey}
-	}
-	a, err := homeblock.ServeFor(ctx, s.HomeBlock, homeblock.Request{ID: id, Domain: domain, Viewer: viewer})
-	if err != nil {
-		return nil, err
-	}
-	out := &computed{value: a.Value}
-	if !a.Private && !s.servesCrawler(r) {
+	out := &computed{value: v}
+	if !s.servesCrawler(r) {
 		out.ttl = &trpc.SignedOutTTL
 	}
 	if err := out.encode(ctx); err != nil {

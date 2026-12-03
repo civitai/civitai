@@ -5,8 +5,6 @@
     "id": 1004,
     "isModerator": false
   },
-  "flags": [],
-  "writeDevalue": false,
   "request": {
     "host": "green.example.test",
     "input": "{\"json\":{\"id\":108}}",

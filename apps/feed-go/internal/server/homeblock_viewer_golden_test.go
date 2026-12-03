@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -28,13 +27,7 @@ type homeBlockViewerFixture struct {
 		ID          int  `json:"id"`
 		IsModerator bool `json:"isModerator"`
 	} `json:"viewer"`
-	Flags []struct {
-		FliptKey string `json:"fliptKey"`
-		Entity   string `json:"entity"`
-		On       bool   `json:"on"`
-	} `json:"flags"`
-	WriteDevalue bool `json:"writeDevalue"`
-	Request      struct {
+	Request struct {
 		Host    string            `json:"host"`
 		Input   string            `json:"input"`
 		Headers map[string]string `json:"headers"`
@@ -64,35 +57,16 @@ type homeBlockViewerFixture struct {
 	} `json:"expect"`
 }
 
-// recordedFlags answers Enabled from a fixture's recorded Flipt answers; an evaluation it does not
-// hold fails the test (the fixture names every one Node made).
-type recordedFlags struct {
-	t  *testing.T
-	on map[string]bool
-}
-
-func (f recordedFlags) Enabled(_ context.Context, fliptKey, entityID string, evalCtx map[string]string) (bool, error) {
-	on, ok := f.on[fliptKey+"/"+entityID]
-	if !ok {
-		f.t.Errorf("Flipt asked %s/%s, which Node did not evaluate", fliptKey, entityID)
-	}
-	if evalCtx["userId"] != entityID || evalCtx["isModerator"] != "false" || len(evalCtx) != 2 {
-		f.t.Errorf("Flipt context %v, want {userId: %s, isModerator: false}", evalCtx, entityID)
-	}
-	return on, nil
-}
-
-// A signed-in caller, a flagged block decided for the viewer and a user's shared Collection block are
-// answered as Node answers them, body and every header byte for byte: the public 60 s TTL where
-// edgeCacheIt sets it (a signed-in caller included), the private default where the controller skips
-// the cache (a gated block), and devalue for a web bundle that reads it on a pool that writes it.
+// A signed-in caller and a user's shared Collection block (for a signed-in and a signed-out caller) are
+// answered as Node answers them, body and every header byte for byte: the public 60 s TTL edgeCacheIt
+// sets for every one of them.
 func TestHomeBlockViewerGolden(t *testing.T) {
 	paths, err := filepath.Glob(filepath.Join(homeBlockViewerGoldenDir, "*.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(paths) < 7 {
-		t.Fatalf("%d viewer fixtures, want at least 7", len(paths))
+	if len(paths) < 3 {
+		t.Fatalf("%d viewer fixtures, want at least 3", len(paths))
 	}
 	for _, p := range paths {
 		b, err := os.ReadFile(p) //nolint:gosec // G304: a fixture of this package's testdata
@@ -129,19 +103,14 @@ func TestHomeBlockViewerGolden(t *testing.T) {
 			}
 			rdb := testkit.NewRedis()
 			rdb.SetString(fx.Redis.Key, packed)
-			on := map[string]bool{}
-			for _, f := range fx.Flags {
-				on[f.FliptKey+"/"+f.Entity] = f.On
-			}
 			hosts, primaries := homeBlockHosts(t)
 			reg := prometheus.NewRegistry()
 			up := &proxyRecorder{}
 			s := &Server{
 				Metrics: NewMetrics(reg), Log: quietLog(), AllowedOrigins: allowed, Fallback: up,
 				Resolver: &auth.Resolver{}, Hosts: hosts, HostPrimaries: primaries,
-				ServeHomeBlock: true, WriteDevalue: fx.WriteDevalue,
-				HomeBlock: &homeblock.Deps{Replica: db, Cache: rdb, ServeFlagged: true, ServeUserCollections: true,
-					Flags: recordedFlags{t: t, on: on}},
+				ServeHomeBlock: true,
+				HomeBlock:      &homeblock.Deps{Replica: db, Cache: rdb, ServeUserCollections: true},
 			}
 			r := homeBlockRequest(fx.Request.Host, fx.Request.Input)
 			for k, v := range fx.Request.Headers {
@@ -184,41 +153,46 @@ func TestHomeBlockViewerGolden(t *testing.T) {
 	}
 }
 
-// The viewer the route decides a flagged block for is eventViewerOf(ctx): a banned session has no
-// ctx.user (trpcViewer moves it to bannedUser), so it is decided as signed out (isFliptPublic); an
-// API key's viewer is handed back (`home-block-gated-key`).
-func TestHomeBlockViewerOfTheSession(t *testing.T) {
+// A block with a `featureFlag` is decided per viewer by Node (canViewHomeBlock through Flipt), which
+// this service does not port: it is handed back `home-block-gated` whoever asks: signed in, a
+// moderator, signed out, a banned session, an API key. (Control: the same request on the block without
+// the flag is served.)
+func TestHomeBlockFlaggedHandedBackForEveryViewer(t *testing.T) {
 	fx := homeBlockFixtureNamed(t, "feed-green")
-	for _, c := range []struct {
-		name   string
-		user   *auth.SessionUser
-		on     map[string]bool
-		served bool
-		reason string
-	}{
-		{"a banned session reads as signed out (public flag)", &auth.SessionUser{ID: 1001, Banned: true}, map[string]bool{"feed-go-transport-infinite/0": true}, true, ""},
-		{"a banned session, the flag only on for it", &auth.SessionUser{ID: 1001, Banned: true}, map[string]bool{"feed-go-transport-infinite/1001": true, "feed-go-transport-infinite/0": false}, false, "home-block-denied"},
-		{"an API key", &auth.SessionUser{ID: 1001, APIKey: true}, map[string]bool{"feed-go-transport-infinite/1001": true}, false, "home-block-gated-key"},
-	} {
-		reg := prometheus.NewRegistry()
-		s, _, up := homeBlockServer(t, reg, fx)
-		db := s.HomeBlock.Replica.(*testkit.DB)
-		db.Routes = []testkit.Route{{Match: `FROM "HomeBlock"`, Rows: func([]any) (*testkit.Rows, error) {
-			return testkit.NewRows([]string{"id", "metadata", "type", "userId", "sourceId"},
-				[]any{101, `{"title": "Testers", "featureFlag": "feedGoTransportInfinite"}`, "Feed", -1, nil}), nil
-		}}}
-		s.HomeBlock.ServeFlagged = true
-		s.HomeBlock.Flags = recordedFlags{t: t, on: c.on}
-		r := homeBlockRequest(fx.Request.Host, fx.Request.Input)
-		r = r.WithContext(auth.WithResolved(r.Context(), c.user, nil))
-		w := httptest.NewRecorder()
-		PublicMux(s).ServeHTTP(w, r)
-		if c.served {
-			if w.Code != 200 || up.calls != 0 {
-				t.Errorf("%s: code %d proxied %d, reasons %v; want served", c.name, w.Code, up.calls, fallbackReasons(t, reg))
+	for _, flagged := range []bool{true, false} {
+		for _, c := range []struct {
+			name string
+			user *auth.SessionUser
+		}{
+			{"signed in", &auth.SessionUser{ID: 1001, Username: "alpha"}},
+			{"a moderator", &auth.SessionUser{ID: 1002, Username: "beta", IsModerator: true}},
+			{"signed out", nil},
+			{"a banned session", &auth.SessionUser{ID: 1003, Username: "gamma", Banned: true}},
+			{"an API key", &auth.SessionUser{ID: 1004, Username: "delta", APIKey: true}},
+		} {
+			reg := prometheus.NewRegistry()
+			s, _, up := homeBlockServer(t, reg, fx)
+			meta := `{"title": "Trending images", "feed": {"entity": "images"}}`
+			if flagged {
+				meta = `{"title": "Testers", "featureFlag": "feedGoTransportInfinite", "feed": {"entity": "images"}}`
 			}
-			continue
+			s.HomeBlock.Replica.(*testkit.DB).Routes = []testkit.Route{{Match: `FROM "HomeBlock"`, Rows: func([]any) (*testkit.Rows, error) {
+				return testkit.NewRows([]string{"id", "metadata", "type", "userId", "sourceId"}, []any{101, meta, "Feed", -1, nil}), nil
+			}}}
+			s.HomeBlock.ServeUserCollections = true
+			r := homeBlockRequest(fx.Request.Host, fx.Request.Input)
+			if c.user != nil {
+				r = r.WithContext(auth.WithResolved(r.Context(), c.user, nil))
+			}
+			w := httptest.NewRecorder()
+			PublicMux(s).ServeHTTP(w, r)
+			if !flagged {
+				if w.Code != 200 || up.calls != 0 {
+					t.Errorf("control, %s: code %d proxied %d, reasons %v; want served", c.name, w.Code, up.calls, fallbackReasons(t, reg))
+				}
+				continue
+			}
+			checkHomeBlockHandedBack(t, c.name, reg, w, up, "home-block-gated")
 		}
-		checkHomeBlockHandedBack(t, c.name, reg, w, up, c.reason)
 	}
 }

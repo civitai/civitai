@@ -2,8 +2,6 @@
   "name": "user-collection-unlisted-own",
   "description": "A user's own Collection block on an Unlisted collection the block's owner owns: shared whoever asks, so served signed out with the public TTL.",
   "viewer": null,
-  "flags": [],
-  "writeDevalue": false,
   "request": {
     "host": "green.example.test",
     "input": "{\"json\":{\"id\":109}}",

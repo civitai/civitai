@@ -45,44 +45,12 @@ type Deps struct {
 	Prefix string
 	// Now is the clock the system-metadata entry's freshness is read against (nil: clock.Now).
 	Now func() time.Time
-	// ServeFlagged is FEED_GO_HOME_BLOCK_SERVE_FLAGGED (default off): a block whose metadata names a
-	// `featureFlag` is decided for the request's viewer as canViewHomeBlock decides it (Flags), and
-	// answered with the private cache policy the controller's `ctx.cache.skip` gives it. Off, every such
-	// block is the `home-block-gated` hand-back, as before.
-	ServeFlagged bool
-	// Flags evaluates a Flipt key for a viewer (isFliptOnForTesters / isFliptPublic); nil with
-	// ServeFlagged on hands every flagged block back (`home-block-gated`).
-	Flags FlagReader
 	// ServeUserCollections is FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS (default off): a user's own
 	// Collection block whose collection getCollectionBlockAudience finds `shared` without the viewer
 	// (Public, or Unlisted and owned by the block's owner) is answered from the shared entry, the
 	// collection read from the replica. Off, every user's own Collection block is the
 	// `home-block-collection-audience` hand-back, as before.
 	ServeUserCollections bool
-}
-
-// FlagReader answers Node's isFlipt(fliptKey, entityID, evalCtx): the Flipt server's boolean
-// evaluation, cached per viewer (fliptuser.UserFlag, one per key).
-type FlagReader interface {
-	Enabled(ctx context.Context, fliptKey, entityID string, evalCtx map[string]string) (bool, error)
-}
-
-// Viewer is eventViewerOf(ctx) for the request: nil when there is no ctx.user (signed out, or a banned
-// session, which trpcViewer moves to `bannedUser`).
-type Viewer struct {
-	ID          int
-	IsModerator bool
-	// APIKey: the viewer came from an API key. A flagged block is then handed back
-	// (`home-block-gated-key`): withModeratorRightsFor decides a key's moderator rights, not ported.
-	APIKey bool
-}
-
-// Answer is a served call: the value the procedure returns, and whether the controller keeps it off
-// every shared cache (Private: `ctx.cache.skip`, so edgeCacheIt sets no TTL and the private default
-// stands).
-type Answer struct {
-	Value   any
-	Private bool
 }
 
 // Request is one parsed call.
@@ -92,8 +60,6 @@ type Request struct {
 	// Domain is the board color the request's host resolves to (Domain): "green", "blue", "red", or ""
 	// for none (the key's `unscoped` segment).
 	Domain string
-	// Viewer is the request's viewer (nil: none), read only to decide a flagged block.
-	Viewer *Viewer
 }
 
 // domainColors is DomainColor (the Prisma enum the input's `domain` is a z.enum of).
@@ -216,16 +182,21 @@ func readRow(ctx context.Context, db Querier, id int) (homeBlockRow, bool, error
 //   - a clone's metadata (resolveSource): `home-block-source-miss`, `home-block-source-stale`,
 //     `home-block-source-failed`, `home-block-source-decode`;
 //   - `home-block-metadata`: a metadata that is not an object (Node reads a row's null as `{}`);
-//   - `home-block-event` (an Event block) and the `featureFlag` reasons below (any value:
-//     isHomeBlockGated tests `!== undefined`): canViewHomeBlock decides per viewer, and the controller
-//     keeps the answer off the edge;
+//   - `home-block-event`: an Event block (its access is the event's own, getEventAccess, not ported);
+//   - `home-block-gated`: a `featureFlag` member (any value: isHomeBlockGated tests `!== undefined`):
+//     canViewHomeBlock decides it per viewer through Flipt and the controller keeps the answer off the
+//     edge, so it is handed back for every viewer, signed in or not;
 //   - `home-block-announcement` (the controller keeps it off the edge), `home-block-cosmetic-shop` (its
 //     entry is a section, read with a rotation and never measured a hit), `home-block-type` (Social has
 //     no identifier, and any other type is unknown here);
-//   - `home-block-collection-audience`: a Collection block neither owned by the system user nor a clone
-//     of a system block. Only blockUserId -1 (a system block, or `fromSystem`) is `shared` whatever the
-//     viewer without a read (getCollectionBlockAudience); a user's own block reads the collection, and
-//     can be answered for one viewer only;
+//   - a user's own Collection block (getCollectionBlockAudience, blockUserId the row's owner; a system
+//     block or a clone of one, blockUserId -1, is `shared` without a read): with ServeUserCollections
+//     on, the collection's `read` and owner are read from the replica, and `shared` (Public, or
+//     Unlisted owned by the block's owner) is answered from the shared entry; handed back:
+//     `home-block-collection-audience` (the switch off), `home-block-collection-miss` (no row on the
+//     replica: Node asks the primary), `home-block-collection-failed`, `home-block-collection-viewer`
+//     (the audience depends on the viewer: Node reads their permissions, then builds the block for them
+//     alone or answers NOT_FOUND);
 //   - `home-block-identifier`: no identifier, or one this service does not spell as Node's String() does;
 //   - `home-block-cache-failed` (Node reads a failed read as a miss and builds the block),
 //     `home-block-cache-miss` (Node builds and writes the entry: never done here),
@@ -237,129 +208,67 @@ func readRow(ctx context.Context, db Querier, id int) (homeBlockRow, bool, error
 // back before the entry is read, and the entry's key carries the type, so no other type's entry holds
 // a section.
 func Serve(ctx context.Context, d *Deps, req Request) (any, error) {
-	a, err := ServeFor(ctx, d, req)
-	return a.Value, err
-}
-
-// ServeFor is Serve with the cache policy the answer takes (Answer.Private). Beyond Serve's reasons,
-// in getHomeBlockById's order:
-//
-//   - `home-block-event`: an Event block (its access is the event's own, not ported);
-//   - a `featureFlag` member (canViewHomeBlock): with ServeFlagged on, decided for the viewer, as
-//     isFlagOnFor(getFeatureFliptKey(flag), viewer) decides it: a moderator is on without Flipt; a
-//     signed-in viewer is isFliptOnForTesters (entity the user id, context `{ userId, isModerator:
-//     'false' }`); anyone else isFliptPublic (entity and userId '0'). Handed back:
-//     `home-block-gated` (the switch off), `home-block-flag-unknown` (not a FeatureFlagKey with a
-//     Flipt key: Node denies it), `home-block-gated-key` (an API-key viewer),
-//     `home-block-flag-failed` (the read failed: Node reads a failure as off), `home-block-denied`
-//     (off for this viewer: Node answers NOT_FOUND). On, the answer is Private;
-//   - a user's own Collection block (getCollectionBlockAudience, blockUserId the row's owner): with
-//     ServeUserCollections on, the collection's `read` and owner from the replica: `shared` (Public,
-//     or Unlisted owned by the block's owner) is answered from the shared entry; handed back:
-//     `home-block-collection-audience` (the switch off), `home-block-collection-miss` (no row on the
-//     replica: Node asks the primary), `home-block-collection-failed`, `home-block-collection-viewer`
-//     (the audience depends on the viewer: Node reads their permissions, then builds the block for them
-//     alone or answers NOT_FOUND).
-func ServeFor(ctx context.Context, d *Deps, req Request) (Answer, error) {
 	r, found, err := readRow(ctx, d.Replica, req.ID)
 	if err != nil {
-		return Answer{}, fallback.Wrap("home-block-row-failed", err)
+		return nil, fallback.Wrap("home-block-row-failed", err)
 	}
 	if !found {
-		return Answer{}, fallback.New("home-block-row-miss")
+		return nil, fallback.New("home-block-row-miss")
 	}
 	var metadata jspack.Obj
 	fromSystem := false
 	if r.sourceID != nil {
 		if metadata, err = d.resolveSource(ctx, *r.sourceID); err != nil {
-			return Answer{}, err
+			return nil, err
 		}
 		fromSystem = true
 	} else if metadata, err = rowMetadata(r.metadata); err != nil {
-		return Answer{}, err
+		return nil, err
 	}
 	if r.typ == "Event" {
-		return Answer{}, fallback.New("home-block-event")
+		return nil, fallback.New("home-block-event")
 	}
-	private := false
-	if flag, flagged := metadata.Get("featureFlag"); flagged {
-		if err := d.gate(ctx, flag, req.Viewer); err != nil {
-			return Answer{}, err
-		}
-		private = true
+	if _, flagged := metadata.Get("featureFlag"); flagged {
+		return nil, fallback.New("home-block-gated")
 	}
 	shared := fromSystem || r.userID == -1
 	if r.typ == "Collection" && !shared {
 		if err := d.collectionShared(ctx, r, metadata); err != nil {
-			return Answer{}, err
+			return nil, err
 		}
 		shared = true
 	}
 	identifier, err := blockIdentifier(r, metadata, shared)
 	if err != nil {
-		return Answer{}, err
+		return nil, err
 	}
 	key := d.Prefix + CacheKey(r.typ, identifier, req.Domain)
 	raw, err := d.Cache.Get(ctx, key).Bytes()
 	if errors.Is(err, redis.Nil) {
-		return Answer{}, fallback.New("home-block-cache-miss")
+		return nil, fallback.New("home-block-cache-miss")
 	}
 	if err != nil {
-		return Answer{}, fallback.Wrap("home-block-cache-failed", err)
+		return nil, fallback.Wrap("home-block-cache-failed", err)
 	}
 	decoded, err := jspack.DecodeBigInt(raw)
 	if err != nil {
-		return Answer{}, fallback.Wrap("home-block-cache-decode", err)
+		return nil, fallback.Wrap("home-block-cache-decode", err)
 	}
 	cached, isObj := decoded.(jspack.Obj)
 	if !isObj {
-		return Answer{}, fallback.Newf("home-block-cache-decode", "a %T entry", decoded)
+		return nil, fallback.Newf("home-block-cache-decode", "a %T entry", decoded)
 	}
 	var sourceID any
 	if r.sourceID != nil {
 		sourceID = float64(*r.sourceID)
 	}
-	v, err := wireValue(spread(cached, jspack.O(
+	return wireValue(spread(cached, jspack.O(
 		"id", float64(r.id),
 		"metadata", metadata,
 		"type", r.typ,
 		"userId", float64(r.userID),
 		"sourceId", sourceID,
 	)))
-	if err != nil {
-		return Answer{}, err
-	}
-	return Answer{Value: v, Private: private}, nil
-}
-
-// gate is canViewHomeBlock's flag check for viewer (nil: none), or the hand-back (see ServeFor).
-func (d *Deps) gate(ctx context.Context, flag any, viewer *Viewer) error {
-	if !d.ServeFlagged || d.Flags == nil {
-		return fallback.New("home-block-gated")
-	}
-	name, isStr := flag.(string)
-	key, known := fliptKeys()[name]
-	if !isStr || !known {
-		return fallback.New("home-block-flag-unknown")
-	}
-	if viewer != nil && viewer.APIKey {
-		return fallback.New("home-block-gated-key")
-	}
-	if viewer != nil && viewer.IsModerator {
-		return nil // isFliptOnForTesters: a moderator is on without asking Flipt
-	}
-	entity := "0" // isFliptPublic
-	if viewer != nil && viewer.ID != 0 {
-		entity = strconv.Itoa(viewer.ID)
-	}
-	on, err := d.Flags.Enabled(ctx, key, entity, map[string]string{"userId": entity, "isModerator": "false"})
-	if err != nil {
-		return fallback.Wrap("home-block-flag-failed", err)
-	}
-	if !on {
-		return fallback.New("home-block-denied")
-	}
-	return nil
 }
 
 // sqlCollection is getCollectionBlockAudience's read (`dbRead.collection.findUnique`, select read and
@@ -367,7 +276,7 @@ func (d *Deps) gate(ctx context.Context, flag any, viewer *Viewer) error {
 const sqlCollection = `SELECT "read"::text, "userId" FROM "Collection" WHERE "id" = $1`
 
 // collectionShared is getCollectionBlockAudience for a user's own Collection block, or the hand-back
-// (see ServeFor): nil when the audience is `shared` whoever the viewer is.
+// (see Serve): nil when the audience is `shared` whoever the viewer is.
 func (d *Deps) collectionShared(ctx context.Context, r homeBlockRow, metadata jspack.Obj) error {
 	if !d.ServeUserCollections {
 		return fallback.New("home-block-collection-audience")
