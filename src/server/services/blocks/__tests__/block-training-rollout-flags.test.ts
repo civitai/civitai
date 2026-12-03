@@ -7,8 +7,8 @@ import { resolveBlockTrainingRun } from '../block-training-quote.service';
  *  model's flag off, a non-moderator's run is refused. */
 
 // The image entries the training form hides behind a rollout flag (TrainingSubmitModelSelect).
-// HiDream O1 is not here: the app body's params schema has no hidream-o1 ecosystem, so its run
-// never reaches resolution.
+// HiDream O1 and Fibo 2.0 are not here: the app body's params schema has neither ecosystem (Fibo 2.0
+// trains in the Training Studio only), so their runs never reach resolution.
 const ROLLOUT_FLAG_BY_MODEL: Record<string, string> = {
   qwen_image: 'qwenTraining',
   zimageturbo: 'zimageturboTraining',
@@ -73,7 +73,9 @@ describe('resolveBlockTrainingRun rollout flags', () => {
           !info.disabled &&
           info.aiToolkit &&
           (trainingBaseModelTypesImage as readonly string[]).includes(info.type) &&
-          !['sd15', 'sdxl', 'flux', 'sd35', 'chroma', 'flux2', 'hidream-o1'].includes(info.type)
+          !['sd15', 'sdxl', 'flux', 'sd35', 'chroma', 'flux2', 'hidream-o1', 'fibo2'].includes(
+            info.type
+          )
       )
       .map(([key]) => key);
     expect(gated.sort()).toEqual(Object.keys(ROLLOUT_FLAG_BY_MODEL).sort());
