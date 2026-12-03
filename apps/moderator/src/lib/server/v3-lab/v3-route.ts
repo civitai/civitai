@@ -13,8 +13,7 @@ export async function v3RoutePresent(): Promise<boolean> {
 
 /**
  * 🔴 The ids `label_store.v3_route` routes to 'general', read on the primary so a hold placed a
- * moment ago already refuses. The one gate every V3 surface uses. Any other answer, including a
- * class added later, is refused.
+ * moment ago already refuses. Any other answer, including a class added later, is refused.
  *
  * Fail-closed: until the routine exists every id is refused, so the Lab cannot submit before its
  * gate is applied. Without EXECUTE on it the query throws, which sends nothing either.

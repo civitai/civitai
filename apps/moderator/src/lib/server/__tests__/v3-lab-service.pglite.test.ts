@@ -42,10 +42,10 @@ vi.mock('../db', () => ({
   },
 }));
 vi.mock('../moderator-db', () => ({ getModeratorDb: () => ({ withTables: () => h.lab }) }));
-vi.mock('../orchestrator', () => ({
+vi.mock('../orchestrator', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../orchestrator')>()),
   getOrchestratorClient: () => ({}),
   isOrchestratorConfigured: () => h.configured,
-  isGoneStatus: (status: number) => status === 404 || status === 410,
 }));
 vi.mock('../clickhouse', () => ({
   getClickhouse: () => ({

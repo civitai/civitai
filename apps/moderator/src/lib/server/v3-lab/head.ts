@@ -35,16 +35,18 @@ export type ProducerSha =
   /** Two image producers write with different heads: "the V3 in shadow" is not one head. */
   | { kind: 'split' };
 
+const PRODUCER_WINDOW_DAYS = 2;
+
 /**
  * The head sha in every image producer's newest sourceRef (`<head>@<sha>`). Each surface writes its
- * own `v3.<surface>.<head>` question. A producer with no recent write counts as retired, so a head
- * one left behind does not block the Lab until its rows expire.
+ * own `v3.<surface>.<head>` question. A producer with no write in `PRODUCER_WINDOW_DAYS` counts as
+ * retired, so a head one left behind does not block the Lab until its rows expire.
  */
 export async function producerHeadSha(): Promise<ProducerSha> {
   const result = await getClickhouse().query({
     query: `SELECT question, argMax(sourceRef, createdAt) AS latestRef FROM ${V3_TABLE}
       WHERE subjectType = 'image' AND startsWith(question, 'v3.')
-        AND createdAt > now() - INTERVAL 2 DAY
+        AND createdAt > now() - INTERVAL ${PRODUCER_WINDOW_DAYS} DAY
       GROUP BY question`,
     format: 'JSONEachRow',
   });
