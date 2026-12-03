@@ -756,7 +756,7 @@ const LEDGER: Record<string, LedgerEntry> = {
     directUses: 1,
   },
   // `model.getAll` was here as `accepted-variance` ("PRE-EXISTING, NOT SAFE"):
-  // getModelsInfiniteHandler reads two feature flags off ctx.features and forwards
+  // its then Node handler read two feature flags off ctx.features and forwarded
   // `user: ctx.user` into getModelsWithImagesAndModelVersions, which uses it, while the
   // local `skipEdgeCache` derived `skip` from the INPUT (favorites/hidden) only. This
   // change makes that middleware caller-aware (`!!ctx.user`), which is the exact closing

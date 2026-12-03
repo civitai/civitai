@@ -18,224 +18,92 @@ vi.mock('~/server/redis/cluster-cache-guard', () => ({
   },
 }));
 
-import {
-  computePersonalLead,
-  getPersonalLeadModelIds,
-  pickPersonalLead,
-  type PersonalLeadCandidate,
-} from '~/server/services/model.service';
+// The replica the candidate refresh reads: a PGlite the refresh tests create.
+const replica = vi.hoisted(() => ({ pg: undefined as PGlite | undefined }));
+vi.mock('~/server/db/kyselyDb.lazy', async () => {
+  const { pgliteKysely: kysely } = await import('~/__tests__/pglite-kysely');
+  return { loadKyselyDb: async () => ({ kyselyRead: kysely(() => replica.pg!) }) };
+});
 
-const VIEWER = 1;
-const PG = 1;
-const R = 4;
+import { refreshPersonalLeadCandidates } from '~/server/services/model.service';
+
 const now = Date.now();
 const day = 24 * 60 * 60 * 1000;
 const ago = (days: number) => new Date(now - days * day);
 
-const candidate = (c: Partial<PersonalLeadCandidate> & { modelId: number; userId: number }) => ({
-  hotScore: 0,
-  versionPublishedAt: ago(1),
-  versionNsfwLevel: PG,
-  ...c,
-});
-const pick = (args: Partial<Parameters<typeof pickPersonalLead>[0]>) =>
-  pickPersonalLead({
-    viewerId: VIEWER,
-    browsingLevel: PG,
-    stake: [],
-    follows: [],
-    hiddenModelIds: new Set(),
-    hiddenUserIds: new Set(),
-    candidates: [],
-    ...args,
-  }).ids;
+const CANDIDATE_TABLES = `
+  CREATE TABLE "ModelMetric" (
+    "modelId" int PRIMARY KEY, "userId" int NOT NULL, status text NOT NULL,
+    "lastVersionAt" timestamp(3), "hotScore" int
+  );
+  CREATE TABLE "ModelVersion" (
+    id int PRIMARY KEY, "modelId" int NOT NULL, status text NOT NULL, availability text NOT NULL,
+    "publishedAt" timestamp(3), "initialPublishedAt" timestamp(3), "nsfwLevel" int NOT NULL
+  );
+`;
 
-describe('pickPersonalLead', () => {
-  it('leads with a liked model whose new version came out after the like, even with no engagement yet', () => {
-    expect(
-      pick({
-        stake: [{ modelId: 10, userId: 50, touchedAt: ago(5) }],
-        candidates: [
-          candidate({ modelId: 10, userId: 50, hotScore: null, versionPublishedAt: ago(1) }),
-        ],
-      })
-    ).toEqual([10]);
-  });
-
-  it('skips a liked model whose newest version predates the like', () => {
-    expect(
-      pick({
-        stake: [{ modelId: 10, userId: 50, touchedAt: ago(1) }],
-        candidates: [candidate({ modelId: 10, userId: 50, versionPublishedAt: ago(3) })],
-      })
-    ).toEqual([]);
-  });
-
-  it('puts the stake arm before the creator arm, Hot order within each, and gives a creator one creator-arm slot', () => {
-    expect(
-      pick({
-        stake: [
-          { modelId: 10, userId: 50, touchedAt: ago(9) },
-          { modelId: 11, userId: 50, touchedAt: ago(9) },
-        ],
-        follows: [60],
-        candidates: [
-          candidate({ modelId: 20, userId: 60, hotScore: 900 }),
-          candidate({ modelId: 21, userId: 60, hotScore: 800 }),
-          candidate({ modelId: 22, userId: 50, hotScore: 700 }), // a stake model's creator
-          candidate({ modelId: 10, userId: 50, hotScore: 1 }),
-          candidate({ modelId: 11, userId: 50, hotScore: 2 }),
-        ],
-      })
-    ).toEqual([11, 10, 20, 22]);
-  });
-
-  it('drops muted, hidden, blocked, own and over-level models', () => {
-    expect(
-      pick({
-        stake: [
-          { modelId: 10, userId: 50, touchedAt: ago(9) },
-          { modelId: 11, userId: 51, touchedAt: ago(9), muted: true },
-        ],
-        follows: [60, 61, VIEWER],
-        hiddenModelIds: new Set([20]),
-        hiddenUserIds: new Set([61]),
-        candidates: [
-          candidate({ modelId: 10, userId: 50, versionNsfwLevel: R }), // over the viewer's level
-          candidate({ modelId: 11, userId: 51 }), // muted
-          candidate({ modelId: 20, userId: 60 }), // hidden model
-          candidate({ modelId: 21, userId: 61 }), // hidden or blocked creator
-          candidate({ modelId: 22, userId: VIEWER }), // their own
-          candidate({ modelId: 23, userId: 60 }),
-        ],
-      })
-    ).toEqual([23]);
-  });
-
-  it('drops a muted model even when its creator is followed, and the viewer’s own liked model', () => {
-    expect(
-      pick({
-        stake: [
-          { modelId: 11, userId: 60, touchedAt: ago(9), muted: true },
-          { modelId: 12, userId: VIEWER, touchedAt: ago(9) },
-        ],
-        follows: [60],
-        candidates: [
-          candidate({ modelId: 11, userId: 60 }),
-          candidate({ modelId: 12, userId: VIEWER }),
-        ],
-      })
-    ).toEqual([]);
-  });
-
-  it('caps the lead at k', () => {
-    const stake = Array.from({ length: 9 }, (_, i) => ({
-      modelId: i + 1,
-      userId: 50,
-      touchedAt: ago(9),
-    }));
-    const candidates = stake.map((s) => candidate({ modelId: s.modelId, userId: 50 }));
-    expect(pick({ stake, candidates, k: 6 })).toHaveLength(6);
-  });
-});
-
-describe('getPersonalLeadModelIds', () => {
-  const args = { userId: VIEWER, browsingLevel: PG, firstPage: true };
-  const lead = { ids: [10], stakeArm: 1, creatorArm: 0 };
-  const packedGet = redisMock.redis.packed.get;
+/**
+ * The global candidate list's writer. model.getAll's Node implementation (which computed the
+ * personal Hot lead and refreshed this list as a side effect) is deleted; the Go feed service reads
+ * the list and never writes it, so its writer is the `model-feed-cache-writers` job's call of this (the
+ * cache-writer job PR, which ships first).
+ * The key, the entry's shape and the TTL are the Go service's reader's contract
+ * (apps/feed-go internal/modelfeed parsePersonalLeadCandidates): pinned as literals.
+ */
+describe('refreshPersonalLeadCandidates', () => {
+  vi.setConfig({ hookTimeout: 60_000 });
   const packedSet = redisMock.redis.packed.set;
+  const lock = redisMock.redis.setNxKeepTtlWithEx;
+  beforeAll(async () => {
+    replica.pg = new PGlite();
+    await replica.pg.exec(CANDIDATE_TABLES);
+    const t = (days: number) => ago(days).toISOString();
+    await replica.pg.exec(`
+      INSERT INTO "ModelMetric" VALUES
+        (31, 70, 'Published', '${t(1)}', 900),
+        (32, 71, 'Published', '${t(2)}', 950),
+        (33, 72, 'Published', '${t(30)}', 990);
+      INSERT INTO "ModelVersion" VALUES
+        (3101, 31, 'Published', 'Public', '${t(1)}', '${t(1)}', 4),
+        (3201, 32, 'Published', 'Public', '${t(2)}', '${t(2)}', 1),
+        (3301, 33, 'Published', 'Public', '${t(30)}', '${t(30)}', 1);
+    `);
+  });
+  afterAll(() => replica.pg?.close());
   beforeEach(() => {
-    packedGet.mockReset();
     packedSet.mockReset().mockResolvedValue('OK');
+    lock.mockReset();
   });
 
-  it('serves no lead and computes nothing when the Redis read fails', async () => {
-    packedGet.mockRejectedValue(new Error('cluster down'));
-    const compute = vi.fn().mockResolvedValue(lead);
-    expect(await getPersonalLeadModelIds(args, compute)).toEqual([]);
-    expect(compute).not.toHaveBeenCalled();
-    expect(packedSet).not.toHaveBeenCalled();
-  });
-
-  it('serves the cached lead on any page', async () => {
-    packedGet.mockResolvedValue([10, 11]);
-    const compute = vi.fn();
-    expect(await getPersonalLeadModelIds({ ...args, firstPage: false }, compute)).toEqual([10, 11]);
-    expect(compute).not.toHaveBeenCalled();
-  });
-
-  it('computes only on page 1: a miss on a later page excludes nothing', async () => {
-    packedGet.mockResolvedValue(null);
-    const compute = vi.fn().mockResolvedValue(lead);
-    expect(await getPersonalLeadModelIds({ ...args, firstPage: false }, compute)).toEqual([]);
-    expect(compute).not.toHaveBeenCalled();
-  });
-
-  it('caches and returns a lead computed within the budget', async () => {
-    packedGet.mockResolvedValue(null);
-    expect(await getPersonalLeadModelIds(args, vi.fn().mockResolvedValue(lead))).toEqual([10]);
-    expect(packedSet).toHaveBeenCalledWith(
-      `packed:caches:personal-hot-lead:${VIEWER}:${PG}`,
-      [10],
-      {
-        EX: 3600,
-      }
+  it('writes every model with a new version, hottest first, as { data, cachedAt } for an hour', async () => {
+    lock.mockResolvedValue(true as never);
+    const before = Date.now();
+    expect(await refreshPersonalLeadCandidates()).toBe('wrote');
+    expect(lock).toHaveBeenCalledWith(
+      'cache-lock:packed:caches:personal-hot-lead-candidates',
+      '1',
+      60
     );
+    expect(packedSet).toHaveBeenCalledTimes(1);
+    const [key, entry, options] = packedSet.mock.calls[0] as unknown as [
+      string,
+      { data: { modelId: number; userId: number; versionNsfwLevel: number }[]; cachedAt: number },
+      { EX: number }
+    ];
+    expect(key).toBe('packed:caches:personal-hot-lead-candidates');
+    expect(options).toEqual({ EX: 3600 });
+    expect(entry.data.map((c) => [c.modelId, c.userId, c.versionNsfwLevel])).toEqual([
+      [32, 71, 1],
+      [31, 70, 4],
+    ]);
+    expect(entry.cachedAt).toBeGreaterThanOrEqual(before);
+    expect(entry.cachedAt).toBeLessThanOrEqual(Date.now());
   });
 
-  it('past the budget, serves no lead and caches an empty one, so page 2 hides nothing', async () => {
-    packedGet.mockResolvedValue(null);
-    const slow = vi.fn(
-      () => new Promise<typeof lead>((resolve) => setTimeout(() => resolve(lead), 1000))
-    );
-    expect(await getPersonalLeadModelIds(args, slow)).toEqual([]);
-    expect(packedSet).toHaveBeenCalledWith(expect.any(String), [], { EX: 60 });
-  });
-
-  it('serves no lead and caches nothing when the compute fails', async () => {
-    packedGet.mockResolvedValue(null);
-    expect(await getPersonalLeadModelIds(args, vi.fn().mockRejectedValue(new Error('db')))).toEqual(
-      []
-    );
+  it('writes nothing when another process holds the refresh lock', async () => {
+    lock.mockResolvedValue(false as never);
+    expect(await refreshPersonalLeadCandidates()).toBe('lock_held');
     expect(packedSet).not.toHaveBeenCalled();
-  });
-
-  it('writes nothing when the candidate list is not ready', async () => {
-    packedGet.mockResolvedValue(null);
-    expect(
-      await getPersonalLeadModelIds(args, vi.fn().mockResolvedValue('no-candidates' as const))
-    ).toEqual([]);
-    expect(packedSet).not.toHaveBeenCalled();
-  });
-});
-
-describe('computePersonalLead', () => {
-  it('feeds likes, engagements, follows and hidden lists into the pick', async () => {
-    const result = await computePersonalLead(VIEWER, PG, {
-      getCandidates: async () => [
-        candidate({ modelId: 10, userId: 50 }), // liked
-        candidate({ modelId: 11, userId: 51 }), // favourited
-        candidate({ modelId: 12, userId: 52 }), // muted
-        candidate({ modelId: 20, userId: 60 }), // followed creator
-        candidate({ modelId: 21, userId: 61 }), // creator who blocked the viewer
-        candidate({ modelId: 22, userId: 62 }), // hidden model
-      ],
-      listStake: async () => ({
-        likes: [{ modelId: 10, userId: 50, touchedAt: ago(9) }],
-        engagements: [
-          { modelId: 11, userId: 51, type: 'Favorite' as const, touchedAt: ago(9) },
-          { modelId: 12, userId: 52, type: 'Mute' as const, touchedAt: ago(9) },
-        ],
-      }),
-      getFollows: async () => [60, 61, 62],
-      getHidden: async () => ({
-        hiddenModels: [{ id: 22 }],
-        hiddenUsers: [],
-        blockedUsers: [],
-        blockedByUsers: [{ id: 61 }],
-      }),
-    });
-    expect(result !== 'no-candidates' && result.ids.sort()).toEqual([10, 11, 20]);
   });
 });
 

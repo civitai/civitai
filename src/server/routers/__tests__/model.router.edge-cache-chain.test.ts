@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import superjson from 'superjson';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 // `edgeCacheIt` returns early when `!isProd`, so the TTL-assigning block only runs
 // with this mocked true. Same shape as `middleware.trpc.test.ts`.
@@ -24,22 +27,11 @@ vi.mock('~/env/client', () => ({
 }));
 
 // tRPC's `_def.middlewares` ends with the wrapper that invokes the resolver, so
-// running the real chain runs the real handler. Stub the one service it calls so the
-// chain completes without a database — the subject here is the middleware ordering
-// and context propagation, not the query. Same pattern as
-// `model.paged-simple-cacheability.test.ts`.
-import type * as ModelService from '~/server/services/model.service';
-
-const { getModelsWithImagesAndModelVersions } = vi.hoisted(() => ({
-  getModelsWithImagesAndModelVersions: vi.fn(),
-}));
-
-vi.mock('~/server/services/model.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof ModelService>()),
-  getModelsWithImagesAndModelVersions,
-}));
-
-import { redisMock } from '~/__tests__/mocks/redis.mock';
+// running the real chain runs the real resolver: the thin forwarder to the Go feed service
+// (model.getAll's Node implementation is deleted). A loopback Go service answers an empty
+// page, so the chain completes — the subject here is the middleware ordering and context
+// propagation, not the answer.
+import { resetFeedGoForwarderForTests } from '~/server/trpc/feed-go-forwarder';
 import { modelRouter } from '~/server/routers/model.router';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
@@ -84,6 +76,7 @@ type Ctx = {
     skip: boolean;
   };
   features: Record<string, boolean>;
+  req: { headers: Record<string, string>; query: Record<string, string> };
 };
 
 type Middleware = (opts: {
@@ -119,6 +112,7 @@ function rootCtx(user?: Ctx['user']): Ctx {
       skip: false,
     },
     features: {},
+    req: { headers: { host: 'example.test' }, query: {} },
   };
 }
 
@@ -157,16 +151,22 @@ async function runChain(user?: Ctx['user'], input: unknown = { limit: 10 }) {
   return { root, downstream };
 }
 
-beforeEach(() => {
-  vi.clearAllMocks();
-  getModelsWithImagesAndModelVersions.mockResolvedValue({
-    items: [],
-    nextCursor: undefined,
-    isPrivate: false,
+let goService: http.Server;
+let goCalls = 0;
+beforeAll(async () => {
+  goService = http.createServer((_req, res) => {
+    goCalls++;
+    res.writeHead(200, { 'content-type': 'application/json', 'x-feed-go-served': 'go' });
+    res.end(JSON.stringify({ result: { data: superjson.serialize({ items: [] }) } }));
   });
-  redisMock.redis.packed.get.mockResolvedValue(null);
-  redisMock.redis.packed.set.mockResolvedValue(undefined);
-  redisMock.redis.eval.mockResolvedValue(1);
+  await new Promise<void>((r) => goService.listen(0, '127.0.0.1', r));
+  process.env.FEED_GO_PUBLIC_URL = `http://127.0.0.1:${(goService.address() as AddressInfo).port}`;
+  resetFeedGoForwarderForTests();
+});
+afterAll(async () => {
+  delete process.env.FEED_GO_PUBLIC_URL;
+  resetFeedGoForwarderForTests();
+  await new Promise((r) => goService.close(r));
 });
 
 describe('model.getAll edge-cache chain', () => {
@@ -196,5 +196,12 @@ describe('model.getAll edge-cache chain', () => {
   it('has the guard zero the downstream TTL for an authenticated caller', async () => {
     const { downstream } = await runChain({ id: 1 });
     expect(downstream?.cache.edgeTTL).toBe(0);
+  });
+
+  // The chain reaches the resolver: each run above asked the Go service once.
+  it('runs to the resolver, which asks the Go feed service', async () => {
+    const before = goCalls;
+    await runChain(undefined);
+    expect(goCalls).toBe(before + 1);
   });
 });

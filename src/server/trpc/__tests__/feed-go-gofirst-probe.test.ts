@@ -17,7 +17,6 @@ import {
 const SHADOW_URL = 'http://feed-go.test:9090/internal/shadow/image.getImagesAsPostsInfinite';
 const PROBE_URL = 'http://feed-go.test:9090/internal/probe/image.getImagesAsPostsInfinite';
 const PROBE_INF_URL = 'http://feed-go.test:9090/internal/probe/image.getInfinite';
-const PROBE_MODELS_URL = 'http://feed-go.test:9090/internal/probe/model.getAll';
 const PROBE_V1_IMAGES_URL = 'http://feed-go.test:9090/internal/probe/api/v1/images';
 const INPUT = '{"json":{"modelVersionId":9,"limit":20}}';
 const STARTED_AT = 1_763_200_000_123.25;
@@ -27,7 +26,6 @@ function config(overrides: Partial<FeedGoShadowConfig> = {}): FeedGoShadowConfig
     url: SHADOW_URL,
     v1ImagesUrl: 'http://feed-go.test:9090/internal/shadow/api/v1/images',
     infiniteUrl: 'http://feed-go.test:9090/internal/shadow/image.getInfinite',
-    modelGetAllUrl: 'http://feed-go.test:9090/internal/shadow/model.getAll',
     modelAssociatedUrl:
       'http://feed-go.test:9090/internal/shadow/model.getAssociatedResourcesCardData',
     v1ModelsUrl: 'http://feed-go.test:9090/internal/shadow/api/v1/models',
@@ -38,7 +36,6 @@ function config(overrides: Partial<FeedGoShadowConfig> = {}): FeedGoShadowConfig
     maxPerSecond: 1000,
     probeUrl: PROBE_URL,
     probeInfiniteUrl: PROBE_INF_URL,
-    probeModelGetAllUrl: PROBE_MODELS_URL,
     probeRate: 1,
     ...overrides,
   };
@@ -78,7 +75,6 @@ function harness(
     enabled: () => opts.shadow ?? true,
     enabledV1Images: () => true,
     enabledInfinite: () => true,
-    enabledModelGetAll: () => true,
     enabledModelAssociated: () => true,
     enabledProbe: () => opts.probe ?? true,
     random: opts.random ?? (() => 0),
@@ -99,7 +95,7 @@ function harness(
   };
   const probeCalls = () =>
     fetchMock.mock.calls.filter(([url]) =>
-      [PROBE_URL, PROBE_INF_URL, PROBE_MODELS_URL, PROBE_V1_IMAGES_URL].includes(url)
+      [PROBE_URL, PROBE_INF_URL, PROBE_V1_IMAGES_URL].includes(url)
     );
   return { shadow, probeOutcomes, shadowOutcomes, fetchMock, probeCalls, flush, settle };
 }
@@ -238,15 +234,19 @@ describe('the Go-first probe', () => {
     expect(off.probeCalls()).toHaveLength(0);
   });
 
-  it('probes a model.getAll sample at its own probe path', async () => {
+  // model.getAll's Node implementation is deleted: it is never sampled, so never probed (no Node
+  // compute for a probe to run ahead of). The same harness probes the gallery (the control).
+  it('never probes model.getAll', async () => {
     const h = harness();
     const sample = h.shadow.begin(request({ query: { trpc: 'model.getAll', input: INPUT } }));
-    expect(sample?.endpoint).toBe('model-getall');
+    expect(sample).toBeUndefined();
     h.shadow.probe(sample);
     await h.settle();
-    const calls = h.probeCalls();
-    expect(calls).toHaveLength(1);
-    expect(calls[0][0]).toBe(PROBE_MODELS_URL);
+    expect(h.probeCalls()).toHaveLength(0);
+    h.shadow.probe(h.shadow.begin(request()));
+    await h.settle();
+    expect(h.probeCalls()).toHaveLength(1);
+    expect(h.probeCalls()[0][0]).toBe(PROBE_URL);
   });
 
   // feed-go has no probe for model.getAssociatedResourcesCardData: its sample is compared, never
