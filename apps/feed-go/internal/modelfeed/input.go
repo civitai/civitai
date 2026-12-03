@@ -146,6 +146,9 @@ type Input struct {
 	// marked POI / minor; for anyone else they change nothing (getModelsRaw's `if (isModerator)`).
 	PoiOnly   bool
 	MinorOnly bool
+	// PriceMin / PriceMax are the price range's bounds (read only with Ports.Price). STUB.
+	PriceMin int
+	PriceMax *int
 }
 
 // Ports are the input shapes ported behind their own serve switch, each off by default: off, the
@@ -206,6 +209,8 @@ type Ports struct {
 	// `minorOnly` (a moderator's POI / minor filter). Off, a truthy one is the `input-poiOnly` /
 	// `input-minorOnly` fallback.
 	PoiMinorOnly bool
+	// Price is FEED_GO_GETALL_SERVE_PRICE. STUB: not read yet.
+	Price bool
 }
 
 // modelsSchema is model.getAll's allow-list and defaults (why: the inputschema package doc).

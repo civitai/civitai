@@ -81,6 +81,13 @@ const { commaDelimitedNumberArray, booleanString } = await repo('src/utils/zod-h
 const { publishedDateSchema, publishedRangeBounds, publishedRangeError } = await repo(
   'src/shared/utils/published-range.ts'
 );
+// getAllModelsSchema's `priceMin` / `priceMax` (src/server/schema/model.schema.ts, civitai#11385):
+// numericString over a bounded int, MAX_PRICE_FILTER = 10_000_000. Transcribed rather than imported:
+// the schema module's import graph reaches workspace package subpaths a worktree's linked
+// node_modules may not export.
+const { numericString } = await repo('src/utils/zod-helpers.ts');
+const { z } = await importDep('zod');
+const priceBoundSchema = numericString(z.number().int().min(0).max(10_000_000)).optional();
 const { subscriptionProductMetadataSchema } = await repo('src/server/schema/subscriptions.schema.ts');
 const { constants } = await repo('src/server/common/constants.ts');
 
@@ -813,13 +820,14 @@ function boundCursor(cursor) {
  *  viewer its in-review items are kept for, the collection tag), which the harness checks feed-go
  *  binds too; likewise a non-empty `ids` (`mm."modelId" IN (…)`), a signed-in `followed`'s follow
  *  list (`mm."userId" IN (…)`, or `1 = 0` for none), the `newCreators` board (`mm."userId" IN (…)`,
- *  or `1 = 0` for an empty board) and a published range's bounds (`m."publishedAt" >= gte AND
- *  m."publishedAt" < lt`, and the `ranged` CTE over the same bounds). */
+ *  or `1 = 0` for an empty board), a published range's bounds (`m."publishedAt" >= gte AND
+ *  m."publishedAt" < lt`, and the `ranged` CTE over the same bounds) and a price range's (`price >=
+ *  min`, `price <= max`, the free-version arm and the Public hold). */
 function pageQuery(
   input,
   take,
   viewerId,
-  { onlyModelIds, excludeModelIds, followedUserIds, newCreatorUserIds, published } = {}
+  { onlyModelIds, excludeModelIds, followedUserIds, newCreatorUserIds, published, price } = {}
 ) {
   const listed = T.pages.shift();
   if (!listed) throw new Error(`${T.name}: Node asks for a page the fixture does not list`);
@@ -857,6 +865,8 @@ function pageQuery(
     if (!published.gte || !published.lt) throw new Error(`${T.name}: one published bound`);
     page.published = mark({ gte: published.gte, lt: published.lt });
   }
+  // The price range's binds and arms (getModelsRaw's `if (priceMin || priceMax != null)`).
+  if (price) page.price = price;
   if (input.collectionId)
     page.collection = {
       collectionId: input.collectionId,
@@ -965,12 +975,27 @@ function getModelsRaw({
     isPrivate = !permissions.publicCollection;
   }
   const hidePrivateModels = !ids && !username && !user && !followed && !input.collectionId;
+  // The price range (civitai#11385): `if (priceMin || priceMax != null)`, each bound bound only when
+  // set (`priceMin ?`, `priceMax != null`), the free-version arm only without a minimum, and both arms
+  // held to Public versions with `publicOnly` (hidePrivateModels; model.getAll never sets
+  // publicVersionsOnly).
+  const { priceMin, priceMax } = input;
+  const price =
+    priceMin || priceMax != null
+      ? {
+          min: priceMin ? priceMin : null,
+          max: priceMax != null ? priceMax : null,
+          freeArm: !priceMin,
+          publicOnly: hidePrivateModels,
+        }
+      : undefined;
   const models = pageQuery(input, take ?? 100, sessionUser?.id, {
     onlyModelIds,
     excludeModelIds,
     followedUserIds,
     newCreatorUserIds,
     published,
+    price,
   });
   const userIds = [...new Set(models.map((m) => m.userId))];
   const modelIds = models.map((m) => m.id);
@@ -1545,6 +1570,8 @@ function runModels(spec) {
   if ('newCreators' in raw) input.newCreators = booleanString().optional().parse(raw.newCreators);
   for (const key of ['publishedFrom', 'publishedTo'])
     if (key in raw) input[key] = publishedDateSchema.optional().parse(raw[key]);
+  for (const key of ['priceMin', 'priceMax'])
+    if (key in raw) input[key] = priceBoundSchema.parse(raw[key]);
   const features = {
     getAllModelImagesSlim: spec.config.modelImagesSlim,
     coverageNext: spec.config.coverageNext,
@@ -2080,6 +2107,44 @@ const SPECS = [
     config: { serveHidePaid: true },
     input: { sort: 'Highest Rated', limit: 10, browsingLevel: 1, username: 'artist_two', hidePaid: 'true' },
     pages: [{ cursor: null, ids: [5022, 5023, 5024] }],
+  },
+  // The price range (civitai#11385), served only behind FEED_GO_GETALL_SERVE_PRICE; off, the
+  // input-priceMin / input-priceMax fallback. The page query's rows are the fixture's (the clause's
+  // effect on them is pinned by TestIntegrationModelPriceRange); these pin the binds and the arms.
+  {
+    name: 'fallback-price-off',
+    description: 'A price range with its switch off: handed back to Node (input-priceMin).',
+    host: HOST.green,
+    input: { sort: 'Highest Rated', limit: 10, browsingLevel: 1, priceMin: 100, priceMax: 500 },
+    fallback: 'input-priceMin',
+  },
+  {
+    name: 'price-range-signed-out',
+    description:
+      'A price range signed out: both bounds bound, no free-version arm, the gated versions held to Public; the cards are as without a price (the range filters rows only).',
+    host: HOST.green,
+    config: { servePrice: true },
+    input: { sort: 'Highest Rated', limit: 10, browsingLevel: 1, priceMin: 100, priceMax: 500 },
+    pages: [{ cursor: null, ids: [5021, 5022] }],
+  },
+  {
+    name: 'price-max-zero-creator',
+    description:
+      'A maximum of "" (numericString reads 0: free models only) on a creator’s page, signed in: the free-version arm beside the gated one, neither held to Public (private models are shown there).',
+    host: HOST.blue,
+    viewer: 1003,
+    config: { servePrice: true },
+    input: { sort: 'Highest Rated', limit: 10, browsingLevel: 1, username: 'artist_two', priceMax: '' },
+    pages: [{ cursor: null, ids: [5023, 5024] }],
+  },
+  {
+    name: 'fallback-price-invalid',
+    description: 'A negative minimum: the schema’s min(0) refuses it, Node’s BAD_REQUEST, handed back.',
+    host: HOST.green,
+    config: { servePrice: true },
+    input: { browsingLevel: 1, priceMin: -1 },
+    node400: () => !priceBoundSchema.safeParse(-1).success,
+    fallback: 'input-price-invalid',
   },
   // `newCreators` (behind FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS): the "new & upcoming" models board of
   // the request's board color (new_creators: [1002]; new_creators-red: [1001, 1002]), and the addons

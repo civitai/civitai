@@ -98,6 +98,9 @@ type PageQuery struct {
 	// marked POI / minor; without it they add nothing.
 	PoiOnly   bool
 	MinorOnly bool
+	// PriceMin / PriceMax are the price range. STUB: not built yet.
+	PriceMin int
+	PriceMax *int
 }
 
 // SQL is one statement and its arguments.
