@@ -149,6 +149,32 @@ describe('runRecipeRunnerLoop: requesting runs', () => {
     expect(calls.map((c) => (c.fn === 'run-request' ? c.input.report : c.fn))).toEqual([`${R}old`]);
   });
 
+  it('reads the reports and their bodies once per tick, however many pipes it serves', async () => {
+    const store: Store = {
+      [`${P}spam`]: pipe(),
+      [`${P}scam`]: pipe({ reportType: 'Scam' }),
+      [`${R}r1`]: report(),
+      [`${R}r2`]: report('Scam'),
+    };
+    const { d, calls } = deps(store, { pipeAuthorizations: { spam: 'auth_1', scam: 'auth_2' } });
+    const listIndex = vi.spyOn(d.reader, 'listIndex');
+    const getRecords = vi.spyOn(d.reader, 'getRecords');
+    await runRecipeRunnerLoop(d);
+    expect(calls.map((c) => c.fn === 'run-request' && c.input.ref)).toEqual(['spam:r1', 'scam:r2']);
+    expect(listIndex.mock.calls.filter(([index]) => index === 'reports')).toHaveLength(1);
+    expect(getRecords.mock.calls.filter(([schema]) => schema.includes('recipe-report@'))).toEqual([
+      [expect.any(String), [`${R}r2`, `${R}r1`]],
+    ]);
+  });
+
+  it('reads no run bodies when the runs index fails', async () => {
+    const store: Store = { [`${P}spam`]: pipe(), [`${R}r1`]: report() };
+    const { d } = deps(store, {}, { incompleteRunIndex: true });
+    const getRecords = vi.spyOn(d.reader, 'getRecords');
+    await runRecipeRunnerLoop(d);
+    expect(getRecords.mock.calls.filter(([schema]) => schema.includes('recipe-run@'))).toEqual([]);
+  });
+
   it.each([
     ['the runs index fails', { incompleteRunIndex: true }],
     ['the run bodies come back short', { incompleteRunBodies: true }],

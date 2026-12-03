@@ -12,8 +12,8 @@ import { outboundFetch } from '~/server/utils/fetch-timeout';
  * - pickup and in-flight reconcile act on the URNs and bodies it did get, each checked by status
  *   and pipe, and leave the rest for the next tick;
  * - run requests skip the pipe for the tick when the run bodies are incomplete, or when the runs
- *   list is incomplete and short of the scan window; an incomplete list that fills the window is
- *   used as it is;
+ *   list is incomplete and short of the scan window; an incomplete list that fills the window, and
+ *   an incomplete report list, are used as they are;
  * - closing a run on a re-pinned recipe needs a complete fresh pipe read and closes nothing without
  *   one; the tick's pipe read and the mirror's shadow check treat a pipe the read did not return as
  *   not served.

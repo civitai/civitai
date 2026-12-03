@@ -37,16 +37,13 @@ import { getBaseUrl } from '~/server/utils/url-helpers';
  */
 
 const PIPE_PREFIX = 'urn:data.civitai.com:recipe-runs/pipes/';
-/** Requested runs submitted per tick. */
 const PICKUP_LIMIT = 10;
-/** New runs requested per pipe per tick. */
 const REQUEST_LIMIT = 10;
 // shortcut: the request side matches the newest reports against the newest runs of the pipe; a report
 // older than REPORT_SCAN is never requested. Fits V0 volume; a cursor kept between ticks replaces it
 // when a pipe gets more reports between ticks than REPORT_SCAN.
 const REPORT_SCAN = 200;
 const RUN_SCAN = 1000;
-/** In-flight runs checked per pipe and status per tick, newest first. */
 const RECONCILE_SCAN = 50;
 /**
  * How long a `submitting` run may have no attempt before it is failed. Must stay longer than the
@@ -80,7 +77,7 @@ export type SubmitResult =
   | { kind: 'attempt'; state: RunnerAttemptOutcome; workflowId: string | null }
   /** Refused before any attempt existed (a 4xx answer). */
   | { kind: 'refused'; status: number }
-  /** No answer, or a 5xx: the submit may have reached the orchestrator. */
+  /** No answer, a 5xx, or a 2xx with no usable ledger state: the submit may have reached it. */
   | { kind: 'ambiguous' };
 
 export interface RecipeRunnerLoopDeps {
@@ -185,8 +182,9 @@ export async function runRecipeRunnerLoop(deps: RecipeRunnerLoopDeps) {
   }
   counts.pipes = pipes.size;
 
+  const reports = tickReports(deps);
   for (const { pipe, userId } of pipes.values())
-    counts.requested += await requestRuns(deps, pipe, userId);
+    counts.requested += await requestRuns(deps, reports, pipe, userId);
   await reconcileInFlight(deps, pipes);
 
   let left = PICKUP_LIMIT;
@@ -207,9 +205,7 @@ export async function runRecipeRunnerLoop(deps: RecipeRunnerLoopDeps) {
         counts.skipped++;
         continue;
       }
-      // Only a submit call spends the tick's budget: a pipe whose runs never reach it (its mint
-      // refuses, no token) cannot starve the pipes after it, and an orchestrator that answers every
-      // submit ambiguously still gets no more than the budget per tick.
+      // Only a submit spends the tick's budget, so a pipe whose mint refuses cannot starve the rest.
       const outcome = await submitRun(deps, pipe, runUrn, run);
       if (outcome !== 'none') left--;
       if (outcome === 'attempt') counts.submitted++;
@@ -219,26 +215,47 @@ export async function runRecipeRunnerLoop(deps: RecipeRunnerLoopDeps) {
   return counts;
 }
 
-async function requestRuns(deps: RecipeRunnerLoopDeps, pipe: Pipe, userId: number) {
+/** The newest reports and their bodies, read once per tick and shared by every pipe. */
+function tickReports(deps: RecipeRunnerLoopDeps) {
+  let list: ReturnType<RecipeRunsReader['listIndex']> | null = null;
+  const bodies = new Map<string, Record<string, unknown>>();
+  return {
+    list: () => (list ??= deps.reader.listIndex('reports', { dir: 'desc', cap: REPORT_SCAN })),
+    async bodies(urns: string[]) {
+      const unread = urns.filter((u) => !bodies.has(u));
+      if (unread.length) {
+        const read = await deps.reader.getRecords(RECIPE_RUNS_SCHEMAS.report, unread);
+        for (const [urn, body] of read.records) bodies.set(urn, body);
+      }
+      return bodies;
+    },
+  };
+}
+
+async function requestRuns(
+  deps: RecipeRunnerLoopDeps,
+  reports: ReturnType<typeof tickReports>,
+  pipe: Pipe,
+  userId: number
+) {
   const runs = await deps.reader.listIndex('runs', {
     filter: { pipe: pipe.urn },
     dir: 'desc',
     cap: RUN_SCAN,
   });
-  const runBodies = await deps.reader.getRecords(RECIPE_RUNS_SCHEMAS.run, runs.urns);
   // A report whose run was missed only costs a resend (run-request answers `unchanged`), but a failed
   // read would resend for every report: request nothing this tick. A full window is read as is.
   if (!runs.complete && runs.urns.length < RUN_SCAN) return 0;
+  const runBodies = await deps.reader.getRecords(RECIPE_RUNS_SCHEMAS.run, runs.urns);
   if (!runBodies.complete) return 0;
   const hasRun = new Set([...runBodies.records.values()].map((r) => String(r.report)));
 
-  const reports = await deps.reader.listIndex('reports', { dir: 'desc', cap: REPORT_SCAN });
-  const noRun = reports.urns.filter((u) => !hasRun.has(u));
+  const noRun = (await reports.list()).urns.filter((u) => !hasRun.has(u));
   if (!noRun.length) return 0;
   // The reason is read before the limit, so reports another pipe serves never crowd this one out.
-  const bodies = await deps.reader.getRecords(RECIPE_RUNS_SCHEMAS.report, noRun);
+  const bodies = await reports.bodies(noRun);
   const fresh = noRun
-    .filter((u) => bodies.records.get(u)?.reason === pipe.reportType)
+    .filter((u) => bodies.get(u)?.reason === pipe.reportType)
     .slice(0, REQUEST_LIMIT);
 
   let requested = 0;
@@ -384,12 +401,8 @@ async function link(deps: RecipeRunnerLoopDeps, runId: string, runUrn: string) {
 }
 
 /**
- * Runs still in flight on the platform, newest first. Links each one's attempt (a submit that was
- * ambiguous, a link that failed, a tick that died), then mirrors an attempt that is already final:
- * the reconciler mirrors once, and finds nothing to mirror when it settles an attempt before its
- * link, or loses the mirror to a failed call. The ledger run id is the mint's own derivation, so it
- * needs no answer from the mint. A run still `submitting` is recovered (`recoverSubmitting`).
- * Idempotent; a run leaves the scan once its final state is mirrored.
+ * Mirrors here too, not only in the reconciler: the reconciler mirrors once, and finds nothing to
+ * mirror when it settles an attempt before its link, or loses the mirror to a failed call.
  */
 async function reconcileInFlight(
   deps: RecipeRunnerLoopDeps,
@@ -652,8 +665,6 @@ export async function mirrorFinalAttempt(
     });
   }
 }
-
-// ---- live dependencies ----
 
 /**
  * How a recipe version becomes a workflow is not decided yet (a fixed template, or a workflow on
