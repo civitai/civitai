@@ -97,9 +97,8 @@ describe('retryFailedTextModeration', () => {
     expect(dbMock.dbWrite.entityModeration.deleteMany).not.toHaveBeenCalled();
   });
 
-  // A scan still waiting in a slow queue is not stuck: resubmitting it at 30 minutes started a
-  // second workflow per row and fed the queue it was waiting in. A row with no workflow has nothing
-  // in flight and nothing else will clear it, so it is resent at 30 minutes.
+  // Before lowering the 3 h: a row with a workflow may still be queued, and resending it adds a
+  // second workflow to that queue.
   it('resends a Pending row with a workflow after 3 hours, and one without after 30 minutes', async () => {
     const now = new Date('2026-12-03T12:00:00Z');
     vi.useFakeTimers({ toFake: ['Date'] });

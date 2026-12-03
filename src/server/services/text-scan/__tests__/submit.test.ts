@@ -274,7 +274,6 @@ describe('scanEntity', () => {
     });
   });
 
-  // The retry cron's stuck-Pending window: a resend inside it adds a second workflow to the queue.
   it('resubmits a Pending row past the in-flight window, or with different text', async () => {
     await scanEntity({ entityType: 'Post', entityId: 7 });
     const hash = vi.mocked(em.upsert).mock.calls[0][0].update.contentHash;
