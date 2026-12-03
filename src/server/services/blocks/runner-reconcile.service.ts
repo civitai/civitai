@@ -197,9 +197,11 @@ async function reconcileAttempt(
     payload: { attemptId: row.attemptId, runId: row.runId, state: to, charged: actual },
   });
   // After the settle has committed: a failed mirror must not fail the batch (the loop retries it).
-  await deps
-    .mirrorFinal?.(row.attemptId, to, workflow)
-    .catch((error) => alarm('runner-reconcile-mirror', { attemptId: row.attemptId }, error));
+  // An attempt with no recipe-run has nothing to mirror, so it costs no read.
+  if (row.pdRunUrn)
+    await deps
+      .mirrorFinal?.(row.attemptId, to, workflow)
+      .catch((error) => alarm('runner-reconcile-mirror', { attemptId: row.attemptId }, error));
   return 'settled';
 }
 

@@ -49,12 +49,13 @@ async function insertAttempt(over: {
   updatedAt?: Date;
   workflowId?: string | null;
   reservation?: object | null;
+  pdRunUrn?: string | null;
 }) {
   await pg.query(
     `INSERT INTO runner_run_attempts (attempt_id, run_id, attempt_no, user_id, runner_client_id,
        app_block_id, authorization_id, state, reserved_amount, workflow_id, external_id,
-       updated_at, reservation)
-     VALUES ($1, $1, 1, $2, 'rcl_r', 'apb_r', 'rra_r', $3, 90, $4, 'block:apb_r:' || $1, $5, $6)`,
+       updated_at, reservation, pd_run_urn)
+     VALUES ($1, $1, 1, $2, 'rcl_r', 'apb_r', 'rra_r', $3, 90, $4, 'block:apb_r:' || $1, $5, $6, $7)`,
     [
       over.id,
       USER,
@@ -62,6 +63,9 @@ async function insertAttempt(over: {
       over.workflowId === undefined ? `${USER}-wf-${over.id}` : over.workflowId,
       over.updatedAt ?? new Date(NOW.getTime() - 60_000),
       over.reservation === undefined ? JSON.stringify(LEGS) : over.reservation,
+      over.pdRunUrn === undefined
+        ? `urn:data.civitai.com:recipe-runs/runs/${over.id}`
+        : over.pdRunUrn,
     ]
   );
 }
@@ -215,6 +219,13 @@ describe('reconcileRunnerAttempts', () => {
     await insertAttempt({ id: 'rat_n', state: 'submitted' });
     const deps = { ...orchestrator(workflow), mirrorFinal: vi.fn(async () => undefined) };
     await reconcileRunnerAttempts(db, deps, NOW);
+    expect(deps.mirrorFinal).not.toHaveBeenCalled();
+  });
+
+  it('settles an attempt with no recipe-run without calling the mirror', async () => {
+    await insertAttempt({ id: 'rat_p', state: 'submitted', pdRunUrn: null });
+    const deps = { ...orchestrator(done(30)), mirrorFinal: vi.fn(async () => undefined) };
+    expect(await reconcileRunnerAttempts(db, deps, NOW)).toMatchObject({ settled: 1 });
     expect(deps.mirrorFinal).not.toHaveBeenCalled();
   });
 
@@ -375,7 +386,7 @@ describe('recipe-run links on the attempt ledger', () => {
   const URN = 'urn:data.civitai.com:recipe-runs/runs/r1';
 
   it('links a run once: a second link never moves it to another recipe-run', async () => {
-    await insertAttempt({ id: 'att_l', state: 'submitted' });
+    await insertAttempt({ id: 'att_l', state: 'submitted', pdRunUrn: null });
     await linkAttempt(db, 'att_l', URN);
     await linkAttempt(db, 'att_l', 'urn:data.civitai.com:recipe-runs/runs/other');
     expect(await readAttemptLink('att_l', db)).toEqual({ urn: URN, charged: null });
@@ -387,7 +398,7 @@ describe('recipe-run links on the attempt ledger', () => {
 
   it('reads the latest attempt of a run in any state, and none for a run with no attempt', async () => {
     expect(await latestAttempt(db, 'run_x')).toBeNull();
-    await insertAttempt({ id: 'run_x', state: 'refunded', workflowId: null });
+    await insertAttempt({ id: 'run_x', state: 'refunded', workflowId: null, pdRunUrn: null });
     await pg.query(
       `INSERT INTO runner_run_attempts (attempt_id, run_id, attempt_no, user_id, runner_client_id,
          app_block_id, authorization_id, state, reserved_amount, workflow_id, external_id)
