@@ -114,7 +114,7 @@ beforeAll(async () => {
     ...[31, 32, 33].map((owner) =>
       model({ owner, gate: { terms: { generation: { free: true } } } })
     ),
-    // Ungated free SDXL LoRAs: 2 sellers, which with the 3 gated-free sellers makes 5.
+    // Ungated free SDXL LoRAs, in the same free cell as the gated-free models.
     ...[34, 35].map((owner) => model({ owner })),
     // NSFW-only and not minor: listed on civitai.red alone, and counted.
     ...[61, 62, 63, 64, 65].map((owner) =>
