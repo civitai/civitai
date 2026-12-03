@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { foldOf, splitRuled, type Row } from '../minor-sets';
+import { foldOf, setsCsv, splitRuled, type Row } from '../minor-sets';
 
 const row = (id: number, owner: number, y: boolean): Row => ({
   id,
@@ -75,5 +75,27 @@ describe('foldOf', () => {
         1
       );
     expect(new Set(Array.from({ length: 50 }, (_, o) => fold(row(o, o, true)))).size).toBe(5);
+  });
+});
+
+describe('setsCsv without train_scan (desk, 2026-12-03: data minimisation)', () => {
+  it('writes no id that only the scan head uses, and keeps scanner negatives in train', () => {
+    const scannerNeg = { ...row(7, 7, false), negSource: 'scanner' as const };
+    const scanOnly = row(8, 8, false);
+    const lines = setsCsv(
+      {
+        evalRows: [row(1, 1, true)],
+        evalDeleted: [],
+        train: [row(2, 2, true), scannerNeg],
+        trainScan: [{ ...scannerNeg, negSource: undefined }, scanOnly],
+      },
+      () => 0,
+      false
+    );
+    // minor-embed embeds every imageId in sets.csv.
+    const embedIds = lines.slice(1).map((l) => Number(l.split(',')[0]));
+    expect(embedIds).toEqual([1, 2, 7]);
+    expect(embedIds).not.toContain(scanOnly.id);
+    expect(lines.some((l) => l.includes(',train_scan,'))).toBe(false);
   });
 });

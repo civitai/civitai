@@ -8,6 +8,7 @@
  *   DATABASE_URL=<replica> CLICKHOUSE_HOST=... CLICKHOUSE_USERNAME=... CLICKHOUSE_PASSWORD=... \
  *   pnpm exec tsx scripts/mod-v3/minor-sets.ts --out <dir>
  *     [--ruled-since 2026-08-15] [--train-days 30] [--split-seed mod-v3-minor-1] [--statement-timeout-ms 60000]
+ *     [--skip-train-scan]   leave train_scan out of sets.csv, so ids only the scan head uses are never embedded
  *
  * Writes <dir>/sets.csv (imageId, set eval|eval_deleted|train|train_scan, y 1|0, animeLabel, negSource mod|scanner,
  * fold 0-4 by owner for eval and train)
@@ -227,7 +228,14 @@ export async function buildSets({
   trainDays = 30,
   seed = 'mod-v3-minor-1',
   timeoutMs = 60000,
-}: { ruledSince?: string; trainDays?: number; seed?: string; timeoutMs?: number } = {}) {
+  withTrainScan = true,
+}: {
+  ruledSince?: string;
+  trainDays?: number;
+  seed?: string;
+  timeoutMs?: number;
+  withTrainScan?: boolean;
+} = {}) {
   if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL required');
   if (!Number.isInteger(trainDays) || trainDays < 1) throw new Error('Bad --train-days');
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1) throw new Error('Bad --statement-timeout-ms');
@@ -284,17 +292,31 @@ export async function buildSets({
   count(train, 'train');
   count(trainScan, 'train_scan');
   // A per-run salt that is never written, so a fold says nothing about who.
-  const fold = foldOf(randomBytes(16));
+  if (!withTrainScan)
+    console.log('train_scan: left out (--skip-train-scan), so none of its ids is embedded');
+  return setsCsv(
+    { evalRows, evalDeleted, train, trainScan },
+    foldOf(randomBytes(16)),
+    withTrainScan
+  );
+}
+
+/** The sets.csv lines, header first. minor-embed embeds every id in them, so a set left out here is never embedded. */
+export function setsCsv(
+  sets: { evalRows: Row[]; evalDeleted: Row[]; train: Row[]; trainScan: Row[] },
+  fold: (r: Row) => number,
+  withTrainScan = true
+) {
   const line = (r: Row, set: string) =>
     `${Number(r.id)},${set},${r.y ? 1 : 0},${r.animeLabel ?? ''},${r.negSource ?? ''},${
       set === 'eval' || set === 'train' ? fold(r) : ''
     }`;
   return [
     'imageId,set,y,animeLabel,negSource,fold',
-    ...evalRows.map((r) => line(r, 'eval')),
-    ...evalDeleted.map((r) => line(r, 'eval_deleted')),
-    ...train.map((r) => line(r, 'train')),
-    ...trainScan.map((r) => line(r, 'train_scan')),
+    ...sets.evalRows.map((r) => line(r, 'eval')),
+    ...sets.evalDeleted.map((r) => line(r, 'eval_deleted')),
+    ...sets.train.map((r) => line(r, 'train')),
+    ...(withTrainScan ? sets.trainScan : []).map((r) => line(r, 'train_scan')),
   ];
 }
 
@@ -305,6 +327,7 @@ async function main() {
     ruledSince: arg('--ruled-since'),
     trainDays: Number(arg('--train-days', '30')),
     seed: arg('--split-seed'),
+    withTrainScan: !process.argv.includes('--skip-train-scan'),
     timeoutMs: Number(arg('--statement-timeout-ms', '60000')),
   });
   const trainPositives = lines.filter((l) => /^\d+,train,1,/.test(l)).length;
