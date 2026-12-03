@@ -21,10 +21,16 @@
   import PromptHighlight from '$lib/components/PromptHighlight.svelte';
   import { page } from '$app/state';
   import { clearPaging } from '$lib/paging';
-  import { csamCaptureReportUrl, csamReportUrl, imageLookupUrl, userLookupUrl } from '$lib/entity-url';
+  import {
+    csamCaptureReportUrl,
+    csamReportUrl,
+    imageLookupUrl,
+    modelLookupUrl,
+    userLookupUrl,
+  } from '$lib/entity-url';
   import { coverOfSongLabel } from '$lib/music/song-tos';
   import type { FeedbackCaptureStamp } from '$lib/server/image-review.service';
-  import CsamQueueTabs from './CsamQueueTabs.svelte';
+  import QueueGroupTabs from './QueueGroupTabs.svelte';
   import { isFlagOnlyRemaining, removedTitle } from '$lib/image-review';
   import { ReportEntity, reportDetailEntries, reportedPlacementId } from '$lib/reports';
   import LastWorked from '$lib/components/report-queue/LastWorked.svelte';
@@ -159,13 +165,15 @@
     const a = action.search;
     const verdict = a.includes('dismissFlag')
       ? 'Dismissed'
-      : a.includes('accept')
-        ? acceptedVerdict
-        : a.includes('block')
-          ? 'Removed'
-          : formData.get('status') === 'Approved'
-            ? 'Approved'
-            : 'Rejected';
+      : a.includes('dismissFromQueue')
+        ? 'Dismissed, flag kept'
+        : a.includes('accept')
+          ? acceptedVerdict
+          : a.includes('block')
+            ? 'Removed'
+            : formData.get('status') === 'Approved'
+              ? 'Approved'
+              : 'Rejected';
     acted.set(key, verdict);
     return () => acted.delete(key);
   });
@@ -249,12 +257,30 @@
 {#if data.view === 'csam'}
   {@const filteredUserId = data.kind === 'review' ? data.userId : null}
   <div class="mb-3 flex flex-wrap items-center gap-3 text-sm">
-    <CsamQueueTabs active="all" level={data.level} />
+    <QueueGroupTabs view="csam" active="all" level={data.level} />
     {#if filteredUserId}
       <span class="text-dark-2">
         One user's images (#{filteredUserId}).
         <a href={csamReportUrl(data.civitaiUrl, filteredUserId)} target="_blank" rel="noreferrer" class="link">Report page</a>
         · <a href={`/images/csam?by=user&level=${data.level}`} class="link">Back to users</a>
+      </span>
+    {/if}
+  </div>
+{/if}
+
+{#if data.view === 'poi'}
+  {@const filteredModel = data.kind === 'review' ? data.model : null}
+  <div class="mb-3 flex flex-wrap items-center gap-3 text-sm">
+    <QueueGroupTabs view="poi" active="all" level={data.level} />
+    {#if filteredModel}
+      <span class="text-dark-2">
+        {#if filteredModel.id === 'none'}
+          Images with no linked model.
+        {:else}
+          Images made with
+          <a href={modelLookupUrl(filteredModel.id)} class="link">{filteredModel.name ?? `model #${filteredModel.id}`}</a>.
+        {/if}
+        <a href={`/images/poi?by=model&level=${data.level}`} class="link">Back to models</a>
       </span>
     {/if}
   </div>
@@ -630,6 +656,7 @@
       <ReviewActions
         {item}
         dismissFlag={isFlagOnlyRemaining(item)}
+        dismissFromQueue={data.view === 'poi'}
         verdict={verdictOf(item)}
         {selected}
         {submit}
