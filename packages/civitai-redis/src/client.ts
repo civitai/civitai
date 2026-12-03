@@ -3429,6 +3429,11 @@ const REDIS_KEYS_UNPREFIXED = {
     // `<prefix>:<userId>` — held while one of the viewer's upload searches runs, so the daily count is
     // never read and written by two at once.
     SEARCH_UPLOAD_SEARCHING: 'packed:caches:search-upload-searching',
+    // `<prefix>:<checkId>` — see is-this-ai-watermark.service.ts (CheckRecord, TTL).
+    IS_THIS_AI_CHECK: 'packed:caches:is-this-ai-check',
+    // `<prefix>:<userId>:<blobId>` — the viewer's latest check of that blob, reused by a repeat
+    // unless it could not answer.
+    IS_THIS_AI_CHECK_REF: 'packed:caches:is-this-ai-check-ref',
     FILES_FOR_MODEL_VERSION: 'packed:caches:files-for-model-version-2',
     MULTIPLIERS_FOR_USER: 'packed:caches:multipliers-for-user',
     TAG_IDS_FOR_IMAGES: 'packed:caches:tag-ids-for-images',
