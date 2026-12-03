@@ -12,7 +12,14 @@ export const STORED_REVIEW_PREVIEW_STATES = [
   'preview-building',
   'preview-deploying',
   'preview-live',
+  // A failure AFTER the build passed (deploy, reachability, boot check), a platform build failure
+  // that ran out of retries, or a row from before the build gate (see app-review-build-gate).
   'preview-failed',
+  // A platform-caused build failure waiting for its automatic retry (`detail.retryAt`).
+  'preview-retrying',
+  // The APP's own build failed (install, compile, manifest, its build script). The author sees
+  // the error; moderators do not see the request in their queue. Terminal for this version.
+  'preview-build-failed',
 ] as const;
 export type StoredReviewPreviewState = (typeof STORED_REVIEW_PREVIEW_STATES)[number];
 

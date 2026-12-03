@@ -2990,7 +2990,12 @@ export const blocksRouter = router({
       const includeAgentReview = await isAppBlocksAgenticReviewEnabled({ user: ctx.user }).catch(
         () => false
       );
-      return listPendingRequests({ limit: input.limit, cursor: input.cursor, includeAgentReview });
+      return listPendingRequests({
+        limit: input.limit,
+        cursor: input.cursor,
+        includeAgentReview,
+        view: input.view,
+      });
     }),
 
   /**
@@ -3006,11 +3011,13 @@ export const blocksRouter = router({
       import('~/server/services/blocks/publish-request.service'),
       import('~/server/services/blocks/offsite-listing.service'),
     ]);
-    const [onsite, offsite] = await Promise.all([
+    const [onsite, offsite, onsiteUnverified] = await Promise.all([
       countPendingRequests(),
       countPendingOffsiteRequests(),
+      // Not in the badge (the build gate keeps them out of the queue): the queue's filter count.
+      countPendingRequests('unverified'),
     ]);
-    return { onsite, offsite, total: onsite + offsite };
+    return { onsite, offsite, total: onsite + offsite, onsiteUnverified };
   }),
 
   /**
@@ -3568,7 +3575,8 @@ export const blocksRouter = router({
       } catch (err) {
         throw new TRPCError({
           code:
-            (err as Error).name === 'PublishRequestHeldError'
+            (err as Error).name === 'PublishRequestHeldError' ||
+            (err as Error).name === 'ReviewBuildNotVerifiedError'
               ? 'PRECONDITION_FAILED'
               : 'BAD_REQUEST',
           message: (err as Error).message,

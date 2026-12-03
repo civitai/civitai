@@ -46,6 +46,7 @@ import {
   constants,
   FEATURED_MODEL_COLLECTION_ID,
   MODELS_SEARCH_INDEX,
+  nonCommercialBaseModels,
   normalizeMergePermissions,
 } from '~/server/common/constants';
 import {
@@ -648,8 +649,8 @@ export const getModelsRaw = async ({
    */
   coverage?: CoverageAudience;
   /**
-   * Keep taken-down models listed (the v1 API's documented behaviour). A sibling of `input` so
-   * it can never arrive from parsed query params.
+   * Keep taken-down models listed; only the v1 by-id route sets it. A sibling of `input` so it can
+   * never arrive from parsed query params.
    */
   includeWithheld?: boolean;
 }) => {
@@ -873,8 +874,8 @@ export const getModelsRaw = async ({
   }
   if (disableMinor) {
     AND.push(
-      userId
-        ? Prisma.sql`(${pSql}."minor" = false OR mm."userId" = ${userId})`
+      moderationOwnerId
+        ? Prisma.sql`(${pSql}."minor" = false OR mm."userId" = ${moderationOwnerId})`
         : Prisma.sql`${pSql}."minor" = false`
     );
   }
@@ -1059,11 +1060,32 @@ export const getModelsRaw = async ({
 
   // Filter by model permissions
   if (allowCommercialUse && allowCommercialUse.length > 0) {
+    // getEffectiveCommercialUse: a model whose card version is on a non-commercial base allows [None]
+    // whatever it stores. The card shows the first published version the version filters below keep
+    // (Public only, baseModels, modelVersionIds). Keep in sync with feed-go modelfeed/query.go and
+    // v1models/raw.go.
+    const stored = Prisma.sql`m."allowCommercialUse" && ARRAY[${Prisma.join(
+      allowCommercialUse,
+      ','
+    )}]::"CommercialUse"[]`;
+    const shownVersion = [
+      Prisma.sql`lv."modelId" = m.id AND lv.status = 'Published'::"ModelStatus"`,
+    ];
+    if (hidePrivateModels || publicVersionsOnly)
+      shownVersion.push(Prisma.sql`lv.availability = 'Public'::"Availability"`);
+    if (baseModels?.length)
+      shownVersion.push(Prisma.sql`lv."baseModel" IN (${Prisma.join(baseModels, ',')})`);
+    if (modelVersionIds?.length)
+      shownVersion.push(Prisma.sql`lv.id IN (${Prisma.join(modelVersionIds, ',')})`);
+    const nonCommercialBase = Prisma.sql`COALESCE((
+        SELECT lv."baseModel" FROM "ModelVersion" lv
+        WHERE ${Prisma.join(shownVersion, ' AND ')}
+        ORDER BY lv.index LIMIT 1
+      ) = ANY(ARRAY[${Prisma.join(nonCommercialBaseModels, ',')}]::text[]), false)`;
     AND.push(
-      Prisma.sql`m."allowCommercialUse" && ARRAY[${Prisma.join(
-        allowCommercialUse,
-        ','
-      )}]::"CommercialUse"[]`
+      allowCommercialUse.includes('None')
+        ? Prisma.sql`(${nonCommercialBase} OR ${stored})`
+        : Prisma.sql`(NOT ${nonCommercialBase} AND ${stored})`
     );
   }
 
@@ -7473,6 +7495,8 @@ export async function getModelsWithVersions({
   ownerUserId,
   publicVersionsOnly,
   curate,
+  includeWithheld,
+  ownerView,
 }: {
   input: GetAllModelsOutput & { take?: number; skip?: number };
   user?: {
@@ -7489,15 +7513,20 @@ export async function getModelsWithVersions({
   publicVersionsOnly?: boolean;
   /** Puts each version's curated showcase in place of its default images. */
   curate?: typeof withCuratedShowcases;
+  /** See `getModelsRaw`. */
+  includeWithheld?: boolean;
+  /** See `getModelsRaw`. */
+  ownerView?: boolean;
 }) {
   const { items, nextCursor } = await getModelsRaw({
     input,
     user,
+    ownerView,
     include: ['details'],
     ignoreBrowsingAddons,
     ownerUserId,
     publicVersionsOnly,
-    includeWithheld: true,
+    includeWithheld,
   });
 
   const modelVersionIds = items.flatMap(({ modelVersions }) => modelVersions.map(({ id }) => id));

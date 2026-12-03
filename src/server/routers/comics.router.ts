@@ -43,9 +43,11 @@ import {
 } from '~/shared/utils/prisma/enums';
 import { ownerMediaAllowed } from '~/server/common/image-block-marker';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
+import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
 import {
   blockLeavesMedia,
   coverBlockSelect,
+  isComicImageWithheld,
   panelImageVisibilitySelect,
   withholdRestrictedPanelImages,
   withServableCover,
@@ -64,6 +66,8 @@ import {
   imageRestrictionSelect,
   isImageServable,
   isImageShownToViewer,
+  servableView,
+  withReviewForViewer,
   isLevelShownOnDomain,
   ownerMediaAllowedWhere,
   type RestrictableImage,
@@ -744,7 +748,7 @@ async function assertReferencePanelImageUnblocked(
 }
 
 type ViewerCtx = Parameters<typeof actsAsModerator>[0] & { features: { isGreen?: boolean } };
-type PanelImageRow = Parameters<typeof blockLeavesMedia>[0];
+type PanelImageRow = Parameters<typeof blockLeavesMedia>[0] & RestrictableImage;
 type PanelMediaRow = { imageUrl: string | null; metadata: unknown };
 /** How a read builds panel metadata: by default for the panel's owner, with every source image the
  *  block leaves them. getChapter passes its own, for a moderator reading another owner's chapter. */
@@ -786,9 +790,12 @@ async function panelsForViewer<P extends PanelMediaRow & { image?: PanelImageRow
   }: PanelDisplay<P> = {}
 ): Promise<(Omit<P, 'metadata'> & { metadata: Record<string, unknown> | null })[]> {
   const moderator = actsAsModerator(ctx);
+  const ownerSeesHeld = isSessionOrFullUserKey(ctx);
   const isGreen = !!ctx.features.isGreen;
   const mediaRefused = (panel: P) =>
-    !!panel.image && !blockLeavesMedia(panel.image, ctx.user?.id, moderator);
+    !!panel.image &&
+    (!blockLeavesMedia(panel.image, ctx.user?.id, moderator) ||
+      isComicImageWithheld(panel.image, ctx.user?.id, moderator, ownerSeesHeld));
   const keys = panels.filter((p) => !mediaRefused(p)).flatMap((p) => storedImageKeys(p.metadata));
   const selectedIds = [...new Set(panels.flatMap((p) => selectedImageIdsOf(p.metadata)))];
   const [refused, shownSelectedIds] = await Promise.all([
@@ -915,8 +922,12 @@ function isRowShownToViewer(
   isGreen: boolean
 ) {
   return (
-    isImageShownToViewer(row, ctx.user?.id, isGreen) &&
-    blockLeavesMedia(row, ctx.user?.id, actsAsModerator(ctx))
+    isImageShownToViewer(
+      row,
+      ctx.user?.id,
+      isGreen,
+      servableView({ asOwner: isSessionOrFullUserKey(ctx), asModerator: actsAsModerator(ctx) })
+    ) && blockLeavesMedia(row, ctx.user?.id, actsAsModerator(ctx))
   );
 }
 
@@ -960,7 +971,7 @@ function referenceForViewer<
       .filter(({ image }) => isRowShownToViewer(image, ctx, isGreen))
       .map(({ image, ...entry }: E) => {
         const { ingestion: _ingestion, blockedFor: _blockedFor, ...shown } = image;
-        return { ...entry, image: shown };
+        return { ...entry, image: withReviewForViewer(shown, ctx.user?.id, actsAsModerator(ctx)) };
       }),
   };
 }
@@ -1373,7 +1384,9 @@ export const comicsRouter = router({
         // visible and navigable but doesn't display mature imagery. This route is
         // protected so the viewer is always logged in — allow PG + PG13.
         const shown = <I extends PanelImageRow & RestrictableImage>(image: I | null) =>
-          image && isRowShownToViewer(image, ctx, !!ctx.features.isGreen) ? image : null;
+          image && isRowShownToViewer(image, ctx, !!ctx.features.isGreen)
+            ? withReviewForViewer(image, ctx.user.id, actsAsModerator(ctx))
+            : null;
         const coverImage = shown(p.coverImage);
         const heroImage = shown(p.heroImage);
         const safeThumbnailUrl =
@@ -1526,10 +1539,17 @@ export const comicsRouter = router({
       const { chapters: _chapters, ...projectRest } = project;
       return {
         ...withServableCover(
-          withServableCover(projectRest, 'coverImage', ctx.user.id, actsAsModerator(ctx)),
+          withServableCover(
+            projectRest,
+            'coverImage',
+            ctx.user.id,
+            actsAsModerator(ctx),
+            isSessionOrFullUserKey(ctx)
+          ),
           'heroImage',
           ctx.user.id,
-          actsAsModerator(ctx)
+          actsAsModerator(ctx),
+          isSessionOrFullUserKey(ctx)
         ),
         chapters,
         references: references.map((ref) =>
@@ -1601,7 +1621,12 @@ export const comicsRouter = router({
 
       if (!chapter) throw throwNotFoundError();
       const storedImageUrls = new Map(chapter.panels.map((panel) => [panel.id, panel.imageUrl]));
-      withholdRestrictedPanelImages([chapter], ctx.user.id, actsAsModerator(ctx));
+      withholdRestrictedPanelImages(
+        [chapter],
+        ctx.user.id,
+        actsAsModerator(ctx),
+        isSessionOrFullUserKey(ctx)
+      );
       // A panel whose image was withheld gives no candidate its key: the selected one is that image.
       const withheld = (panel: { id: number; imageUrl: string | null }) =>
         !!storedImageUrls.get(panel.id) && panel.imageUrl === null;
@@ -1690,7 +1715,12 @@ export const comicsRouter = router({
       if (!project || (project.userId !== ctx.user.id && !actsAsModerator(ctx))) {
         throw throwAuthorizationError();
       }
-      withholdRestrictedPanelImages(project.chapters, ctx.user.id, actsAsModerator(ctx));
+      withholdRestrictedPanelImages(
+        project.chapters,
+        ctx.user.id,
+        actsAsModerator(ctx),
+        isSessionOrFullUserKey(ctx)
+      );
 
       // Server-side gate: on green, strip mature panels' `imageUrl` so the
       // raw CDN URL never reaches the client. Client-side blur on its own
@@ -3159,7 +3189,10 @@ export const comicsRouter = router({
           prompt: panel.prompt,
           enhancedPrompt: panel.enhancedPrompt,
           ...(await panelForViewer(
-            { imageUrl: panel.imageUrl, metadata: panel.metadata },
+            {
+              imageUrl: panel.imageUrl,
+              metadata: panel.metadata,
+            },
             panel.image,
             ctx
           )),

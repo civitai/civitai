@@ -79,6 +79,9 @@ const SYS_KEY_LEDGER = [
   'linked-account-review:filed',
   'message-as-civitai:idempotency',
   'metric-reconciliation:nightly-exactness',
+  // A used moderator-endpoint exchange token: an evicted marker would let the token, which names no
+  // image, be accepted again (src/server/auth/moderator-exchange-token.ts).
+  'moderator-endpoint:exchange-jti',
   'new-order:active-slot',
   'new-order:blessed-buzz',
   'new-order:config',
@@ -254,6 +257,6 @@ describe('REDIS_SYS_KEYS ledger', () => {
 
   // The ledger's size, written out: a change to it is a change to this number too.
   it('holds 191 keys', () => {
-    expect(SYS_KEY_LEDGER.length).toBe(191);
+    expect(SYS_KEY_LEDGER.length).toBe(192);
   });
 });

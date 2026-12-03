@@ -104,6 +104,7 @@ const POSTS = [
   post(16, Blocked, [image(Blocked)]),
   // A post level that has drifted from its images: rated XXX, its one image PG.
   post(17, XXX, [image(PG)]),
+  post(18, PG, [image(PG, { needsReview: 'minor' })]),
 ];
 
 type Args = {
@@ -229,6 +230,13 @@ describe('getModel3DRelatedPosts', () => {
     expect(all).toHaveLength(POSTS.length);
     expect(all.find((p) => p.id === 2)).toEqual({ id: 2, cover: XXX });
     expect(all.find((p) => p.id === 8)).toEqual({ id: 8, cover: PG });
+  });
+
+  // civitai/civitai#11411.
+  it('shows a moderator a minor-held cover, not a csam-held one', async () => {
+    const all = await listed({ id: 1, isModerator: true }, publicBrowsingLevelsFlag, { limit: 50 });
+    expect(all.find((p) => p.id === 18)).toEqual({ id: 18, cover: PG });
+    expect(all.find((p) => p.id === 7)).toEqual({ id: 7, cover: null });
   });
 });
 

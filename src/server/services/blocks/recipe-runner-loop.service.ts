@@ -47,6 +47,12 @@ const REPORT_SCAN = 200;
 const RUN_SCAN = 1000;
 /** In-flight runs checked per pipe and status per tick, newest first. */
 const RECONCILE_SCAN = 50;
+/**
+ * How long a `submitting` run may have no attempt before it is failed. Must stay longer than the
+ * loop's job lock (`lockExpiration` in src/server/jobs/recipe-runner-ledger.ts), so the tick that
+ * claimed it is over and a submit it had in flight has reached the ledger.
+ */
+export const STUCK_SUBMITTING_MS = 30 * 60_000;
 const HTTP_TIMEOUT_MS = 30_000;
 
 type Pipe = {
@@ -91,10 +97,11 @@ export interface RecipeRunnerLoopDeps {
   submit(blockToken: string, workflow: RecipeWorkflow, runId: string): Promise<SubmitResult>;
   /** Ties the attempt of ledger run `runId` to the recipe-run it mirrors. */
   linkAttempt(runId: string, runUrn: string): Promise<void>;
-  /** The latest attempt of ledger run `runId`, if it is final. */
-  finalAttempt(
+  /** The latest attempt of ledger run `runId`, in any state, or null when it has none. */
+  latestAttempt(
     runId: string
   ): Promise<{ attemptId: string; state: RunnerAttemptState; workflowId: string | null } | null>;
+  now?: () => number;
   mirrorFinal(
     attemptId: string,
     state: RunnerAttemptState,
@@ -380,7 +387,8 @@ async function link(deps: RecipeRunnerLoopDeps, runId: string, runUrn: string) {
  * ambiguous, a link that failed, a tick that died), then mirrors an attempt that is already final:
  * the reconciler mirrors once, and finds nothing to mirror when it settles an attempt before its
  * link, or loses the mirror to a failed call. The ledger run id is the mint's own derivation, so it
- * needs no answer from the mint. Idempotent; a run leaves the scan once its final state is mirrored.
+ * needs no answer from the mint. A run still `submitting` is recovered (`recoverSubmitting`).
+ * Idempotent; a run leaves the scan once its final state is mirrored.
  */
 async function reconcileInFlight(
   deps: RecipeRunnerLoopDeps,
@@ -398,15 +406,22 @@ async function reconcileInFlight(
       const runs = await deps.reader.getRecords(RECIPE_RUNS_SCHEMAS.run, listed.urns);
       for (const [runUrn, run] of runs.records) {
         if (run.status !== status || String(run.pipe) !== pipe.urn) continue;
-        await reconcileRun(deps, pipe, runUrn);
+        await reconcileRun(deps, pipe, runUrn, run);
       }
     }
 }
 
-async function reconcileRun(deps: RecipeRunnerLoopDeps, pipe: Pipe, runUrn: string) {
+const ATTEMPT_UNREAD: unique symbol = Symbol('unread');
+
+async function reconcileRun(
+  deps: RecipeRunnerLoopDeps,
+  pipe: Pipe,
+  runUrn: string,
+  run: Record<string, unknown>
+) {
   const runId = standingRunId(pipe.authorizationId, runKeyFor(runUrn));
   await link(deps, runId, runUrn);
-  const final = await deps.finalAttempt(runId).catch((error) => {
+  const attempt = await deps.latestAttempt(runId).catch((error): typeof ATTEMPT_UNREAD => {
     logToAxiom({
       name: 'recipe-runner-loop',
       type: 'error',
@@ -414,9 +429,50 @@ async function reconcileRun(deps: RecipeRunnerLoopDeps, pipe: Pipe, runUrn: stri
       payload: { run: runUrn, runId },
       error: safeError(error),
     });
-    return null;
+    return ATTEMPT_UNREAD;
   });
-  if (final) await deps.mirrorFinal(final.attemptId, final.state, final.workflowId);
+  if (attempt === ATTEMPT_UNREAD) return;
+  if (attempt && FINAL_STATES.has(attempt.state)) {
+    await deps.mirrorFinal(attempt.attemptId, attempt.state, attempt.workflowId);
+    return;
+  }
+  if (run.status === 'submitting') await recoverSubmitting(deps, runUrn, run, attempt);
+}
+
+/**
+ * A run claimed `submitting` whose mirror after submit never landed: the tick died between the claim
+ * and the submit, or its mirror call failed. The platform cannot move it back to requested, so it
+ * takes the state of its attempt, or `failed` once no attempt has come of the claim.
+ */
+async function recoverSubmitting(
+  deps: RecipeRunnerLoopDeps,
+  runUrn: string,
+  run: Record<string, unknown>,
+  attempt: { state: RunnerAttemptState; workflowId: string | null } | null
+) {
+  let input: Extract<RecipeRunsCall, { fn: 'run-update' }>['input'];
+  if (attempt?.state === 'submitted' && attempt.workflowId)
+    input = { run: runUrn, status: 'submitted', workflowId: attempt.workflowId };
+  else if (attempt)
+    // Reserved, mid-submit or ambiguous: held as `unknown` until the ledger settles it.
+    input = { run: runUrn, status: 'unknown' };
+  else {
+    // The platform's time of the claim, the run's last write.
+    const claimedAt = Date.parse(String(run.updatedAt ?? ''));
+    if (Number.isNaN(claimedAt)) {
+      log('warning', 'submitting run has no claim time', { run: runUrn });
+      return;
+    }
+    if ((deps.now ?? Date.now)() - claimedAt < STUCK_SUBMITTING_MS) return;
+    input = { run: runUrn, status: 'failed', error: 'submit_not_reached' };
+  }
+  const moved = await deps.call({ fn: 'run-update', input });
+  log(ok(moved) ? 'warning' : 'error', 'stuck submitting run moved', {
+    run: runUrn,
+    status: input.status,
+    kind: moved.kind,
+    code: codeOf(moved),
+  });
 }
 
 export type RecipeVerdict = {
@@ -695,15 +751,16 @@ async function authorizationUser(db: Kysely<DB>, authorizationId: string) {
 
 const FINAL_STATES = new Set<string>(['settled', 'failed', 'refunded']);
 
-export async function finalAttempt(db: Kysely<DB>, runId: string) {
-  const { rows } = await sql<{ attemptId: string; state: string; workflowId: string | null }>`
+export async function latestAttempt(db: Kysely<DB>, runId: string) {
+  const { rows } = await sql<{
+    attemptId: string;
+    state: RunnerAttemptState;
+    workflowId: string | null;
+  }>`
     SELECT attempt_id AS "attemptId", state, workflow_id AS "workflowId"
     FROM runner_run_attempts WHERE run_id = ${runId}
     ORDER BY attempt_no DESC LIMIT 1`.execute(db);
-  const row = rows[0];
-  return row && FINAL_STATES.has(row.state)
-    ? { ...row, state: row.state as RunnerAttemptState }
-    : null;
+  return rows[0] ?? null;
 }
 
 async function fetchWorkflow(workflowId: string): Promise<Workflow> {
@@ -768,7 +825,7 @@ export function liveRecipeRunnerLoopDeps(db: Kysely<DB>): RecipeRunnerLoopDeps |
     mint,
     submit,
     linkAttempt: (runId, runUrn) => linkAttempt(db, runId, runUrn),
-    finalAttempt: (runId) => finalAttempt(db, runId),
+    latestAttempt: (runId) => latestAttempt(db, runId),
     mirrorFinal: mirrorFinalFromLedger,
   };
 }

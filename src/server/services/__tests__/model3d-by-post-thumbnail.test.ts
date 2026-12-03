@@ -28,7 +28,17 @@ const thumbnailFor = async (
       },
     },
   } as never);
-  return (await getModel3DByPostId({ postId: 3, userId, isModerator }))?.thumbnailImage ?? null;
+  return (
+    (
+      await getModel3DByPostId({
+        postId: 3,
+        userId,
+        isModerator,
+        asOwner: userId !== undefined,
+        asModerator: isModerator,
+      })
+    )?.thumbnailImage ?? null
+  );
 };
 
 describe("getModel3DByPostId's thumbnail restricted by its base model", () => {

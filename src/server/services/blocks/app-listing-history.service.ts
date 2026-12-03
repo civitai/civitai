@@ -10,6 +10,11 @@ import { reviewUserChipSelect } from '~/server/selectors/review-user-chip.select
 import { latestBuildAttemptSignals } from '~/server/services/blocks/build-attempts.service';
 import type { BuildAttemptSignals } from '~/shared/constants/app-block-build.constants';
 import { redactDeployDetailForAuthor } from '~/shared/utils/review-boot-check';
+import {
+  reviewBuildAuthorView,
+  withoutBuildExcerpt,
+  type ReviewBuildAuthorView,
+} from '~/shared/utils/review-build-author-view';
 import { staffSubmissionOf, type StaffSubmission } from '~/shared/utils/publish-request-on-behalf';
 import { isDecidedReviewStatus } from '~/shared/utils/app-review-thread';
 import {
@@ -108,6 +113,14 @@ export type ListingHistoryEntry = {
    * is unavailable. Structured values the server derived, not build output.
    */
   buildSignals: BuildAttemptSignals | null;
+  /**
+   * A PENDING `version` entry's build check (the build gate), as its author is told it
+   * (`reviewBuildAuthorView`): checking, passed, or the app's own build failure with the
+   * redacted excerpt. `null` on every other entry. The excerpt goes only to the app's own team
+   * (owner or accepted seat); any other reader (a moderator) gets the state and step with
+   * `excerpt: null`.
+   */
+  reviewBuild: ReviewBuildAuthorView | null;
   /**
    * May THIS caller withdraw this request?
    *
@@ -297,6 +310,8 @@ export async function listListingHistory(opts: {
   if (!listingEditorRole(access.role, opts.isModerator)) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'You do not have access to this app' });
   }
+  // The build-log excerpt is the author's alone (operator decision): only the app's own team.
+  const onAppTeam = access.role === 'owner' || access.role === 'editor';
   // `resolveListingAccess` walks a shadow id to its parent, so this is always the PARENT.
   const listingId = access.seatListingId;
   const blockWhere = blockRequestWhereForListing(access);
@@ -380,6 +395,7 @@ export async function listListingHistory(opts: {
         deployState: null,
         deployDetail: null,
         buildSignals: null,
+        reviewBuild: null,
         deployUpdatedAt: null,
         canWithdraw: canWithdrawRequest(r.status, r.submittedByUserId, opts.userId),
         staffSubmission: null,
@@ -415,6 +431,11 @@ export async function listListingHistory(opts: {
         deployState: r.deployState,
         deployDetail: authorFailureDetail(r),
         buildSignals: isAuthorFailure(r) ? signalsById.get(r.id) ?? null : null,
+        // The excerpt only for the app's own team (owner or accepted seat); a moderator reading
+        // this history with no seat gets the state and step, never the build log.
+        reviewBuild: onAppTeam
+          ? reviewBuildAuthorView(r)
+          : withoutBuildExcerpt(reviewBuildAuthorView(r)),
         deployUpdatedAt: r.deployUpdatedAt,
         canWithdraw: canWithdrawRequest(r.status, r.submittedByUserId, opts.userId),
         staffSubmission: staffSubmissionOf(r.fileSummary),

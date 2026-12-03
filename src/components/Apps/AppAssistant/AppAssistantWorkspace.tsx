@@ -120,7 +120,6 @@ import {
   fetchSandboxTunnelStatus,
 } from '~/components/Apps/AppAssistant/previewTunnelStatus';
 import {
-  listingTextSavedMessage,
   sandboxManifestFiles,
   versionInReviewOf,
   type ManifestFiles,
@@ -752,13 +751,15 @@ export function AppAssistantWorkspace({
         },
         // A version waiting for review means no submit now (the card and the message say so).
         versionInReview: async (app) => versionInReviewOf(await feedbackSource.review(app)),
-        onSaved: (app, { versionInReview }) => {
+        onSaved: (app) => {
           // Saved from the page in both modes: the runner saves only after its own tool calls, so it
           // never hears of this write. A save commits the whole app as the sandbox holds it.
           sourceSaves.changed(app);
-          void chatRef.current?.send(listingTextSavedMessage(versionInReview));
         },
       },
+      // A press on a listing-text, screenshot or icon card that did its thing says so in the chat,
+      // as the user, so App Assistant replies with the next step (a submit, the next listing gap).
+      tell: (text) => void chatRef.current?.send(text),
       cover: createBrowserCoverDeps({
         currentApp: () => {
           const app = live.current.active?.app;

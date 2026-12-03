@@ -242,6 +242,64 @@ describe('restrictedReviewCandidates', () => {
   });
 });
 
+// The backlog reads restricted ids a page at a time, newest first, and selects among each page; these seed more than one page.
+describe('restrictedReviewCandidates over the whole backlog', () => {
+  /** Restricted R images `from`..`to` on post 1, Scanned and unlocked, with `set` applied to all of them. */
+  const bulk = (from: number, to: number, set = '') =>
+    h.pg.exec(
+      `INSERT INTO "Image" (id, "postId", "nsfwLevel", "modelRestricted", url)
+         SELECT g, 1, ${R}, true, 'file-' || g FROM generate_series(${from}, ${to}) g;
+       ${set ? `UPDATE "Image" SET ${set} WHERE id BETWEEN ${from} AND ${to};` : ''}`
+    );
+
+  it('keeps reading older pages when the newest hold no candidate', async () => {
+    await post(1);
+    await bulk(1, 1000);
+    await bulk(1001, 2500, `"needsReview" = 'csam'`);
+
+    expect(await restrictedReviewCandidates(db, { level: R, limit: 3 })).toEqual([1000, 999, 998]);
+  });
+
+  it('collects newest first across pages, up to the limit', async () => {
+    await post(1);
+    await bulk(1, 2500);
+
+    const ids = await restrictedReviewCandidates(db, { level: R, limit: 1500 });
+    expect(ids).toEqual(Array.from({ length: 1500 }, (_, i) => 2500 - i));
+  });
+
+  it('returns every candidate when the backlog is smaller than the limit', async () => {
+    await post(1);
+    await bulk(1, 1200);
+    await bulk(1201, 1300, `"nsfwLevelLocked" = true`);
+
+    const ids = await restrictedReviewCandidates(db, { level: R, limit: 2000 });
+    expect(ids).toHaveLength(1200);
+    expect([ids[0], ids.at(-1)]).toEqual([1200, 1]);
+  });
+
+  // Unscoped, the selector's filters let the planner scan whole-table indexes; scoped by ids it reads rows by key.
+  it('runs the selector only over a list of ids, never over the whole Image table', async () => {
+    await post(1);
+    await bulk(1, 1500);
+    const statements: string[] = [];
+    const query = h.pg.query.bind(h.pg);
+    const spy = vi.spyOn(h.pg, 'query').mockImplementation(((text: string, ...rest: never[]) => {
+      statements.push(text);
+      return query(text, ...rest);
+    }) as never);
+    try {
+      await restrictedReviewCandidates(db, { level: R, limit: 1200 });
+    } finally {
+      spy.mockRestore();
+    }
+
+    const selector = statements.filter((s) => s.includes('from "Image" as "img"'));
+    expect(selector.length).toBeGreaterThan(0);
+    expect(selector.every((s) => s.includes('"img"."id" in ('))).toBe(true);
+  });
+});
+
 describe('arrivals', () => {
   it('queues a restricted R image at priority 0 when its post goes live, beside an owner rating at 1, whatever the rates', async () => {
     await post(1);

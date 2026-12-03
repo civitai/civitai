@@ -1090,6 +1090,21 @@ const tagModel = (w) =>
     w
   );
 }
+// `allowCommercialUse`: the stored array, overridden by a non-commercial base on the version the
+// card shows ([None] adds those models; any other value drops them).
+for (const [name, query] of [
+  ['list-filter-commercial-use', 'allowCommercialUse=Image&allowCommercialUse=Sell&limit=5'],
+  ['list-filter-commercial-use-none', 'allowCommercialUse=None&limit=5'],
+  // The version filters narrow which version's base counts.
+  [
+    'list-filter-commercial-use-versions',
+    'allowCommercialUse=Sell&baseModels=SDXL%201.0&baseModels=Pony&modelVersionIds=6402,6403&limit=5',
+  ],
+]) {
+  const w = baseWorld();
+  tagModel(w);
+  fx(name, list(query), w);
+}
 // `modelVersionIds`: the EXISTS clause and the card's versions narrowed to the listed ones (an empty
 // part is Number('') = 0); `user` keeps both versions visible otherwise.
 {
