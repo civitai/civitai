@@ -111,3 +111,17 @@ func TestOriginKeyEnvelopeUndecidedViewer(t *testing.T) {
 		t.Fatal("refusedOriginKey does not read withRefusedOriginKey's mark")
 	}
 }
+
+// envelopeJSONNullOrArray: true only for an envelope whose `json` is null or an array.
+func TestEnvelopeJSONNullOrArray(t *testing.T) {
+	for input, want := range map[string]bool{
+		`{"json":null}`: true, `{"json": [1]}`: true, `{"json":[]}`: true,
+		`{"json":5}`: false, `{"json":"[1]"}`: false, `{"json":false}`: false, `{"json":{}}`: false,
+		`{"limit":2}`: false, "x": false, "null": false, `[1]`: false, "": false,
+	} {
+		r := methodRequest(http.MethodGet, infiniteTarget(input), nil, nil)
+		if got := envelopeJSONNullOrArray(r); got != want {
+			t.Errorf("envelopeJSONNullOrArray(%s) = %v, want %v", input, got, want)
+		}
+	}
+}

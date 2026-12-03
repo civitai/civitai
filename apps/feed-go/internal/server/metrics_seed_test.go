@@ -196,8 +196,9 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	m := NewMetrics(reg)
 	// The sum, in order: each serve route x (bulkhead, error, deadline, canceled, panic); each
 	// shadow endpoint x (deadline, canceled, panic); each probe endpoint x the same three; and the
-	// request-determined serve series (TestRequestFallbackReasonsAreSeeded).
-	const want = 7*5 + 8*3 + 4*3 + 235
+	// request-determined serve series (TestRequestFallbackReasonsAreSeeded); and the key-state serve
+	// series (TestKeyStateFallbackReasonsAreSeeded).
+	const want = 7*5 + 8*3 + 4*3 + 235 + 2
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
@@ -378,6 +379,56 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		l := map[string]string{"feed_endpoint": c[0], "mode": "serve", "reason": c[1]}
 		if _, found := metricValue(t, reg, "feed_go_fallback_total", l); found {
 			t.Errorf("fallback%v exists, but that route cannot produce it", l)
+		}
+	}
+}
+
+// wantKeyStateFallbackReasons is keyStateFallbackReasons as a literal: the hand-back reasons an API
+// key's scope decides (key state, not the request alone), seeded for mode serve on their route only.
+var wantKeyStateFallbackReasons = map[string][]string{
+	EndpointInfinite: {"infinite-key-envelope-primitive", "infinite-key-scope-envelope"},
+}
+
+// The key-state reasons exist at 0 for mode serve on their own route only, are emitted by the code,
+// and are outside the request-determined class (requestDeterminedRe, RequestFallbackReasons): a key's
+// scope is key state, so a consumer subtracting request-determined reasons must not subtract them.
+func TestKeyStateFallbackReasonsAreSeeded(t *testing.T) {
+	if !maps.EqualFunc(keyStateFallbackReasons, wantKeyStateFallbackReasons, slices.Equal[[]string]) {
+		t.Fatalf("keyStateFallbackReasons = %v, want %v", keyStateFallbackReasons, wantKeyStateFallbackReasons)
+	}
+	src, err := os.ReadFile("infinite_credential.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := prometheus.NewRegistry()
+	NewMetrics(reg)
+	request := RequestFallbackReasons()
+	for e, reasons := range wantKeyStateFallbackReasons {
+		for _, r := range reasons {
+			if requestDeterminedRe.MatchString(r) {
+				t.Errorf("%q matches requestDeterminedRe, but a key's scope decides it", r)
+			}
+			for re, rs := range request {
+				if slices.Contains(rs, r) {
+					t.Errorf("RequestFallbackReasons()[%s] holds %q, a key-state reason", re, r)
+				}
+			}
+			if !strings.Contains(string(src), `fallback.New("`+r+`")`) {
+				t.Errorf("no fallback.New(%q) in infinite_credential.go", r)
+			}
+			for _, ep := range ServedEndpoints {
+				for _, mode := range []string{"serve", "shadow", "probe"} {
+					l := map[string]string{"feed_endpoint": ep, "mode": mode, "reason": r}
+					v, found := metricValue(t, reg, "feed_go_fallback_total", l)
+					if ep == e && mode == "serve" {
+						if !found || v != 0 {
+							t.Errorf("fallback%v = %v found=%v, want a 0 series", l, v, found)
+						}
+					} else if found {
+						t.Errorf("fallback%v exists: only %s serve can produce it", l, e)
+					}
+				}
+			}
 		}
 	}
 }
