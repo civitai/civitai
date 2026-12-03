@@ -1,4 +1,4 @@
-import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { isAboveSfwLevel } from '~/shared/constants/browsingLevel.constants';
 
 export const versionShowcaseSites = ['com', 'red'] as const;
 export type VersionShowcaseSite = (typeof versionShowcaseSites)[number];
@@ -12,7 +12,7 @@ export const showcaseSiteForDomain = (domain: string | undefined): VersionShowca
 
 /** A caller served only safe levels gets the .com showcase, as civitai.com does. */
 export const showcaseSiteForBrowsingLevel = (browsingLevel: number): VersionShowcaseSite =>
-  (browsingLevel & ~sfwBrowsingLevelsFlag) === 0 ? 'com' : 'red';
+  isAboveSfwLevel(browsingLevel) ? 'red' : 'com';
 
 /** Which site's cover a cover id is: the .com one when it is the .com column's. */
 export const siteForCoverId = (

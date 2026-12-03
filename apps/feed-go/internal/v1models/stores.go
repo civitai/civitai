@@ -841,11 +841,14 @@ func (d *Deps) heldLevels(ctx context.Context, flagged []*rawItem, computeMiss b
 	return out, nil
 }
 
-// showcaseFilter is getShowcaseImageFilter for a signed-out viewer: the addons at the request's level
-// (none skipped: the rules target names no owner), plus the input's excluded tags, tested against
-// each image's `tags` (the appendFn's tag ids, VersionImages).
+// showcaseFilter is getShowcaseImageFilterByImageLevel for a signed-out viewer: the addons at the
+// request's level (none skipped: the rules target names no owner), plus the input's excluded tags,
+// tested against each image's `tags` (the appendFn's tag ids, VersionImages). The minor rule holds a
+// rated SFW image only if it is on for some SFW level; an unrated one is held to it like a mature one.
 func (d *Deps) showcaseFilter(ctx context.Context, in RawInput) func(superjson.Object) bool {
-	resolved := d.resolvedAddons(ctx, in.BrowsingLevel)
+	addons := d.addons(ctx)
+	resolved := resolveAt(addons, in.BrowsingLevel)
+	minorExcludedWithinSFW := browsing.ResolveStrictest(addons, browsing.SFWLevels).DisableMinor
 	excluded := map[int]bool{}
 	for _, id := range resolved.ExcludedTagIDs {
 		excluded[id] = true
@@ -858,7 +861,9 @@ func (d *Deps) showcaseFilter(ctx context.Context, in RawInput) func(superjson.O
 			return false
 		}
 		if resolved.DisableMinor && getVal(img, "minor") == true {
-			return false
+			if hydrate.IsMinorRestrictedLevel(getVal(img, "nsfwLevel")) || minorExcludedWithinSFW {
+				return false
+			}
 		}
 		if len(excluded) == 0 {
 			return true

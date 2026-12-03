@@ -177,7 +177,7 @@ import { holdRestrictedVerdict } from '~/server/services/text-scan/actions/hold-
 import { deleteBidsForModel, getLastAuctionReset } from '~/server/services/auction.service';
 import {
   enforceBlockedBrowsingTagsForModels,
-  getShowcaseImageFilter,
+  getShowcaseImageFilterByImageLevel,
 } from '~/server/services/blocked-browsing-tags.service';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { newTagNames } from '~/server/services/new-tag-names';
@@ -7632,8 +7632,9 @@ export async function getModelsWithVersions({
     )
   );
   // Card images follow the viewer's browsing-settings exclusions at the request's level, also on a
-  // by-id lookup, where `ignoreBrowsingAddons` only stops them deciding which models are found.
-  const showsCardImage = await getShowcaseImageFilter({
+  // by-id lookup, where `ignoreBrowsingAddons` only stops them deciding which models are found. The
+  // minor rule goes by each image's own level, as on /api/v1/model-versions.
+  const showsCardImage = await getShowcaseImageFilterByImageLevel({
     browsingLevel: input.browsingLevel,
     viewer: { id: user?.id, username: user?.username, isModerator: user?.isModerator },
     excludedTagIds: input.excludedTagIds,
