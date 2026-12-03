@@ -4,6 +4,7 @@ import { paginationSchema } from '~/server/schema/base.schema';
 import { STICKER_TOPUP_MAX_QUANTITY } from '~/shared/utils/sticker-token';
 import { stickerPlacementRatings } from '~/shared/constants/cosmetic-flags.constants';
 import { HAT_FIT_LIMITS } from '~/shared/constants/event-decoration.constants';
+import { cosmeticOffsetsSchema } from '~/server/schema/creator-shop.schema';
 
 export type SetStickerPlacementRatingInput = z.infer<typeof setStickerPlacementRatingSchema>;
 export const setStickerPlacementRatingSchema = z.object({
@@ -119,3 +120,91 @@ export const getSearchEventDecorationsSchema = getViewerEventDecorationsSchema.e
     'ids must be unique and ascending'
   ),
 });
+
+const imageKeySchema = z.string().trim().min(1).max(200);
+const colorSchema = z.string().trim().min(1).max(50);
+
+/**
+ * The `data` keys a moderator may change from the cosmetic editor, per type, with each value's shape.
+ * Every other stored key is kept as it is. A type missing here has no editable data: an event hat's
+ * fit has its own editor, and a sticker's data belongs to the Creator Shop flow.
+ */
+export const editableCosmeticData = {
+  [CosmeticType.Badge]: z.object({ url: imageKeySchema, animated: z.boolean() }),
+  [CosmeticType.NamePlate]: z.object({
+    variant: z.enum(['text', 'gradient']),
+    gradient: z.strictObject({
+      from: colorSchema,
+      to: colorSchema,
+      deg: z.number().min(0).max(360).optional(),
+    }),
+  }),
+  [CosmeticType.ProfileDecoration]: z.object({
+    url: imageKeySchema,
+    animated: z.boolean(),
+    offsets: cosmeticOffsetsSchema,
+  }),
+  [CosmeticType.ProfileBackground]: z.object({ url: imageKeySchema, animated: z.boolean() }),
+  [CosmeticType.SidebarBackground]: z.object({ url: imageKeySchema, animated: z.boolean() }),
+  [CosmeticType.CardDecoration]: z.object({
+    glow: z.strictObject({
+      color: colorSchema.optional(),
+      intensity: z.number().min(0).max(1).optional(),
+      animated: z.boolean().optional(),
+    }),
+  }),
+} satisfies Partial<Record<CosmeticType, z.ZodObject>>;
+
+export const editableCosmeticDataKeys = (type: CosmeticType): string[] => {
+  const schema = editableCosmeticData[type as keyof typeof editableCosmeticData];
+  return schema ? Object.keys(schema.shape) : [];
+};
+
+/** A window bound arrives as an ISO string with an offset, so the instant is never read in the server's zone. */
+const windowBoundSchema = z.iso.datetime({ offset: true }).nullable().optional();
+
+export type PatchCosmeticInput = z.infer<typeof patchCosmeticSchema>;
+export const patchCosmeticSchema = z
+  .object({
+    id: z.number().int().positive(),
+    /** The type the form was built for: a row of another type is not written. */
+    type: z.enum(CosmeticType),
+    name: z.string().trim().min(1).max(255).optional(),
+    description: z.string().trim().max(2000).nullable().optional(),
+    availableStart: windowBoundSchema,
+    availableEnd: windowBoundSchema,
+    data: z
+      .object({
+        set: z.record(z.string(), z.unknown()).default({}),
+        unset: z.array(z.string()).default([]),
+      })
+      .optional(),
+  })
+  .superRefine(({ type, data }, ctx) => {
+    if (!data) return;
+    const schema = editableCosmeticData[type as keyof typeof editableCosmeticData];
+    const allowed = editableCosmeticDataKeys(type);
+    for (const key of [...Object.keys(data.set), ...data.unset])
+      if (!allowed.includes(key))
+        ctx.addIssue({
+          code: 'custom',
+          path: ['data', key],
+          message: `${type} has no editable "${key}"`,
+        });
+    for (const key of data.unset)
+      if (key in data.set)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['data', key],
+          message: `"${key}" is both set and unset`,
+        });
+    if (!schema) return;
+    const parsed = schema.partial().safeParse(data.set);
+    if (!parsed.success)
+      for (const issue of parsed.error.issues)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['data', 'set', ...issue.path],
+          message: issue.message,
+        });
+  });

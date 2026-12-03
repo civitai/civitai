@@ -79,6 +79,15 @@ export async function getCosmeticDetail({ id }: GetByIdInput) {
   return cosmetic;
 }
 
+/** A cosmetic's shop items, for the editor: a creator's item in any of them is edited through it. */
+export function getCosmeticShopItemStatuses({ id }: GetByIdInput) {
+  return dbRead.cosmeticShopItem.findMany({
+    where: { cosmeticId: id },
+    select: { id: true, status: true },
+    orderBy: { id: 'asc' },
+  });
+}
+
 export async function getStickerCosmetics({ ids }: GetStickerCosmeticsInput) {
   const cosmetics = await cosmeticCache.fetch(ids);
 
@@ -215,7 +224,12 @@ export const getPaginatedCosmetics = async (input: GetPaginatedCosmeticsInput) =
   const { take, skip } = getPagination(limit, page);
 
   const where: Prisma.CosmeticFindManyArgs['where'] = {};
-  if (input.name) where.name = { contains: input.name, mode: 'insensitive' };
+  const search = input.name?.trim();
+  if (search) {
+    const byName = { name: { contains: search, mode: 'insensitive' as const } };
+    // A number also finds the cosmetic with that id.
+    where.OR = /^d{1,9}$/.test(search) ? [byName, { id: Number(search) }] : [byName];
+  }
   if (input.types && input.types.length) where.type = { in: input.types };
   const items = await dbRead.cosmetic.findMany({
     where,
@@ -1040,6 +1054,30 @@ export async function createCosmetic(data: Prisma.CosmeticUncheckedCreateInput) 
   return cosmetic;
 }
 
+/** All a catalog edit may change on a creator's shop cosmetic. */
+const CREATOR_SHOP_COSMETIC_CATALOG_FIELDS = ['availableStart', 'availableEnd'];
+
+/**
+ * A creator's cosmetic with a shop item, in any status, changes through `updateCreatorShopItem`, which
+ * writes the item's history. The catalog routes (the cosmetic editor, the REST `cosmetic.update` and
+ * `upsertCosmetic`) may change only its availability window.
+ */
+export async function assertCatalogMayEdit(id: number, fields: string[]) {
+  const locked = fields.filter((field) => !CREATOR_SHOP_COSMETIC_CATALOG_FIELDS.includes(field));
+  if (!locked.length) return;
+  const [creatorItem] = await dbWrite.$queryRaw<{ id: number }[]>`
+    SELECT c.id FROM "Cosmetic" c
+    WHERE c.id = ${id} AND c."createdById" IS NOT NULL
+      AND EXISTS (SELECT 1 FROM "CosmeticShopItem" s WHERE s."cosmeticId" = c.id)
+  `;
+  if (creatorItem)
+    throw throwBadRequestError(
+      `This creator cosmetic changes through its shop item; only its availability window can change here (not ${locked.join(
+        ', '
+      )})`
+    );
+}
+
 export async function updateCosmetic({
   id,
   data,
@@ -1047,6 +1085,10 @@ export async function updateCosmetic({
   id: number;
   data: Prisma.CosmeticUncheckedUpdateInput;
 }) {
+  await assertCatalogMayEdit(
+    id,
+    Object.keys(data).filter((key) => data[key as keyof typeof data] !== undefined)
+  );
   const existing = await dbWrite.cosmetic.findUnique({
     where: { id },
     select: { type: true, data: true },

@@ -1,3 +1,4 @@
+import { CosmeticOffsetInputs } from '~/components/Cosmetics/CosmeticOffsetInputs';
 import {
   Alert,
   Anchor,
@@ -258,35 +259,12 @@ export function CreatorShopSubmitModal({ item }: { item?: CreatorShopManageItem 
                   Negative values extend it outside the avatar (bigger); positive values pull it in.
                   The preview above updates live.
                 </Text>
-                <Group grow>
-                  {(['top', 'bottom', 'left', 'right'] as const).map((side) => (
-                    <NumberInput
-                      key={side}
-                      label={side.charAt(0).toUpperCase() + side.slice(1)}
-                      min={-CREATOR_OFFSET_LIMIT}
-                      max={CREATOR_OFFSET_LIMIT}
-                      step={1}
-                      allowDecimal={false}
-                      suffix="px"
-                      value={offsets[side]}
-                      disabled={form.moderatorSetSides.includes(side)}
-                      description={
-                        form.moderatorSetSides.includes(side) ? 'Set by a moderator' : undefined
-                      }
-                      onChange={(v) =>
-                        form.setOffset(
-                          side,
-                          typeof v === 'number'
-                            ? Math.max(
-                                -CREATOR_OFFSET_LIMIT,
-                                Math.min(CREATOR_OFFSET_LIMIT, Math.round(v))
-                              )
-                            : 0
-                        )
-                      }
-                    />
-                  ))}
-                </Group>
+                <CosmeticOffsetInputs
+                  value={offsets}
+                  onChange={form.setOffset}
+                  limit={CREATOR_OFFSET_LIMIT}
+                  lockedSides={form.moderatorSetSides}
+                />
               </Stack>
             )}
 

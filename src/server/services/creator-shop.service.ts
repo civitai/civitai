@@ -6,7 +6,7 @@ import sharp from 'sharp';
 import { isEqual } from 'lodash-es';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import { dbRead, dbWrite } from '~/server/db/client';
-import { refreshOwnedStickerCache } from '~/server/redis/caches';
+import { cosmeticCache, refreshOwnedStickerCache } from '~/server/redis/caches';
 import {
   recordShopTakedownArtwork,
   type ShopTakedownArtwork,
@@ -512,6 +512,38 @@ const validateArtwork = async (imageUrl: string, type: CosmeticType) => {
 
   const imageMeta: CosmeticImageMeta = { width, height, hasTransparency };
   return { checks, imageMeta, imageHash, allPassed: checks.every((c) => c.passed) };
+};
+
+/**
+ * A moderator's new image for a cosmetic passes the checks a creator's new artwork does: an upload key
+ * the caller was issued, readable, and meeting the type's format and size rules.
+ */
+export const assertCosmeticArtworkUpload = async ({
+  imageUrl,
+  type,
+  userId,
+  cosmeticId,
+}: {
+  imageUrl: string;
+  type: CosmeticType;
+  userId: number;
+  cosmeticId: number;
+}) => {
+  const { checks, allPassed } = await validateArtwork(imageUrl, type);
+  if (!allPassed)
+    throw throwBadRequestError(
+      `Artwork does not meet the requirements for this cosmetic type: ${checks
+        .filter((check) => !check.passed)
+        .map((check) => check.label)
+        .join(', ')}`
+    );
+  await assertClientImageUrlsUsable({
+    site: 'cosmetic-edit',
+    urls: [imageUrl],
+    userId,
+    shopRow: { cosmeticId },
+  });
+  await assertShopArtworkKeysIssued({ urls: [imageUrl], userId });
 };
 
 // Blocks re-submitting artwork already in the shop. Exact-match (sha256) — a
@@ -1105,6 +1137,7 @@ export const updateCreatorShopItem = async ({
   // nothing else re-hashes it: the old hash survives against new artwork and
   // `pHashUrl` is what tells the two apart afterwards.
   if (artChanged && imageUrl) queueCosmeticPerceptualHash({ id: cosmeticId, url: imageUrl });
+  if (contentChanged) await cosmeticCache.refresh([cosmeticId]);
   await unequipWithheldCosmetic(cosmeticId);
   return updated;
 };

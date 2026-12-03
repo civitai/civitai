@@ -64,7 +64,7 @@ import {
   getAllImages,
   enqueueImageIngestion,
 } from '~/server/services/image.service';
-import { validateStickerCosmetic } from '~/server/services/cosmetic.service';
+import { assertCatalogMayEdit, validateStickerCosmetic } from '~/server/services/cosmetic.service';
 import {
   diffSectionItems,
   logSectionPlacements,
@@ -216,6 +216,12 @@ export const upsertCosmetic = async (input: UpsertCosmeticInput) => {
   const { id, videoUrl, name, description, type, source, permanentUnlock, data } = input;
 
   if (id) {
+    await assertCatalogMayEdit(
+      id,
+      Object.entries({ videoUrl, name, description, type, source, permanentUnlock, data })
+        .filter(([, value]) => value !== undefined)
+        .map(([key]) => key)
+    );
     const existing = await dbWrite.cosmetic.findUnique({
       where: { id },
       select: { type: true, data: true },
