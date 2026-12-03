@@ -40,11 +40,24 @@ export function BankableBuzzMeter({
     bankableRemaining,
     capRemaining: capRemaining ?? Infinity,
   });
+  const debt = sum?.shortfall ?? 0;
   const cutover = formatDate(BANKABLE_CUTOVER, 'MMM D', true);
+  // Paying other users past the bankable amount is charged to the bankable side as a debt, so
+  // Not bankable is shown before that payment came out of it.
   const segments = [
     {
+      key: 'debt',
+      label: 'Debt',
+      value: debt,
+      display: `−${numberWithCommas(debt)}`,
+      color: 'red.6',
+      description: `You've paid other users ${numberWithCommas(
+        debt
+      )} more than you had bankable. Your earnings pay this off before any become bankable.`,
+    },
+    {
       key: 'now',
-      label: capRemaining === null ? 'Bankable' : 'Bankable this month',
+      label: 'Bankable',
       value: bankableNow,
       color: 'lime.6',
       description:
@@ -52,7 +65,7 @@ export function BankableBuzzMeter({
     },
     {
       key: 'over-cap',
-      label: 'Over your cap',
+      label: 'Over cap',
       value: overCap,
       color: 'yellow.6',
       description: 'Bankable, but over what your cap allows this month. It stays bankable.',
@@ -60,60 +73,76 @@ export function BankableBuzzMeter({
     {
       key: 'not-bankable',
       label: 'Not bankable',
-      value: notBankable,
+      value: notBankable + debt,
       color: 'gray.6',
       description: `Generation compensation, rewards${
         boughtBankable ? '' : ', bought Buzz'
       }, and Buzz matched by what you paid other users since ${cutover}. Spending on generation or training comes out of this part first. It is still yours to spend.`,
     },
   ].filter((segment) => segment.value > 0);
-  const held = bankableNow + overCap + notBankable;
+  const barTotal = segments.reduce((total, segment) => total + segment.value, 0);
 
   return (
     <div className="flex flex-col gap-2 rounded-md border border-gray-3 p-2 dark:border-dark-4">
-      <div className="flex items-center justify-between">
-        <p className="text-sm font-bold">Bankable Buzz</p>
-        <LegacyActionIcon
-          color="gray"
-          variant="subtle"
-          aria-label="What counts as bankable"
-          onClick={onOpenInfo}
-        >
-          <IconInfoCircle size={14} />
-        </LegacyActionIcon>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1">
+          <p className="text-sm font-bold">Bankable Buzz</p>
+          <LegacyActionIcon
+            color="gray"
+            variant="subtle"
+            aria-label="What counts as bankable"
+            onClick={onOpenInfo}
+          >
+            <IconInfoCircle size={14} />
+          </LegacyActionIcon>
+        </div>
+        {capRemaining !== null && (
+          <span
+            className={`inline-flex items-center text-lg font-bold tabular-nums ${
+              bankableNow > 0 ? 'text-lime-7 dark:text-lime-5' : ''
+            }`}
+            aria-label="Bankable now"
+          >
+            <CurrencyIcon currency={Currency.BUZZ} size={16} />
+            {numberWithCommas(bankableNow)}
+          </span>
+        )}
       </div>
 
-      {held > 0 && (
+      {barTotal > 0 && (
         <>
           <Progress.Root size="lg" radius="xl">
             {segments.map((segment) => (
               <Tooltip
                 key={segment.key}
-                label={`${segment.label}: ${numberWithCommas(segment.value)}`}
+                label={`${segment.label}: ${segment.display ?? numberWithCommas(segment.value)}`}
                 withArrow
               >
                 <Progress.Section
-                  value={(segment.value / held) * 100}
+                  value={(segment.value / barTotal) * 100}
                   color={segment.color}
+                  striped={segment.key === 'debt'}
                   style={{ minWidth: 8 }}
                 />
               </Tooltip>
             ))}
           </Progress.Root>
-          <ul className="flex flex-col gap-0.5">
+          <ul className="text-dimmed flex flex-wrap gap-x-3 gap-y-0.5 text-xs">
             {segments.map((segment) => (
               <Tooltip key={segment.key} label={segment.description} withArrow multiline w={220}>
-                <li className="flex items-center justify-between gap-2 text-xs">
-                  <span className="flex items-center gap-1.5">
-                    <ColorSwatch
-                      color={`var(--mantine-color-${segment.color.replace('.', '-')})`}
-                      size={8}
-                      radius="xl"
-                    />
-                    {segment.label}
-                  </span>
-                  <span className="font-semibold tabular-nums">
-                    {numberWithCommas(segment.value)}
+                <li className="flex items-center gap-1">
+                  <ColorSwatch
+                    color={`var(--mantine-color-${segment.color.replace('.', '-')})`}
+                    size={8}
+                    radius="xl"
+                  />
+                  {segment.label}{' '}
+                  <span
+                    className={`font-semibold tabular-nums ${
+                      segment.key === 'debt' ? 'text-red-6' : 'text-gray-9 dark:text-white'
+                    }`}
+                  >
+                    {segment.display ?? numberWithCommas(segment.value)}
                   </span>
                 </li>
               </Tooltip>
@@ -122,28 +151,21 @@ export function BankableBuzzMeter({
         </>
       )}
 
-      {sum && (
-        <BankableSumTable
-          sum={sum}
-          remaining={bankableRemaining}
-          boughtBankable={boughtBankable}
-          cutover={cutover}
-        />
-      )}
-
       <p className="text-xs">
         {capRemaining === null ? (
           'An active membership is required to bank Buzz.'
-        ) : bankableNow > 0 ? (
+        ) : debt > 0 ? (
           <>
-            You can bank up to{' '}
-            <span className="inline-flex items-center font-bold">
-              <CurrencyIcon currency={Currency.BUZZ} size={12} />
-              {numberWithCommas(bankableNow)}
-            </span>{' '}
-            this month, the lower of your bankable Buzz and what is left of your cap.
+            You have a bankable Buzz debt of{' '}
+            <span className="font-bold">{numberWithCommas(debt)}</span>.
           </>
-        ) : held === 0 ? (
+        ) : bankableNow > 0 ? (
+          limitedBy === 'cap' ? (
+            'Up to what is left of your cap this month.'
+          ) : (
+            'All of your bankable Buzz, within your cap.'
+          )
+        ) : barTotal === 0 ? (
           'You have no Yellow or Green Buzz to bank.'
         ) : limitedBy === 'cap' ? (
           'You have reached your cap for this month.'
@@ -151,6 +173,20 @@ export function BankableBuzzMeter({
           'None of your Buzz is bankable right now.'
         )}
       </p>
+
+      {sum && (
+        <details className="text-xs">
+          <summary className="cursor-pointer text-blue-6 dark:text-blue-4">
+            {debt > 0 ? 'Why?' : 'How is this worked out?'}
+          </summary>
+          <BankableSumTable
+            sum={sum}
+            remaining={bankableRemaining}
+            boughtBankable={boughtBankable}
+            cutover={cutover}
+          />
+        </details>
+      )}
     </div>
   );
 }
@@ -175,11 +211,19 @@ function BankableSumTable({
   ];
 
   return (
-    <div className="flex flex-col gap-1">
-      <dl
-        className="flex flex-col gap-0.5 text-xs"
-        aria-label="How your bankable Buzz is worked out"
-      >
+    <div className="mt-1 flex flex-col gap-1">
+      {sum.shortfall > 0 && (
+        <p>
+          You&apos;ve paid other users{' '}
+          <span className="inline-flex items-center font-bold">
+            <CurrencyIcon currency={Currency.BUZZ} size={12} />
+            {numberWithCommas(sum.shortfall)}
+          </span>{' '}
+          more than you had bankable. Your next {numberWithCommas(sum.shortfall)} of bankable
+          earnings pay it off, and after that your earnings are bankable.
+        </p>
+      )}
+      <dl className="flex flex-col gap-0.5" aria-label="How your bankable Buzz is worked out">
         {rows.map((row) => (
           <div key={row.label} className="flex items-center justify-between gap-2">
             <dt>
@@ -190,22 +234,12 @@ function BankableSumTable({
           </div>
         ))}
         <div className="flex items-center justify-between gap-2 border-t border-gray-3 pt-0.5 font-semibold dark:border-dark-4">
-          <dt>{sum.shortfall > 0 ? 'Shortfall to refill' : 'Bankable before your cap'}</dt>
+          <dt>{sum.shortfall > 0 ? 'Debt' : 'Bankable before your cap'}</dt>
           <dd className="tabular-nums">
             {numberWithCommas(sum.shortfall > 0 ? sum.shortfall : remaining)}
           </dd>
         </div>
       </dl>
-      {sum.shortfall > 0 && (
-        <p className="text-xs">
-          Your next{' '}
-          <span className="inline-flex items-center font-bold">
-            <CurrencyIcon currency={Currency.BUZZ} size={12} />
-            {numberWithCommas(sum.shortfall)}
-          </span>{' '}
-          of bankable earnings refill this before any Buzz becomes bankable.
-        </p>
-      )}
     </div>
   );
 }
