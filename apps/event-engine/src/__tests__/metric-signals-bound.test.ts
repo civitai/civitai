@@ -1,5 +1,5 @@
 // Outside `src/common` for the reason given at the top of signals.test.ts.
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { config } from '@/config';
 import { EventProcessor } from '@/services/event-processor';
 import { metricSignals } from '@/services/metric-signals';
@@ -136,4 +136,32 @@ test('a signals timeout is counted as one, so a timeout flood shows in Prometheu
   } as CacheUpdate);
 
   expect((await count()) - before).toBe(1);
+});
+
+test('a flood of failures logs one line per window, carrying the count', async () => {
+  const { MetricSignals } = await import('@/services/metric-signals');
+  const { logger } = await import('@/utils/logger');
+  const signals = new MetricSignals();
+  Object.assign(signals, {
+    signalsService: {
+      isEnabled: () => true,
+      sendSignal: async () => {
+        throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+      },
+    },
+  });
+  const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+  try {
+    const update = {
+      entityType: 'Image',
+      entityId: 1,
+      metricType: 'likeCount',
+      metricValue: 1,
+    } as CacheUpdate;
+    for (let i = 0; i < 500; i++) await signals.sendDelta(update);
+
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    errorSpy.mockRestore();
+  }
 });

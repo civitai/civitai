@@ -26,7 +26,8 @@ export class MetricSignals {
 
   /**
    * sendDelta for callers that do not await it. Nothing else bounds those: a backlog catch-up
-   * consumes far faster than the signals endpoint answers, each send can wait 10 s, and the
+   * consumes far faster than the signals endpoint answers, each send stays open up to its request
+   * timeout (and a retry), and the
    * unbounded pile of open requests starves the event loop until the liveness probe fails.
    * Over maxInFlight the delta is skipped and counted; it is a live hint the next fetch replaces.
    */

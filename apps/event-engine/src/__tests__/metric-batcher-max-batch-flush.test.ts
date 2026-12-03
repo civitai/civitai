@@ -1,5 +1,5 @@
 // A flush that times out while events keep arriving: every add() over maxBatchSize used to join the
-// in-flight flush and log its failure again, about 40 lines a second in production during a backlog.
+// in-flight flush and log its failure again, once per event that arrived during it.
 import { expect, test, vi } from 'vitest';
 
 vi.mock('@/utils/logger', () => ({
