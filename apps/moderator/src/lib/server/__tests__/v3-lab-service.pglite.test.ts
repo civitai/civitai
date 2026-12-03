@@ -10,7 +10,7 @@ import { executableSchemaSql, pgliteDialect } from './abuse-detection-pglite.har
 
 /**
  * The Lab's submit path against real tables: a cut-down "Image", a stand-in
- * `label_store.v3_allowed` (the real one is F's), and `v3_lab_run` from
+ * `label_store.v3_allowed` (the real one ships in its own migration), and `v3_lab_run` from
  * `apps/moderator/v3-lab/schema.sql`. The orchestrator and ClickHouse are fakes.
  */
 
