@@ -97,22 +97,25 @@ export function useNow(active: boolean) {
   return now;
 }
 
-const SHIPPED_PREVIEW = 6;
-/** The newest finished trees: the "Fresh Trees" collection read through the ordinary image feed. */
+const SHIPPED_PAGE = 24;
+/** The finished trees, newest first: the "Fresh Trees" collection read through the ordinary image feed. */
 export function useTreeFarmShipped() {
   const { data: shipped } = trpc.treeFarm.getShipped.useQuery();
   const collectionId = shipped?.collectionId ?? undefined;
-  const { images, isLoading } = useQueryImages(
-    { collectionId, limit: SHIPPED_PREVIEW, sort: ImageSort.Newest },
+  const { images, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useQueryImages(
+    { collectionId, limit: SHIPPED_PAGE, sort: ImageSort.Newest },
     { enabled: !!collectionId }
   );
   return {
-    data: images.slice(0, SHIPPED_PREVIEW).map((image) => ({
+    data: images.map((image) => ({
       id: image.id,
       url: image.url,
       href: `/images/${image.id}`,
     })),
     isLoading,
+    fetchNextPage,
+    hasNextPage: !!hasNextPage,
+    isFetchingNextPage,
   };
 }
 
