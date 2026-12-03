@@ -12,8 +12,10 @@ import type { PointerEvent } from 'react';
 import { useRef } from 'react';
 import type { MusicAccent } from '~/components/MusicPlayer/music-accent';
 import { seekMusicPlayer } from '~/components/MusicPlayer/MusicPlayerAudio';
+import { useAudioPeaks } from '~/components/Audio/useAudioPeaks';
 import { SongWaveform } from '~/components/MusicPlayer/SongWaveform';
-import { useSongPeaks } from '~/components/MusicPlayer/useSongPeaks';
+import { SONG_WAVEFORM_PEAKS } from '~/shared/constants/song-waveform.constants';
+import { useStoredSongPeaks } from '~/components/MusicPlayer/useStoredSongPeaks';
 import { PlayerTooltip } from '~/components/MusicPlayer/MusicPlayerLayers';
 import { ACCENT_FILL, ACCENT_TEXT } from '~/components/MusicPlayer/music-accent';
 import { accentAt, dimmed } from '~/components/MusicPlayer/MusicPlayerParts';
@@ -158,7 +160,11 @@ export function Timeline({
       (s.playback?.listenedSec ?? 0) >= WAVEFORM_AFTER_LISTENED_SEC ||
       (s.playback?.startAtSec ?? 0) > 0
   );
-  const peaks = useSongPeaks(track.id, url, sliderRef, { enabled: listened });
+  const loadStored = useStoredSongPeaks(track.id);
+  const peaks = useAudioPeaks(url, SONG_WAVEFORM_PEAKS, sliderRef, {
+    enabled: listened,
+    loadStored,
+  });
   const progress = playbackProgress(currentTime, duration);
   const played = playing ? ACCENT_FILL : accentAt(50);
   const timedComments = usePlayerTimedComments(track.id);
