@@ -151,7 +151,7 @@ export default function IsThisAiPage() {
     mark.status === 'checking' &&
     expiredCheckId === mark.checkId &&
     (!markResult || markResult.status === 'pending');
-  // A failed poll is not retried, so it ends the check on screen.
+  // Polling stops once a status read errors (after the query retry policy), so it ends the check.
   const pollFailed = mark.status === 'checking' && !!markStatus.error;
   const markBusy =
     mark.status === 'uploading' ||

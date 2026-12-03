@@ -42,7 +42,7 @@ beforeEach(() => {
 });
 
 describe('isThisAi router', () => {
-  // Rollout: dark until Flipt turns the flag on (lead and moderation, plan D3).
+  // Rollout: dark until Flipt turns the flag on (civitai/civitai#11440).
   it('starts a check only with the flag on', async () => {
     await expect(caller(false).checkWatermark({ uploadUrl: UPLOAD })).rejects.toMatchObject({
       code: 'FORBIDDEN',
@@ -63,7 +63,7 @@ describe('isThisAi router', () => {
     });
   });
 
-  // Access: session only, so files cannot be checked by script (plan D2).
+  // Access: session only, so files cannot be checked by script (civitai/civitai#11440).
   it('refuses even a full-access API key with the flag on, so files cannot be checked by script', async () => {
     // Full scope, so only blockApiKeys stands between this key and the check.
     await expect(
