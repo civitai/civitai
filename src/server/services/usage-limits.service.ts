@@ -2,6 +2,7 @@ import type { NextApiRequest } from 'next';
 import { calendarWindow, usageLimitCounters } from '~/server/services/usage-limit-counters';
 import {
   resolveUsageLimit,
+  resolveUsageLimitDisplay,
   resolveUsageLimitRules,
 } from '~/server/services/usage-limit-config.service';
 import { logToAxiom } from '~/server/logging/client';
@@ -13,6 +14,7 @@ import {
   usageLimitDefs,
   usageLimitReportsCounts,
   type UsageLimitDef,
+  type UsageLimitDisplay,
   type UsageLimitId,
 } from '~/shared/constants/usage-limits';
 import { hasScope, TokenScope } from '~/shared/constants/token-scope.constants';
@@ -57,7 +59,12 @@ export type UsageLimit = {
   nextAt: string | null;
   /** When every attempt in the window has aged out; a calendar window's next boundary. */
   resetAt: string | null;
+  /** On the Usage page: with the others, or under "More limits". A `hidden` limit has no row. */
+  display?: Exclude<UsageLimitDisplay, 'hidden'>;
 };
+
+/** A row before its display is resolved. */
+type UsageLimitRow = Omit<UsageLimit, 'display'>;
 
 const rowWindow = (type: UsageLimitDef['window']['type']): UsageLimitWindow | null =>
   type === 'standing' ? null : type;
@@ -89,7 +96,7 @@ export async function getUsageLimits({
   const wanted = ids && ids.length > 0 ? new Set(ids) : undefined;
   // Each bucket settles on its own: one unreadable bucket drops its rows, not the whole list.
   const byBucket = await Promise.allSettled(
-    USAGE_LIMIT_BUCKETS.map(async ({ sharedKey, ids: bucketIds }): Promise<UsageLimit[]> => {
+    USAGE_LIMIT_BUCKETS.map(async ({ sharedKey, ids: bucketIds }): Promise<UsageLimitRow[]> => {
       // Resolve first, as `rateLimit()` does, so `ids` can only drop rows, never change a number.
       const rules: RateLimit[] = await resolveUsageLimitRules(bucketIds, user);
       const listed = rules.filter((rule) => rule.id && (!wanted || wanted.has(rule.id)));
@@ -130,7 +137,15 @@ export async function getUsageLimits({
   );
   const counted = await countedLimits(user, req, wanted);
   const order = (row: UsageLimit) => usageLimitDefs.findIndex((def) => def.id === row.id);
-  const limits = [...fromBuckets, ...counted].sort((a, b) => order(a) - order(b));
+  const displays = await Promise.all(
+    [...fromBuckets, ...counted].map(async (row) => ({
+      row,
+      display: await resolveUsageLimitDisplay(row.id),
+    }))
+  );
+  const limits = displays
+    .flatMap(({ row, display }) => (display === 'hidden' ? [] : [{ ...row, display }]))
+    .sort((a, b) => order(a) - order(b));
   return { limits };
 }
 
@@ -142,10 +157,10 @@ async function countedLimits(
   user: SessionUser,
   req: NextApiRequest,
   wanted: Set<string> | undefined
-): Promise<UsageLimit[]> {
+): Promise<UsageLimitRow[]> {
   const now = Date.now();
   const rows = await Promise.all(
-    usageLimitDefs.map(async (def): Promise<UsageLimit | null> => {
+    usageLimitDefs.map(async (def): Promise<UsageLimitRow | null> => {
       const counter = usageLimitCounters[def.id];
       const window = def.window;
       if (!counter || def.kind !== 'product') return null;
@@ -171,10 +186,10 @@ async function countedLimits(
       };
     })
   );
-  return rows.filter((row): row is UsageLimit => row !== null);
+  return rows.filter((row): row is UsageLimitRow => row !== null);
 }
 
-function unlimited(id: string): UsageLimit {
+function unlimited(id: string): UsageLimitRow {
   return {
     id,
     area: getUsageLimitDef(id).area,

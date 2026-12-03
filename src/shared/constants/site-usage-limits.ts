@@ -21,8 +21,12 @@ const rolling = (seconds: number): UsageLimitWindow => ({ type: 'rolling', secon
 
 export const SEARCH_UPLOAD_CAPACITY_MESSAGE = 'Search by image is busy right now. Try again later.';
 
-/** A listed entry: counted in `bucketKey`, shown on `/api/v1/me/limits`. */
-const listed = (bucketKey: string) => ({ bucketKey, reportsCounts: true } as const);
+/**
+ * A listed entry: counted in `bucketKey`, a row on `/api/v1/me/limits`. On the Usage page it sits
+ * under "More limits" unless `shown`; the `usage-limits` row can move it either way, or hide it.
+ */
+const listed = (bucketKey: string, display: 'shown' | 'more' = 'more') =>
+  ({ bucketKey, reportsCounts: true, display } as const);
 
 export const siteUsageLimitDefs = [
   // ── Account
@@ -33,7 +37,7 @@ export const siteUsageLimitDefs = [
     label: 'Email change requests per day',
     window: rolling(DAY),
     base: 2,
-    ...listed('user:requestEmailChange'),
+    ...listed('user:requestEmailChange', 'shown'),
     message: ({ limit }) =>
       `You can only request ${limit} email changes per day. Please try again tomorrow.`,
   },
@@ -44,7 +48,7 @@ export const siteUsageLimitDefs = [
     label: 'Verification emails per hour',
     window: rolling(HOUR),
     base: 3,
-    ...listed('user:resendEmailVerification'),
+    ...listed('user:resendEmailVerification', 'shown'),
     message: ({ limit }) =>
       `You can only request ${limit} verification emails per hour. Please try again later.`,
   },
@@ -120,7 +124,7 @@ export const siteUsageLimitDefs = [
     label: 'Batch schedules per hour',
     window: rolling(HOUR),
     base: 30,
-    ...listed('post:scheduleBatch'),
+    ...listed('post:scheduleBatch', 'shown'),
   },
   {
     // The submit procedure and publishing a drafted continuation share this quota.
@@ -130,7 +134,7 @@ export const siteUsageLimitDefs = [
     label: 'Storyline continuations per hour',
     window: rolling(HOUR),
     base: 30,
-    ...listed('storyline:submitContinuation'),
+    ...listed('storyline:submitContinuation', 'shown'),
     message: 'storyline: too many continuations, try again later',
   },
   {
@@ -386,7 +390,7 @@ export const siteUsageLimitDefs = [
     label: 'Trigger word checks per day',
     window: rolling(DAY),
     base: 100,
-    ...listed('training:auditTriggerWord'),
+    ...listed('training:auditTriggerWord', 'shown'),
   },
   {
     id: 'training.epoch-archive-reads',
@@ -414,7 +418,7 @@ export const siteUsageLimitDefs = [
     label: 'Service review edits per hour',
     window: rolling(HOUR),
     base: 10,
-    ...listed('creatorServiceDeal:editReview'),
+    ...listed('creatorServiceDeal:editReview', 'shown'),
     message: 'Too many edits. Try again later.',
   },
   {
@@ -424,7 +428,7 @@ export const siteUsageLimitDefs = [
     label: 'Service review images per hour',
     window: rolling(HOUR),
     base: 20,
-    ...listed('creatorServiceDeal:attachReviewImage'),
+    ...listed('creatorServiceDeal:attachReviewImage', 'shown'),
     message: 'Too many images. Try again later.',
   },
   {
@@ -436,7 +440,7 @@ export const siteUsageLimitDefs = [
     label: 'Service deal attachments per hour',
     window: rolling(HOUR),
     base: 30,
-    ...listed('creatorServiceDealFile:requestAttachment'),
+    ...listed('creatorServiceDealFile:requestAttachment', 'shown'),
   },
   {
     id: 'service-deals.attachments-daily',
@@ -445,7 +449,7 @@ export const siteUsageLimitDefs = [
     label: 'Service deal attachments per day',
     window: rolling(DAY),
     base: 100,
-    ...listed('creatorServiceDealFile:requestAttachment'),
+    ...listed('creatorServiceDealFile:requestAttachment', 'shown'),
   },
   {
     id: 'service-deals.prompt-expansions',
@@ -594,7 +598,7 @@ export const siteUsageLimitDefs = [
     label: 'Feedback per hour',
     window: rolling(FEEDBACK_RATE_LIMIT.periodSeconds),
     base: FEEDBACK_RATE_LIMIT.max,
-    ...listed('feedback:create'),
+    ...listed('feedback:create', 'shown'),
     message: 'You have submitted a lot of feedback — give it a little while.',
   },
   {
@@ -604,7 +608,7 @@ export const siteUsageLimitDefs = [
     label: 'Platform feedback per hour',
     window: rolling(HOUR),
     base: 10,
-    ...listed('platformFeedback:create'),
+    ...listed('platformFeedback:create', 'shown'),
     message: 'You have sent a lot of platform feedback. Try again later.',
   },
   {
@@ -614,7 +618,7 @@ export const siteUsageLimitDefs = [
     label: 'Platform feedback per day',
     window: rolling(DAY),
     base: 40,
-    ...listed('platformFeedback:create'),
+    ...listed('platformFeedback:create', 'shown'),
     message: 'You have sent a lot of platform feedback. Try again later.',
   },
   {
@@ -651,7 +655,7 @@ export const siteUsageLimitDefs = [
     label: 'Feature request reports per day',
     window: rolling(DAY),
     base: 5,
-    ...listed('featurePages:report'),
+    ...listed('featurePages:report', 'shown'),
   },
   {
     id: 'reports.site-appeals',
@@ -660,7 +664,7 @@ export const siteUsageLimitDefs = [
     label: 'Site appeals per day',
     window: rolling(DAY),
     base: 5,
-    ...listed('report:submitSiteAppeal'),
+    ...listed('report:submitSiteAppeal', 'shown'),
   },
   {
     id: 'reports.takedown-requests',
@@ -669,7 +673,7 @@ export const siteUsageLimitDefs = [
     label: 'Takedown requests per hour',
     window: rolling(HOUR),
     base: 10,
-    ...listed('takedownRequest:submit'),
+    ...listed('takedownRequest:submit', 'shown'),
   },
   // ── Challenges and crucibles: each create path counts its own rows in the database.
   {

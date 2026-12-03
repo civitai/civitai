@@ -1,3 +1,5 @@
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { resetUsageLimitConfigCache } from '~/server/services/usage-limit-config.service';
 import type { NextApiRequest } from 'next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
@@ -73,6 +75,7 @@ describe('getUsageLimits', () => {
         window: 'rolling',
         nextAt: null,
         resetAt: new Date(NOW - 2 * HOUR + 24 * HOUR).toISOString(),
+        display: 'shown',
       },
     ]);
   });
@@ -95,9 +98,9 @@ describe('getUsageLimits', () => {
       ['posts.daily', 20, 1],
     ]);
     expect(
-      allowances((await getUsageLimits({ tokenScope: TokenScope.Full, user: veteran, req })).limits).map(
-        (l) => l.id
-      )
+      allowances(
+        (await getUsageLimits({ tokenScope: TokenScope.Full, user: veteran, req })).limits
+      ).map((l) => l.id)
     ).toEqual(['posts.daily', 'comments.hourly', 'comments.daily']);
   });
 
@@ -222,5 +225,36 @@ describe('getUsageLimits', () => {
     const { limits } = await getUsageLimits({ tokenScope: TokenScope.Full, user: veteran, req });
     expect(limits.map((l) => l.id)).not.toContain('posts.daily');
     expect(limits.map((l) => l.id)).toContain('comments.daily');
+  });
+});
+
+// Justin, 2026-12-03 (site limiters PR1): every listed limit stays, and each one is shown, under
+// "More limits", or hidden, managed from the usage-limits row.
+describe('getUsageLimits display', () => {
+  beforeEach(() => {
+    dbMock.dbRead.keyValue.findUnique.mockResolvedValue(null);
+    resetUsageLimitConfigCache();
+  });
+
+  it('marks each row shown or more, from the code default', async () => {
+    const { limits } = await getUsageLimits({ tokenScope: TokenScope.Full, user: veteran, req });
+    expect(limits.find((l) => l.id === 'posts.daily')?.display).toBe('shown');
+    expect(limits.find((l) => l.id === 'account.email-changes')?.display).toBe('shown');
+    expect(limits.find((l) => l.id === 'music.search')?.display).toBe('more');
+  });
+
+  it('an override moves a row, or hides it from the list (it is still enforced)', async () => {
+    dbMock.dbRead.keyValue.findUnique.mockResolvedValue({
+      value: {
+        version: 1,
+        limits: {
+          'music.search': { display: 'shown' },
+          'account.email-changes': { display: 'hidden' },
+        },
+      },
+    });
+    const { limits } = await getUsageLimits({ tokenScope: TokenScope.Full, user: veteran, req });
+    expect(limits.find((l) => l.id === 'music.search')?.display).toBe('shown');
+    expect(limits.map((l) => l.id)).not.toContain('account.email-changes');
   });
 });

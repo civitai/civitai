@@ -30,6 +30,14 @@ const MEMBER_TIERS: readonly UsageLimitTier[] = ['bronze', 'silver', 'gold'];
 /** `limit` replaces the score-tier limit; `multiplier` scales it. */
 export type UsageLimitTierRule = { limit: number } | { multiplier: number };
 
+/**
+ * Where a listed limit appears on the Usage page: with the others (`shown`), under "More limits"
+ * (`more`), or not at all (`hidden`, also left out of `/api/v1/me/limits`). Display only: a hidden
+ * limit is still enforced.
+ */
+export const usageLimitDisplays = ['shown', 'more', 'hidden'] as const;
+export type UsageLimitDisplay = (typeof usageLimitDisplays)[number];
+
 /** The part of an entry the KeyValue row may override. */
 export type UsageLimitValues = {
   /** The limit at Creator Score 0 with no tier rule. */
@@ -40,6 +48,8 @@ export type UsageLimitValues = {
   byTier?: Partial<Record<UsageLimitTier | 'member', UsageLimitTierRule>>;
   /** Not enforced and not listed. */
   disabled?: boolean;
+  /** Unset: `shown`. */
+  display?: UsageLimitDisplay;
 };
 
 export type UsageLimitResolution = {
@@ -596,6 +606,7 @@ const overrideEntrySchema = z.strictObject({
   byScore: z.array(z.strictObject({ minScore: z.number(), limit: z.number() })).optional(),
   byTier: z.partialRecord(z.enum([...usageLimitTiers, 'member']), tierRuleSchema).optional(),
   disabled: z.boolean().optional(),
+  display: z.enum(usageLimitDisplays).optional(),
 });
 export type UsageLimitOverride = z.infer<typeof overrideEntrySchema>;
 export const usageLimitOverridesSchema = z.object({
@@ -657,7 +668,13 @@ export type UsageLimitConfig = ReadonlyMap<string, UsageLimitValues>;
 export type UsageLimitFallback = { id: string; reason: string };
 
 function codeValues(def: UsageLimitDef): UsageLimitValues {
-  return { base: def.base, byScore: def.byScore, byTier: def.byTier, disabled: def.disabled };
+  return {
+    base: def.base,
+    byScore: def.byScore,
+    byTier: def.byTier,
+    disabled: def.disabled,
+    display: def.display,
+  };
 }
 
 export const defaultUsageLimitConfig: UsageLimitConfig = new Map(
