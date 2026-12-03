@@ -5,8 +5,9 @@ import superjson from 'superjson';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as FliptClient from '~/server/flipt/client';
 import type * as MeiliClient from '~/server/meilisearch/client';
-import type * as ModelsIndex from '~/server/search-index/models.search-index';
-import type * as CacheHelpers from '~/server/utils/cache-helpers';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { REDIS_KEYS } from '~/server/redis/client';
 import { getResourceSelectSchema } from '~/server/schema/model.schema';
 
 /**
@@ -17,9 +18,10 @@ import { getResourceSelectSchema } from '~/server/schema/model.schema';
  * input schema, so a transcription that drifts from the code fails here, and feed-go's golden test
  * (internal/server/resourceselect_golden_test.go) holds the port to the same fixtures.
  *
- * Faked: the search backend (answers the fixture's response, records the request), the Flipt reads
- * coverageAudience makes (generation-coverage-next and generation-loading-open-to-all on, as in
- * production), and the official-models cache read (the fixture's list).
+ * Faked: the process boundaries only. The search backend (answers the fixture's response, records the
+ * request), the Flipt reads coverageAudience makes (generation-coverage-next and
+ * generation-loading-open-to-all on, as in production), the cache cluster (the official-models entry is
+ * the fixture's list, fresh) and the database (the liked tab's bookmark collections and their items).
  */
 
 type Fixture = {
@@ -61,40 +63,40 @@ vi.mock('~/server/meilisearch/client', async (importOriginal) => ({
   },
 }));
 
-// Hand-listed, as resource-select-lookup.test.ts does: `model.service` is a hub.
-vi.mock('~/server/services/model.service', () => ({
-  getFeaturedModels: vi.fn(async () => []),
-  getRecentlyBid: vi.fn(async () => []),
-  getRecentlyManuallyAdded: vi.fn(async () => []),
-  getRecentlyRecommended: vi.fn(async () => []),
-}));
-
-vi.mock('~/server/services/user.service', () => ({
-  // The liked tab's ids, as the fixture's bookmark collection holds them.
-  getUserBookmarkedModels: vi.fn(async () => state.fixture.bookmarks?.modelIds ?? []),
-}));
-
-vi.mock('~/server/search-index/models.search-index', async (importOriginal) => ({
-  ...(await importOriginal<typeof ModelsIndex>()),
-  getModelSearchIndexRecords: vi.fn(async () => {
-    throw new Error('the pinned first page is not a fixture');
-  }),
-}));
-
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   isFlipt: async () => true,
-}));
-
-vi.mock('~/server/utils/cache-helpers', async (importOriginal) => ({
-  ...(await importOriginal<typeof CacheHelpers>()),
-  fetchThroughCache: async () => state.fixture.official,
 }));
 
 const { getResourceSelectModels } = await import('~/server/services/resource-select.service');
 
 beforeEach(() => {
   state.requests = [];
+  // getOfficialModelIds' fetchThroughCache entry: the fixture's list, cached now.
+  redisMock.redis.packed.get.mockImplementation(async (key: string) =>
+    key === REDIS_KEYS.CACHES.OFFICIAL_MODELS
+      ? { data: state.fixture.official, cachedAt: Date.now() }
+      : null
+  );
+  // getUserBookmarkedModels: the viewer's bookmark collections (both the ensure step looks for), then
+  // the Model collection's items.
+  dbMock.dbRead.collection.findMany.mockImplementation(async () => {
+    const b = state.fixture.bookmarks;
+    return b
+      ? [
+          { id: b.collectionId, type: 'Model' },
+          { id: b.collectionId + 1, type: 'Article' },
+        ]
+      : [];
+  });
+  dbMock.dbRead.collectionItem.findMany.mockImplementation(
+    async ({ where }: { where: { collectionId: number } }) => {
+      const b = state.fixture.bookmarks;
+      return b && where.collectionId === b.collectionId
+        ? b.modelIds.map((modelId) => ({ modelId }))
+        : [];
+    }
+  );
 });
 
 describe('feed-go resource-select golden: the service over each fixture', () => {
