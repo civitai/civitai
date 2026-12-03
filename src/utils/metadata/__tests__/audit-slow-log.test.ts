@@ -160,10 +160,13 @@ describe('AUDIT_SLOW_LOG_RAW gate + truncation', () => {
 
   it.each(['true', '1'])('attaches rawPrompt when opted in (AUDIT_SLOW_LOG_RAW=%s)', async (v) => {
     process.env.AUDIT_SLOW_LOG_RAW = v;
-    fire('the raw triggering prompt');
+    fire('the raw triggering prompt', 'the raw negative prompt');
     await flush();
-    const payload = logToAxiom.mock.calls[0][0] as Record<string, unknown>;
+    const payload = (logToAxiom.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
     expect(payload.rawPrompt).toBe('the raw triggering prompt');
+    // The prompt hashes follow the same opt-in as the raw text.
+    expect(payload.promptHash).toMatch(/^[0-9a-f]{40}$/);
+    expect(payload.negativePromptHash).toMatch(/^[0-9a-f]{40}$/);
   });
 
   it('omits rawPrompt when AUDIT_SLOW_LOG_RAW=false', async () => {
