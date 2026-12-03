@@ -276,6 +276,7 @@ describe('production catalog snapshot (2026-10-20)', () => {
     //   `BoxOpening.guaranteed`: `20261231000000_box_opening_guaranteed`
     //   `ModActivity.credential`: `20261231180000_mod_activity_credential`
     //   `GenerationPreset.surface`: `20261228120000_generation_preset_surface`
+    //   `GenerationPreset.baseModel`: `20280103120000_generation_preset_base_model`
     //   `ModActivity.reviewBatchId` / `.reviewTier` / `.declaredSuspect`: `20271114200000_mod_activity_review_batch`
     //   `app_listings.issue_tracker_url`: `20270103120000_app_listing_issue_tracker` — drop this
     //     entry once it is applied in every writable environment, together with the probe and
@@ -349,6 +350,7 @@ describe('production catalog snapshot (2026-10-20)', () => {
       'BoxOpening.guaranteed',
       'ModActivity.credential',
       'GenerationPreset.surface',
+      'GenerationPreset.baseModel',
       'ModActivity.reviewBatchId',
       'ModActivity.reviewTier',
       'ModActivity.declaredSuspect',

@@ -3569,6 +3569,11 @@ export type GenerationPreset = {
    * release, which writes only that, can still run.
    */
   surface: string | null;
+  /**
+   * The base model the preset was saved under. Nothing reads it yet; it is kept because a
+   * surface spans several base models, so it cannot be recovered once `ecosystem` is gone.
+   */
+  baseModel: string | null;
   values: unknown;
   sortOrder: Generated<number>;
   createdAt: Generated<Timestamp>;

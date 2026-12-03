@@ -6791,6 +6791,7 @@ export interface GenerationPreset {
   description: string | null;
   ecosystem: string;
   surface: string | null;
+  baseModel: string | null;
   values: JsonValue;
   sortOrder: number;
   createdAt: Date;

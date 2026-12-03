@@ -77,14 +77,18 @@ describe('presets on a surface', () => {
 
 describe('saving a preset', () => {
   // Earlier releases file presets by `ecosystem`: a new save keeps writing the old key there.
-  it('writes the surface and the old ecosystem key of the base model', async () => {
+  it('writes the surface, the base model and its old ecosystem key', async () => {
     dbMock.dbRead.generationPreset.aggregate.mockResolvedValue({ _max: { sortOrder: 0 } });
     await createGenerationPreset({
       userId: 1,
       input: { name: 'p', values: { surface: 'Flux2Klein', baseModel: 'Flux.2 Klein 4B' } },
     });
     expect(dbMock.dbWrite.generationPreset.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ surface: 'Flux2Klein', ecosystem: 'Flux2Klein_4B' }),
+      data: expect.objectContaining({
+        surface: 'Flux2Klein',
+        ecosystem: 'Flux2Klein_4B',
+        baseModel: 'Flux.2 Klein 4B',
+      }),
     });
   });
 
@@ -95,7 +99,11 @@ describe('saving a preset', () => {
       input: { name: 'p', values: { ecosystem: 'WanVideo-25-T2V' } },
     });
     expect(dbMock.dbWrite.generationPreset.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ surface: 'WanVideo', ecosystem: 'WanVideo-25-T2V' }),
+      data: expect.objectContaining({
+        surface: 'WanVideo',
+        ecosystem: 'WanVideo-25-T2V',
+        baseModel: 'Wan Video 2.5 T2V',
+      }),
     });
   });
 });
@@ -112,7 +120,11 @@ describe('updating a preset', () => {
     });
     expect(dbMock.dbWrite.generationPreset.update).toHaveBeenCalledWith({
       where: { id: 7 },
-      data: expect.objectContaining({ surface: 'Flux2Klein', ecosystem: 'Flux2Klein_4B' }),
+      data: expect.objectContaining({
+        surface: 'Flux2Klein',
+        ecosystem: 'Flux2Klein_4B',
+        baseModel: 'Flux.2 Klein 4B',
+      }),
     });
   });
 

@@ -27,8 +27,8 @@ const SYSTEM_USER_ID = constants.system.user.id;
 type PresetValues = Record<string, unknown>;
 
 /**
- * A preset's columns from its values: the surface it shows under, and the ecosystem key earlier
- * releases file it by (an older client's own, else its base model's).
+ * A preset's columns from its values: the surface it shows under, its base model, and the ecosystem
+ * key earlier releases file it by (an older client's own, else its base model's).
  */
 function presetColumns(values: PresetValues) {
   const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
@@ -40,7 +40,7 @@ function presetColumns(values: PresetValues) {
     '';
   const ecosystem =
     str(values.ecosystem) ?? (baseModel && legacyEcosystemsOf([baseModel])[0]) ?? surface;
-  return { surface, ecosystem };
+  return { surface, ecosystem, baseModel: baseModel ?? null };
 }
 
 /**

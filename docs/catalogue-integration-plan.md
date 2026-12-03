@@ -38,6 +38,9 @@ Several PRs, not one release:
    1. **Before it ships:**
       - Apply `20261228120000_generation_preset_surface` (step 5). The release reads the column,
         so it must exist first; earlier releases ignore it.
+      - Apply `20280103120000_generation_preset_base_model`. Nothing reads the column yet; it
+        records each preset's base model while its `ecosystem` key can still be resolved, since a
+        surface spans several.
       - Apply the settings backfill (`20261227120000_lora_accelerator_settings`) again, just
         before the deploy (decided 2026-11-10). Nothing in the release needs it, since a block
         alone still reads as kind turbo until the cleanup PR; item 4's run is the one that must
@@ -50,8 +53,9 @@ Several PRs, not one release:
    2. **Just after it ships:**
       - Apply the settings backfill again, to catch what the previous release saved during
         the rollout.
-      - Once the rollout is done, run the preset migration's `UPDATE` again (not its `ALTER`):
-        it fills `surface` on presets the previous release created in between.
+      - Once the rollout is done, run both preset migrations' `UPDATE`s again (not their
+        `ALTER`s): they fill `surface` and `baseModel` on presets the previous release created in
+        between.
    3. **After the cutover** (decided 2026-12-03; by then a rollback of this release is off the
       table), drop the stored checkpoint default turbo LoRA, which nothing reads any more:
 
