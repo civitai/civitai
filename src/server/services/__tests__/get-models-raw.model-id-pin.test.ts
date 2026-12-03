@@ -256,3 +256,23 @@ describe('getModelsWithImagesAndModelVersions forwards the owner view', () => {
     expect(poiOwner(capturedQueries[0])).toBe(bound);
   });
 });
+
+describe('runModelSearch forwards the owner view', () => {
+  it.each([
+    ["the owner's scoped key (an own list on /api/v1/models)", false, undefined],
+    ['a session or full-access key', true, 7],
+  ])('%s', async (_n, ownerView, bound) => {
+    capturedQueries.length = 0;
+    await runModelSearch(
+      { limit: 10, sort: 'Newest', disablePoi: true } as Parameters<typeof runModelSearch>[0],
+      {
+        browsingLevel: 1,
+        nsfwImagePassthrough: false,
+        user: { id: 7 },
+        baseUrlOrigin: 'https://civitai.com',
+        ownerView,
+      } as Parameters<typeof runModelSearch>[1]
+    ).catch(() => undefined); // only the feed query matters here
+    expect(poiOwner(capturedQueries[0])).toBe(bound);
+  });
+});

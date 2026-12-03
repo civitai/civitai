@@ -13,6 +13,7 @@ import {
   claimTreeFarmStarter,
   getTreeFarmStarters,
 } from '~/server/events/tree-farm/starter.service';
+import { resetTreeFarmPreview } from '~/server/events/tree-farm/preview-reset.service';
 import { treefarm2026 } from '~/server/events/treefarm2026.event';
 import { edgeCacheIt } from '~/server/middleware.trpc';
 import { skipEdgeCache } from '~/server/routers/event.router';
@@ -102,5 +103,10 @@ export const treeFarmBoardProcedures = {
     )
     .mutation(({ ctx, input }) =>
       setTreeFarmMilestoneTarget({ ...input, moderatorId: ctx.user.id })
+    ),
+  resetPreview: moderatorProcedure
+    .input(z.object({ dryRun: z.boolean().default(true) }))
+    .mutation(({ ctx, input }) =>
+      resetTreeFarmPreview({ moderatorId: ctx.user.id, dryRun: input.dryRun })
     ),
 };

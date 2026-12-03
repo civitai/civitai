@@ -874,8 +874,8 @@ export const getModelsRaw = async ({
   }
   if (disableMinor) {
     AND.push(
-      userId
-        ? Prisma.sql`(${pSql}."minor" = false OR mm."userId" = ${userId})`
+      moderationOwnerId
+        ? Prisma.sql`(${pSql}."minor" = false OR mm."userId" = ${moderationOwnerId})`
         : Prisma.sql`${pSql}."minor" = false`
     );
   }
@@ -7496,6 +7496,7 @@ export async function getModelsWithVersions({
   publicVersionsOnly,
   curate,
   includeWithheld,
+  ownerView,
 }: {
   input: GetAllModelsOutput & { take?: number; skip?: number };
   user?: {
@@ -7514,10 +7515,13 @@ export async function getModelsWithVersions({
   curate?: typeof withCuratedShowcases;
   /** See `getModelsRaw`. */
   includeWithheld?: boolean;
+  /** See `getModelsRaw`. */
+  ownerView?: boolean;
 }) {
   const { items, nextCursor } = await getModelsRaw({
     input,
     user,
+    ownerView,
     include: ['details'],
     ignoreBrowsingAddons,
     ownerUserId,

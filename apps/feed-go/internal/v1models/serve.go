@@ -387,6 +387,7 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 	}
 	if req.Viewer != nil {
 		raw.ViewerID = req.Viewer.ID
+		raw.NoOwnerView = req.Viewer.NoOwnerView
 	}
 	own.apply(&raw)
 	if text == nil {

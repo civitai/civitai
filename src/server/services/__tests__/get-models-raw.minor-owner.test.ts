@@ -40,12 +40,17 @@ const MINOR = /\(\w+\."minor" = false OR mm\."userId" = \$(\d+)\)|\w+\."minor" =
  * The minor clause's owner arm, as the id bound into it, or `null` when there is none. `username`
  * scopes the feed to a creator's profile, so the stranger case can tell the viewer from the owner.
  */
-async function exemptedIdFor(viewer: { id: number } | undefined, profile?: string) {
+async function exemptedIdFor(
+  viewer: { id: number } | undefined,
+  profile?: string,
+  ownerView?: boolean
+) {
   capturedQueries.length = 0;
   if (profile) dbMock.dbRead.user.findUnique.mockResolvedValueOnce({ id: OWNER } as never);
   await getModelsRaw({
     input: { browsingLevel: 1, take: 10, disableMinor: true, username: profile } as never,
     user: viewer ? ({ ...viewer, isModerator: false } as never) : undefined,
+    ownerView,
   });
   expect(capturedQueries).toHaveLength(1);
   const { text, values } = capturedQueries[0];
@@ -65,6 +70,10 @@ describe('getModelsRaw minor exclusion', () => {
 
   it("exempts the viewer, not the profile owner, on someone else's profile", async () => {
     expect(await exemptedIdFor({ id: STRANGER }, 'owner')).toBe(STRANGER);
+  });
+
+  it("exempts no one on the owner's scoped key (no owner view)", async () => {
+    expect(await exemptedIdFor({ id: OWNER }, undefined, false)).toBeNull();
   });
 
   it('exempts no one for a signed-out viewer', async () => {
