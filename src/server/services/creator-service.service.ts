@@ -3,7 +3,12 @@ import { dbRead, dbWrite } from '~/server/db/client';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import type { ImageReferenceInput } from '~/server/schema/image.schema';
 import { profileImageSelect } from '~/server/selectors/image.selector';
-import { withReviewForViewer, withServableImage } from '~/server/common/image-visibility';
+import {
+  isClearOfReviewHold,
+  servableView,
+  withReviewForViewer,
+  withServableImage,
+} from '~/server/common/image-visibility';
 import { imageForViewer } from '~/shared/utils/image-blocked';
 import { resolveCoverImageId } from '~/server/services/cover-image.service';
 import { isImageOwner } from '~/server/services/util.service';
@@ -104,6 +109,31 @@ const withDisplayCover = <T extends { coverImage: Parameters<typeof imageForView
   ...offering,
   coverImage: offering.coverImage && imageForViewer(offering.coverImage, false),
 });
+
+/**
+ * `withDisplayCover` for the seller's own read: a cover under a review hold only with the owner's
+ * view (`isSessionOrFullUserKey`).
+ */
+const withOwnCover = <
+  T extends {
+    coverImage:
+      | (Parameters<typeof imageForViewer>[0] & {
+          userId: number;
+          needsReview: string | null;
+        })
+      | null;
+  }
+>(
+  offering: T,
+  sellerId: number,
+  ownerView: boolean
+): T => {
+  const cover = offering.coverImage;
+  const shown =
+    cover &&
+    isClearOfReviewHold(cover, sellerId, servableView({ asOwner: ownerView, asModerator: false }));
+  return withDisplayCover({ ...offering, coverImage: shown ? cover : null });
+};
 
 /** `withDisplayCover` for a visitor's read: the cover's review state goes to its uploader alone. */
 const withVisitorCover = <
@@ -252,10 +282,13 @@ async function assertUnderActiveOfferingCap(sellerId: number) {
 export async function getMyServiceOfferings({
   sellerId,
   servable,
+  ownerView = false,
 }: {
   sellerId: number;
   /** What this domain may be sent: `domainServableLevels(ctx)`. */
   servable: number;
+  /** `isSessionOrFullUserKey(ctx)`: a held cover is still shown. */
+  ownerView?: boolean;
 }) {
   const shown = servableServiceRatings(servable);
   const where = { sellerId, status: { not: ServiceOfferingStatus.Removed } };
@@ -270,7 +303,7 @@ export async function getMyServiceOfferings({
       : dbRead.serviceOffering.count({ where: { ...where, maxNsfwLevel: { notIn: shown } } }),
   ]);
   const items = rows.map(({ sellerAffirmation, ...offering }) => ({
-    ...withDisplayCover(offering),
+    ...withOwnCover(offering, sellerId, ownerView),
     termsAffirmed: hasCurrentAffirmation(sellerAffirmation),
     review: serviceOfferingReviewState(offering),
   }));
@@ -566,11 +599,14 @@ export async function upsertServiceOffering({
   sellerId,
   input,
   licenseEditor = false,
+  ownerView = false,
 }: {
   sellerId: number;
   input: UpsertServiceOfferingInput;
   /** `creatorServicesNext`: the seller sets the license, and publishing needs one. */
   licenseEditor?: boolean;
+  /** `isSessionOrFullUserKey(ctx)`: the returned offering keeps a held cover. */
+  ownerView?: boolean;
 }) {
   const {
     id,
@@ -637,7 +673,7 @@ export async function upsertServiceOffering({
         });
       return created;
     });
-    return afterServiceOfferingWrite(created.id, { textChanged: true });
+    return afterServiceOfferingWrite(created.id, sellerId, { textChanged: true, ownerView });
   }
 
   const owned = { id, sellerId, status: { not: ServiceOfferingStatus.Removed } };
@@ -725,7 +761,7 @@ export async function upsertServiceOffering({
       : throwNotFoundError('Service not found');
   if (textChanged && existing.ingestion === ServiceOfferingIngestionStatus.Blocked)
     await requeueBlockedServiceOffering(id);
-  return afterServiceOfferingWrite(id, { textChanged });
+  return afterServiceOfferingWrite(id, sellerId, { textChanged, ownerView });
 }
 
 /**
@@ -775,14 +811,18 @@ async function resolveServiceCoverImageId({
 }
 
 /** The rating follows the new declared level and cover at once; new text goes to its check. */
-async function afterServiceOfferingWrite(id: number, { textChanged }: { textChanged: boolean }) {
+async function afterServiceOfferingWrite(
+  id: number,
+  sellerId: number,
+  { textChanged, ownerView }: { textChanged: boolean; ownerView: boolean }
+) {
   await updateServiceOfferingNsfwLevels([id]);
   if (textChanged) await scanServiceOffering(id);
   const saved = await dbWrite.serviceOffering.findUniqueOrThrow({
     where: { id },
     select: ownServiceOfferingSelect,
   });
-  return saved && withDisplayCover(saved);
+  return saved && withOwnCover(saved, sellerId, ownerView);
 }
 
 export async function setServiceOfferingStatus({
