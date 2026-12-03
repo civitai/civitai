@@ -1,6 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NextApiRequest } from 'next';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import {
   anglesMature,
@@ -47,7 +48,7 @@ function deps(verdicts: (boolean | null)[], overrides: Partial<Model3dRatingV2De
     rate,
     deps: {
       matureLevel: async () => 2,
-      claim: async () => true,
+      claim: async () => 'ok' as const,
       rate,
       remembered: async () => false,
       remember: async () => undefined,
@@ -112,12 +113,14 @@ describe('3D post gate with the v2 rater', () => {
       await gate([true, true, true, true], fourAngles, { matureLevel: async () => null })
     ).toBeUndefined();
     expect(
-      await gate([true, true, true, true], fourAngles, { claim: async () => false })
+      await gate([true, true, true, true], fourAngles, {
+        claim: async () => 'global-bound' as const,
+      })
     ).toBeUndefined();
   });
 
   it('a throwing flag read or limit keeps the current rating, and spends nothing first', async () => {
-    const claim = vi.fn(async () => true);
+    const claim = vi.fn(async () => 'ok' as const);
     expect(
       await gate([true], [hosted(0)], { matureLevel: async () => null, claim })
     ).toBeUndefined();
@@ -134,6 +137,7 @@ describe('3D post gate with the v2 rater', () => {
           previewUrls: [hosted(0)],
           coverUrl: undefined,
           workflowId: 'wf-1',
+          oldNsfwLevel: undefined,
         },
         d
       )
@@ -151,9 +155,9 @@ describe('3D post gate with the v2 rater', () => {
       remember: async (id: string) => void seen.add(id),
     };
     expect(await gate([true], [hosted(0)], memory)).toMatch(/rated mature/);
-    expect(await gate([null], [hosted(0)], { ...memory, claim: async () => false })).toMatch(
-      /rated mature/
-    );
+    expect(
+      await gate([null], [hosted(0)], { ...memory, claim: async () => 'global-bound' as const })
+    ).toMatch(/rated mature/);
     // Rolled back (flag off): the remembered verdict no longer applies.
     expect(
       await gate([null], [hosted(0)], { ...memory, matureLevel: async () => null })
@@ -172,6 +176,7 @@ describe('3D post gate with the v2 rater', () => {
           previewUrls: five,
           coverUrl: undefined,
           workflowId: 'wf-1',
+          oldNsfwLevel: undefined,
         },
         d
       )
@@ -229,6 +234,7 @@ describe('3D post gate with the v2 rater', () => {
         previewUrls: fourAngles,
         coverUrl: undefined,
         workflowId: 'wf-9',
+        oldNsfwLevel: undefined,
       },
       d
     );
@@ -276,6 +282,7 @@ describe('3D post gate with the v2 rater', () => {
           previewUrls: [hosted(0), 'https://example.com/x.png'],
           coverUrl: undefined,
           workflowId: 'wf-1',
+          oldNsfwLevel: undefined,
         },
         d
       )
@@ -453,7 +460,7 @@ describe('3D post gate with a four-angle render', () => {
   });
 
   it("every rating of a render claims the limits; asking for the render claims none of the user's", async () => {
-    const claim = vi.fn<Model3dRatingV2Deps['claim']>(async () => true);
+    const claim = vi.fn<Model3dRatingV2Deps['claim']>(async () => 'ok' as const);
     const first = deps([false], {
       claim,
       submitPreview: async () => ({ workflowId: 'pv-1', state: { status: 'running' } }),
@@ -472,7 +479,7 @@ describe('3D post gate with a four-angle render', () => {
 
   it('a clear verdict on the same images is kept, so repeat passes call the rater once', async () => {
     let kept: string | null = null;
-    const claim = vi.fn<Model3dRatingV2Deps['claim']>(async () => true);
+    const claim = vi.fn<Model3dRatingV2Deps['claim']>(async () => 'ok' as const);
     const { rate, deps: d } = deps([false, false, false, false, false], {
       claim,
       rememberedClear: async () => kept,
@@ -829,6 +836,190 @@ describe('3D post gate with a four-angle render', () => {
   });
 });
 
+// One `model3d-rating-v2` event per rating call; the preview path adds one when it falls back.
+describe('the v2 rater verdict log', () => {
+  beforeEach(() => loggingMock.logToAxiom.mockClear());
+
+  const mesh = {
+    format: 'glb',
+    url: 'https://orchestration.civitai.com/v2/consumer/blobs/MESH-0.glb?sig=a&exp=2026-11-26T00:00:00Z',
+  };
+  const run = (
+    d: Model3dRatingV2Deps,
+    input: { primaryModel?: { format: string; url?: string }; previewUrls?: string[] } = {}
+  ) =>
+    rateModel3DByV2(
+      {
+        user,
+        req,
+        primaryModel: glb,
+        previewUrls: [hosted(0)],
+        coverUrl: undefined,
+        workflowId: 'wf-1',
+        oldNsfwLevel: 'pg13',
+        ...input,
+      },
+      d
+    );
+  const events = () =>
+    loggingMock.logToAxiom.mock.calls.map(
+      ([e]) => e as { name: string; type: string; payload: Record<string, unknown> }
+    );
+  const onlyEvent = () => {
+    expect(loggingMock.logToAxiom).toHaveBeenCalledTimes(1);
+    return events()[0];
+  };
+  const tooMany = () => new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'slow down' });
+
+  const failures: [string, Partial<Model3dRatingV2Deps>][] = [
+    ['level-error', { matureLevel: async () => null }],
+    ['level-error', { matureLevel: async () => Promise.reject(new Error('flipt down')) }],
+    ['global-bound', { claim: async () => 'global-bound' as const }],
+    ['claim-error', { claim: async () => Promise.reject(new Error('redis down')) }],
+    [
+      'claim-error',
+      {
+        claim: async () =>
+          Promise.reject(new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'x' })),
+      },
+    ],
+    ['rate-error', { rate: async () => Promise.reject(new Error('orchestrator down')) }],
+  ];
+
+  it.each(failures)(
+    'a %s failure logs failed, still returns clear and adds no block',
+    async (reason, overrides) => {
+      const { rate, deps: d } = deps([true], overrides);
+      expect(await run(d)).toBe('clear');
+      expect(onlyEvent().payload).toMatchObject({
+        outcome: 'failed',
+        reason,
+        oldNsfwLevel: 'pg13',
+      });
+      if (reason !== 'rate-error') expect(rate).not.toHaveBeenCalled();
+      loggingMock.logToAxiom.mockClear();
+      expect(
+        await getModel3DPostBlock(
+          {
+            primaryModel: glb,
+            effectiveNsfwLevel: 'pg13',
+            allowMatureContent: false,
+            user,
+            req,
+            previewUrls: [hosted(0)],
+            coverUrl: undefined,
+            workflowId: 'wf-1',
+          },
+          d
+        )
+      ).toBeUndefined();
+      // The gate passes the post's current rating through as the old level.
+      expect(onlyEvent().payload).toMatchObject({
+        outcome: 'failed',
+        reason,
+        oldNsfwLevel: 'pg13',
+      });
+    }
+  );
+
+  it('logs each verdict with what decided it', async () => {
+    const cases: [Model3dRatingV2Deps, Parameters<typeof run>[1], string, string, string][] = [
+      [deps([true]).deps, {}, 'mature', 'mature', 'rated'],
+      [deps([false], { remembered: async () => true }).deps, {}, 'mature', 'mature', 'remembered'],
+      [deps([false]).deps, {}, 'clear', 'clear', 'rated'],
+      [
+        deps([true], { rememberedClear: async () => clearStamp(2, [hosted(0)]) }).deps,
+        {},
+        'clear',
+        'clear',
+        'remembered',
+      ],
+      [
+        deps([false]).deps,
+        { previewUrls: ['https://example.com/a.png'] },
+        'unrateable',
+        'unrateable',
+        'url',
+      ],
+      [deps([false]).deps, { previewUrls: [] }, 'unrateable', 'unrateable', 'empty'],
+      [
+        deps([false], {
+          submitPreview: async () => ({ workflowId: 'pv-1', state: { status: 'running' } }),
+        }).deps,
+        { primaryModel: mesh },
+        'pending',
+        'pending',
+        'preview-running',
+      ],
+    ];
+    for (const [d, input, verdict, outcome, reason] of cases) {
+      loggingMock.logToAxiom.mockClear();
+      expect(await run(d, input)).toBe(verdict);
+      expect(onlyEvent().payload).toMatchObject({ outcome, reason, oldNsfwLevel: 'pg13' });
+    }
+  });
+
+  it("the user's own limit refusing logs blocked once, then still throws", async () => {
+    const { rate, deps: d } = deps([true], { claim: async () => Promise.reject(tooMany()) });
+    await expect(run(d)).rejects.toThrow('slow down');
+    expect(rate).not.toHaveBeenCalled();
+    expect(onlyEvent().payload).toMatchObject({
+      outcome: 'blocked',
+      reason: 'user-bound',
+      oldNsfwLevel: 'pg13',
+    });
+    loggingMock.logToAxiom.mockClear();
+    const render = deps([true], { claimPreviewUser: async () => Promise.reject(tooMany()) });
+    await expect(run(render.deps, { primaryModel: mesh })).rejects.toThrow('slow down');
+    expect(onlyEvent().payload).toMatchObject({ outcome: 'blocked', reason: 'user-bound' });
+  });
+
+  it('a render refused by the global window or failing logs the fallback before the verdict', async () => {
+    const refused = deps([false], { claimPreview: async () => null });
+    expect(await run(refused.deps, { primaryModel: mesh })).toBe('clear');
+    expect(events().map((e) => e.payload)).toMatchObject([
+      { outcome: 'preview-fallback', reason: 'preview-global-bound', rendered: false, angles: 1 },
+      { outcome: 'clear', reason: 'rated', rendered: false, angles: 1 },
+    ]);
+    const renderFailures: Partial<Model3dRatingV2Deps>[] = [
+      { submitPreview: async () => Promise.reject(new Model3dPreviewRejectedError({})) },
+      // A window that cannot be read is a failure, not a refusal.
+      { claimPreview: async () => Promise.reject(new Error('redis down')) },
+    ];
+    for (const overrides of renderFailures) {
+      loggingMock.logToAxiom.mockClear();
+      expect(await run(deps([false], overrides).deps, { primaryModel: mesh })).toBe('clear');
+      expect(events().map((e) => e.payload)).toMatchObject([
+        { outcome: 'preview-fallback', reason: 'preview-failed', rendered: false },
+        { outcome: 'clear', reason: 'rated', rendered: false },
+      ]);
+    }
+  });
+
+  it('a render that came back logs one verdict marked rendered, with the angles rated', async () => {
+    const { deps: d } = deps([false], {
+      submitPreview: async () => ({
+        workflowId: 'pv-1',
+        state: { status: 'done', urls: [10, 11, 12, 13].map(hosted) },
+      }),
+    });
+    expect(await run(d, { primaryModel: mesh })).toBe('clear');
+    expect(onlyEvent().payload).toMatchObject({ outcome: 'clear', rendered: true, angles: 4 });
+  });
+
+  it('carries only the agreed keys, and no media url', async () => {
+    await run(deps([true]).deps);
+    const event = onlyEvent();
+    expect(Object.keys(event).sort()).toEqual(['name', 'payload', 'type']);
+    expect(event).toMatchObject({ name: 'model3d-rating-v2', type: 'info' });
+    expect(Object.keys(event.payload).sort()).toEqual(
+      ['angles', 'oldNsfwLevel', 'outcome', 'reason', 'rendered', 'userId', 'workflowId'].sort()
+    );
+    expect(event.payload).toMatchObject({ workflowId: 'wf-1', userId: user.id });
+    expect(JSON.stringify(event)).not.toMatch(/https?:/);
+  });
+});
+
 describe('the four-angle render store', () => {
   const store = new Map<string, number | string>();
   beforeEach(() => {
@@ -860,6 +1051,13 @@ describe('the four-angle render store', () => {
     await model3dRatingV2Deps.releasePreview(key!);
     expect(store.get(key!)).toBe(2);
     vi.useRealTimers();
+  });
+
+  it('the global rating window refuses past its cap, and a refusal is not an error', async () => {
+    const { key, max } = MODEL3D_RATING_V2_GLOBAL_LIMIT;
+    store.set(key, max - 1);
+    expect(await model3dRatingV2Deps.claim(user, req)).toBe('ok');
+    expect(await model3dRatingV2Deps.claim(user, req)).toBe('global-bound');
   });
 
   it('a slot given back to a window that has gone leaves no key behind', async () => {

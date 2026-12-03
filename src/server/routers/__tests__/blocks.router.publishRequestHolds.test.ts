@@ -67,6 +67,7 @@ vi.mock('~/server/services/blocks/forgejo.service', () => forgejo);
 import { blocksRouter } from '../blocks.router';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { VERIFIED_REVIEW_BUILD } from '~/server/services/blocks/__tests__/review-build-gate.fixture';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 
 function fakeCtx(user: unknown) {
@@ -131,8 +132,91 @@ beforeEach(() => {
     submittedByUserId: 2,
     appBlockId: null,
     deployState: null,
-    deployDetail: null,
+    // The build gate: its review build passed, so the holds are what these cases exercise.
+    ...VERIFIED_REVIEW_BUILD,
   } as never);
+});
+
+// THE BUILD GATE at the router: the moderator's approve (the review page, Approve & next and any
+// API caller all send this procedure) refuses a version whose review build has not passed, with
+// the same PRECONDITION_FAILED a hold gets, and before anything is written.
+describe('blocks.approveRequest: the build gate', () => {
+  it.each([
+    ['still being checked', 'preview-building', null, /build check is still running/],
+    ['awaiting a build', null, null, /has not been built/],
+    [
+      "the app's own build failed",
+      'preview-build-failed',
+      '{"buildFailure":{"cause":"app"}}',
+      /build failed because of a problem in the app/,
+    ],
+    [
+      'a failure from before build checks',
+      'preview-failed',
+      '{"error":"review build failed"}',
+      /could not be checked/,
+    ],
+  ])(
+    '%s: refused with PRECONDITION_FAILED, before any write',
+    async (_label, deployState, deployDetail, message) => {
+      holdsTable([]);
+      dbMock.dbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+        id: 'pubreq_1',
+        status: 'pending',
+        slug: 'app-a',
+        version: '1.0.0',
+        manifest: {},
+        bundleKey: 'k',
+        forgejoCommitSha: null,
+        submittedByUserId: 2,
+        appBlockId: null,
+        deployState,
+        deployDetail,
+      } as never);
+      const caller = blocksRouter.createCaller(fakeCtx(mod) as never);
+      const err = await caller.approveRequest({ publishRequestId: 'pubreq_1' }).catch((e) => e);
+      expect(err).toBeInstanceOf(TRPCError);
+      expect(err.code).toBe('PRECONDITION_FAILED');
+      expect(err.message).toMatch(message);
+      expect(forgejo.commitFiles).not.toHaveBeenCalled();
+      expect(forgejo.createRepoFromTemplate).not.toHaveBeenCalled();
+      expect(dbMock.dbWrite.appBlockPublishRequest.update).not.toHaveBeenCalled();
+      expect(dbMock.dbWrite.appBlockPublishRequest.updateMany).not.toHaveBeenCalled();
+      expect(dbMock.dbWrite.oauthClient.create).not.toHaveBeenCalled();
+      // Refused before the review-holds read the CONTROL below observes.
+      expect(dbMock.dbWrite.$queryRaw).not.toHaveBeenCalled();
+    }
+  );
+
+  it('CONTROL: a passed build (a live preview) gets past the gate', async () => {
+    holdsTable([]);
+    dbMock.dbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+      id: 'pubreq_1',
+      status: 'pending',
+      slug: 'app-a',
+      version: '1.0.0',
+      manifest: {},
+      bundleKey: 'k',
+      forgejoCommitSha: null,
+      submittedByUserId: 2,
+      appBlockId: null,
+      deployState: 'preview-live',
+      deployDetail: null,
+    } as never);
+    const caller = blocksRouter.createCaller(fakeCtx(mod) as never);
+    const err = await caller.approveRequest({ publishRequestId: 'pubreq_1' }).catch((e) => e);
+    // POSITIVE: it got past the gate — the review-holds read, which approveRequest makes only
+    // after the build gate, ran. (It fails later on this fixture's minimal request.)
+    expect(
+      dbMock.dbWrite.$queryRaw.mock.calls.some((c: unknown[]) =>
+        Prisma.sql(c[0] as TemplateStringsArray, ...c.slice(1)).text.includes(
+          'app_publish_request_holds'
+        )
+      )
+    ).toBe(true);
+    expect(err?.code).not.toBe('PRECONDITION_FAILED');
+    expect(String(err?.message)).not.toMatch(/build check|has not been built|could not be checked/);
+  });
 });
 
 describe('blocks.approveRequest with an open review hold', () => {

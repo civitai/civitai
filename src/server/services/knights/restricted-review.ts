@@ -47,8 +47,8 @@ const BACKLOG_OPTIONS: EnqueueOptions = {
 /**
  * The restricted images Knights may review at `level`, newest first: restricted, unlocked, Scanned, servable to
  * players (published post, no hold or block: `servableImage`), and never asked about on the rating question, except
- * an item the close mode closed. One level per call: one level reads the restricted-image index backwards, several
- * do not. Scoped to `imageIds` or `postIds` when given.
+ * an item the close mode closed. Scoped to `imageIds` or `postIds` when given; otherwise the whole backlog, read a
+ * page of ids at a time (`backlogCandidates`).
  */
 export async function restrictedReviewCandidates(
   db: Kysely<DB>,
@@ -59,6 +59,7 @@ export async function restrictedReviewCandidates(
     postIds,
   }: { level: number; limit: number; imageIds?: number[]; postIds?: number[] }
 ): Promise<number[]> {
+  if (imageIds === undefined && postIds === undefined) return backlogCandidates(db, level, limit);
   if (imageIds?.length === 0 || postIds?.length === 0) return [];
   const rows = await readWithoutJit(db, (trx) =>
     trx
@@ -94,6 +95,42 @@ export async function restrictedReviewCandidates(
       .execute()
   );
   return rows.map((row) => row.id);
+}
+
+/**
+ * The backlog: restricted, unlocked ids at `level` read newest first from the restricted-image index, a page at a
+ * time, each page then scoped through the selector. Never run the selector unscoped: its filters let the planner
+ * combine the restricted index with whole-table indexes.
+ */
+async function backlogCandidates(db: Kysely<DB>, level: number, limit: number): Promise<number[]> {
+  const found: number[] = [];
+  let before: number | undefined;
+  while (found.length < limit) {
+    const page = await readWithoutJit(db, (trx) =>
+      trx
+        .selectFrom('Image')
+        .select('id')
+        .where('modelRestricted', '=', true)
+        .where('nsfwLevel', '=', level)
+        .where('nsfwLevelLocked', '=', false)
+        .$if(before !== undefined, (q) => q.where('id', '<', before!))
+        .orderBy('id', 'desc')
+        .limit(IMAGE_ID_PAGE)
+        .execute()
+    );
+    if (page.length === 0) break;
+    const ids = page.map((row) => row.id);
+    found.push(
+      ...(await restrictedReviewCandidates(db, {
+        level,
+        limit: limit - found.length,
+        imageIds: ids,
+      }))
+    );
+    if (page.length < IMAGE_ID_PAGE) break;
+    before = ids[ids.length - 1];
+  }
+  return found;
 }
 
 function enqueueAtPriorityZero(

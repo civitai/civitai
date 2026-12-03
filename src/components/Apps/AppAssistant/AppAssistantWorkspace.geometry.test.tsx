@@ -560,12 +560,15 @@ describe.each([
       ];
       // The site's own theme, whose popovers render in place (no portal), as on civitai.com.
       await renderAtViewport(
-        <MantineThemeProvider theme={siteTheme}>
-          <>
-            <AppAssistantWorkspace canPreview sandboxUrl={BASE} />
-            <DialogProvider />
-          </>
-        </MantineThemeProvider>,
+        // A viewer, as on the page: the workspace reads the session (the listing upload's hook).
+        <FixedSessionProvider user={{ id: 7, username: 'Zacx', isModerator: false }}>
+          <MantineThemeProvider theme={siteTheme}>
+            <>
+              <AppAssistantWorkspace canPreview sandboxUrl={BASE} />
+              <DialogProvider />
+            </>
+          </MantineThemeProvider>
+        </FixedSessionProvider>,
         viewport
       );
       await vi.waitFor(() =>
