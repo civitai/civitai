@@ -10,10 +10,12 @@ import {
 import clsx from 'clsx';
 import type { PointerEvent } from 'react';
 import { useRef } from 'react';
-import { useAudioPeaks } from '~/components/Audio/useAudioPeaks';
 import type { MusicAccent } from '~/components/MusicPlayer/music-accent';
 import { seekMusicPlayer } from '~/components/MusicPlayer/MusicPlayerAudio';
-import { SONG_WAVEFORM_PEAKS, SongWaveform } from '~/components/MusicPlayer/SongWaveform';
+import { useAudioPeaks } from '~/components/Audio/useAudioPeaks';
+import { SongWaveform } from '~/components/MusicPlayer/SongWaveform';
+import { SONG_WAVEFORM_PEAKS } from '~/shared/constants/song-waveform.constants';
+import { useStoredSongPeaks } from '~/components/MusicPlayer/useStoredSongPeaks';
 import { PlayerTooltip } from '~/components/MusicPlayer/MusicPlayerLayers';
 import { ACCENT_FILL, ACCENT_TEXT } from '~/components/MusicPlayer/music-accent';
 import { accentAt, dimmed } from '~/components/MusicPlayer/MusicPlayerParts';
@@ -27,8 +29,8 @@ import { useMusicPlayerStore, useMusicPlayheadStore } from '~/store/music-player
 import { formatPlaybackTime, playbackProgress, timeFromPointer } from '~/utils/audio-player';
 
 const SEEK_STEP_SECONDS = 5;
-// The waveform decode downloads the whole song: wait until it has played this long, so skipping
-// through songs costs nothing.
+// A song with no stored peaks is decoded from the whole file: wait until it has played this long,
+// so skipping through songs costs nothing.
 const WAVEFORM_AFTER_LISTENED_SEC = 1;
 
 export const hoverSurface = 'transition-colors hover:bg-gray-1 dark:hover:bg-dark-5';
@@ -158,7 +160,11 @@ export function Timeline({
       (s.playback?.listenedSec ?? 0) >= WAVEFORM_AFTER_LISTENED_SEC ||
       (s.playback?.startAtSec ?? 0) > 0
   );
-  const peaks = useAudioPeaks(url, SONG_WAVEFORM_PEAKS, sliderRef, { enabled: listened });
+  const loadStored = useStoredSongPeaks(track.id);
+  const peaks = useAudioPeaks(url, SONG_WAVEFORM_PEAKS, sliderRef, {
+    enabled: listened,
+    loadStored,
+  });
   const progress = playbackProgress(currentTime, duration);
   const played = playing ? ACCENT_FILL : accentAt(50);
   const timedComments = usePlayerTimedComments(track.id);
