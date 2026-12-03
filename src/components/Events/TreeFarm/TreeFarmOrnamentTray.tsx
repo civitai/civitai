@@ -15,10 +15,6 @@ import { orderOrnaments } from './tree-farm.utils';
 
 const VISIBLE_TILES = 5;
 
-/**
- * The ornaments under a tree. Pressing one drops it on the tree at a default spot, as a draft the
- * placer can drag; the draft's own Place button commits it.
- */
 export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
   const currentUser = useCurrentUser();
   const { data: mine } = useTreeFarmMine();

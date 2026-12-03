@@ -121,7 +121,7 @@ export function ImageStickerOverlay({
   );
 
   const all = byImage.get(imageId) ?? [];
-  // Off means off, pending included. The owner still finds a pending placement
+  // Off means off, pending included, except where `alwaysShow` is set. The owner still finds a pending placement
   // because the count chip counts it and toggles reveal — the fetch above stays
   // ungated so that total is right, which is the part the notification path
   // actually depends on.
