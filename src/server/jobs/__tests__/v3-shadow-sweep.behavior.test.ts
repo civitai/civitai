@@ -13,13 +13,15 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
 const db = { pg: null as unknown as PGlite };
 const OWNER = 11;
-const NOW = new Date('2027-06-01T04:40:00Z');
+// In the past: delete_expired_v3_predictions never deletes a row younger than retention by the database clock.
+const NOW = new Date('2026-06-01T04:40:00Z');
 const DAY = 24 * 60 * 60 * 1000;
 
 beforeAll(async () => {
   db.pg = await PGlite.create();
   await bootLabelStore(db.pg);
-  await db.pg.exec(`CREATE TABLE "Article" ("id" integer PRIMARY KEY, "userId" integer NOT NULL)`);
+  await db.pg.exec(`CREATE TABLE "Article" ("id" integer PRIMARY KEY, "userId" integer NOT NULL);
+    ALTER TABLE "Model" ADD COLUMN "status" text NOT NULL DEFAULT 'Published'`);
 });
 
 afterAll(async () => {
@@ -115,6 +117,19 @@ describe('sweepV3Shadow', () => {
     ]);
   });
 
+  it('never deletes a V3 row younger than retention, whatever cutoff the caller passes', async () => {
+    const realNow = Date.now();
+    // The seeded rows are dated NOW, past retention by the real clock.
+    await run(`TRUNCATE label_store.subject CASCADE`);
+    await submit(501, 'v3.s1.head', new Date(realNow - 181 * DAY));
+    await submit(501, 'v3.s3.head', new Date(realNow - DAY));
+    const deleted = await db.pg.query<{ n: number }>(
+      `SELECT label_store.delete_expired_v3_predictions(now() + interval '1 day') AS n`
+    );
+    expect(deleted.rows[0].n).toBe(1);
+    expect(await questionsOn(501)).toEqual(['v3.s3.head']);
+  });
+
   it('crosses pages, and deletes a refused subject only under its own type', async () => {
     await run(`INSERT INTO "Image" ("id", "userId", "url") VALUES (503, 12, 'u-503')`);
     await run(`INSERT INTO "Article" VALUES (501, 12)`);
@@ -196,7 +211,7 @@ describe('sweepV3Shadow', () => {
   it('fails the job when the last success is over 48h old, after sweeping erasures back past it', async () => {
     const last = new Date(NOW.getTime() - 10 * DAY);
     await db.pg.query(`SELECT label_store.erase_owner($1)`, [OWNER]);
-    // Outside the 7-day window, inside the gap.
+    // Inside the gap, before the 48h the run allows.
     await eraseAt(new Date(last.getTime() + DAY));
     await expect(sweepV3Shadow(deps(last))).rejects.toThrow(/over 48h ago/);
     expect(clickhouseDeletes).toEqual([[{ subjectType: 'image', subjectId: '501' }]]);

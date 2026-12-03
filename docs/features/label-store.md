@@ -131,8 +131,8 @@ question, `v3.<surface>.<head>`, never a human-labelled one, so they cannot move
   `v3_allowed(image_id)`, `v3_allowed_owner(user_id)` and `v3_subject_allowed(type, id)`, false when a leg cannot be
   read. An image must be
   scanned and pass the same held-media rule `training_examples` reads, through the views `v3_image_held` and
-  `v3_image_allowed` (readable by their owner only); every other type is judged by its owner and its own CSAM text
-  holds. `submit_prediction` refuses a V3 question on a subject not routed to `general`, whoever calls it.
+  `v3_image_allowed` (readable by their owner only); every other type is judged by its owner and its own holds,
+  and a model's text or training entry also by its model's and version's. `submit_prediction` refuses a V3 question on a subject not routed to `general`, whoever calls it.
 - `subject_owner(type, id)`: `submit_prediction` stores an owner for images, `training_entry`
   (`<ModelFile.id>:<entry blob id>`) and each `<domain>_text` type, so `erase_owner` reaches them.
 - `delete_predictions(sourceRef, limit)` (one run's undo, `scripts/v3-shadow-undo.ts`) and

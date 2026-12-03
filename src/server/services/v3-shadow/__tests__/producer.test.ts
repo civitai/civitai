@@ -194,6 +194,33 @@ describe('write', () => {
     expect(await defineV3Producer(DEF, deps).write(ROW)).toBe('restricted');
     expect(calls.insert).toEqual([]);
   });
+
+  it.each(['restricted', 'restricted_x'])(
+    'writes no ClickHouse row for a subject routed %s after label_store took it',
+    async (route) => {
+      // The sweep finds subjects only through label_store, so a row inserted after it ran would be orphaned.
+      const { deps, calls } = fakes({ subjectRoute: async () => route });
+      expect(await defineV3Producer(DEF, deps).write(ROW)).toBe('restricted');
+      expect(calls.submit).toHaveLength(1);
+      expect(calls.insert).toEqual([]);
+    }
+  );
+});
+
+describe('release', () => {
+  it("runs the release script on the reservation's day keys and spend", async () => {
+    const scripts: string[] = [];
+    const { deps, calls } = fakes({
+      evalScript: async (script, keys, args) => {
+        scripts.push(script);
+        calls.eval.push([...keys, ...args]);
+        return 0;
+      },
+    });
+    await defineV3Producer(DEF, deps).release({ day: '2027-05-31', spend: 5 });
+    expect(scripts).toEqual([RELEASE_SCRIPT]);
+    expect(calls.eval).toEqual([[...budgetKeys(DEF.name, '2027-05-31'), '5']]);
+  });
 });
 
 describe('callbackOpen', () => {

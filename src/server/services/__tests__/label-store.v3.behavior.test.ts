@@ -26,6 +26,8 @@ beforeAll(async () => {
   await bootLabelStore(db.pg);
   await db.pg.exec(`
     ALTER TABLE "Model" ADD COLUMN "userId" integer;
+    ALTER TABLE "Model" ADD COLUMN "status" text NOT NULL DEFAULT 'Published';
+    ALTER TABLE "ModelVersion" ADD COLUMN "status" text NOT NULL DEFAULT 'Published';
     CREATE TABLE "ModelFile" ("id" integer PRIMARY KEY, "modelVersionId" integer NOT NULL);
     CREATE TABLE "Article" ("id" integer PRIMARY KEY, "userId" integer NOT NULL);
     CREATE TABLE "Bounty" ("id" integer PRIMARY KEY, "userId" integer);
@@ -491,11 +493,35 @@ describe('v3_image_held and the held-media legs', () => {
     expect(await allowed()).toBe(false);
   });
 
+  it("binds the views to public, whatever the applier's search_path", async () => {
+    await run(`CREATE SCHEMA IF NOT EXISTS shadow;
+               CREATE TABLE IF NOT EXISTS shadow."Image" ("id" integer PRIMARY KEY);
+               SET search_path = shadow, public`);
+    try {
+      await run(readFileSync(V3_SHADOW_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
+    } finally {
+      await run(`RESET search_path`);
+    }
+    const schemas = await db.pg.query<{ nspname: string }>(
+      `SELECT DISTINCT n.nspname FROM pg_rewrite r
+       JOIN pg_depend d ON d.objid = r.oid
+       JOIN pg_class c ON c.oid = d.refobjid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE r.ev_class IN ('label_store.v3_image_held'::regclass, 'label_store.v3_image_allowed'::regclass)
+       ORDER BY 1`
+    );
+    expect(schemas.rows.map((r) => r.nspname)).toEqual(['label_store', 'public']);
+  });
+
   it.each(['v3_image_held', 'v3_image_allowed'])(
     '%s is readable by no role but its owner',
     async (view) => {
       await run(`DO $$ BEGIN CREATE ROLE v3_reader; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
-               GRANT USAGE ON SCHEMA label_store TO v3_reader`);
+               GRANT USAGE ON SCHEMA label_store TO v3_reader;
+               GRANT SELECT ON label_store.${view} TO v3_reader;
+               GRANT EXECUTE ON FUNCTION label_store.v3_text_held(text, text) TO v3_reader`);
+      // A grant such as default privileges give is taken away when the migration runs.
+      await run(readFileSync(V3_SHADOW_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
       // The control: the owner reads it.
       expect((await db.pg.query(`SELECT "imageId" FROM label_store.${view}`)).rows).toHaveLength(1);
       await run(`SET ROLE v3_reader`);
@@ -503,6 +529,9 @@ describe('v3_image_held and the held-media legs', () => {
         await expect(db.pg.query(`SELECT 1 FROM label_store.${view}`)).rejects.toThrow(
           new RegExp(`permission denied for (view|table|relation) ${view}`)
         );
+        await expect(
+          db.pg.query(`SELECT label_store.v3_text_held('article_text', '1')`)
+        ).rejects.toThrow(/permission denied for function v3_text_held/);
       } finally {
         await run(`RESET ROLE`);
       }
@@ -545,6 +574,52 @@ describe('v3_text_held', () => {
     }
   );
 
+  // Minor-class models and versions route restricted, never general (the V3 router ruling and the 11/19 minor rule):
+  // the same signals the image rule reads, so all three subject types follow one rule.
+  const model = () =>
+    run(`INSERT INTO "Model" ("id", "userId") VALUES (7, ${OWNER});
+         INSERT INTO "ModelVersion" ("id", "modelId") VALUES (8, 7), (18, 7);
+         INSERT INTO "ModelFile" VALUES (9, 8), (19, 18);`);
+
+  it.each(MINOR_UNPUBLISH_REASONS)(
+    'refuses the training entries of a version unpublished as %s under a clean model',
+    async (reason) => {
+      await model();
+      expect(await subjectAllowed('training_entry', '9:blob-1')).toBe(true);
+      await run(`UPDATE "ModelVersion" SET "status" = 'UnpublishedViolation',
+                 "meta" = '{"unpublishedReason": "${reason}"}' WHERE "id" = 8`);
+      expect(await subjectAllowed('training_entry', '9:blob-1')).toBe(false);
+      expect(await subjectAllowed('training_entry', '19:blob-1')).toBe(true);
+      expect(await subjectAllowed('model_text', '7')).toBe(true);
+    }
+  );
+
+  it.each([
+    ['no reason', `'{}'`],
+    ['a reason that is not a string', `'{"unpublishedReason": 1}'`],
+    ['no meta', 'NULL'],
+  ])('refuses a version taken down for a violation with %s', async (_, meta) => {
+    await model();
+    await run(
+      `UPDATE "ModelVersion" SET "status" = 'Unpublished', "meta" = ${meta} WHERE "id" = 8`
+    );
+    // The control: an owner's own unpublish carries no reason and holds nothing.
+    expect(await subjectAllowed('training_entry', '9:blob-1')).toBe(true);
+    await run(`UPDATE "ModelVersion" SET "status" = 'UnpublishedViolation' WHERE "id" = 8`);
+    expect(await subjectAllowed('training_entry', '9:blob-1')).toBe(false);
+  });
+
+  it.each(['minor', 'poi'])(
+    'refuses the text and training entries of a model marked %s',
+    async (flag) => {
+      await model();
+      expect(await subjectAllowed('model_text', '7')).toBe(true);
+      await run(`UPDATE "Model" SET "${flag}" = true`);
+      expect(await subjectAllowed('model_text', '7')).toBe(false);
+      expect(await subjectAllowed('training_entry', '9:blob-1')).toBe(false);
+    }
+  );
+
   it("refuses a training entry under its model's CSAM text hold, and one whose file is gone", async () => {
     await run(`INSERT INTO "Model" ("id", "userId") VALUES (7, ${OWNER});
                INSERT INTO "ModelVersion" ("id", "modelId") VALUES (8, 7);
@@ -554,10 +629,8 @@ describe('v3_text_held', () => {
     expect(await subjectAllowed('training_entry', '9:blob-1')).toBe(false);
   });
 
-  it('restates the shared CSAM text-hold test and minor unpublish reasons', () => {
+  it('restates the shared CSAM text-hold test', () => {
     const migration = readFileSync(V3_SHADOW_MIGRATION, 'utf8');
-    const reasons = MINOR_UNPUBLISH_REASONS.map((r) => `'${r}'`).join(', ');
-    expect(migration).toContain(`IN (${reasons})`);
     expect(migration.split(liveCsamTextHoldText('h')).length - 1).toBe(2);
   });
 });

@@ -21,11 +21,14 @@ CREATE TABLE IF NOT EXISTS default.v3ShadowPredictions
   scores Map(String, Float32),         -- every class's probability
   v1Value String,                      -- V1's answer in the head's class names, '' when it has none
   workflowId String,
-  createdAt DateTime64(3, 'UTC')
+  createdAt DateTime64(3, 'UTC'),
+  INDEX sourceRef_idx sourceRef TYPE set(100) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(createdAt)
 PARTITION BY toYYYYMM(createdAt)
-ORDER BY (sourceRef, subjectType, subjectId, question)
+-- Subject first: the nightly sweep deletes by (subjectType, subjectId), and the key lets those deletes skip granules
+-- that hold none of the page's subjects. A run's undo, deleting by sourceRef, is rare and reads the skip index.
+ORDER BY (subjectType, subjectId, sourceRef, question)
 TTL toDateTime(createdAt) + INTERVAL 180 DAY;
 
 -- Rows of one run still present (the undo's read-back polls this until 0):

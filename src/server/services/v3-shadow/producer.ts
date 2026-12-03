@@ -312,6 +312,13 @@ export function defineV3Producer(def: V3ProducerDef, deps: V3ProducerDeps = defa
         });
       return status;
     }
+    // The sweep finds subjects only through label_store: one that left general after submit, and was swept before
+    // this insert, would keep its ClickHouse row. The label_store row stays for the next sweep to remove.
+    const route = await deps.subjectRoute(row.subjectType, row.subjectId).catch(() => 'restricted');
+    if (route !== 'general') {
+      count('write', 'restricted');
+      return 'restricted';
+    }
     try {
       await deps.insertRow({
         sourceRef,

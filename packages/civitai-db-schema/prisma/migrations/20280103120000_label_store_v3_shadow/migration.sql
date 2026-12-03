@@ -12,11 +12,17 @@
 -- - predictions_feed and changes_feed leave out V3 questions.
 --
 -- Apply MANUALLY, per environment, as the owner of the label_store schema, after 20271231210400. Re-runnable.
--- CREATE OR REPLACE keeps the owner and grants of submit_prediction and of the two views. The new routines are
--- revoked from PUBLIC below and granted by the apply package, per environment: to the main app's role, EXECUTE on
--- v3_route, delete_v3_subject_predictions, v3_subject_page, delete_expired_v3_predictions and v3_erased_page (the
--- producers and the nightly sweep); to the moderator app's role, EXECUTE on v3_route.
--- delete_predictions is for an operator running the undo.
+-- CREATE OR REPLACE keeps the owner and grants of submit_prediction. The new routines are revoked from PUBLIC below
+-- and granted by the apply package, per environment: to the main app's role, EXECUTE on v3_route,
+-- delete_v3_subject_predictions, v3_subject_page, delete_expired_v3_predictions and v3_erased_page (the producers and
+-- the nightly sweep); to the moderator app's role, EXECUTE on v3_route. delete_predictions is for an operator running
+-- the undo. The two views and every other routine here lose any grant but their owner's, default privileges included.
+-- After the grants, check that only the owner and superusers hold anything more:
+--   SELECT r.rolname, o.obj FROM pg_roles r, (VALUES ('label_store.v3_image_held'), ('label_store.v3_image_allowed')) o(obj)
+--   WHERE has_table_privilege(r.oid, o.obj, 'SELECT');
+--   SELECT r.rolname, p.oid::regprocedure FROM pg_roles r, pg_proc p
+--   WHERE p.pronamespace = 'label_store'::regnamespace AND has_function_privilege(r.oid, p.oid, 'EXECUTE')
+--     AND (p.proname LIKE 'v3\_%' OR p.proname LIKE 'delete\_%' OR p.proname IN ('int_id', 'subject_owner'));
 --
 -- The three indexes at the end are CONCURRENTLY: run them outside a transaction, after the rest.
 
@@ -108,7 +114,9 @@ $$;
 -- Images V3 may score by the site's held-media rule: the generated labelStoreHeldSql and labelStoreImageFlagsSql
 -- (apps/knights/src/lib/server/image-gate.ts), the same SQL training_examples reads. label-store-flags.test.ts fails if
 -- this copy differs: regenerate it rather than editing it here. Created here so its names bind to public now, not at
--- call time under a definer's search_path. Readable by its owner only: it lists held images.
+-- call time under a definer's search_path; the SET below binds them to public whatever the applier's search_path.
+-- Readable by its owner only: it lists held images.
+SET search_path = pg_catalog, public, pg_temp;
 CREATE OR REPLACE VIEW label_store.v3_image_held AS
 SELECT img."id" AS "imageId",
   COALESCE(
@@ -309,7 +317,6 @@ SELECT img."id" AS "imageId",
 -- end generated
   , false) AS "notHeld"
 FROM public."Image" img;
-REVOKE ALL ON label_store.v3_image_held FROM PUBLIC;
 
 -- An image V3 may score: scanned, not excluded by the site's CSAM rule (image_excluded), not held by the site's
 -- held-media rule (v3_image_held), its owner allowed, and no image sharing its url held or unscanned. A view, so the sweep judges a page of images in one
@@ -334,7 +341,7 @@ SELECT i."id" AS "imageId",
   ) AS "allowed"
 FROM public."Image" i
 JOIN label_store.v3_image_held h ON h."imageId" = i."id";
-REVOKE ALL ON label_store.v3_image_allowed FROM PUBLIC;
+RESET search_path;
 
 CREATE OR REPLACE FUNCTION label_store.v3_allowed(p_image_id INTEGER)
 RETURNS BOOLEAN
@@ -346,10 +353,26 @@ AS $$
   SELECT COALESCE((SELECT a."allowed" FROM label_store.v3_image_allowed a WHERE a."imageId" = p_image_id), false)
 $$;
 
+-- A model or version taken down as a minor: a minor unpublish reason (MINOR_UNPUBLISH_REASONS,
+-- packages/civitai-shared/src/held-url.ts), or a violation take-down whose reason is missing or not a string.
+CREATE OR REPLACE FUNCTION label_store.v3_unpublished_minor(p_status TEXT, p_meta JSONB)
+RETURNS BOOLEAN
+LANGUAGE sql
+IMMUTABLE
+SET search_path = label_store, pg_temp
+AS $$
+  SELECT COALESCE(
+    p_meta ->> 'unpublishedReason' IN ('mature-underage', 'photo-real-underage')
+      OR (p_status = 'UnpublishedViolation' AND jsonb_typeof(p_meta -> 'unpublishedReason') IS DISTINCT FROM 'string'),
+    false
+  )
+$$;
+
 -- A text or training subject held by its own state: a live CSAM text hold on the entity, or, for a model's text or a
--- training entry, a live CSAM text hold on the model or a minor unpublish reason (MINOR_UNPUBLISH_REASONS,
--- packages/civitai-shared/src/held-url.ts). The hold test is liveCsamTextHoldText('h') from the same file;
--- label-store.v3.behavior.test.ts pins both. Comic and Model3D text have no text-scan hold type: owner legs only.
+-- training entry, a live CSAM text hold on the model, a model marked minor or poi (as the image rule reads it), or a
+-- model or, for a training entry, its version taken down as a minor (v3_unpublished_minor). A missing model, version
+-- or file is held. The hold test is liveCsamTextHoldText('h') from held-url.ts; label-store.v3.behavior.test.ts pins
+-- it. Comic and Model3D text have no text-scan hold type: owner legs only.
 CREATE OR REPLACE FUNCTION label_store.v3_text_held(p_subject_type TEXT, p_subject_id TEXT)
 RETURNS BOOLEAN
 LANGUAGE plpgsql
@@ -366,6 +389,7 @@ DECLARE
     WHEN 'challenge_text' THEN 'Challenge' WHEN 'crucible_text' THEN 'Crucible'
     WHEN 'collection_text' THEN 'Collection' WHEN 'storyline_text' THEN 'Storyline' END;
   v_model INTEGER;
+  v_version_held BOOLEAN;
 BEGIN
   IF v_id IS NULL THEN
     RETURN true;
@@ -373,11 +397,11 @@ BEGIN
   IF p_subject_type = 'model_text' THEN
     v_model := v_id;
   ELSIF p_subject_type = 'training_entry' THEN
-    v_model := (
-      SELECT v."modelId" FROM public."ModelFile" f JOIN public."ModelVersion" v ON v."id" = f."modelVersionId"
-      WHERE f."id" = v_id
-    );
-    IF v_model IS NULL THEN
+    SELECT v."modelId", label_store.v3_unpublished_minor(v."status"::text, v."meta")
+    INTO v_model, v_version_held
+    FROM public."ModelFile" f JOIN public."ModelVersion" v ON v."id" = f."modelVersionId"
+    WHERE f."id" = v_id;
+    IF v_model IS NULL OR v_version_held IS NOT FALSE THEN
       RETURN true;
     END IF;
   END IF;
@@ -392,9 +416,10 @@ BEGIN
         WHERE h."entityType" = 'Model' AND h."entityId" = v_model
           AND (h.label = 'csam' AND h.status IN ('Pending', 'Confirmed'))
       )
-      OR EXISTS (
+      OR NOT EXISTS (
         SELECT 1 FROM public."Model" m
-        WHERE m."id" = v_model AND m."meta" ->> 'unpublishedReason' IN ('mature-underage', 'photo-real-underage')
+        WHERE m."id" = v_model AND m."minor" IS FALSE AND m."poi" IS FALSE
+          AND NOT label_store.v3_unpublished_minor(m."status"::text, m."meta")
       )
     ));
 END;
@@ -538,7 +563,8 @@ AS $$
   ORDER BY s."id"
 $$;
 
--- Deletes up to 5000 V3 predictions made before p_before; loop until it returns 0.
+-- Deletes up to 5000 V3 predictions made before p_before, and never any younger than the 180-day retention; loop
+-- until it returns 0.
 CREATE OR REPLACE FUNCTION label_store.delete_expired_v3_predictions(p_before TIMESTAMPTZ)
 RETURNS INTEGER
 LANGUAGE sql
@@ -547,7 +573,7 @@ SET search_path = label_store, pg_temp
 AS $$
   SELECT label_store.delete_v3_predictions(ARRAY(
     SELECT p."id" FROM label_store.prediction p
-    WHERE p."question" LIKE 'v3.%' AND p."predictedAt" < p_before
+    WHERE p."question" LIKE 'v3.%' AND p."predictedAt" < least(p_before, now() - interval '180 days')
     LIMIT 5000
   ))
 $$;
@@ -645,6 +671,7 @@ REVOKE EXECUTE ON FUNCTION
   label_store.subject_owner(TEXT, TEXT),
   label_store.v3_allowed_owner(INTEGER),
   label_store.v3_allowed(INTEGER),
+  label_store.v3_unpublished_minor(TEXT, JSONB),
   label_store.v3_text_held(TEXT, TEXT),
   label_store.v3_subject_allowed(TEXT, TEXT),
   label_store.v3_route(TEXT, TEXT),
@@ -655,6 +682,36 @@ REVOKE EXECUTE ON FUNCTION
   label_store.delete_expired_v3_predictions(TIMESTAMPTZ),
   label_store.v3_erased_page(TIMESTAMPTZ, TEXT, TEXT, INTEGER)
 FROM PUBLIC;
+
+-- REVOKE ... FROM PUBLIC does not undo a grant that default privileges gave a role. The two views and the routines
+-- the apply package grants nothing on lose every grant but their owner's.
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT format('TABLE %s', c.oid::regclass) AS obj, a.grantee
+    FROM pg_class c, aclexplode(c.relacl) a
+    WHERE c.oid IN ('label_store.v3_image_held'::regclass, 'label_store.v3_image_allowed'::regclass)
+      AND a.grantee <> c.relowner
+    UNION
+    SELECT format('FUNCTION %s', f.oid::regprocedure), a.grantee
+    FROM pg_proc f, aclexplode(f.proacl) a
+    WHERE f.oid IN (
+        'label_store.int_id(text)'::regprocedure, 'label_store.subject_owner(text, text)'::regprocedure,
+        'label_store.v3_allowed_owner(integer)'::regprocedure, 'label_store.v3_allowed(integer)'::regprocedure,
+        'label_store.v3_unpublished_minor(text, jsonb)'::regprocedure,
+        'label_store.v3_text_held(text, text)'::regprocedure, 'label_store.v3_subject_allowed(text, text)'::regprocedure,
+        'label_store.delete_v3_predictions(bigint[])'::regprocedure,
+        'label_store.delete_predictions(text, integer)'::regprocedure
+      )
+      AND a.grantee <> f.proowner
+  LOOP
+    EXECUTE format('REVOKE ALL ON %s FROM %s', r.obj,
+      CASE WHEN r.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(r.grantee)) END);
+  END LOOP;
+END;
+$$;
 
 -- Run outside a transaction. All three are empty until a V3 producer writes. The sweep pages V3 subjects by the
 -- first and finds expired predictions by the second; delete_v3_predictions finds change rows by the third.

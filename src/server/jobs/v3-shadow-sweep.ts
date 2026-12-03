@@ -10,8 +10,8 @@ import {
 
 /** How long V3 predictions live in label_store; the ClickHouse table's TTL matches. */
 const V3_RETENTION_DAYS = 180;
-/** Erasures read back this far each run; a ClickHouse delete is idempotent, so the overlap is harmless. */
-const V3_ERASURE_WINDOW_DAYS = 7;
+/** Erasures are read from this long before the last success (or first attempt); a ClickHouse delete is idempotent. */
+const V3_ERASURE_OVERLAP_DAYS = 2;
 /** A gap between successful runs longer than this fails the job. */
 const V3_MAX_GAP_HOURS = 48;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -77,8 +77,7 @@ export async function sweepV3Shadow(deps: V3SweepDeps) {
   }
 
   // Reaches back over any gap, so nothing is missed; the gap still fails the run below.
-  const windowStart = new Date(now.getTime() - V3_ERASURE_WINDOW_DAYS * DAY_MS);
-  const since = last < windowStart ? new Date(last.getTime() - DAY_MS) : windowStart;
+  const since = new Date(last.getTime() - V3_ERASURE_OVERLAP_DAYS * DAY_MS);
   let erased = 0;
   for (let after: V3Subject = { subjectType: '', subjectId: '' }; ; ) {
     const page = await erasedV3SubjectPage(db, since, after, pageSize);
