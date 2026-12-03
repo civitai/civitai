@@ -756,10 +756,11 @@ var computeFallbackReasons = []string{"deadline", "canceled", "panic"}
 // the request alone does not decide (so not RequestFallbackReasons, nor the request-determined class an
 // external consumer subtracts): an API key's scope, which is key state, decides them. On
 // image.getInfinite, a malformed envelope on the refused-Origin path with a scoped key
-// (originKeyEnvelope, FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS): seeded so the switch's first such
-// hand-back is an increase from 0.
+// (originKeyEnvelope, FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS), and the same shape on model.getAll
+// (FEED_GO_GETALL_SERVE_CREDENTIAL): seeded so the switch's first such hand-back is an increase from 0.
 var keyStateFallbackReasons = map[string][]string{
-	EndpointInfinite: {"infinite-key-scope-envelope"},
+	EndpointInfinite:    {"infinite-key-scope-envelope"},
+	EndpointModelGetAll: {"getall-key-scope-envelope"},
 }
 
 // RequestFallbackReasons is, per public route, every fallback reason the request alone decides (its

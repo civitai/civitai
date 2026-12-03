@@ -70,6 +70,7 @@ import {
   withReviewForViewer,
   isLevelShownOnDomain,
   ownerMediaAllowedWhere,
+  notHeldForReviewWhere,
   type RestrictableImage,
 } from '~/server/common/image-visibility';
 import {
@@ -1359,6 +1360,9 @@ export const comicsRouter = router({
                           imageNotRestrictedWhere({ viewerId: ctx.user.id }),
                           // The thumbnail is media: a blocked panel gives none to its owner.
                           actsAsModerator(ctx) ? {} : ownerMediaAllowedWhere(),
+                          notHeldForReviewWhere(
+                            isSessionOrFullUserKey(ctx) ? ctx.user.id : undefined
+                          ),
                         ],
                       },
                     },

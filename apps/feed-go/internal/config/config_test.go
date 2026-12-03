@@ -665,11 +665,13 @@ func TestLoadHandBackSwitchesDefaultOff(t *testing.T) {
 		"FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT",
 		"FEED_GO_INFINITE_SERVE_CREDENTIAL",
 		"FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS",
+		"FEED_GO_GETALL_SERVE_CREDENTIAL",
 	}
 	read := func(c *Config) []bool {
 		return []bool{c.InfiniteAnswerFeedUnavailableNoTime, c.InfiniteServeCollectionContributor, c.V1ImagesIgnoreUnknownKeys,
 			c.InfiniteAnswerFeedRefused, c.InfiniteServeUsernameMiss, c.InfiniteAnswerInputSort,
-			c.InfiniteServeIncludeMetaSelect, c.InfiniteServeCredential, c.InfiniteServeCredentialPaths}
+			c.InfiniteServeIncludeMetaSelect, c.InfiniteServeCredential, c.InfiniteServeCredentialPaths,
+			c.GetAllServeCredential}
 	}
 	for _, n := range names {
 		t.Setenv(n, "")

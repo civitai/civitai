@@ -115,6 +115,8 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.InfiniteAnswerInputSort
 	case nodeanswer.InfiniteKeyScope:
 		return s.InfiniteServeCredential
+	case nodeanswer.GetAllKeyScope:
+		return s.GetAllServeCredential
 	case nodeanswer.SearchBanned:
 		return s.SearchAnswerBanned
 	}
@@ -548,6 +550,9 @@ func (s *Server) answerTRPCFixed(ctx context.Context, span trace.Span, start tim
 		// The app's own BAD_REQUEST / NOT_FOUND (answerWithoutFeed's, getAllImagesIndex's), the input
 		// schema's BAD_REQUEST with this service's message, and enforceTokenScope's FORBIDDEN (its own
 		// message).
+		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
+	case a.Kind == nodeanswer.GetAllKeyScope && endpoint == EndpointModelGetAll:
+		// enforceTokenScope's FORBIDDEN, its own message, ahead of model.getAll's input schema.
 		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
 	case a.Kind == nodeanswer.GallerySort && endpoint == EndpointAsPosts:
 		// The app's own BAD_REQUEST, message included (answerWithoutFeed's throwBadRequestError).

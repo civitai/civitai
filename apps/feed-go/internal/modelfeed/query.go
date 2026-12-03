@@ -25,7 +25,11 @@ type PageQuery struct {
 	PeriodCutoff  time.Time
 	BrowsingLevel int
 	// ViewerID is the session user (0 = signed out: bound as NULL, as Node binds `undefined`).
-	ViewerID     int
+	ViewerID int
+	// KeyUser: ViewerID is an API key's user read without the owner's view (Viewer.KeyUser):
+	// ownerViewOrModerator(sessionUser, ownerView) is no one, so the taken-down, poi and minor clauses
+	// carve out no owner (ownerViewerID); the other clauses still read ViewerID.
+	KeyUser      bool
 	IsModerator  bool
 	Archived     bool
 	DisablePoi   bool
@@ -448,17 +452,17 @@ func (q *PageQuery) Build() (SQL, error) {
 	// owner's and moderators' alone.
 	if !q.IsModerator {
 		withheld := `(` + p + `."mode" IS DISTINCT FROM 'TakenDown'::"ModelModifier"`
-		if q.ViewerID != 0 {
+		if q.ownerViewerID() != 0 {
 			withheld += ` OR mm."userId" = ` + withheldViewerSlot
 		}
 		and = append(and, withheld+`)`)
 	}
 	if q.DisablePoi {
-		and = append(and, `(`+p+`."poi" = false OR mm."userId" = `+b.viewer(q.ViewerID)+`)`)
+		and = append(and, `(`+p+`."poi" = false OR mm."userId" = `+b.viewer(q.ownerViewerID())+`)`)
 	}
 	if q.DisableMinor {
-		if q.ViewerID != 0 {
-			and = append(and, `(`+p+`."minor" = false OR mm."userId" = `+b.arg(q.ViewerID)+`)`)
+		if owner := q.ownerViewerID(); owner != 0 {
+			and = append(and, `(`+p+`."minor" = false OR mm."userId" = `+b.arg(owner)+`)`)
 		} else {
 			and = append(and, p+`."minor" = false`)
 		}
@@ -886,9 +890,19 @@ func (q *PageQuery) Build() (SQL, error) {
 	// Bound last, so the clause leaves every other placeholder's number as it was. A split cursor
 	// puts the WHERE in both UNION ALL branches: one bind, every occurrence.
 	if strings.Contains(text, withheldViewerSlot) {
-		text = strings.ReplaceAll(text, withheldViewerSlot, b.arg(q.ViewerID))
+		text = strings.ReplaceAll(text, withheldViewerSlot, b.arg(q.ownerViewerID()))
 	}
 	return SQL{Text: text, Args: b.args}, nil
+}
+
+// ownerViewerID is moderationOwnerId (getModelsRaw: ownerViewOrModerator(sessionUser, ownerView)?.id),
+// the owner the taken-down, poi and minor clauses carve out: the viewer, or no one (0) for a key user.
+// A moderator's key user has no moderator rights left (IsModerator false), so it is no one too.
+func (q PageQuery) ownerViewerID() int {
+	if q.KeyUser {
+		return 0
+	}
+	return q.ViewerID
 }
 
 func contains(list []string, s string) bool {

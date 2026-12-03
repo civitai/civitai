@@ -163,6 +163,14 @@ type Viewer struct {
 	IsModerator bool
 	// CanSeeSongs is Node's canSeeSongs: a moderator, or the `music` flag is on for the viewer.
 	CanSeeSongs bool
+	// KeyUser: the viewer is an API key's user read without the owner's view (credentialViews: any key
+	// but a full-scope personal one; withModeratorRightsFor has already cleared IsModerator). As
+	// getModelsFeed reads such a key (modelFeedQueryOptions' `heldViewer: isSessionOrFullUserKey(ctx)`,
+	// getModelsRaw's `ownerView`): the owner's carve-outs of the taken-down, poi and minor clauses
+	// (ownerViewOrModerator) and of the showcase hold (`holdExempt`) are no one's; every other read of
+	// the user's id (hidden, followed, collections, excluded tags, metric privacy, the image filter) is
+	// the session's.
+	KeyUser bool
 }
 
 // Request is one call.
@@ -624,6 +632,8 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		Pending: in.Pending, PoiOnly: in.PoiOnly, MinorOnly: in.MinorOnly,
 		PriceMin: in.PriceMin, PriceMax: in.PriceMax,
 	}
+	// getModelsRaw's `ownerView` (modelFeedQueryOptions' heldViewer): false for a key user.
+	q.KeyUser = viewer != nil && viewer.KeyUser
 	if in.Period != "AllTime" && in.PeriodMode != "stats" {
 		q.PeriodCutoff = decreaseDate(now, in.Period)
 	}
@@ -1003,6 +1013,12 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 	if viewer != nil {
 		viewerID, isMod, canSeeSongs = viewer.ID, viewer.IsModerator, viewer.CanSeeSongs
 	}
+	// holdExempt (`heldViewer ? user : undefined`): the owner whose own showcase is not held; nobody for
+	// a key user.
+	holdExempt := viewerID
+	if viewer != nil && viewer.KeyUser {
+		holdExempt = 0
+	}
 	var versionIDs []int
 	for _, it := range items {
 		if !it.withheld() {
@@ -1029,7 +1045,7 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 			if levels, err = showcaseHeldLevels(ctx, d.holdGallery(), items); err != nil {
 				return nil, err
 			}
-			images = holdForViewer(images, items, levels, viewerID)
+			images = holdForViewer(images, items, levels, holdExempt)
 		}
 	}
 	// sameVersionOnly: `!!input.baseModels?.length || !!input.hidePaid`.
@@ -1043,7 +1059,7 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 				return nil, err
 			}
 		}
-		covers = holdCovers(covers, items, levels, viewerID)
+		covers = holdCovers(covers, items, levels, holdExempt)
 	}
 
 	// Metric privacy: the owners' defaults (read with the page), then the memberships of the owners

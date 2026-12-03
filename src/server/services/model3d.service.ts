@@ -145,9 +145,10 @@ const detailForDisplay = <
   T extends { thumbnailImage: WrittenImage | null; sourceImage: WrittenImage | null }
 >(
   row: T,
-  user: Pick<SessionUser, 'id' | 'isModerator'>
+  user: Pick<SessionUser, 'id' | 'isModerator'>,
+  asOwner: boolean
 ): T => {
-  const view = model3dView({ asOwner: true, asModerator: !!user.isModerator });
+  const view = model3dView({ asOwner, asModerator: !!user.isModerator });
   const shown = <I extends WrittenImage>(image: I | null) =>
     image && isClearOfReviewHold(image, user.id, view) ? forDisplay(image) : null;
   return { ...row, thumbnailImage: shown(row.thumbnailImage), sourceImage: shown(row.sourceImage) };
@@ -820,9 +821,12 @@ export const getModel3DLicenses = async () => {
 export const upsertModel3D = async ({
   input,
   user,
+  asOwner = false,
 }: {
   input: UpsertModel3DInput;
   user: SessionUser;
+  /** `isSessionOrFullUserKey(ctx)`: the returned row keeps the caller's own held image. */
+  asOwner?: boolean;
 }) => {
   const isModerator = !!user.isModerator;
   const { id, tagIds, tagNames, generationParams, meta, ...data } = input;
@@ -988,7 +992,7 @@ export const upsertModel3D = async ({
         await queueNsfwRecomputeOnThumbnailChange(row.id, tx);
         return row;
       });
-      return detailForDisplay(updated, user);
+      return detailForDisplay(updated, user, asOwner);
     }
 
     // Create — name + licenseId are required (handled by zod). Status defaults to Draft.
@@ -1009,7 +1013,7 @@ export const upsertModel3D = async ({
       return row;
     });
 
-    return detailForDisplay(created, user);
+    return detailForDisplay(created, user, asOwner);
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     if (
@@ -1029,9 +1033,12 @@ export const upsertModel3D = async ({
 export const publishModel3D = async ({
   input,
   user,
+  asOwner = false,
 }: {
   input: PublishModel3DInput;
   user: SessionUser;
+  /** `isSessionOrFullUserKey(ctx)`: the returned row keeps the caller's own held image. */
+  asOwner?: boolean;
 }) => {
   const isModerator = !!user.isModerator;
   const existing = await dbWrite.model3D.findUnique({
@@ -1069,7 +1076,7 @@ export const publishModel3D = async ({
       select: model3dDetailSelect,
     });
     await userContentOverviewCache.refresh(existing.userId);
-    return detailForDisplay(updated, user);
+    return detailForDisplay(updated, user, asOwner);
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);
@@ -1079,9 +1086,12 @@ export const publishModel3D = async ({
 export const unpublishModel3D = async ({
   input,
   user,
+  asOwner = false,
 }: {
   input: UnpublishModel3DInput;
   user: SessionUser;
+  /** `isSessionOrFullUserKey(ctx)`: the returned row keeps the caller's own held image. */
+  asOwner?: boolean;
 }) => {
   const isModerator = !!user.isModerator;
   const existing = await dbWrite.model3D.findUnique({
@@ -1099,7 +1109,7 @@ export const unpublishModel3D = async ({
       select: model3dDetailSelect,
     });
     await userContentOverviewCache.refresh(existing.userId);
-    return detailForDisplay(updated, user);
+    return detailForDisplay(updated, user, asOwner);
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);
@@ -1157,7 +1167,8 @@ export const setModel3DNsfwLevel = async ({
   nsfwLevel,
   thumbnailImageId,
   user,
-}: SetModel3DNsfwLevelInput & { user: SessionUser }) => {
+  asOwner = false,
+}: SetModel3DNsfwLevelInput & { user: SessionUser; asOwner?: boolean }) => {
   if (!user.isModerator) throw throwAuthorizationError();
 
   const existing = await dbWrite.model3D.findUnique({
@@ -1187,7 +1198,7 @@ export const setModel3DNsfwLevel = async ({
 
     await userContentOverviewCache.refresh(existing.userId);
 
-    return detailForDisplay(updated, user);
+    return detailForDisplay(updated, user, asOwner);
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
@@ -1218,7 +1229,8 @@ export const toggleModel3DFlag = async ({
   id,
   field,
   user,
-}: ToggleModel3DFlagInput & { user: SessionUser }) => {
+  asOwner = false,
+}: ToggleModel3DFlagInput & { user: SessionUser; asOwner?: boolean }) => {
   if (!user.isModerator) throw throwAuthorizationError();
   // Defensive — the zod enum already restricts this, but the cast below relies
   // on it so re-validate.
@@ -1257,7 +1269,7 @@ export const toggleModel3DFlag = async ({
 
     await userContentOverviewCache.refresh(existing.userId);
 
-    return detailForDisplay(updated, user);
+    return detailForDisplay(updated, user, asOwner);
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);
@@ -1269,7 +1281,11 @@ export const toggleModel3DFlag = async ({
  * `deletedAt` + `deletedBy`) or `Unpublished` → `Published`. Drafts and
  * already-Published rows are no-ops at the input layer — reject with 400.
  */
-export const restoreModel3D = async ({ id, user }: RestoreModel3DInput & { user: SessionUser }) => {
+export const restoreModel3D = async ({
+  id,
+  user,
+  asOwner = false,
+}: RestoreModel3DInput & { user: SessionUser; asOwner?: boolean }) => {
   if (!user.isModerator) throw throwAuthorizationError();
 
   const existing = await dbWrite.model3D.findUnique({
@@ -1311,7 +1327,7 @@ export const restoreModel3D = async ({ id, user }: RestoreModel3DInput & { user:
 
     await userContentOverviewCache.refresh(existing.userId);
 
-    return detailForDisplay(updated, user);
+    return detailForDisplay(updated, user, asOwner);
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);
@@ -1726,11 +1742,14 @@ export const getModel3DRelatedPosts = async ({
   input,
   user,
   browsingLevel = publicBrowsingLevelsFlag,
+  asOwner = false,
 }: {
   input: GetModel3DRelatedPostsInput;
   user?: SessionUser | null;
   /** The viewer's resolved, capped level (`relatedPostsBrowsingLevel`); unset reads PG only. */
   browsingLevel?: number;
+  /** `isSessionOrFullUserKey(ctx)`: the viewer's own cover is shown under a review hold. */
+  asOwner?: boolean;
 }) => {
   try {
     const { model3dId, limit, cursor } = input;
@@ -1779,7 +1798,7 @@ export const getModel3DRelatedPosts = async ({
           ],
         }
       : viewerId
-      ? { OR: [{ userId: viewerId }, coverGate] }
+      ? { OR: [{ userId: viewerId, ...(asOwner ? {} : { needsReview: null }) }, coverGate] }
       : coverGate;
     const visibility: Prisma.PostWhereInput = isModerator
       ? {}
