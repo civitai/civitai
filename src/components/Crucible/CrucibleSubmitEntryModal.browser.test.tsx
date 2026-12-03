@@ -464,6 +464,7 @@ describe('CrucibleSubmitEntryModal — from the generator', () => {
   });
 
   test('tells the user how many generator files failed to download and enters the rest', async () => {
+    mocks.notifyGeneratorImportFailures.mockClear();
     generatorSelectionStore.actions.setSelected(generated(2));
     mocks.downloadGeneratorImages.mockResolvedValue({
       files: [{ file: new File(['x'], 'gen-0.png') }],
@@ -476,6 +477,7 @@ describe('CrucibleSubmitEntryModal — from the generator', () => {
     plainSubmit()!.click();
 
     await vi.waitFor(() => expect(mocks.notifyGeneratorImportFailures).toHaveBeenCalledWith(1));
+    expect(mocks.notifyGeneratorImportFailures).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(mocks.upload).toHaveBeenCalledTimes(1));
   });
 

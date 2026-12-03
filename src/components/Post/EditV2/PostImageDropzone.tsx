@@ -25,7 +25,6 @@ import {
 } from '~/store/post-image-transmitter.store';
 import { hideNotification, showNotification } from '@mantine/notifications';
 import { downloadGeneratorImages, notifyGeneratorImportFailures } from '~/utils/generator-import';
-import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 import { isDefined } from '~/utils/type-guards';
 import { isPickSnapshot } from '~/utils/unreadable-pick';
@@ -283,14 +282,7 @@ export function PostImageDropzone({
           if (result.files.length) await handleUpload([...result.files]);
         }
       );
-      if (failedCount)
-        showErrorNotification({
-          title: `${failedCount} file${
-            failedCount !== 1 ? 's' : ''
-          } from the generator didn't load`,
-          error: { message: 'Add them with Import from Generator below.' },
-          autoClose: false,
-        });
+      notifyGeneratorImportFailures(failedCount, 'Add them with Import from Generator below.');
     }
     handleSrc();
   }, [orchestratorTransferredMedia]); // eslint-disable-line
