@@ -25,7 +25,11 @@ type PageQuery struct {
 	PeriodCutoff  time.Time
 	BrowsingLevel int
 	// ViewerID is the session user (0 = signed out: bound as NULL, as Node binds `undefined`).
-	ViewerID     int
+	ViewerID int
+	// KeyUser: ViewerID is an API key's user read without the owner's view (Viewer.KeyUser):
+	// ownerViewOrModerator(sessionUser, ownerView) is no one, so the taken-down, poi and minor clauses
+	// carve out no owner (ownerViewerID); the other clauses still read ViewerID.
+	KeyUser      bool
 	IsModerator  bool
 	Archived     bool
 	DisablePoi   bool

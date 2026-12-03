@@ -616,6 +616,14 @@ type Server struct {
 	// status the app decides otherwise is handed back (originKeyEnvelope). Off, a scoped key on the refused-Origin path is the
 	// `bearer-scoped-key` hand-back with the safe detail `origin`.
 	InfiniteServeCredentialPaths bool
+	// GetAllServeCredential is FEED_GO_GETALL_SERVE_CREDENTIAL (default off): on model.getAll only, an
+	// API key that is not a full-scope personal key (the `bearer-scoped-key` hand-back) is decided as
+	// createContext and enforceTokenScope decide it (getAllViewer), on every path that reads the key: the
+	// compute, the refused-Origin path (bearerOrigin), and the no-input, `page` and null answers. A key
+	// holding ModelsRead is answered as its user without the owner's or the moderator's view
+	// (modelfeed.Viewer.KeyUser), a key without it gets the app's 403 FORBIDDEN
+	// (nodeanswer.GetAllKeyScope); a moderator's key reads as its user without moderator rights.
+	GetAllServeCredential bool
 	// SearchServeCredential is FEED_GO_SEARCH_SERVE_CREDENTIAL (default off): a public `/api/search/*`
 	// request carrying an API key in its Authorization header is decided as MixedAuthEndpoint decides
 	// it (searchCredential: the key's session, through Resolver) instead of the `bearer-token`

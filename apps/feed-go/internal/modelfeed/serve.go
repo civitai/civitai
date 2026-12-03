@@ -163,6 +163,14 @@ type Viewer struct {
 	IsModerator bool
 	// CanSeeSongs is Node's canSeeSongs: a moderator, or the `music` flag is on for the viewer.
 	CanSeeSongs bool
+	// KeyUser: the viewer is an API key's user read without the owner's view (credentialViews: any key
+	// but a full-scope personal one; withModeratorRightsFor has already cleared IsModerator). As
+	// getModelsFeed reads such a key (modelFeedQueryOptions' `heldViewer: isSessionOrFullUserKey(ctx)`,
+	// getModelsRaw's `ownerView`): the owner's carve-outs of the taken-down, poi and minor clauses
+	// (ownerViewOrModerator) and of the showcase hold (`holdExempt`) are no one's; every other read of
+	// the user's id (hidden, followed, collections, excluded tags, metric privacy, the image filter) is
+	// the session's.
+	KeyUser bool
 }
 
 // Request is one call.

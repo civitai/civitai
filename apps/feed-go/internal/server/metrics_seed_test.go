@@ -386,7 +386,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 // wantKeyStateFallbackReasons is keyStateFallbackReasons as a literal: the hand-back reasons an API
 // key's scope decides (key state, not the request alone), seeded for mode serve on their route only.
 var wantKeyStateFallbackReasons = map[string][]string{
-	EndpointInfinite: {"infinite-key-scope-envelope"},
+	EndpointInfinite:    {"infinite-key-scope-envelope"},
+	EndpointModelGetAll: {"getall-key-scope-envelope"},
 }
 
 // The key-state reasons exist at 0 for mode serve on their own route only, are emitted by the code,
