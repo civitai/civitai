@@ -763,6 +763,10 @@ var keyStateFallbackReasons = map[string][]string{
 	EndpointModelGetAll: {"getall-key-scope-envelope"},
 }
 
+// viewerStateFallbackReasons are, per public route, the hand-back reasons seeded at 0 for mode serve
+// that the session's viewer decides with the input (not the request alone). Stub: not yet seeded.
+var viewerStateFallbackReasons = map[string][]string{}
+
 // RequestFallbackReasons is, per public route, every fallback reason the request alone decides (its
 // method, region, user agent, headers, credential form, path, query or input, never a store's state
 // or this process's config) that the route's serve path can reach: the series seedOutcomes creates at

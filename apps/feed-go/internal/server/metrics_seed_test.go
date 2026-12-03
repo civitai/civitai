@@ -393,6 +393,53 @@ var wantKeyStateFallbackReasons = map[string][]string{
 	EndpointModelGetAll: {"getall-key-scope-envelope"},
 }
 
+// wantViewerStateFallbackReasons is viewerStateFallbackReasons as a literal: on model.getAll, the
+// hand-back of a `pending` page whose image read the review-hold rule changes
+// (modelfeed.ReasonPendingHeld, FEED_GO_GETALL_HANDBACK_PENDING_HELD): the session's viewer (signed in,
+// moderator, key user) decides it with the input, so it is not request-determined.
+var wantViewerStateFallbackReasons = map[string][]string{
+	EndpointModelGetAll: {"model-getall-pending-held"},
+}
+
+// The viewer-state reasons exist at 0 for mode serve on their own route only, are modelfeed's own
+// reason, and are outside the request-determined class (requestDeterminedRe, RequestFallbackReasons).
+func TestViewerStateFallbackReasonsAreSeeded(t *testing.T) {
+	if !maps.EqualFunc(viewerStateFallbackReasons, wantViewerStateFallbackReasons, slices.Equal[[]string]) {
+		t.Fatalf("viewerStateFallbackReasons = %v, want %v", viewerStateFallbackReasons, wantViewerStateFallbackReasons)
+	}
+	if modelfeed.ReasonPendingHeld != "model-getall-pending-held" {
+		t.Fatalf("modelfeed.ReasonPendingHeld = %q", modelfeed.ReasonPendingHeld)
+	}
+	reg := prometheus.NewRegistry()
+	NewMetrics(reg)
+	request := RequestFallbackReasons()
+	for e, reasons := range wantViewerStateFallbackReasons {
+		for _, r := range reasons {
+			if requestDeterminedRe.MatchString(r) {
+				t.Errorf("%q matches requestDeterminedRe, but the session's viewer decides it", r)
+			}
+			for re, rs := range request {
+				if slices.Contains(rs, r) {
+					t.Errorf("RequestFallbackReasons()[%s] holds %q, a viewer-state reason", re, r)
+				}
+			}
+			for _, ep := range ServedEndpoints {
+				for _, mode := range []string{"serve", "shadow", "probe"} {
+					l := map[string]string{"feed_endpoint": ep, "mode": mode, "reason": r}
+					v, found := metricValue(t, reg, "feed_go_fallback_total", l)
+					if ep == e && mode == "serve" {
+						if !found || v != 0 {
+							t.Errorf("fallback%v = %v found=%v, want a 0 series", l, v, found)
+						}
+					} else if found {
+						t.Errorf("fallback%v exists: only %s serve is seeded with it", l, e)
+					}
+				}
+			}
+		}
+	}
+}
+
 // The key-state reasons exist at 0 for mode serve on their own route only, are emitted by the code,
 // and are outside the request-determined class (requestDeterminedRe, RequestFallbackReasons): a key's
 // scope is key state, so a consumer subtracting request-determined reasons must not subtract them.

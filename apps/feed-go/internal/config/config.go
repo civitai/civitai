@@ -198,6 +198,18 @@ type Config struct {
 	// `priceMin` / `priceMax` (the price range). Off, a bound getModelsRaw filters on is the
 	// `input-priceMin` / `input-priceMax` fallback.
 	GetAllServePrice bool
+	// GetAllServePendingHeld is FEED_GO_GETALL_SERVE_PENDING_HELD (default off): a model.getAll
+	// `pending` request reads its showcase images with the review-hold rule getImagesForModelVersion
+	// applies (civitai#11443): a signed-in viewer on a session or a full-scope key sees their own
+	// images under an owner-hidden hold, and a moderator's read keeps every hold but csam (and their
+	// own). Off, the read keeps the hold for everyone and has no moderator hold clause.
+	GetAllServePendingHeld bool
+	// GetAllHandBackPendingHeld is FEED_GO_GETALL_HANDBACK_PENDING_HELD (default off): with
+	// FEED_GO_GETALL_SERVE_PENDING_HELD off, hand back (`model-getall-pending-held`) a `pending` request
+	// whose image read that rule changes (a moderator, or a signed-in viewer on a session or a
+	// full-scope key, at a selectable level) instead of computing it without the rule. Inert with
+	// FEED_GO_GETALL_SERVE_PENDING_HELD on, which computes it.
+	GetAllHandBackPendingHeld bool
 	// GetAllServeLevelAbsent is FEED_GO_GETALL_SERVE_LEVEL_ABSENT (default off): compute a signed-in
 	// model.getAll request with no `browsingLevel` at the viewer's saved level (getRequestBrowsingLevel),
 	// as resolveRequestBrowsingLevels fills it. Off, it is the `model-level-absent` fallback.

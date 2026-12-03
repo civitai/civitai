@@ -37,7 +37,19 @@ type pendingImageQuery struct {
 	IsModerator bool
 	// Level is the request's resolved browsingLevel (getModelsInfiniteHandler's input.browsingLevel).
 	Level int
+	// Held is Config.ServePendingHeld: the read applies the review-hold rule civitai#11443 gave it.
+	Held bool
+	// OwnerSeesHeld is `ownerSeesHeld: !!heldViewer` (isSessionOrFullUserKey): a viewer on a session or
+	// a full-scope key, never a key user. Read only with Held.
+	OwnerSeesHeld bool
 }
+
+// ReasonPendingHeld is the hand-back of a `pending` page whose image read the review-hold rule
+// changes, with Config.HandBackPendingHeld on and Config.ServePendingHeld off.
+const ReasonPendingHeld = "model-getall-pending-held"
+
+// heldDiffers is whether the review-hold rule changes this read's statement. Stub: not yet read.
+func (q pendingImageQuery) heldDiffers() bool { return false }
 
 // build is the statement: Node's imageWhere clauses in the order it pushes them, then
 // imageNotRestrictedSql; values bound as Node binds them (the version list as one int[] where Node

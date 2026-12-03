@@ -102,6 +102,13 @@ type Config struct {
 	// error, or a follow list whose fill failed: `'failed'`, no lead, nothing written), instead of the
 	// model-getall-personal-hot-lead-read-failed / -failed / user-follows-miss hand-backs.
 	ServePersonalLeadFailed bool
+	// ServePendingHeld is FEED_GO_GETALL_SERVE_PENDING_HELD (default off): the `pending` image read
+	// applies getImagesForModelVersion's review-hold rule (pendingImageQuery.Held).
+	ServePendingHeld bool
+	// HandBackPendingHeld is FEED_GO_GETALL_HANDBACK_PENDING_HELD (default off): with ServePendingHeld
+	// off, a `pending` page whose image read the rule changes (pendingImageQuery.heldDiffers) falls
+	// back, ReasonPendingHeld, instead of being answered without it.
+	HandBackPendingHeld bool
 }
 
 // Deps are model.getAll's collaborators.
