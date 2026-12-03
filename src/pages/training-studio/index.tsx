@@ -338,7 +338,10 @@ function TrainingStudioEmbed({
   const classicTrainerUrl = isNew || !pastRunsUrl ? '/models/train' : pastRunsUrl;
 
   return (
-    <div className="mx-auto max-w-[1100px] p-4 sm:p-6">
+    // The Studio's mobile sticky bar clears this inset: the footer bar while it shows, plus the
+    // footer's floating help/scroll-to-top cluster (a 36px button and its 8px margin), which
+    // stays at the viewport bottom even after the bar slides out on scroll.
+    <div className="mx-auto max-w-[1100px] p-4 [--training-studio-bottom-inset:calc(var(--app-footer-offset,0px)+2.75rem)] sm:p-6">
       <SwitchToClassicTrainerAlert destination={classicTrainerUrl} pastRunsUrl={pastRunsUrl} />
       {scriptBlocked ? (
         <StudioScriptBlockedNotice studioUrl={studioUrl} />

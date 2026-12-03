@@ -410,6 +410,10 @@ type withVersions struct {
 // resolvedAddons is loadBlockedBrowsingContext's resolution: the addons at `onlySelectableLevels(level
 // || PG) || PG`, for a signed-out viewer (no moderator bypass, no scope).
 func (d *Deps) resolvedAddons(ctx context.Context, level int) browsing.Resolved {
+	return resolveAt(d.addons(ctx), level)
+}
+
+func resolveAt(addons []browsing.Addon, level int) browsing.Resolved {
 	if level == 0 {
 		level = browsing.PublicLevels
 	}
@@ -417,11 +421,14 @@ func (d *Deps) resolvedAddons(ctx context.Context, level int) browsing.Resolved 
 	if l == 0 {
 		l = browsing.PublicLevels
 	}
-	addons := browsing.DefaultAddons
-	if d.Addons != nil {
-		addons = d.Addons(ctx)
-	}
 	return browsing.ResolveAddons(addons, l, false, "")
+}
+
+func (d *Deps) addons(ctx context.Context) []browsing.Addon {
+	if d.Addons != nil {
+		return d.Addons(ctx)
+	}
+	return browsing.DefaultAddons
 }
 
 // rawItem is a getModelsRaw item after its transform.

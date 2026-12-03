@@ -24,6 +24,7 @@ import type {
 import {
   customShowcaseKey,
   customShowcaseKeyPrefix,
+  pageThemeColors,
   profilePinnedItemsLimit,
   showcaseSectionLimits,
   showcaseSectionTypes,
@@ -584,7 +585,7 @@ export const updateUserProfile = async ({
   backgroundImage,
   sfwBackgroundImage,
   pageTheme,
-  sfwPageTheme,
+  sfwPageTheme: sfwPageThemeInput,
   // leaderboardShowcase,
   // profilePicture,
   creatorCardStatsPreferences,
@@ -599,7 +600,7 @@ export const updateUserProfile = async ({
   /** The moderator view the editor's profile read had (`actsAsModerator`). */
   asModerator?: boolean;
   domain?: ColorDomain;
-  /** Without it a save touching the redesign's page fields is refused, and hidden tabs stay as stored. */
+  /** Without it a save touching the redesign's page fields is refused, and hidden tabs and section widths stay as stored. */
   profileRedesign?: boolean;
   /** Who saved it: a moderator may save another user's profile, and is answered as a viewer. */
   sessionUserId: number;
@@ -631,6 +632,7 @@ export const updateUserProfile = async ({
   // withheld from anyone who can't edit the profile. Drop it and both read back null, so every
   // save looks like a changed announcement and re-stamps `messageAddedAt`.
   const current = await getUserWithProfile({ id: userId, sessionUserId: userId }); // Ensures user exists && has a profile record.
+  const sfwPageTheme = sfwPageThemeInput && pageThemeColors(sfwPageThemeInput);
 
   await assertPageCustomizationAllowed({
     userId,

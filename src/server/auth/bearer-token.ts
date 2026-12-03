@@ -8,6 +8,7 @@ import { allowsModeratorWriteKeys, isSystemAccountMeta } from '@civitai/auth';
 import { refuseModerationAccountSession } from '~/server/auth/moderation-account';
 import { holdsModeratorAccess } from '~/server/auth/moderator-access';
 import { isOrchestratorServiceToken } from '~/server/auth/orchestrator-service-token';
+import { isPreviewBearerUserAllowed } from '~/server/auth/preview-access';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
 import {
   CLIENT_CREDENTIALS_ONLY_SCOPES,
@@ -37,7 +38,8 @@ export type BearerTokenOptions = {
 /**
  * The session user a bearer credential for `userId`, holding `tokenScope`, may act as, or null when
  * the user may not use one: unknown or deleted, banned, a refused moderation account, or a system
- * account with moderator access holding a write scope it has not been allowed. Every bearer path
+ * account with moderator access holding a write scope it has not been allowed, or, on a dev-database
+ * preview, a user the preview gate refuses. Every bearer path
  * reads its user through this, so they refuse the same users.
  */
 export async function getBearerTokenUser(
@@ -73,6 +75,7 @@ export async function getBearerTokenUser(
     )
       return null;
   }
+  if (!(await isPreviewBearerUserAllowed(user))) return null;
   return user;
 }
 

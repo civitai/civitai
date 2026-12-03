@@ -250,6 +250,23 @@ func TestLoadServeModelGetAllDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_SERVE_HOME_BLOCK is off unless set to a true value (homeBlock.getHomeBlock, DESIGN.md §21).
+func TestLoadServeHomeBlockDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_HOME_BLOCK", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeHomeBlock != want {
+			t.Errorf("FEED_GO_SERVE_HOME_BLOCK=%q -> %v, want %v", in, c.ServeHomeBlock, want)
+		}
+	}
+}
+
 func TestLoadGetAllServeHidePaidDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
 		t.Setenv(k, "x://"+k)
@@ -302,6 +319,8 @@ func TestLoadGetAllServeNewCreatorsPublishedRangeDefaultsOff(t *testing.T) {
 		{"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED", func(c *Config) bool { return c.GetAllServePersonalLeadFailed }},
 		{"FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", func(c *Config) bool { return c.GetAllServeInputPoiMinorOnly }},
 		{"FEED_GO_GETALL_SERVE_PRICE", func(c *Config) bool { return c.GetAllServePrice }},
+		{"FEED_GO_GETALL_SERVE_PENDING_HELD", func(c *Config) bool { return c.GetAllServePendingHeld }},
+		{"FEED_GO_GETALL_HANDBACK_PENDING_HELD", func(c *Config) bool { return c.GetAllHandBackPendingHeld }},
 		{"FEED_GO_GETALL_SERVE_LEVEL_ABSENT", func(c *Config) bool { return c.GetAllServeLevelAbsent }},
 		{"FEED_GO_GETALL_NULL_PARITY", func(c *Config) bool { return c.GetAllNullParity }},
 	}

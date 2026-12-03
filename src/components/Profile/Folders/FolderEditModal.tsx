@@ -128,7 +128,7 @@ export default function FolderEditModal({ folder, user }: FolderEditModalProps) 
           read,
         });
 
-      for (const type of ['Image', 'Model', 'Article'] as const) {
+      for (const type of ['Image', 'Model', 'Article', 'Post'] as const) {
         const ids = removed.filter((item) => item.type === type).map((item) => item.id);
         for (const itemIds of chunk(ids, 100))
           await remove.mutateAsync({
@@ -264,7 +264,8 @@ export default function FolderEditModal({ folder, user }: FolderEditModalProps) 
           <ShowcaseOwnItemsPicker
             userId={user.id}
             username={user.username}
-            kinds={['Image', 'Model', 'Article']}
+            kinds={['Image', 'Model', 'Article', 'Post']}
+            listName="folder"
             selected={items.map((item) => ({ entityType: item.type, entityId: item.id }))}
             limit={profileFolderLimits.editorItems}
             fullMessage={`The editor holds up to ${profileFolderLimits.editorItems} items.`}
@@ -307,6 +308,8 @@ function StagedTile({
       ? hydrated.data.name
       : hydrated.type === 'Article'
       ? hydrated.data.title
+      : hydrated.type === 'Post'
+      ? hydrated.data.title ?? `Post ${item.id}`
       : `Image ${item.id}`
     : `${item.type} ${item.id}`;
   return (

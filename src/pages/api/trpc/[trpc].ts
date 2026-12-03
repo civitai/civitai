@@ -30,6 +30,7 @@ import {
 import { SITE_ALERTS_VERSION_HEADER } from '~/shared/constants/site-alert.constants';
 import { PRIVATE_CACHE_CONTROL } from '~/server/middleware/middleware-utils';
 import { applyApiRequestPolicy } from '~/server/middleware/api-request-policy';
+import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
 import {
   pinResponseWriteToSuperjson,
   responseWritesDevalue,
@@ -291,6 +292,8 @@ export default withAxiom(async (req: NextApiRequest, res: NextApiResponse) => {
   // API policy the proxy middlewares apply on `/api/v1`. `/api/trpc` is not in the proxy matcher,
   // so this call is the ONLY place tRPC gets it; `trpc-route-api-policy.test.ts` pins that.
   if (applyApiRequestPolicy(req, res)) return;
+  // Preview deploys: the page access gate, applied to the whole batch before any procedure runs.
+  if (await refusePreviewApiRequest(req, res)) return;
 
   // Observe batch width BEFORE delegating, so the histogram sees widths that tRPC is about to
   // reject — those requests resolve zero procedures and would otherwise leave no trace at all.

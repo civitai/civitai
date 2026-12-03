@@ -32,8 +32,8 @@ import type {
 } from '~/server/schema/model-version.schema';
 import {
   type BaseModel,
+  canUseBaseModel,
   DEPRECATED_BASE_MODELS,
-  isHiddenBaseModel,
 } from '~/shared/constants/basemodel.constants';
 import {
   baseModelLicenses,
@@ -602,9 +602,8 @@ export const upsertModelVersionHandler = async ({
     // The form only offers hidden base models to moderators; this holds API clients to the same rule.
     // A version already on a hidden base model can still be edited.
     if (
-      !ctx.user.isModerator &&
       input.baseModel !== storedVersion?.baseModel &&
-      isHiddenBaseModel(input.baseModel)
+      !canUseBaseModel(input.baseModel, ctx.user.isModerator)
     ) {
       throw throwBadRequestError(`${input.baseModel} is not available for new models yet`);
     }

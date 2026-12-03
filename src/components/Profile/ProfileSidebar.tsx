@@ -29,7 +29,6 @@ import clsx from 'clsx';
 import React, { useMemo, useState } from 'react';
 import { TipBuzzButton } from '~/components/Buzz/TipBuzzButton';
 import { ChatUserButton } from '~/components/Chat/ChatUserButton';
-import { useContainerSmallerThan } from '~/components/ContainerProvider/useContainerSmallerThan';
 import { ContentClamp } from '~/components/ContentClamp/ContentClamp';
 import { DomainLinkIcons } from '~/components/DomainIcon/DomainLinkIcons';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
@@ -40,6 +39,7 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 
 import { RankBadge } from '~/components/Leaderboard/RankBadge';
 import { UserContextMenu } from '~/components/Profile/UserContextMenu';
+import { useProfileRedesignLayout } from '~/components/Profile/useProfileRedesignLayout';
 import { SidebarBackgroundArt } from '~/components/Profile/SidebarBackgroundArt';
 import { UserStats } from '~/components/Profile/UserStats';
 import { ShareButton } from '~/components/ShareButton/ShareButton';
@@ -57,6 +57,10 @@ import { CopyButton } from '~/components/CopyButton/CopyButton';
 import { AlertWithIcon } from '../AlertWithIcon/AlertWithIcon';
 import type { PrivacySettingsSchema } from '~/server/schema/user-profile.schema';
 import type { SidebarBackgroundCosmetic } from '~/server/selectors/cosmetic.selector';
+import {
+  decorationFrameOverhang,
+  shownDecorationFrame,
+} from '~/components/UserAvatar/decoration-frame.util';
 import { RenderHtml } from '~/components/RenderHtml/RenderHtml';
 import { openUserProfileEditModal } from '~/components/Dialog/triggers/user-profile-edit';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
@@ -118,7 +122,7 @@ const mapSize: Record<
 export function ProfileSidebar({ username, className }: { username: string; className?: string }) {
   const router = useRouter();
   const colorScheme = useComputedColorScheme('dark');
-  const isMobile = useContainerSmallerThan('sm');
+  const { isMobile, wideRedesign: redesign } = useProfileRedesignLayout();
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
   const showEventCosmetics = useShowEventCosmetics();
@@ -131,8 +135,6 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   const [showAllBadges, setShowAllBadges] = useState<boolean>(false);
   const [enlargedBadge, setEnlargedBadge] = useState<number | null>(null);
   const sizeOpts = mapSize[isMobile ? 'mobile' : 'desktop'];
-  // Mobile renders this inside ProfileHeader with its own action row, so only desktop changes.
-  const redesign = !!features.profileRedesign && !isMobile;
   const avatarSize = redesign ? constants.profile.sidebarAvatarSize : sizeOpts.avatar;
   const [mainBuzzColor] = useAvailableBuzz();
   const buzzColorConfig = useBuzzCurrencyConfig(mainBuzzColor);
@@ -314,19 +316,25 @@ export function ProfileSidebar({ username, className }: { username: string; clas
     </AlertWithIcon>
   );
 
-  // The sidebar scrolls, so it clips a showcase hat reaching above the avatar unless it makes room.
+  // The sidebar scrolls, so it clips a showcase hat or a large frame reaching above the avatar
+  // unless it makes room.
   const hatRoom =
     showEventCosmetics && isShowcaseHatShowing(user.showcaseHat)
       ? avatarHatOverhang(user.showcaseHat, avatarSize)
       : 0;
-  // Redesign: a hat gets just enough room for itself and its drop shadow, never less than the
-  // no-hat padding. Never undefined: dropping the inline padding-top beside a `var()` padding
-  // shorthand leaves padding-top at 0, clipping the avatar once the hat goes.
-  const hatPaddingTop = !hatRoom
+  const frame = redesign
+    ? shownDecorationFrame({ ...user, cosmetics: equippedCosmetics })
+    : undefined;
+  const frameRoom = frame ? decorationFrameOverhang(avatarSize, frame) : 0;
+  const avatarRoom = Math.max(hatRoom, frameRoom);
+  // Redesign: a hat or frame gets just enough room for itself and a hat's drop shadow, never less
+  // than the plain padding. Never undefined: dropping the inline padding-top beside a `var()`
+  // padding shorthand leaves padding-top at 0, clipping the avatar once the hat goes.
+  const avatarPaddingTop = !avatarRoom
     ? 'md'
     : redesign
-    ? `max(var(--mantine-spacing-md), ${hatRoom + 4}px)`
-    : `calc(var(--mantine-spacing-md) + ${hatRoom}px)`;
+    ? `max(var(--mantine-spacing-md), ${avatarRoom + 4}px)`
+    : `calc(var(--mantine-spacing-md) + ${avatarRoom}px)`;
 
   const avatar = (
     <UserAvatar
@@ -408,7 +416,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       className={clsx(className, redesign && 'isolate')}
       gap={sizeOpts.spacing}
       p="md"
-      pt={hatPaddingTop ?? constants.profile.sidebarAvatarTop}
+      pt={avatarPaddingTop ?? constants.profile.sidebarAvatarTop}
       pos={redesign ? 'relative' : undefined}
       data-profile-redesign={redesign || undefined}
     >

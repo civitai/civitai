@@ -322,7 +322,13 @@ beforeEach(() => {
 /** The refusal came before anything was written or committed. */
 function expectNothingShipped() {
   expect(dbMock.dbWrite.appBlock.create).not.toHaveBeenCalled();
-  expect(dbMock.dbWrite.appBlockPublishRequest.update).not.toHaveBeenCalled();
+  // The request's approved flip is a compare-and-set `updateMany`: none was made.
+  expect(
+    dbMock.dbWrite.appBlockPublishRequest.updateMany.mock.calls.filter(
+      (c: unknown[]) =>
+        (c[0] as { data?: { status?: string } } | undefined)?.data?.status === 'approved'
+    )
+  ).toEqual([]);
   expect(commitFiles).not.toHaveBeenCalled();
   expect(sourceInserts()).toEqual([]);
 }

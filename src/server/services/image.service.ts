@@ -218,7 +218,7 @@ import {
 } from '~/server/redis/caches';
 import type { RedisKeyTemplateSys } from '~/server/redis/client';
 import { redis, REDIS_KEYS, REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
-import { createCachedObject, queryCacheRaw } from '~/server/utils/cache-helpers';
+import { bustCacheTag, createCachedObject, queryCacheRaw } from '~/server/utils/cache-helpers';
 import {
   bustVersionShowcasesForImages,
   bustVersionShowcasesForPosts,
@@ -5705,12 +5705,27 @@ export const removeImageResource = async ({
   modelVersionId,
 }: RemoveImageResourceSchema) => {
   try {
+    const image = await dbRead.image.findFirst({
+      where: { id: imageId },
+      select: { userId: true, postId: true },
+    });
+    if (!image) throw throwNotFoundError('Image not found.');
+
     const resource = await dbWrite.imageResourceNew.delete({
       where: { imageId_modelVersionId: { imageId, modelVersionId } },
     });
-    // if (!resource) throw throwNotFoundError(`No image resource with id ${id}`);
 
+    await queueImageSearchIndexUpdate({
+      ids: [imageId],
+      action: SearchIndexUpdateQueueAction.Update,
+    });
     await imageResourcesCache.refresh(imageId);
+    await bustCacheTag(`images-user:${image.userId}`);
+    await bustCacheTag(`images-modelVersion:${modelVersionId}`);
+    if (image.postId) {
+      await preventReplicationLag('postImages', image.postId);
+      await bustCachesForPosts(image.postId);
+    }
 
     return resource;
   } catch (error) {
@@ -8974,6 +8989,22 @@ async function withoutUnviewableMetaVersions({
   return resources.filter((r) => !isMetaAssertedResource(r) || allowed.has(r.modelversionid!));
 }
 
+/** The resources createImageResources writes, so the set reconcileDetectedImageResources keeps. */
+export async function detectImageResources({
+  imageId,
+  tx,
+}: {
+  imageId: number;
+  tx?: Prisma.TransactionClient;
+}) {
+  return withoutUnviewableMetaVersions({
+    imageId,
+    resources: await getImageResourcesFromImageId({ imageId, tx }),
+    dbClient: tx ?? dbWrite,
+    inTransaction: !!tx,
+  });
+}
+
 export async function createImageResources({
   imageId,
   tx,
@@ -8982,12 +9013,7 @@ export async function createImageResources({
   tx?: Prisma.TransactionClient;
 }) {
   const dbClient = tx ?? dbWrite;
-  const resources = await withoutUnviewableMetaVersions({
-    imageId,
-    resources: await getImageResourcesFromImageId({ imageId, tx }),
-    dbClient,
-    inTransaction: !!tx,
-  });
+  const resources = await detectImageResources({ imageId, tx });
   if (!resources.length) return null;
 
   const withModelVersionId = resources
@@ -9427,12 +9453,28 @@ export const updateImagesFlag = async ({
   return written;
 };
 
-export async function refreshImageResources(imageId: number) {
-  await dbWrite.$queryRaw`
-    DELETE FROM "ImageResourceNew" WHERE "imageId" = ${imageId} AND detected
+/** Re-runs detection for an image and returns the version ids of the detected rows it removed. */
+export async function reconcileDetectedImageResources(imageId: number) {
+  // Detect and upsert first, then drop only the detected rows detection no longer returns:
+  // deleting first would leave the image with no detected resources whenever detection throws.
+  const resources = await createImageResources({ imageId });
+  const keptVersionIds = (resources ?? []).map((r) => r.modelversionid).filter(isDefined);
+  const removed = await dbWrite.$queryRaw<{ modelVersionId: number }[]>`
+    DELETE FROM "ImageResourceNew"
+    WHERE "imageId" = ${imageId} AND detected
+    ${
+      keptVersionIds.length
+        ? Prisma.sql`AND "modelVersionId" NOT IN (${Prisma.join(keptVersionIds)})`
+        : Prisma.empty
+    }
+    RETURNING "modelVersionId"
   `;
-  await createImageResources({ imageId });
   await imageResourcesCache.refresh(imageId);
+  return removed.map((r) => r.modelVersionId);
+}
+
+export async function refreshImageResources(imageId: number) {
+  await reconcileDetectedImageResources(imageId);
   return await dbWrite.imageResourceHelper.findMany({ where: { imageId } });
 }
 

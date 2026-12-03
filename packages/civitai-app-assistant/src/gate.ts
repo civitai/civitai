@@ -1,7 +1,7 @@
 import { CREATE_APP, USE_OPEN_APP, WAKE_APP } from './app-tools';
 import { letStepCallsReachGate, type AssistantTool, type ToolGate, type ToolResult } from './tool';
 import type { SandboxFeatures } from './sandbox-tools';
-import { SUBMIT_FOR_REVIEW, createSubmitTool } from './submit';
+import { SUBMIT_FOR_REVIEW, createSubmitTool, type ResubmitSource } from './submit';
 import { themeAdvisoriesFrom, type Advisory, type ThemeEvidence } from './theme-evidence';
 import { nativeDialogRefusal, type NativeDialogFinding } from './native-dialogs';
 import {
@@ -313,6 +313,13 @@ export interface GateCoreOptions {
    * The runner sets it; the page does not.
    */
   buildCheck?: () => Promise<BuildCheckOutcome>;
+  /**
+   * The user's own version of the open app waiting for review, and the open app's
+   * block.manifest.json version (`ResubmitSource`). Set, a submit_for_review that passed says it
+   * replaces that version, bumping the manifest's patch first when it declares the same one (a
+   * bump is told to `onAppChanged`, as any change to the app). Both the runner and the page set it.
+   */
+  resubmit?: ResubmitSource;
 }
 
 /** The longest submit_for_review waits for the build check: the sandbox's own bound, plus slack. */
@@ -456,6 +463,7 @@ export function createGateCore({
   onAppChanged,
   themeEvidence,
   nativeDialogs,
+  resubmit,
 }: GateCoreOptions = {}): GateCore {
   const runChecks = () => sandboxFeatures?.()?.runChecks === true;
   let conversationId: string | null = null;
@@ -795,6 +803,16 @@ export function createGateCore({
     buildCheck: buildCheck
       ? () => readBuildCheck(buildCheck, openApp?.() ?? '<blockId>', SUBMIT_FOR_REVIEW)
       : undefined,
+    resubmit: resubmit && {
+      inReview: () => resubmit.inReview(),
+      manifestVersion: () => resubmit.manifestVersion(),
+      // The bump changed the app's files: its source repo saves it, as after any change.
+      setManifestVersion: async (to) => {
+        await resubmit.setManifestVersion(to);
+        const app = openApp?.() ?? null;
+        if (app) onAppChanged?.(app);
+      },
+    },
   });
 
   return {

@@ -76,6 +76,7 @@ const MONEY_SCOPES = [
   'remixApp',
   'training',
   'imageSearchUpload',
+  'isThisAi',
 ];
 
 describe('claimRateLimitAttempt, money scopes, store unavailable', () => {

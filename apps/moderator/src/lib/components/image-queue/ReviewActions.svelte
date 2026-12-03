@@ -16,11 +16,13 @@
     minorQueue = false,
     reported = false,
     dismissFlag = false,
+    dismissFromQueue = false,
     verdict,
     selected,
     submit,
   }: {
-    /** `version` comes with a review-queue item, the only kind `dismissFlag` is shown for.
+    /** `version` comes with a review-queue item, the only kind `dismissFlag` and `dismissFromQueue`
+     *  are shown for.
      *  `needsReview`, when the queue shows it, is posted with Accept so a flag changed since is refused. */
     item: {
       id: number;
@@ -45,6 +47,8 @@
     /** The image is removed and only its review flag is left (`isFlagOnlyRemaining`), so clearing
      *  the flag is the only verdict offered. */
     dismissFlag?: boolean;
+    /** The PoI queue's "Dismiss": published with the flag, rating and review tags kept. */
+    dismissFromQueue?: boolean;
     verdict: string | undefined;
     selected: SvelteSet<string | number>;
     submit: SubmitFunction;
@@ -121,6 +125,19 @@
             class="{button} border-cyan-600/40 text-cyan-400 hover:bg-cyan-500/10"
           >
             Accept + clear minor
+          </button>
+        </form>
+      {/if}
+      {#if dismissFromQueue}
+        <form method="POST" action="?/dismissFromQueue" use:enhance={submit}>
+          <input type="hidden" name="imageId" value={item.id} />
+          <input type="hidden" name="version" value={item.version} />
+          <button
+            type="submit"
+            title="Publish it with the PoI flag, rating and tags kept: users with PoI content off still never see it"
+            class="{button} border-border text-dark-2 hover:bg-muted hover:text-foreground"
+          >
+            Dismiss
           </button>
         </form>
       {/if}
