@@ -275,7 +275,11 @@ describe('crucible.getEntries — while the crucible is still running', () => {
       } as never)
       .getEntries({ crucibleId: CRUCIBLE_ID });
 
-    expect(items.map((e) => e.userId)).toEqual([null, null, null]);
+    expect(items.map((e) => [e.userId, e.user])).toEqual([
+      [null, null],
+      [null, null],
+      [null, null],
+    ]);
   });
 
   it('asks postgres for a seeded shuffle, never a score ordering', async () => {
