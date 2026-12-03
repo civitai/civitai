@@ -67,9 +67,8 @@ vi.mock('../thumbnail-cache', async (importOriginal) => ({
 }));
 vi.mock('../clickhouse', () => ({ getClickhouse: () => ({ query: chQuery, insert: chInsert }) }));
 
-const { acceptImage, resolveImageAppeal, AppealRestoreRefusedError } = await import(
-  '../image-moderation.service'
-);
+const { acceptImage, acceptCsamReviewedImage, resolveImageAppeal, AppealRestoreRefusedError } =
+  await import('../image-moderation.service');
 const { updateImageNsfwLevel } = await import('../image-nsfw-level');
 const { resolveIngestionError, rescanStuckImages } = await import('../ingestion.service');
 const { WithheldImageError } = await import('../withheld-write');
@@ -488,6 +487,18 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
   ])('accepting lifts as before under %s', async (_, ruleId, review) => {
     await withRule(ruleId, review);
     await accept();
+    expect(await row()).toEqual({ needsReview: null, ingestion: 'Scanned', metadata: { keep: 1 } });
+  });
+
+  // The CSAM review keeps its own handling: its accept clears the flag as before.
+  it('the CSAM review accept lifts as before under a Hold', async () => {
+    await withRule(HOLD, 'csam');
+    // Live under the flag: the CSAM accept never restores a removed image.
+    await db.query(
+      `UPDATE "Image" SET ingestion = 'Scanned', "blockedFor" = NULL, "nsfwLevel" = 1 WHERE id = $1`,
+      [IMAGE_ID]
+    );
+    await acceptCsamReviewedImage({ csamReview: true, imageId: IMAGE_ID, userId: 2 });
     expect(await row()).toEqual({ needsReview: null, ingestion: 'Scanned', metadata: { keep: 1 } });
   });
 
