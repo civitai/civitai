@@ -185,7 +185,7 @@ export function imageVisibilityConditions({
   if (isModerator) return [reportListedVisible];
   return [
     reportListedVisible,
-    // Collection managers included: a held entry is not judgeable until review clears it.
+    // No collection-manager exception: a held entry is not judgeable until review clears it.
     Prisma.sql`(i."needsReview" IS NULL AND ${imageReviewedSql()} OR i."userId" = ${userId})`,
     // Post gates sit in the WHERE, not the JOIN: an image outlives a deleted post (`Image.postId`
     // is ON DELETE SET NULL) and an inner join drops it before ownership is tested. Nothing on

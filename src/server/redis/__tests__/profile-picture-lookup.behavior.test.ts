@@ -123,13 +123,19 @@ describe('profile picture lookup', () => {
 // released, so a clear here reaches that version too (REDIS_KEYS.CACHES.PROFILE_PICTURES_PREVIOUS).
 describe('profile picture cache, previous key version', () => {
   it.each([
-    ['refresh', () => profilePictureCache.refresh(OWNER)],
-    ['bust', () => profilePictureCache.bust(OWNER)],
-  ])('🔴 a %s also deletes the entry under the previous key version', async (_, clear) => {
+    ['refresh', () => profilePictureCache.refresh(OWNER), [OWNER]],
+    ['bust', () => profilePictureCache.bust(OWNER), [OWNER]],
+    ['bust of several users', () => profilePictureCache.bust([OWNER, OTHER]), [OWNER, OTHER]],
+    ['update', () => profilePictureCache.update(OWNER, (current) => current), [OWNER]],
+  ])('🔴 a %s also deletes the entry under the previous key version', async (_, clear, ids) => {
     redisMock.redis.del.mockClear();
     await clear();
     const deleted = redisMock.redis.del.mock.calls.flatMap(([keys]) => [keys].flat());
-    expect(deleted).toContain(`${REDIS_KEYS.CACHES.PROFILE_PICTURES_PREVIOUS}:${OWNER}`);
+    expect(deleted).toEqual(
+      expect.arrayContaining(
+        ids.map((id) => `${REDIS_KEYS.CACHES.PROFILE_PICTURES_PREVIOUS}:${id}`)
+      )
+    );
   });
 });
 

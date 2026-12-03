@@ -136,7 +136,7 @@ describe('getModel3DById images held by a rule', () => {
     }
   );
 
-  // Decision (Moderation Lead, 2026-12-03): one hold is its uploader's only; moderators review it on
+  // Decision (civitai/civitai#11442): one hold is its uploader's only; moderators review it on
   // the dedicated surfaces, not here. Every other hold reaches the uploader and moderators.
   it.each([
     ['csam', [true, false, false, false]],

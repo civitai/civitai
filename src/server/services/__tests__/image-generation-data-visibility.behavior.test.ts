@@ -368,7 +368,7 @@ describe('getImageGenerationData visibility', () => {
     });
   });
 
-  // Decision (Moderation Lead, 2026-12-03): a manager of the collection gets no wider view than its
+  // Decision (civitai/civitai#11442): a manager of the collection gets no wider view than its
   // grid, which hides an entry under review. To whoever restores the manager arm: bring the contest
   // flow that needs it to the Moderation Lead first.
   describe('an entry under review in a collection', () => {

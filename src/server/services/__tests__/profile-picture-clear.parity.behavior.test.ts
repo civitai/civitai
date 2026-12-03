@@ -108,7 +108,7 @@ describe('the shared profile-picture SQL text', () => {
     expect(plain).toEqual(other);
   });
 
-  // Decision (Moderation Lead, 2026-12-03): the User.image key move keeps the owner form, so a
+  // Decision (civitai/civitai#11442): the User.image key move keeps the owner form, so a
   // temporary hold does not cost the avatar its link. See held-avatar-clear.behavior.test.ts.
   it('keeps the owner form for the User.image key move', () => {
     expect(servablePictureText).toBe(servablePictureTextFor('owner'));

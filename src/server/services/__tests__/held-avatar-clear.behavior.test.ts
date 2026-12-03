@@ -274,7 +274,7 @@ describe('the one-off clean-up of User.image keys', () => {
     expect(row).toMatchObject({ id: 1, pictureId: 1, previousImage: KEY(9) });
   });
 
-  // Decision (Moderation Lead, 2026-12-03): the move uses the owner form of the picture rule. A hold
+  // Decision (civitai/civitai#11442): the move uses the owner form of the picture rule. A hold
   // other than the owner-hidden ones may lift, and a key the move skips loses its avatar for good. To
   // whoever widens this to every hold: that drops avatars a temporary hold should only hide.
   it('🔴 still moves an own image under a hold that is not owner-hidden', async () => {

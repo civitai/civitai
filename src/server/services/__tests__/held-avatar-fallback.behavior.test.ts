@@ -168,7 +168,7 @@ describe('fallbackUserImageColumn and the clear', () => {
     expect(cleared).toEqual(nulledByFallback);
   });
 
-  // Decision (Moderation Lead, 2026-12-03): the read hides a picture under any hold, while the clear,
+  // Decision (civitai/civitai#11442): the read hides a picture under any hold, while the clear,
   // a write nothing undoes, still clears only for the owner-hidden holds. To whoever aligns the two:
   // a hold that lifts must leave the avatar link in place.
   it('🔴 hides a picture under another hold without clearing its User.image', async () => {
