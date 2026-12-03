@@ -15,7 +15,7 @@ import { formatCountdown, secondsUntil, treeFill } from './tree-farm.utils';
 export function TreeFarmLineSection({ trees }: { trees: TreeFarmTree[] }) {
   const now = useNow(trees.some((t) => t.status === 'full'));
   return (
-    <section className="flex flex-col gap-4" aria-label="The line">
+    <section id="the-line" className="flex scroll-mt-20 flex-col gap-4" aria-label="The line">
       <EventSectionHeading
         icon={IconTree}
         color="green"
