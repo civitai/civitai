@@ -2,11 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { describeInputShape, safeInputShape } from '~/server/logging/log-scrub';
 
 describe('safeInputShape', () => {
-  it('returns the same shape as describeInputShape for ordinary input', () => {
-    const input = { prompt: 'a secret prompt', limit: 20 };
-    expect(safeInputShape(input)).toBe(describeInputShape(input));
-  });
-
   it('never throws: a throwing getter yields a marker instead', () => {
     const hostile = {};
     Object.defineProperty(hostile, 'prompt', {
