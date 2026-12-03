@@ -832,6 +832,9 @@ func RequestFallbackReasons() map[string][]string {
 		"input-unknown-key", "search-index", "search-rate-limit-ip", "search-profanity",
 		"search-method-method", "search-method-path", "search-method-body", "search-method-conditional",
 	})
+	// homeBlock.getHomeBlock (homeblock.go): the tRPC policy, the bearer forms, the verified-crawler
+	// header, and the input's envelope, schema and stripped keys (homeblock.ParseInput).
+	homeBlock := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
 	return map[string][]string{
 		EndpointAsPosts:     asPosts,
 		EndpointInfinite:    infinite,
@@ -840,6 +843,7 @@ func RequestFallbackReasons() map[string][]string {
 		EndpointV1ModelsID:  v1ModelsID,
 		EndpointV1Images:    v1Images,
 		EndpointSearch:      search,
+		EndpointHomeBlock:   homeBlock,
 	}
 }
 
@@ -866,11 +870,12 @@ func prefixed(prefix string, keys []string) []string {
 func cachedEndpoint(e string) bool { return e == EndpointV1ModelsID }
 
 // emptyReachable reports whether endpoint can count a trivial answer (served_empty, match_empty) in
-// mode: never on as-posts or site-search, whose computes do not mark one, and on the single-model route
+// mode: never on as-posts, site-search or home-block, whose computes do not mark one, and on the single-model route
 // only in the shadow, as its trivial answer is the not-found body, which the public route answers as
 // not_found (OutcomeNotFound) or falls back on, never as served_empty.
 func emptyReachable(endpoint, mode string) bool {
-	return endpoint != EndpointAsPosts && endpoint != EndpointSearch && (endpoint != EndpointV1ModelsID || mode == "shadow")
+	return endpoint != EndpointAsPosts && endpoint != EndpointSearch && endpoint != EndpointHomeBlock &&
+		(endpoint != EndpointV1ModelsID || mode == "shadow")
 }
 
 // outcomeReachable reports whether the mode's path can count outcome for endpoint.
@@ -961,9 +966,10 @@ func (m *Metrics) seedOutcomes() {
 }
 
 // ServedEndpoints are the endpoints with a public route (each takes its serve slot from the one
-// shared pool): the three tRPC procedures, the two REST model routes, the REST images route and site
-// search.
-var ServedEndpoints = []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointV1Models, EndpointV1ModelsID, EndpointV1Images, EndpointSearch}
+// shared pool): the three tRPC feed procedures, the two REST model routes, the REST images route, site
+// search and homeBlock.getHomeBlock. Not every one is in Endpoints: homeBlock.getHomeBlock has no
+// shadow, so it has no shadow series.
+var ServedEndpoints = []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointV1Models, EndpointV1ModelsID, EndpointV1Images, EndpointSearch, EndpointHomeBlock}
 
 // ErrorModes are the `mode` values of feed_go_errors_total: a compute error on the public route, in a
 // shadow sample, in a Go-first probe or on the SSR serve endpoint (ModeSSR), and a fallback-proxy
@@ -975,13 +981,13 @@ var ErrorModes = []string{"serve", "shadow", "probe", "proxy", ModeSSR}
 const EndpointUnknown = "unknown"
 
 // ObserveError counts err on feed_go_errors_total by its fallback.Class. A nil err is not counted, a
-// mode outside ErrorModes is dropped and an endpoint outside Endpoints is EndpointUnknown, so every
+// mode outside ErrorModes is dropped and an endpoint outside Endpoints and ServedEndpoints is EndpointUnknown, so every
 // label comes from a closed set.
 func (m *Metrics) ObserveError(endpoint, mode string, err error) {
 	if err == nil || !slices.Contains(ErrorModes, mode) {
 		return
 	}
-	if !slices.Contains(Endpoints, endpoint) {
+	if !slices.Contains(Endpoints, endpoint) && !slices.Contains(ServedEndpoints, endpoint) {
 		endpoint = EndpointUnknown
 	}
 	m.Errors.WithLabelValues(endpoint, mode, fallback.Class(err)).Inc()

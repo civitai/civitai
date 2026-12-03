@@ -33,6 +33,8 @@ internal/flipt 88
 internal/fliptuser 90
 internal/feedsvc 92
 internal/hydrate 86
+# homeblock: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/homeblock 90
 internal/heapdump 96
 internal/inputschema 80
 internal/jskeys 100
