@@ -5,7 +5,8 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /**
  * The public comics reads select an image's `needsReview` to decide whether it is served, and
- * carry it to no one but a moderator (raw) and the image's uploader (`ownerVisibleNeedsReview`).
+ * carry it to no one but a moderator (raw) and the image's uploader (`ownerVisibleNeedsReview`)
+ * (civitai/civitai#11411).
  */
 
 const OWNER = 5;

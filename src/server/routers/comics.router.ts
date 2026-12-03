@@ -791,7 +791,6 @@ async function panelsForViewer<P extends PanelMediaRow & { image?: PanelImageRow
   const moderator = actsAsModerator(ctx);
   const ownerSeesHeld = isSessionOrFullUserKey(ctx);
   const isGreen = !!ctx.features.isGreen;
-  // The chapter read's rule (`withholdRestrictedPanelImages`): the block, and the review hold.
   const mediaRefused = (panel: P) =>
     !!panel.image &&
     (!blockLeavesMedia(panel.image, ctx.user?.id, moderator) ||

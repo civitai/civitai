@@ -110,7 +110,7 @@ export function withholdRestrictedPanelImages<I extends PanelImage & { hash?: st
         panel.imageUrl = null;
         if (panel.image.hash != null) panel.image = { ...panel.image, hash: null };
       }
-      // The key goes for a stranger; `I` still names it, as the select does.
+      // withReviewForViewer's return type omits needsReview; the cast restores I.
       panel.image = withReviewForViewer(panel.image, viewerId, actsAsModerator) as I;
     }
   }
