@@ -102,17 +102,18 @@ export function withModeratorRightsFor<T extends { id: number; isModerator?: boo
 }
 
 /**
- * The account the App Blocks AUTHOR capability is evaluated for: the request's user as the session
- * resolved it, before `withModeratorRightsFor` withheld moderator rights.
+ * The account the App Blocks AUTHOR capability and the App Blocks flag reads on author paths are
+ * evaluated for: the request's user as the session resolved it, before `withModeratorRightsFor`
+ * withheld moderator rights.
  *
- * Read it ONLY for the author capability. It is no moderator check: `ctx.user.isModerator` is.
+ * Read it ONLY for the author capability and the App Blocks flag reads on author paths. It is no
+ * moderator check: `ctx.user.isModerator` is.
  *
  * A banned session reads as no one (`trpcViewer` moves it to `bannedUser`), except behind
  * `isAuthedAllowRestricted`, which restores it to `ctx.user`: put no author gate on such a
  * procedure without refusing banned accounts first.
  *
- * Its readers are a ledger (`no-unledgered-app-author-subject-read`): add one only for the author
- * capability.
+ * Its readers are a ledger (`no-unledgered-app-author-subject-read`): add one only for those.
  */
 export function appBlocksAuthorAccount<T extends { id: number }>(ctx: {
   user?: T | null;
