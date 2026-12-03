@@ -17,7 +17,6 @@ import { TREE_FARM_ART, TREE_FARM_EVENT } from './tree-farm.types';
 import { goalProgress } from './tree-farm.utils';
 
 const BULB_COLORS = ['#fa5252', '#fab005', '#40c057', '#4dabf7'];
-
 /** Collapse/hide state is shared with the scored events' home blocks. */
 export function TreeFarmHomeHeader() {
   const { data: goal } = useTreeFarmGoal();
