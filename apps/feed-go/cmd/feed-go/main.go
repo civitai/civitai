@@ -387,6 +387,15 @@ func userHubsReader(cfg *config.Config) (server.UserFlagReader, error) {
 	return flipt.NewUserFlag(fc, server.UserHubsFlag), nil
 }
 
+// remixHostsWriter is the hosts cache's write-back client: the cache cluster with
+// FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK on, else nil (nothing written).
+func remixHostsWriter(cfg *config.Config, cache redis.UniversalClient) redis.UniversalClient {
+	if !cfg.RemixGalleryHostsWriteBack {
+		return nil
+	}
+	return cache
+}
+
 // flagReader reads one per-viewer Flipt flag from FLIPT_URL (nil without it). Answers are cached per
 // viewer (fliptuser.UserFlag); a read is bounded as the personal hot lead's is.
 func flagReader(cfg *config.Config, key string) (server.UserFlagReader, error) {
@@ -1137,6 +1146,8 @@ func run(log *slog.Logger) error {
 			Replica: pool,
 			Hosts:   packed,
 			Hidden:  &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+			// FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK: a looked-up miss written back as Node writes it.
+			HostsWriter: remixHostsWriter(cfg, cache),
 		},
 		ServeRemixCards: cfg.RemixGalleryServeCards,
 		// The `storylines` and `remix-gallery` flags, per viewer (nil without FLIPT_URL: every
@@ -1417,7 +1428,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GALLERY_SERVE_FILTER_KEYS", cfg.GalleryServeFilterKeys,
 		"FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS", cfg.GalleryAnswerUnmappedSorts)
 	log.Info("public homeBlock.getHomeBlock", "FEED_GO_SERVE_HOME_BLOCK", cfg.ServeHomeBlock)
-	log.Info("public placement.getRemixGalleryCardSummaries", "FEED_GO_REMIX_GALLERY_SERVE_CARDS", cfg.RemixGalleryServeCards)
+	log.Info("public placement.getRemixGalleryCardSummaries", "FEED_GO_REMIX_GALLERY_SERVE_CARDS", cfg.RemixGalleryServeCards,
+		"FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", cfg.RemixGalleryHostsWriteBack)
 	log.Info("public model.getResourceSelect", "FEED_GO_RESOURCE_SELECT_SERVE", cfg.ResourceSelectServe,
 		"search configured", rawSearch != nil)
 	log.Info("public model.getAll", "FEED_GO_SERVE_MODEL_GETALL", cfg.ServeModelGetAll,

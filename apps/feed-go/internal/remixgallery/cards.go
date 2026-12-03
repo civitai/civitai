@@ -19,8 +19,10 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
+	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/jspack"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
 
@@ -318,7 +320,29 @@ const hostsTTL = 24 * time.Hour
 // a failed read) gets `{ hostId, cachedAt }` when the lookup found it and `{ hostId, notFound: true,
 // cachedAt }` when not, packed as msgpackr packs them, SET NX with the day's EX: a key a bust or another
 // fill holds is left alone. Best effort, as Node's: a failed write leaves the miss to the next read.
-func writeHosts(context.Context, *Deps, []int, map[int]bool, map[int]bool) {}
+func writeHosts(ctx context.Context, d *Deps, miss []int, writable, found map[int]bool) {
+	if d.HostsWriter == nil || len(writable) == 0 {
+		return
+	}
+	now := clock.Now
+	if d.Now != nil {
+		now = d.Now
+	}
+	at := now().UTC().Truncate(time.Millisecond)
+	_, _ = d.HostsWriter.Pipelined(ctx, func(p redis.Pipeliner) error {
+		for _, id := range miss {
+			if !writable[id] {
+				continue
+			}
+			v := jspack.O("hostId", id, "cachedAt", at)
+			if !found[id] {
+				v = jspack.O("hostId", id, "notFound", true, "cachedAt", at)
+			}
+			p.SetNX(ctx, d.Hosts.Prefix+HostsKey+":"+strconv.Itoa(id), jspack.Pack(v), hostsTTL)
+		}
+		return nil
+	})
+}
 
 // entrySummaries is getRemixEntrySummaries: ids (unique, in order) narrowed to the hosts with any
 // placement, then the statement over them.

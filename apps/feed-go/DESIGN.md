@@ -6559,9 +6559,9 @@ runs the statements against Postgres over every visibility clause.
 
 Known divergences, each accepted:
 
-- a hosts-cache miss is answered from the replica and not written back: with this route serving most
-  calls the entries are filled only by the Node paths still reading the cache, so misses (one cheap
-  indexed statement each) grow until a write-back is ported;
+- a hosts-cache miss is answered from the replica, and written back only with
+  `FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK` (§22.5): off, the entries are filled only by the Node paths
+  still reading the cache, so misses (one cheap indexed statement each) grow with the served share;
 - the storylines flags are evaluated by the Flipt server, not by Node's in-process engine: the two
   agree on a flag's plain on/off and its segments (both flags are segment-scoped or enabled outright as
   of 2026-12-03); with Flipt down Node falls back to each flag's static availability (mods, granted
@@ -6570,6 +6570,18 @@ Known divergences, each accepted:
   `next.config.mjs` headers are not sent, and the client version is not read;
 - `feed_go_requests_total{feed_endpoint="remix-gallery-cards"}` counts the calls served here; Node's own
   counters count only the calls it still answers.
+
+### 22.5 The hosts cache's write-back (`FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK`, default off)
+
+On, a hosts-cache miss the lookup answered is written back exactly as createCachedObject's fetch writes it
+(`fillIfAbsent: true`): `{ hostId, cachedAt }` for a host the lookup found, `{ hostId, notFound: true,
+cachedAt }` for one it did not, packed as msgpackr packs them, `SET NX` with the day's EX (the cache's
+ttl; no notFoundTtl, no stale-while-revalidate). Written only for an id Node would write: no key, or a value
+that does not decode; never a debounce marker's id (the bust's window, Node's dontCache) or a failed read.
+NX keeps a bust's marker or another fill's entry. Best effort: a failed write leaves the miss to the next
+read, as in Node. Node's writer stays (every insert and approval busts), so the cache's contract is
+unchanged. `testdata/golden/remix-gallery/writes/hosts.json` holds msgpackr's bytes for both shapes
+(`TestHostsWriteBack`).
 
 ## 23. `model.getResourceSelect` (tRPC; served only behind `FEED_GO_RESOURCE_SELECT_SERVE`, default off)
 
