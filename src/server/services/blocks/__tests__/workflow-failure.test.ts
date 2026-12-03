@@ -89,22 +89,28 @@ describe('a failed workflow carries its step message to the app', () => {
     expect(result.errorCode).toBe('step_failed');
   });
 
-  it("never forwards a step's `metadata.error`, which can hold the worker's raw error", () => {
+  it.each([
+    ['metadata.error', { error: 'Response status code does not indicate success: 503.' }],
+    ['metadata.errors', { errors: ['Failed to load the model on the assigned worker.'] }],
+  ])("never forwards a step's `%s`, which can hold the worker's raw error", (_, metadata) => {
     const result = snapshot(
-      workflow([
-        {
-          $type: 'chatCompletion',
-          name: BLOCK_STEP_NAME,
-          status: 'failed',
-          metadata: {
-            error: 'Response status code does not indicate success: 503 (Service Unavailable).',
-            error_code: 'job_failed',
+      workflow(
+        [
+          {
+            $type: 'chatCompletion',
+            name: 'chat',
+            status: 'failed',
+            metadata: { ...metadata, error_code: 'job_failed' },
           },
-        },
-      ])
+        ],
+        { metadata: { [WORKFLOW_METADATA_BLOCK_STEPS_KEY]: [{ name: 'chat' }] } }
+      )
     );
     expect(result.error).toBe(GENERIC);
     expect(result.errorCode).toBe('step_failed');
+    // The step's own `steps[].error` withholds it too.
+    expect(result.steps).toEqual([expect.not.objectContaining({ error: expect.anything() })]);
+    expect(result.steps?.[0].name).toBe('chat');
   });
 
   it('reads `output.errors`, and a message no row names is `step_failed`', () => {
