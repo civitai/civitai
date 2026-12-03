@@ -140,7 +140,7 @@ export const comicSearchEligibleWhere = [
     AND fc."status" = 'Published'::"ComicChapterStatus"
     AND fc."availability" = 'Public'::"Availability"
     AND fp."status" = 'Ready'::"ComicPanelStatus"
-    AND (fi."blockedFor" IS NOT NULL OR fi.minor = TRUE OR fi.poi = TRUE)
+    AND (fi."blockedFor" IS NOT NULL OR fi.minor = TRUE OR fi."acceptableMinor" = TRUE OR fi.poi = TRUE)
   )`,
   Prisma.sql`EXISTS (
     SELECT 1 FROM "ComicChapter" cc

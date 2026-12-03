@@ -35,7 +35,8 @@ const SCHEMA = `
   CREATE TABLE "Image" (id int PRIMARY KEY, "userId" int NOT NULL, "postId" int,
     "needsReview" text, "blockedFor" text, ingestion text NOT NULL DEFAULT 'Scanned',
     "tosViolation" boolean NOT NULL DEFAULT false, minor boolean NOT NULL DEFAULT false,
-    poi boolean NOT NULL DEFAULT false, "nsfwLevel" int NOT NULL DEFAULT 1);
+    poi boolean NOT NULL DEFAULT false, "nsfwLevel" int NOT NULL DEFAULT 1,
+    "acceptableMinor" boolean NOT NULL DEFAULT false);
   CREATE TABLE "Storyline" (
     id int PRIMARY KEY, "userId" int NOT NULL, "tosViolation" boolean NOT NULL,
     "maxNsfwLevel" int NOT NULL, "nsfwLevel" int NOT NULL, "moderatorNsfwLevel" int,
@@ -207,6 +208,7 @@ const spec: ParitySpec = {
     cover(44, 'coverUnrated', `"nsfwLevel" = 0`),
     cover(45, 'coverBlocked', `"nsfwLevel" = 32`),
     cover(46, 'eligible:coverHeld', `"userId" = 4`),
+    cover(47, 'coverNotAcceptableMinor', `"acceptableMinor" = true`),
   ],
   clauses: [
     'imageListedAsText',
@@ -238,6 +240,7 @@ const spec: ParitySpec = {
     'coverPoi',
     'coverUnrated',
     'coverBlocked',
+    'coverNotAcceptableMinor',
   ],
   site: async (prisma) =>
     (await prisma.$queryRawUnsafe<{ id: number }[]>(SITE)).map((r) => Number(r.id)),
