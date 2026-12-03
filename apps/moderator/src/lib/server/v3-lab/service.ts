@@ -103,7 +103,8 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
         // 🔴 Re-checked per image, right before its submit: a hold can land while the batch runs.
         else held = !(await routedToGeneral([run.imageId])).has(run.imageId);
       } catch (e) {
-        // Nothing was sent for this run: settle it as not sent, so it is never swept as abandoned.
+        // Nothing was sent for this run: settle it as not sent rather than leave it to be swept as
+        // abandoned. If the moderator DB is what failed, the settle fails too and the sweep trips.
         console.error('[v3-lab] pre-submit check failed', { runId: run.id, error: e });
         stopped = true;
       }
