@@ -51,7 +51,8 @@ export async function producerHeadSha(): Promise<ProducerSha> {
     format: 'JSONEachRow',
   });
   const rows = await result.json<{ question: string; latestRef: string }>();
-  const shas = new Set(rows.map((r) => r.latestRef.split('@').at(-1) ?? ''));
+  // `<head>@<sha>` or, from #11538 on, `<head>@<sha>/<surface>`.
+  const shas = new Set(rows.map((r) => r.latestRef.split('@').at(-1)?.split('/')[0] ?? ''));
   if (!shas.size) return { kind: 'none' };
   const [sha] = shas;
   return shas.size === 1 && sha ? { kind: 'one', sha } : { kind: 'split' };

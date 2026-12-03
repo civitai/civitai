@@ -405,6 +405,15 @@ describe('runLab', () => {
     });
   });
 
+  it('reads one head across producers whose sourceRef names its surface', async () => {
+    h.producerRefs = [
+      { question: 'v3.uploads.rating', latestRef: `rating@${SHA}/uploads` },
+      { question: 'v3.held.rating', latestRef: `rating@${SHA}/held` },
+    ];
+    expect(await runLab(MODERATOR, [1])).toMatchObject({ ok: true });
+    expect(h.submits).toHaveLength(1);
+  });
+
   it.each([
     [
       'head-drift',
