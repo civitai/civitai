@@ -1,5 +1,7 @@
 import { error, json, type RequestHandler } from '@sveltejs/kit';
 import { sql } from '@civitai/db/kysely';
+import { sfwBrowsingLevelsFlag } from '@civitai/shared';
+import { baseModelGroups, baseModels } from '@civitai/shared/basemodel.constants';
 import { safeError } from '@civitai/axiom';
 import type { SessionUser } from '@civitai/auth';
 import { dbRead } from '$lib/server/db';
@@ -9,9 +11,14 @@ import { modFallbackFlagEnabled } from '$lib/server/main-app-flags';
 import { shownOnSomeSiteSql } from '$lib/server/models';
 import {
   buildMarketSnapshot,
+  displayEcosystem,
+  gatedFreeModelIds,
+  NAMED_TYPES,
+  namedEcosystems,
+  type FreeCellRow,
+  type GatedRow,
   marketView,
   parseMarketFilters,
-  type GatedRow,
   type MarketSnapshot,
 } from '$lib/analytics/market-overview';
 
@@ -38,11 +45,61 @@ export async function readGatedRows(db: Db): Promise<GatedRow[]> {
   return rows.map((r) => ({ ...r, nsfwLevel: Number(r.nsfwLevel) }));
 }
 
-export async function readMarketSnapshot(db: Db): Promise<MarketSnapshot> {
-  return buildMarketSnapshot(await readGatedRows(db));
+/**
+ * Free models, one fine cell each by the ecosystem of one of their public versions: no active gate on a public
+ * version, or only gates that charge nothing (`gatedFree`). The ecosystem is mapped in SQL before
+ * `count(distinct)`, because seller counts per raw base model do not add up.
+ */
+export async function readFreeCells(
+  db: Db,
+  named: Set<string>,
+  gatedFree: number[]
+): Promise<FreeCellRow[]> {
+  const names = [...new Set([...baseModels, ...baseModelGroups])];
+  const ecoMap = sql.join(names.map((n) => sql`(${n}::text, ${displayEcosystem(n, named)}::text)`));
+  const namedTypes = sql.join(NAMED_TYPES.map((t) => sql.lit(t)));
+  const { rows } = await sql<FreeCellRow>`
+    with eco(base, ecosystem) as (values ${ecoMap}),
+    -- One pass over public versions instead of per-model subqueries.
+    v as (
+      select mv."modelId",
+        count(*)::int as versions,
+        max(mv."baseModel") as base,
+        bool_or(pa."entityId" is not null) as gated
+      from "ModelVersion" mv
+      left join "PaidAccess" pa on pa."entityId" = mv.id and ${LIVE_GATE}
+      where ${PUBLIC_VERSION}
+      group by mv."modelId"
+    ),
+    fm as (
+      select m.id, m."userId", v.base, v.versions,
+        case when (m."nsfwLevel" & ~${sql.lit(sfwBrowsingLevelsFlag)}) = 0 then 'sfw' else 'nsfw' end as rating,
+        case when m.type::text in (${namedTypes}) then m.type::text else 'Other' end as type
+      from v join "Model" m on m.id = v."modelId"
+      where m."deletedAt" is null and ${shownOnSomeSiteSql('m', { publicVersionKnown: true })}
+        and (not v.gated or m.id = any(${gatedFree}::int[]))
+    )
+    select fm.rating, fm.type, coalesce(eco.ecosystem, 'Other') as ecosystem,
+      count(*)::int as models, sum(fm.versions)::int as versions,
+      count(distinct fm."userId")::int as sellers
+    from fm left join eco on eco.base = fm.base
+    group by 1, 2, 3
+  `.execute(db);
+  return rows;
 }
 
-const READ_TIMEOUT = sql`set local statement_timeout = '10s'`;
+export async function readMarketSnapshot(db: Db): Promise<MarketSnapshot> {
+  const gated = await readGatedRows(db);
+  const named = namedEcosystems(gated);
+  return buildMarketSnapshot(
+    gated,
+    await readFreeCells(db, named, gatedFreeModelIds(gated)),
+    named
+  );
+}
+
+// The free side measured 8.5 s on the replica with a warm cache (2026-12-03).
+const READ_TIMEOUT = sql`set local statement_timeout = '30s'`;
 
 const marketCache = createCache({
   // Bump the version on any change to the floor, so a fixed rule never serves a payload built by the old one.
@@ -59,16 +116,18 @@ const marketCache = createCache({
       payload: {
         ms: Date.now() - started,
         paid: snapshot.paid.length,
-        suppressed: snapshot.suppressed,
+        free: snapshot.free.length,
+        suppressed: snapshot.suppressed.paid + snapshot.suppressed.free,
       },
     });
     return snapshot;
   },
 });
 
-// Each instance keeps its last good snapshot and reuses it for the cache TTL, so a Redis outage (where createCache
-// fails open and would refill on every request) doesn't turn each view into a catalogue scan. Concurrent misses share
-// one fill, and a failed fill (including a floor breach) never replaces the snapshot.
+// Each instance keeps its last good snapshot, so a Redis outage (where createCache fails open and would refill on
+// every request) doesn't turn each view into a catalogue scan. A fill takes seconds (the free side scans every public
+// version), so once a snapshot exists a stale one is served while the refill runs; only the first view waits.
+// Concurrent misses share one fill, and a failed fill (including a floor breach) never replaces the snapshot.
 export const TTL_MS = 3_600_000;
 export const RETRY_AFTER_MS = 60_000;
 
@@ -84,7 +143,7 @@ export function snapshotReader(
     const now = clock();
     if (now - loadedAt < TTL_MS || now - failedAt < RETRY_AFTER_MS)
       return Promise.resolve(lastGood);
-    inflight ??= load()
+    const fill = (inflight ??= load()
       .then((snapshot) => {
         lastGood = snapshot;
         loadedAt = clock();
@@ -97,8 +156,8 @@ export function snapshotReader(
       })
       .finally(() => {
         inflight = null;
-      });
-    return inflight;
+      }));
+    return lastGood ? Promise.resolve(lastGood) : fill;
   };
 }
 
