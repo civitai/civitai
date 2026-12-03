@@ -7,6 +7,10 @@ import type {
 } from '~/server/schema/user-profile.schema';
 import { customShowcaseKey, customShowcaseKeyPrefix } from '~/server/schema/user-profile.schema';
 import type { UserOverview, UserWithProfile } from '~/types/router';
+import { MediaType } from '~/shared/utils/prisma/enums';
+
+/** Media the image sections show; songs have the Music section. */
+export const PROFILE_IMAGE_MEDIA_TYPES = [MediaType.image, MediaType.video];
 
 // Used to determine which sections are enabled by default when the user does not have them
 // on the profile items' list. This is used such that when we add a new section, if we want to enforce

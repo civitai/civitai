@@ -21,6 +21,7 @@ import { MyModelsSection } from './MyModelsSection';
 import { OnSaleSection } from './OnSaleSection';
 import { PopularModelsSection } from './PopularModelsSection';
 import { RecentReviewsSection } from './RecentReviewsSection';
+import { RecentSection } from './RecentSection';
 import { ShowcaseSection } from './ShowcaseSection';
 
 const h = vi.hoisted(() => ({
@@ -29,6 +30,7 @@ const h = vi.hoisted(() => ({
   flags: {} as Record<string, boolean>,
   audioCount: 1,
   songQueries: [] as (boolean | undefined)[],
+  imageFilters: [] as { types?: unknown }[],
   overviewGate: Promise.resolve() as Promise<unknown>,
 }));
 // A real react-query query, so a disabled one reports isLoading=false like production does.
@@ -51,7 +53,8 @@ vi.mock('~/components/Model/model.utils', async (importOriginal) => ({
 vi.mock('~/components/Image/image.utils', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageUtilsMod>()),
   useDumbImageFilters: () => ({ filters: {} }),
-  useQueryImages: (_filters: unknown, opts: { enabled?: boolean }) => {
+  useQueryImages: (filters: { types?: unknown }, opts: { enabled?: boolean }) => {
+    h.imageFilters.push(filters);
     const q = useFakeQuery(opts.enabled);
     return { images: q.data ?? [], isLoading: q.isLoading, isRefetching: q.isRefetching };
   },
@@ -190,6 +193,7 @@ beforeEach(() => {
   h.flags = {};
   h.audioCount = 1;
   h.songQueries = [];
+  h.imageFilters = [];
   h.overviewGate = Promise.resolve();
 });
 
@@ -285,6 +289,17 @@ describe.each(sections.slice(0, 4))('$name with more items than its rows show', 
 
     await screen.getByRole('button', { name: 'Show less' }).click();
     await expect.poll(shown).toBeLessThan(13);
+  });
+});
+
+describe.each([
+  ['MyImagesSection', MyImagesSection],
+  ['RecentSection', RecentSection],
+] as const)('%s', (name, Section) => {
+  test('asks for images and videos only, leaving songs to the Music section', async () => {
+    await mount(Section, `${name}-types-${providerCount++}`, 0);
+    await expect.poll(() => h.imageFilters.length).toBeGreaterThan(0);
+    for (const filters of h.imageFilters) expect(filters.types).toEqual(['image', 'video']);
   });
 });
 
