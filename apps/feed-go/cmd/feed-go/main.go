@@ -1011,6 +1011,8 @@ func run(log *slog.Logger) error {
 				// Number()-spelled ids, lenient percent-decoding, the `[id]` segment's schema (off: the old fallback).
 				ServeIDsNumber:     mc.ServeIDsNumber,
 				ServeQueryEncoding: mc.ServeQueryEncoding,
+				// FEED_GO_V1_MODELS_SERVE_QUERY_UTF8: escaped bytes that are not UTF-8 read as URLSearchParams reads them.
+				ServeQueryUTF8:     mc.ServeQueryUTF8,
 				AnswerID:           mc.AnswerID,
 				IDAnswerLagFlagged: mc.IDAnswerLagFlagged,
 				// FEED_GO_V1_MODELS_SERVE_OWN_USERNAME: a viewer's own username filter.
@@ -1431,6 +1433,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_MODELS_SERVE_SIGNED_IN", mc.ServeSignedIn, "FEED_GO_V1_MODELS_SERVE_OWN_USERNAME", mc.ServeOwnUsername, "FEED_GO_V1_MODELS_SERVE_OAUTH_KEY", mc.ServeOAuthKey,
 		"FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER", mc.ServeKeyProvider, "FEED_GO_V1_MODELS_SERVE_KEY_NONE", mc.ServeKeyNone,
 		"FEED_GO_V1_MODELS_SERVE_OWN_LIST", mc.ServeOwnList, "FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT", mc.ServeOwnListRecent,
+		"FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING", mc.ServeQueryEncoding, "FEED_GO_V1_MODELS_SERVE_QUERY_UTF8", mc.ServeQueryUTF8,
 		"REST_SCOPE_ENFORCE", mc.RestScopeEnforce)
 	log.Info("public /api/v1/images", "FEED_GO_SERVE_V1_IMAGES", mc.ServeImages,
 		"mounted", srv.V1ImagesFallback != nil,

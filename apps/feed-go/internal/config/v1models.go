@@ -334,6 +334,11 @@ type V1Models struct {
 	// FEED_GO_V1_MODELS_ID_ANSWER_ID (default off), `[id]` only: the path segment read as its schema
 	// reads it, a refused one answered with the app's 400 (`v1-models-id`). They read nothing.
 	ServeIDsNumber, ServeQueryEncoding, AnswerID bool
+	// ServeQueryUTF8 is FEED_GO_V1_MODELS_SERVE_QUERY_UTF8 (default off; needs
+	// FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING, Validate): escaped bytes in the list query that decode to
+	// invalid UTF-8 are read as URLSearchParams reads them (each maximal invalid subpart one U+FFFD)
+	// instead of handed back (`v1-models-query-utf8`). It reads nothing new.
+	ServeQueryUTF8 bool
 	// IDAnswerLagFlagged is FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED (default off; needs
 	// FEED_GO_V1_MODELS_ANSWER_NOT_FOUND), `[id]` only: a model the statement finds no row for whose lag
 	// flag is set is answered with Node's 404 too (Node reads the same replica without the flag) instead
@@ -427,6 +432,7 @@ func LoadV1Models() V1Models {
 		// Number()-spelled ids and lenient percent-decoding on the list; the `[id]` segment's schema.
 		ServeIDsNumber:     boolEnv("FEED_GO_V1_MODELS_SERVE_IDS_NUMBER", false),
 		ServeQueryEncoding: boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING", false),
+		ServeQueryUTF8:     boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY_UTF8", false),
 		AnswerID:           boolEnv("FEED_GO_V1_MODELS_ID_ANSWER_ID", false),
 		IDAnswerLagFlagged: boolEnv("FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED", false),
 
@@ -475,6 +481,9 @@ func (c V1Models) Validate(bearerAuth bool) error {
 	}
 	if c.IDServeOriginPreflight && !c.ServeOrigin {
 		return errors.New("FEED_GO_V1_MODELS_ID_SERVE_ORIGIN_PREFLIGHT is on without FEED_GO_V1_MODELS_SERVE_ORIGIN: an OPTIONS /api/v1/models/[id] Origin is decided only with that switch's block-app allow-list, so it would answer nothing")
+	}
+	if c.ServeQueryUTF8 && !c.ServeQueryEncoding {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_QUERY_UTF8 is on without FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING: GET /api/v1/models reads invalid UTF-8 as the app does only on the lenient decoding that switch turns on, so it would decide nothing")
 	}
 	if c.Serve && c.FallbackURL == "" {
 		return errors.New("FEED_GO_SERVE_V1_MODELS is on without FEED_GO_V1_FALLBACK_URL: the public model routes need the Node app that serves /api/v1 for their fallbacks")

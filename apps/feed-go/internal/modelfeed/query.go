@@ -2,6 +2,7 @@ package modelfeed
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -504,7 +505,17 @@ func (q *PageQuery) Build() (SQL, error) {
 	// `!sessionUser?.isModerator || !status?.length`: status is not ported, so always Published.
 	and = append(and, p+`."status" = 'Published'::"ModelStatus"`)
 	if len(q.AllowCommercialUse) > 0 {
-		and = append(and, `m."allowCommercialUse" && `+b.arg(q.AllowCommercialUse)+`::text[]::"CommercialUse"[]`)
+		// Keep in sync with getModelsRaw (model.service.ts): a latest published version on a
+		// non-commercial base allows [None] whatever is stored.
+		stored := `m."allowCommercialUse" && ` + b.arg(q.AllowCommercialUse) + `::text[]::"CommercialUse"[]`
+		nonCommercialBase := `COALESCE((SELECT lv."baseModel" FROM "ModelVersion" lv` +
+			` WHERE lv."modelId" = m.id AND lv.status = 'Published'::"ModelStatus" ORDER BY lv.index LIMIT 1)` +
+			` = ANY(` + b.arg(table.NonCommercial) + `::text[]), false)`
+		if slices.Contains(q.AllowCommercialUse, "None") {
+			and = append(and, `(`+nonCommercialBase+` OR `+stored+`)`)
+		} else {
+			and = append(and, `(NOT `+nonCommercialBase+` AND `+stored+`)`)
+		}
 	}
 	if q.AllowDerivatives != nil {
 		and = append(and, `m."allowDerivatives" = `+b.arg(*q.AllowDerivatives))
