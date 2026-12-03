@@ -1,5 +1,4 @@
 import { Prisma } from '@prisma/client';
-import { childBrowsingTagIds } from '@civitai/shared';
 import { heldPHashTwinSql } from '@civitai/shared/held-media';
 import { dbRead } from '~/server/db/client';
 import { chunkIds } from '~/utils/array-helpers';
@@ -31,15 +30,15 @@ export async function readGate(
 }
 
 /**
- * What the selector may pick. No gate row means not kept; images with an enabled child-browsing tag
- * or a private excluded tag are not kept either.
+ * What the selector may pick. No gate row means not kept; images with an enabled private excluded
+ * tag are not kept either.
  */
 function gateKeptWhere(excludedTagIds: number[]) {
-  const tagIds = [...childBrowsingTagIds, ...excludedTagIds];
   return Prisma.sql`g."skillCheckLasting" AND g."modReviewContent"
       AND NOT EXISTS (
         SELECT 1 FROM "TagsOnImageDetails" t
-        WHERE t."imageId" = g."imageId" AND NOT t."disabled" AND t."tagId" = ANY(${tagIds}::int[])
+        WHERE t."imageId" = g."imageId" AND NOT t."disabled"
+          AND t."tagId" = ANY(${excludedTagIds}::int[])
       )`;
 }
 
@@ -75,14 +74,18 @@ export async function nonImageIds(
   return new Set(rows.map((r) => r.imageId));
 }
 
-/** Parses the private excluded-tag list (comma-separated integers; blank is empty). Throws on anything else. */
-export function parseExcludedTagIds(raw: string) {
-  const ids = raw
+/**
+ * Parses the private excluded-tag list: comma-separated integers, or `none` for configured with no
+ * exclusions. Unset or blank is null (unconfigured). Throws on anything else.
+ */
+export function parseExcludedTagIds(raw: string | undefined) {
+  if (raw?.trim().toLowerCase() === 'none') return [];
+  const ids = (raw ?? '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean)
     .map(Number);
   if (!ids.every((id) => Number.isInteger(id) && id > 0))
-    throw new Error('excluded tag ids: comma-separated positive integers only');
-  return ids;
+    throw new Error("excluded tag ids: comma-separated positive integers, or 'none'");
+  return ids.length ? ids : null;
 }

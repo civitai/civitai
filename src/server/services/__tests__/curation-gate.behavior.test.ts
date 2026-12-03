@@ -17,9 +17,9 @@ const CONTROL = 1; // passes both columns, no tags: kept
 const NOT_LASTING = 2;
 const NOT_MOD_REVIEW = 3;
 const NO_GATE_ROW = 4;
-const CHILD_TAGGED = 5;
+const CHILD_TAGGED = 5; // passes both columns, carries an enabled child-browsing tag: kept
 const PRIVATE_TAGGED = 6;
-const DISABLED_TAG = 7; // a disabled child tag does not count: kept
+const DISABLED_TAG = 7; // a disabled private tag does not count: kept
 const PRIVATE_TAG = 900001; // synthetic
 const LATER_BATCH = 1000; // kept; read in a later batch than the rest
 const PHASH_TWIN = 8; // passes the gate, but shares its pHash with a CSAM-held image: not kept
@@ -60,7 +60,7 @@ beforeAll(async () => {
       (${LATER_BATCH}, true, true), (${PHASH_TWIN}, true, true);
     INSERT INTO "TagsOnImageDetails" VALUES
       (${CHILD_TAGGED}, ${child}, false), (${PRIVATE_TAGGED}, ${PRIVATE_TAG}, false),
-      (${DISABLED_TAG}, ${child}, true);
+      (${DISABLED_TAG}, ${PRIVATE_TAG}, true);
   `);
 });
 
@@ -79,14 +79,26 @@ describe('gateKept', () => {
     DISABLED_TAG,
   ];
 
-  it('keeps only ids passing both gate columns with no enabled excluded tag', async () => {
+  it('keeps only ids passing both gate columns with no enabled private tag', async () => {
     const kept = await gateKept(all, [PRIVATE_TAG], query);
-    expect([...kept].sort((a, b) => a - b)).toEqual([CONTROL, DISABLED_TAG]);
+    expect([...kept].sort((a, b) => a - b)).toEqual([CONTROL, CHILD_TAGGED, DISABLED_TAG]);
   });
 
   it('applies the private tag list only when given (the control for the private leg)', async () => {
     const kept = await gateKept(all, [], query);
-    expect([...kept].sort((a, b) => a - b)).toEqual([CONTROL, PRIVATE_TAGGED, DISABLED_TAG]);
+    expect([...kept].sort((a, b) => a - b)).toEqual([
+      CONTROL,
+      CHILD_TAGGED,
+      PRIVATE_TAGGED,
+      DISABLED_TAG,
+    ]);
+  });
+
+  // Decided by the moderation lead: this gate takes no action on the child-browsing tag (the candidate
+  // query still refuses Image.minor). Don't add the tag back without the moderation lead.
+  it('takes no action on the child-browsing tag: an otherwise servable image with it is kept', async () => {
+    const kept = await gateKept([CHILD_TAGGED, PRIVATE_TAGGED], [PRIVATE_TAG], query);
+    expect([...kept]).toEqual([CHILD_TAGGED]);
   });
 
   it('reads every batch, not only the first', async () => {
@@ -113,5 +125,12 @@ describe('parseExcludedTagIds', () => {
   it('reads a comma list and refuses anything else', () => {
     expect(parseExcludedTagIds(' 3, 4,')).toEqual([3, 4]);
     expect(() => parseExcludedTagIds('3,x')).toThrow();
+    expect(() => parseExcludedTagIds('none,3')).toThrow();
+  });
+
+  it("tells unset from an explicit 'none'", () => {
+    expect(parseExcludedTagIds(undefined)).toBeNull();
+    expect(parseExcludedTagIds(' , ')).toBeNull();
+    expect(parseExcludedTagIds(' none ')).toEqual([]);
   });
 });
