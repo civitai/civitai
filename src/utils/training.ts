@@ -1207,38 +1207,7 @@ export type AudioSampleOverride = {
   cfg?: number;
 };
 
-export type ParsedAudioCaption = {
-  caption?: string;
-  lyrics?: string;
-  duration?: number;
-  language?: string;
-};
-
-const extractTag = (input: string, tag: string): string | undefined => {
-  const re = new RegExp(`<${tag}>\\s*([\\s\\S]*?)\\s*<\\/${tag}>`, 'i');
-  const m = input.match(re);
-  return m ? m[1].trim() : undefined;
-};
-
-/** Parse the XML-tagged audio caption emitted by the audioCaptioning step.
- *  Returns plain fields when present; ignores `<LANGUAGE>unknown</LANGUAGE>` and
- *  non-numeric `<DURATION>` values so callers don't need to re-validate. */
-export const parseAudioCaption = (text: string | undefined | null): ParsedAudioCaption => {
-  if (!text) return {};
-  const result: ParsedAudioCaption = {};
-  const caption = extractTag(text, 'CAPTION');
-  if (caption) result.caption = caption;
-  const lyrics = extractTag(text, 'LYRICS');
-  if (lyrics) result.lyrics = lyrics;
-  const duration = extractTag(text, 'DURATION');
-  if (duration) {
-    const n = Number(duration);
-    if (Number.isFinite(n) && n > 0) result.duration = n;
-  }
-  const language = extractTag(text, 'LANGUAGE');
-  if (language && language.toLowerCase() !== 'unknown') result.language = language;
-  return result;
-};
+export { parseAudioCaption, type ParsedAudioCaption } from '@civitai/shared/training-audio';
 
 const FIELD_LABELS: Record<string, string> = {
   samplesOverrides: 'Sample overrides',
