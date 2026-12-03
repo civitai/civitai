@@ -266,13 +266,13 @@ describe('changeSummary', () => {
         { enabled: true, sfwRate: 1, nsfwRate: 0.3 },
         { enabled: true, sfwRate: 1, nsfwRate: 0.3, restrictedReviewDrip: 150 }
       )
-    ).toBe('Restricted-review drip: Off to 150 an hour');
+    ).toBe('Restricted backlog: Off to 150 open');
     expect(
       changeSummary(
         { enabled: true, sfwRate: 1, nsfwRate: 0.3, restrictedReviewDrip: 150 },
         { enabled: true, sfwRate: 1, nsfwRate: 0.3, restrictedReviewDrip: 0 }
       )
-    ).toBe('Restricted-review drip: 150 an hour to Off');
+    ).toBe('Restricted backlog: 150 open to Off');
   });
 
   it('names a change of the open-item cap', () => {

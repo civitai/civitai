@@ -172,7 +172,7 @@ export type Draft = {
     yesNo: ToggleChoice;
     /** The open-item cap; blank keeps what is stored. */
     maxOpen: string;
-    /** Restricted-review backlog images kept open each hour; blank keeps what is stored, 0 turns it off. */
+    /** Restricted-review backlog items kept open at once, topped up hourly; blank keeps what is stored, 0 turns it off. */
     restrictedReviewDrip: string;
   };
   numbers: Record<NumberKey, { text: string; reset: boolean }>;
@@ -403,13 +403,13 @@ export function changeSummary(
     (before || after.restrictedReviewDrip !== undefined)
   ) {
     const show = (v: number | undefined) =>
-      v === undefined || v === 0 ? 'Off' : `${v.toLocaleString('en-US')} an hour`;
+      v === undefined || v === 0 ? 'Off' : `${v.toLocaleString('en-US')} open`;
     parts.push(
       before
-        ? `Restricted-review drip: ${show(before.restrictedReviewDrip)} to ${show(
+        ? `Restricted backlog: ${show(before.restrictedReviewDrip)} to ${show(
             after.restrictedReviewDrip
           )}`
-        : `Restricted-review drip: ${show(after.restrictedReviewDrip)}`
+        : `Restricted backlog: ${show(after.restrictedReviewDrip)}`
     );
   }
   const beforeGame: KnightsGameSettings = before?.game ?? {};

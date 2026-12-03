@@ -90,7 +90,7 @@ export type KnightsSourcesConfig = {
   /** Paladins judge the moderator tag review queue as yes/no questions. Absent reads as off. */
   modTagReview?: boolean;
   /**
-   * Restricted-review backlog images kept open for players each hour (the main app's drip job tops up to it).
+   * Restricted-review backlog items kept open for players at once; the main app's hourly drip job tops up to it.
    * Absent or 0 reads as off.
    */
   restrictedReviewDrip?: number;

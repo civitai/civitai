@@ -62,7 +62,7 @@ index `KnightsQueueItem_open_question_image_key` (migration `20261210120000_knig
   is off, and none waits on the rates or `maxOpen`. Knights serves priority 0 before every other priority, after escalated items
   ([queue escalation](knights-queue-escalation.md)), so while a batch is open other work waits for the players it reaches. The backlog (images
   restricted before restricted review existed) drains through the hourly `knights-restricted-review-drip` job: with `restrictedReviewDrip` set
-  on the sources switch (0 to 2,000; absent or 0 is off; edited on the moderator Config page), it tops the open restricted-review items up to that
+  on the sources switch (0 to 2,000; absent or 0 is off; the moderator Config page's "Restricted backlog"), it tops the open restricted-review items up to that
   many with the newest R candidates, so players are never handed more than that at once. It can also be queued by hand:
   `POST /api/mod/knights/enqueue` with `{ mode: "restrictedReview", level: 4, limit (≤ 2000), dryRun }` (R only), and
   `{ mode: "closeRestrictedReview", dryRun }` closes every open, unwritten or Inquisitor restricted-review item (not one a moderator is ruling),
