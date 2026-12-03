@@ -1,12 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
-import type { act as actType } from 'react-dom/test-utils';
 import { createRoot, type Root } from 'react-dom/client';
 import type { ImageV2Stats } from '~/server/selectors/imagev2.selector';
 import { useImageStatsFillIn } from '~/components/Image/hooks/useImageStatsFillIn';
 
-const act = (React as unknown as { act: typeof actType }).act;
+const act = (React as unknown as { act: (callback: () => void) => void }).act;
 
 const stats = (overrides: Partial<ImageV2Stats>): ImageV2Stats => ({
   likeCountAllTime: 0,
