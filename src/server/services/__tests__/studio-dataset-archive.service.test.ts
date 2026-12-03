@@ -45,7 +45,11 @@ vi.mock('~/server/services/orchestrator/client', () => ({
 const getWorkflow = vi.hoisted(() => vi.fn());
 vi.mock('~/server/services/orchestrator/workflows', () => ({ getWorkflow }));
 const submitTrainingDataScanSafe = vi.hoisted(() => vi.fn(async () => true));
-vi.mock('~/server/services/training-data-scan.service', () => ({ submitTrainingDataScanSafe }));
+const resolveTrainingDataSource = vi.hoisted(() => vi.fn());
+vi.mock('~/server/services/training-data-scan.service', () => ({
+  submitTrainingDataScanSafe,
+  resolveTrainingDataSource,
+}));
 vi.mock('~/server/services/model-file.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ModelFileService>()),
   deleteFilesForModelVersionCache: async () => undefined,
@@ -657,5 +661,155 @@ describe('archiveStudioDataset types and rates every entry', () => {
     expect(await zipNames()).toEqual(['01.png', '01.txt', '02.png', '02.txt']);
     expect(swaps()[0].data.metadata).toMatchObject({ numImages: 2, fullyRated: false });
     expect(swaps()[0].data.visibility).toBe('Private');
+  });
+});
+
+// A run trained by the in-app trainer and then published through the Studio: its dataset is the zip
+// the trainer stored, named by the step's `modelFileId`.
+describe('archiveStudioDataset for an in-app trainer run', () => {
+  const SOURCE_URL = 'https://b2.example/civitai-modelfiles/training-images/5/60TrainingData.zip';
+  const zipRun = {
+    id: 'wf-1',
+    steps: [
+      {
+        $type: 'training',
+        metadata: { modelFileId: 33 },
+        input: { trainingData: { type: 'zip', sourceUrl: 'urn:air:other:zip', count: 35 } },
+        output: { moderationStatus: 'approved' },
+      },
+    ],
+  };
+  const sourceFile = (overrides: Record<string, unknown> = {}) => ({
+    id: 33,
+    url: SOURCE_URL,
+    sizeKB: 21171,
+    type: 'Training Data',
+    dataPurged: false,
+    metadata: { numImages: 35, numCaptions: 35, trainingResults: { workflowId: 'wf-1' } },
+    modelVersion: { model: { userId: 5 } },
+    ...overrides,
+  });
+  const withSource = (source: ReturnType<typeof sourceFile>) =>
+    dbMock.dbWrite.modelFile.findUnique.mockImplementation((async ({
+      where,
+    }: {
+      where: { id: number };
+    }) => (where.id === 33 ? source : placeholder())) as never);
+
+  beforeEach(() => {
+    getWorkflow.mockResolvedValue(zipRun);
+    resolveTrainingDataSource.mockReset().mockResolvedValue('https://signed.example/zip?sig=1');
+    fetchMock.mockResolvedValue(
+      new Response('zip-bytes', { status: 200, headers: { 'content-length': '9' } })
+    );
+  });
+
+  it('stores a copy of the zip the run trained on, under the version’s own key', async () => {
+    withSource(sourceFile());
+
+    await expect(archiveStudioDataset(7)).resolves.toMatchObject({
+      outcome: 'archived',
+      items: 35,
+      skipped: 0,
+    });
+
+    expect(resolveTrainingDataSource).toHaveBeenCalledWith(33, SOURCE_URL);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://signed.example/zip?sig=1');
+    expect(uploads.stored.map(String)).toEqual(['zip-bytes']);
+    const [{ data }] = swaps();
+    expect(data.url).toMatch(/^https:\/\/storage\.example\/bucket\/training-images\/5\/.+\.zip$/);
+    expect(data.url).not.toBe(SOURCE_URL);
+    expect(data).toMatchObject({
+      exists: true,
+      virusScanResult: 'Pending',
+      metadata: {
+        numImages: 35,
+        numCaptions: 35,
+        fullyRated: false,
+        datasetArchive: {
+          status: 'archived',
+          items: 35,
+          skipped: 0,
+          sourceFileId: 33,
+          complete: false,
+        },
+      },
+    });
+  });
+
+  it.each([
+    ['another user’s', sourceFile({ modelVersion: { model: { userId: 6 } } })],
+    ['another run’s', sourceFile({ metadata: { trainingResults: { workflowId: 'wf-2' } } })],
+    ['a purged', sourceFile({ dataPurged: true })],
+    ['an empty', sourceFile({ sizeKB: 0 })],
+    ['a non-dataset', sourceFile({ type: 'Model' })],
+  ])('copies nothing from %s file', async (_, source) => {
+    withSource(source);
+
+    await expect(archiveStudioDataset(7)).resolves.toMatchObject({
+      outcome: 'unavailable',
+      reason: 'run has no blob dataset',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(uploads.stored).toHaveLength(0);
+    expect(swaps()).toHaveLength(0);
+  });
+
+  describe('with a fully rated source zip, shared by the owner', () => {
+    const rated = () =>
+      sourceFile({
+        metadata: {
+          numImages: 35,
+          numCaptions: 35,
+          nsfwLevel: 28,
+          fullyRated: true,
+          trainingResults: { workflowId: 'wf-1' },
+        },
+      });
+    beforeEach(() => {
+      lockedRow({ ownRights: true, shareDataset: true });
+    });
+
+    it('carries the source rating and is shareable', async () => {
+      withSource(rated());
+
+      await expect(archiveStudioDataset(7)).resolves.toMatchObject({ outcome: 'archived' });
+      const [{ data }] = swaps();
+      expect(data.visibility).toBe('Public');
+      expect(data.metadata).toMatchObject({
+        nsfwLevel: 28,
+        fullyRated: true,
+        datasetArchive: { complete: true },
+      });
+    });
+
+    it('is never shareable when the source version is restricted', async () => {
+      restriction.on = true;
+      withSource(rated());
+
+      await expect(archiveStudioDataset(7)).resolves.toMatchObject({ outcome: 'archived' });
+      const [{ data }] = swaps();
+      expect(data.visibility).toBe('Private');
+      expect(data.metadata).toMatchObject({ datasetArchive: { complete: false } });
+    });
+
+    it('is not shareable when the run is not approved', async () => {
+      withSource(rated());
+      getWorkflow.mockResolvedValue({
+        ...zipRun,
+        steps: [{ ...zipRun.steps[0], output: { moderationStatus: 'underReview' } }],
+      });
+
+      await expect(archiveStudioDataset(7)).resolves.toMatchObject({ outcome: 'archived' });
+      expect(swaps()[0].data.visibility).toBe('Private');
+    });
+  });
+
+  it('retries, rather than giving up, when the zip cannot be read', async () => {
+    withSource(sourceFile());
+    fetchMock.mockResolvedValue(new Response('', { status: 503 }));
+
+    await expect(archiveStudioDataset(7)).resolves.toMatchObject({ outcome: 'retry', attempts: 1 });
+    expect(swaps()).toHaveLength(0);
   });
 });

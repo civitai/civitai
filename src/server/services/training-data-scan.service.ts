@@ -46,7 +46,7 @@ export class TrainingDataSourceUnreadable extends Error {
 }
 
 /** The zip's download url. A lookup that does not answer in time is a transient failure. */
-async function resolveSource(fileId: number, url: string) {
+export async function resolveTrainingDataSource(fileId: number, url: string) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const { url: sourceUrl } = await Promise.race([
@@ -98,7 +98,7 @@ export async function submitTrainingDataScan(
     'datasetArchive' in stamped.metadata
   );
 
-  const sourceUrl = await resolveSource(fileId, url);
+  const sourceUrl = await resolveTrainingDataSource(fileId, url);
   const answered = new AbortController();
   const noAnswer = setTimeout(() => answered.abort(), SOURCE_RESPONSE_TIMEOUT_MS);
   const source = await fetch(sourceUrl, {
@@ -183,7 +183,7 @@ export async function trainingDataObjectUnchanged({
 }): Promise<boolean> {
   if (typeof etag !== 'string' || !etag || typeof size !== 'number' || !(size > 0)) return false;
   try {
-    const sourceUrl = await resolveSource(fileId, url);
+    const sourceUrl = await resolveTrainingDataSource(fileId, url);
     const res = await fetch(sourceUrl, {
       headers: { Range: 'bytes=0-0' },
       signal: AbortSignal.timeout(RECHECK_TIMEOUT_MS),

@@ -57,9 +57,15 @@
           itemStates={data.studioItemStates}
         />
       {:else}
-        <p class="text-sm text-dark-2">
-          This run's dataset is in a shape this page cannot preview.
+        <!-- An in-app trainer run published from the Studio: its zip is copied onto this version. -->
+        <p class="mb-3 text-sm text-dark-2">
+          This run's dataset is not stored item by item on the workflow. It is shown from the zip
+          copied onto this version; if none could be copied, the viewer says so.
         </p>
+        <TrainingAssetViewer
+          versionId={detail.versionId}
+          columns="grid-cols-2 sm:grid-cols-3 lg:grid-cols-5"
+        />
       {/if}
     {:else if loaded}
       <p class="mb-3 text-sm text-amber-200">Could not read the dataset: {loaded.error}</p>
