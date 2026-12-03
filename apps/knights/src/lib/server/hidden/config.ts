@@ -1,3 +1,4 @@
+import { KNIGHTS_GAME_SETTINGS as GAME } from '@civitai/shared/new-order';
 import type { StoredSettings } from '../settings/stored';
 
 export type HiddenCheckSettings = {
@@ -14,15 +15,15 @@ export type HiddenCheckSettings = {
   probationShare: number;
 };
 
-/** Used when neither the moderator Config page nor the environment sets a value. */
+/** Used when neither the moderator Config page nor the environment sets a value; the page shows the same ones. */
 export const DEFAULT_HIDDEN_CHECKS: HiddenCheckSettings = {
-  rate: 0.05,
-  failureWindowHours: 24,
-  severeDistance: 2,
-  settleDelayMinutes: 30,
-  retireMinAnswers: 20,
-  retireFailureRate: 0.5,
-  probationShare: 0,
+  rate: GAME.hiddenCheckRate.default,
+  failureWindowHours: GAME.hiddenCheckFailureWindowHours.default,
+  severeDistance: GAME.hiddenCheckSevereDistance.default,
+  settleDelayMinutes: GAME.hiddenCheckSettleDelayMinutes.default,
+  retireMinAnswers: GAME.hiddenCheckRetireMinAnswers.default,
+  retireFailureRate: GAME.hiddenCheckRetireFailureRate.default,
+  probationShare: GAME.hiddenCheckProbationShare.default,
 };
 
 const read = (raw: string | undefined, fallback: number, valid: (n: number) => boolean) => {
@@ -74,10 +75,12 @@ export function hiddenCheckSettings(
         DEFAULT_HIDDEN_CHECKS.retireFailureRate,
         (n) => n > 0 && n <= 1
       ),
-    probationShare: read(
-      env.KNIGHTS_HIDDEN_CHECK_PROBATION_SHARE,
-      DEFAULT_HIDDEN_CHECKS.probationShare,
-      (n) => n >= 0 && n <= 1
-    ),
+    probationShare:
+      stored.hiddenCheckProbationShare ??
+      read(
+        env.KNIGHTS_HIDDEN_CHECK_PROBATION_SHARE,
+        DEFAULT_HIDDEN_CHECKS.probationShare,
+        (n) => n >= 0 && n <= 1
+      ),
   };
 }

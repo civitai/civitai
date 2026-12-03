@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   isValidKnightsGameSetting,
+  KNIGHTS_GAME_SETTING_KEYS,
+  KNIGHTS_GAME_SETTINGS,
   KNIGHTS_SOURCES_DEFAULT_MAX_OPEN,
   knightsSourcesMaxOpen,
   parseKnightsSourcesConfig,
@@ -90,6 +92,7 @@ describe('readKnightsSourcesConfig game settings', () => {
       hiddenCheckSettleDelayMinutes: 0,
       hiddenCheckRetireMinAnswers: 40,
       hiddenCheckRetireFailureRate: 1,
+      hiddenCheckProbationShare: 0.1,
       yesNoStretch: 4,
       yesNoMaxAgeDays: 7,
       apprenticeSmites: false,
@@ -114,6 +117,8 @@ describe('readKnightsSourcesConfig game settings', () => {
     ['hiddenCheckSettleDelayMinutes', -1],
     ['hiddenCheckRetireMinAnswers', 0],
     ['hiddenCheckRetireFailureRate', 0],
+    ['hiddenCheckProbationShare', 1.5],
+    ['hiddenCheckProbationShare', -0.1],
     ['yesNoStretch', 2.5],
     ['yesNoMaxAgeDays', 0],
     ['yesNoMaxAgeDays', '7'],
@@ -138,6 +143,13 @@ describe('readKnightsSourcesConfig game settings', () => {
         nsfwRate: 0.3,
       });
     }
+  });
+});
+
+describe('KNIGHTS_GAME_SETTINGS defaults', () => {
+  it('gives every setting a default it would itself accept as stored', () => {
+    for (const key of KNIGHTS_GAME_SETTING_KEYS)
+      expect(isValidKnightsGameSetting(key, KNIGHTS_GAME_SETTINGS[key].default), key).toBe(true);
   });
 });
 

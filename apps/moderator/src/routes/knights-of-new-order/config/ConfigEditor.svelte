@@ -65,6 +65,7 @@
       title: 'Skill checks',
       numbers: [
         'hiddenCheckRate',
+        'hiddenCheckProbationShare',
         'hiddenCheckFailureWindowHours',
         'hiddenCheckSevereDistance',
         'hiddenCheckSettleDelayMinutes',

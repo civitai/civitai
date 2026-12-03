@@ -1,3 +1,4 @@
+import { KNIGHTS_GAME_SETTINGS } from '@civitai/shared/new-order';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_HIDDEN_CHECKS, hiddenCheckSettings } from './config';
 
@@ -69,6 +70,7 @@ describe('hiddenCheckSettings with stored settings', () => {
           hiddenCheckSettleDelayMinutes: 0,
           hiddenCheckRetireMinAnswers: 50,
           hiddenCheckRetireFailureRate: 0.8,
+          hiddenCheckProbationShare: 0.25,
         }
       )
     ).toEqual({
@@ -78,8 +80,7 @@ describe('hiddenCheckSettings with stored settings', () => {
       settleDelayMinutes: 0,
       retireMinAnswers: 50,
       retireFailureRate: 0.8,
-      // Not a Config page setting: the environment's, else the default.
-      probationShare: 0,
+      probationShare: 0.25,
     });
   });
 
@@ -87,5 +88,28 @@ describe('hiddenCheckSettings with stored settings', () => {
     expect(
       hiddenCheckSettings({ KNIGHTS_HIDDEN_CHECK_RATE: '0.2' }, { hiddenCheckRetireMinAnswers: 50 })
     ).toEqual({ ...DEFAULT_HIDDEN_CHECKS, rate: 0.2, retireMinAnswers: 50 });
+  });
+});
+
+describe('hidden check probation share', () => {
+  it('takes a stored share over the environment, 0 included', () => {
+    const env = { KNIGHTS_HIDDEN_CHECK_PROBATION_SHARE: '0.5' };
+    expect(hiddenCheckSettings(env, { hiddenCheckProbationShare: 0.1 }).probationShare).toBe(0.1);
+    expect(hiddenCheckSettings(env, { hiddenCheckProbationShare: 0 }).probationShare).toBe(0);
+    expect(hiddenCheckSettings(env, {}).probationShare).toBe(0.5);
+  });
+});
+
+describe('DEFAULT_HIDDEN_CHECKS', () => {
+  it('matches the defaults the moderator Config page shows', () => {
+    expect(DEFAULT_HIDDEN_CHECKS).toEqual({
+      rate: KNIGHTS_GAME_SETTINGS.hiddenCheckRate.default,
+      failureWindowHours: KNIGHTS_GAME_SETTINGS.hiddenCheckFailureWindowHours.default,
+      severeDistance: KNIGHTS_GAME_SETTINGS.hiddenCheckSevereDistance.default,
+      settleDelayMinutes: KNIGHTS_GAME_SETTINGS.hiddenCheckSettleDelayMinutes.default,
+      retireMinAnswers: KNIGHTS_GAME_SETTINGS.hiddenCheckRetireMinAnswers.default,
+      retireFailureRate: KNIGHTS_GAME_SETTINGS.hiddenCheckRetireFailureRate.default,
+      probationShare: KNIGHTS_GAME_SETTINGS.hiddenCheckProbationShare.default,
+    });
   });
 });

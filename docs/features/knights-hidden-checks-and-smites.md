@@ -51,8 +51,8 @@ ordinary vote in every way a player can see.
   (a rate saved on the moderator Config page, else `KNIGHTS_HIDDEN_CHECK_RATE`; every `KNIGHTS_HIDDEN_CHECK_*` setting
   but the probation share works this way, see [game settings](knights-sources.md#game-settings)). The bucket order, start point and roll all come from one per-player digest (no random
   numbers), so the same player and slot always get the same offer. A second digest from the same seed picks whether
-  probation or active checks are tried first (`KNIGHTS_HIDDEN_CHECK_PROBATION_SHARE`, environment only, default 0: never
-  probation), taking the other when the first has none for the player.
+  probation or active checks are tried first ("Probation share" on the moderator Config page, else `KNIGHTS_HIDDEN_CHECK_PROBATION_SHARE`, default
+  0: never probation), taking the other when the first has none for the player.
 - Every feed item, check or queue item, is addressed by a sealed token (`feed-token.ts`, key `FEED_TOKEN_SECRET`). The vote action
   opens the token and routes to `castVote` or `answerHiddenCheck`.
 - Both write the same `KnightsVote` row through `insertVote` and `creditVote` (`queue/vote-record.ts`), so XP, pending gold, the

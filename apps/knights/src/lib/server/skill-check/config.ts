@@ -1,3 +1,4 @@
+import { KNIGHTS_GAME_SETTINGS as GAME } from '@civitai/shared/new-order';
 import type { StoredSettings } from '../settings/stored';
 
 export type SkillCheckSettings = {
@@ -16,10 +17,10 @@ export type SkillCheckSettings = {
 
 /** Used when neither the moderator Config page nor the environment sets a value. */
 export const DEFAULT_SKILL_CHECKS: SkillCheckSettings = {
-  enabled: false,
-  poolCap: 500,
-  maxOpen: 5000,
-  serveJudged: false,
+  enabled: GAME.inquisitorQueue.default,
+  poolCap: GAME.skillCheckPoolCap.default,
+  maxOpen: GAME.inquisitorMaxOpen.default,
+  serveJudged: GAME.skillCheckServeJudged.default,
 };
 
 const ON_VALUES = ['on', 'true', '1'];
@@ -38,11 +39,19 @@ export function skillCheckSettings(
   const cap = raw ? Number(raw) : NaN;
   const on = (raw: string | undefined) => ON_VALUES.includes(raw?.trim().toLowerCase() ?? '');
   return {
-    enabled: stored.inquisitorQueue ?? on(env.KNIGHTS_INQUISITOR_QUEUE),
+    enabled:
+      stored.inquisitorQueue ??
+      (env.KNIGHTS_INQUISITOR_QUEUE?.trim()
+        ? on(env.KNIGHTS_INQUISITOR_QUEUE)
+        : DEFAULT_SKILL_CHECKS.enabled),
     poolCap:
       stored.skillCheckPoolCap ??
       (Number.isInteger(cap) && cap > 0 ? cap : DEFAULT_SKILL_CHECKS.poolCap),
-    serveJudged: stored.skillCheckServeJudged ?? on(env.KNIGHTS_SKILL_CHECK_SERVE_JUDGED),
+    serveJudged:
+      stored.skillCheckServeJudged ??
+      (env.KNIGHTS_SKILL_CHECK_SERVE_JUDGED?.trim()
+        ? on(env.KNIGHTS_SKILL_CHECK_SERVE_JUDGED)
+        : DEFAULT_SKILL_CHECKS.serveJudged),
     maxOpen:
       stored.inquisitorMaxOpen ??
       wholeAbove0(env.KNIGHTS_INQUISITOR_MAX_OPEN, DEFAULT_SKILL_CHECKS.maxOpen),

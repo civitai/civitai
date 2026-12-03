@@ -1,3 +1,7 @@
+import {
+  KNIGHTS_GAME_SETTINGS as GAME,
+  KNIGHTS_YESNO_DEFAULT_SHARE,
+} from '@civitai/shared/new-order';
 import type { StoredSettings } from '../settings/stored';
 
 export type YesNoSettings = {
@@ -16,12 +20,12 @@ export type YesNoSettings = {
 };
 
 export const DEFAULT_YESNO: YesNoSettings = {
-  share: 0.7,
-  stretch: 8,
-  maxAgeDays: 14,
+  share: KNIGHTS_YESNO_DEFAULT_SHARE,
+  stretch: GAME.yesNoStretch.default,
+  maxAgeDays: GAME.yesNoMaxAgeDays.default,
   tagReview: false,
-  playerDefault: false,
-  reportThreshold: 5,
+  playerDefault: GAME.yesNoPlayerDefault.default,
+  reportThreshold: GAME.yesNoReportThreshold.default,
 };
 
 const read = (raw: string | undefined, fallback: number, valid: (n: number) => boolean) => {
@@ -50,7 +54,10 @@ export function yesNoSettings(
     // No environment fallback: turning it on is the moderators' call, made and audited on the Config page.
     tagReview: stored.modTagReview === true,
     playerDefault:
-      stored.yesNoPlayerDefault ?? env.KNIGHTS_YESNO_PLAYER_DEFAULT?.trim().toLowerCase() === 'on',
+      stored.yesNoPlayerDefault ??
+      (env.KNIGHTS_YESNO_PLAYER_DEFAULT?.trim()
+        ? env.KNIGHTS_YESNO_PLAYER_DEFAULT.trim().toLowerCase() === 'on'
+        : DEFAULT_YESNO.playerDefault),
     reportThreshold:
       stored.yesNoReportThreshold ??
       read(

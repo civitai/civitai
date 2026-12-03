@@ -53,6 +53,12 @@ export const NUMBER_ROWS: Record<NumberKey, { unit: string; percent?: true; desc
       percent: true,
       description: 'A check failed by more than this share of its answers is retired.',
     },
+    hiddenCheckProbationShare: {
+      unit: '%',
+      percent: true,
+      description:
+        'Share of skill checks drawn from probation: candidates built from unanimous player verdicts. They grade no one until enough other players confirm them. 0% turns probation off.',
+    },
     yesNoStretch: {
       unit: 'questions',
       description: 'Questions on one topic in a row before the next topic starts.',
@@ -89,7 +95,7 @@ type ToggleOption = { value: ToggleChoice; label: string };
 export const TOGGLE_ROWS: Record<ToggleKey, { description: string; options: ToggleOption[] }> = {
   yesNoPlayerDefault: {
     description:
-      'Whether players who never touched the questions switch in Knights settings get yes/no questions. Default follows KNIGHTS_YESNO_PLAYER_DEFAULT, which is off unless set to on. A player\'s own choice always wins.',
+      "Whether players who never touched the questions switch in Knights settings get yes/no questions. Default follows KNIGHTS_YESNO_PLAYER_DEFAULT, which is off unless set to on. A player's own choice always wins.",
     options: [
       { value: 'default', label: 'Default' },
       { value: 'on', label: 'On' },

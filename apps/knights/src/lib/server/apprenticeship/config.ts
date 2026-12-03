@@ -1,3 +1,4 @@
+import { KNIGHTS_GAME_SETTINGS as GAME } from '@civitai/shared/new-order';
 import type { StoredSettings } from '../settings/stored';
 
 /** The Acolyte apprenticeship: a continuous graded stream that pays XP and ends in knighthood. */
@@ -36,6 +37,9 @@ export function apprenticeSettings(
 ): ApprenticeSettings {
   return {
     smites:
-      stored.apprenticeSmites ?? env.KNIGHTS_APPRENTICE_SMITES?.trim().toLowerCase() !== 'off',
+      stored.apprenticeSmites ??
+      (env.KNIGHTS_APPRENTICE_SMITES?.trim()
+        ? env.KNIGHTS_APPRENTICE_SMITES.trim().toLowerCase() !== 'off'
+        : GAME.apprenticeSmites.default),
   };
 }
