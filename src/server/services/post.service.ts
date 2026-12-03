@@ -578,6 +578,9 @@ export const getPostsInfinite = async ({
     if (!permissions.read) {
       return { items: [] };
     }
+    // A folder's adds and removes show to visitors within its summary cache's TTL, so its count
+    // and its posts agree.
+    if (permissions.collectionMode === CollectionMode.Folder) cacheTime = CacheTTL.sm;
 
     const displayReviewItems = ownerId
       ? `OR (ci."status" = 'REVIEW' AND ci."addedById" = ${ownerId})`

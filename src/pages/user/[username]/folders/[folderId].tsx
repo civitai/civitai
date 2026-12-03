@@ -20,13 +20,16 @@ import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
 import { ModelsInfinite } from '~/components/Model/Infinite/ModelsInfinite';
 import { useQueryModels } from '~/components/Model/model.utils';
 import { NextLink } from '~/components/NextLink/NextLink';
+import PostsInfinite from '~/components/Post/Infinite/PostsInfinite';
+import { useQueryPosts } from '~/components/Post/post.utils';
+import { FolderPostCard } from '~/components/Profile/Folders/FolderPostCard';
 import { openFolderEditModal } from '~/components/Dialog/triggers/folder-edit';
 import { folderUrl } from '~/components/Profile/Folders/folder.utils';
 import { folderPreviewLimit } from '~/components/Profile/Folders/folder-preview';
 import { FolderPreviewGroup } from '~/components/Profile/Folders/FolderPreviewGroup';
 import { UserProfileLayout } from '~/components/Profile/ProfileLayout2';
 import { constants } from '~/server/common/constants';
-import { ArticleSort, ImageSort, ModelSort } from '~/server/common/enums';
+import { ArticleSort, ImageSort, ModelSort, PostSort } from '~/server/common/enums';
 import { getUserBannedAtByUsername } from '~/server/services/user-banned-at.service';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { CollectionReadConfiguration, MetricTimeframe } from '~/shared/utils/prisma/enums';
@@ -48,12 +51,17 @@ export const getServerSideProps = createServerSideProps({
   },
 });
 
-type View = 'all' | 'models' | 'images' | 'articles';
-const views: { value: View; label: string; count: 'Model' | 'Image' | 'Article' | 'total' }[] = [
+type View = 'all' | 'models' | 'images' | 'articles' | 'posts';
+const views: {
+  value: View;
+  label: string;
+  count: 'Model' | 'Image' | 'Article' | 'Post' | 'total';
+}[] = [
   { value: 'all', label: 'All', count: 'total' },
   { value: 'models', label: 'Models', count: 'Model' },
   { value: 'images', label: 'Images & videos', count: 'Image' },
   { value: 'articles', label: 'Articles', count: 'Article' },
+  { value: 'posts', label: 'Posts', count: 'Post' },
 ];
 
 function UserFolderPage() {
@@ -179,11 +187,20 @@ function UserFolderPage() {
                     collectionId={folder.id}
                     disableStoreFilters
                   />
-                ) : (
+                ) : view === 'articles' ? (
                   <ArticlesInfinite
                     filters={{
                       collectionId: folder.id,
                       sort: ArticleSort.Newest,
+                      period: MetricTimeframe.AllTime,
+                    }}
+                    disableStoreFilters
+                  />
+                ) : (
+                  <PostsInfinite
+                    filters={{
+                      collectionId: folder.id,
+                      sort: PostSort.Newest,
                       period: MetricTimeframe.AllTime,
                     }}
                     disableStoreFilters
@@ -204,7 +221,7 @@ function AllView({
   onSeeAll,
 }: {
   folderId: number;
-  counts: { Model: number; Image: number; Article: number };
+  counts: { Model: number; Image: number; Article: number; Post: number };
   onSeeAll: (view: View) => void;
 }) {
   const models = useQueryModels(
@@ -235,6 +252,15 @@ function AllView({
       limit: folderPreviewLimit,
     },
     { enabled: counts.Article > 0 }
+  );
+  const posts = useQueryPosts(
+    {
+      collectionId: folderId,
+      sort: PostSort.Newest,
+      period: MetricTimeframe.AllTime,
+      limit: folderPreviewLimit,
+    },
+    { enabled: counts.Post > 0 }
   );
 
   return (
@@ -280,6 +306,16 @@ function AllView({
               <ArticleCard key={article.id} data={article} aspectRatio="portrait" />
             ))
           }
+        />
+      )}
+      {counts.Post > 0 && (
+        <FolderPreviewGroup
+          title="Posts"
+          count={counts.Post}
+          items={posts.posts}
+          loading={posts.isLoading}
+          onSeeAll={() => onSeeAll('posts')}
+          render={(shown) => shown.map((post) => <FolderPostCard key={post.id} data={post} />)}
         />
       )}
     </Stack>
