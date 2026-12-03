@@ -27,6 +27,7 @@ import type {
 import {
   Availability,
   CheckpointType,
+  CommercialUse,
   MetricTimeframe,
   ModelStatus,
   ModelType,
@@ -75,6 +76,13 @@ export const modelQueryParamSchema = z
     paidAccess: booleanString().optional(),
     hidePaid: booleanString().optional(),
     onSale: booleanString().optional(),
+    priceMin: z.coerce.number().int().min(0).optional(),
+    priceMax: z.coerce.number().int().min(0).optional(),
+    allowCommercialUse: z
+      .preprocess((val) => (Array.isArray(val) ? val : [val]), z.enum(CommercialUse).array())
+      .optional(),
+    allowDerivatives: booleanString().optional(),
+    allowNoCredit: booleanString().optional(),
     types: z
       .preprocess((val) => (Array.isArray(val) ? val : [val]), z.enum(ModelType).array())
       .optional(),
@@ -142,6 +150,11 @@ const MODEL_BROWSE_FILTER_KEYS = [
   'paidAccess',
   'hidePaid',
   'onSale',
+  'priceMin',
+  'priceMax',
+  'allowCommercialUse',
+  'allowDerivatives',
+  'allowNoCredit',
   'fromPlatform',
   'isFeatured',
 ] as const satisfies readonly (keyof ModelFilterSchema & keyof ModelQueryParams)[];
@@ -157,6 +170,8 @@ function compactBrowseFilters(filters: Partial<ModelBrowseFilters>) {
   for (const key of MODEL_BROWSE_FILTER_KEYS) {
     const value = filters[key];
     if (value === undefined || value === false || (Array.isArray(value) && !value.length)) continue;
+    // No minimum is 0; a maximum of 0 is "free only" and stays.
+    if (key === 'priceMin' && value === 0) continue;
     if (key === 'sort' || key === 'period') {
       if (value === modelSortPeriodDefaults[key]) continue;
     }

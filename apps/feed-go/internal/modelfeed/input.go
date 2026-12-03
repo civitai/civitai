@@ -247,10 +247,10 @@ var unsupportedKeys = []string{
 	// Meilisearch (`query`, ported behind Ports.Query), the viewer's engagements (`hidden`, behind
 	// Ports.Hidden) and follows, the new-creators board, id lists,
 	// moderator filters, drafts and pending images, the coverage filter, the featured list, a
-	// published-date range, an availability filter, page-based paging.
+	// published-date range, an availability filter, page-based paging, a price range.
 	"query", "hidden", "followed", "newCreators", "ids", "modelVersionIds", "status",
 	"needsReview", "pending", "supportsGeneration", "isFeatured", "availability", "publishedFrom",
-	"publishedTo", "poiOnly", "minorOnly", "page",
+	"publishedTo", "poiOnly", "minorOnly", "page", "priceMin", "priceMax",
 }
 
 // UnsupportedInputKeys are the keys ParseWith falls back on (with every port off) as `input-<key>` (a copy; `ids` among them).
@@ -285,7 +285,9 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 			(k == "pending" && p.Pending) || ((k == "poiOnly" || k == "minorOnly") && p.PoiMinorOnly) {
 			continue
 		}
-		if v, ok := m[k]; ok && !isEmpty(v) {
+		// priceMax: 0 is a filter (free models only), and "" coerces to it, so any non-null priceMax
+		// falls back; priceMin: 0 filters nothing in getModelsRaw.
+		if v, ok := m[k]; ok && (!isEmpty(v) || (k == "priceMax" && v != nil)) {
 			if k == "page" {
 				// `page: z.never()`: any value is the validator's 400.
 				return nil, schemaRefused(fallback.New("input-page"), "page")
