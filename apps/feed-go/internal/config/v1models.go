@@ -162,8 +162,8 @@ type V1Models struct {
 	// `/api/search/*` route only, an API key the principal cache holds that is not a full-scope personal
 	// key (a scoped key, a `System` key, a `User` key holding Full plus another bit) is decided as the
 	// route's wrapper decides it under the app's REST_SCOPE_ENFORCE (server.searchResolve), instead of
-	// handing it back (`bearer-scoped-key`). It needs REST_SCOPE_ENFORCE set (Validate) and reads nothing
-	// from the primary. Inert without FEED_GO_SEARCH_SERVE_CREDENTIAL (the route then reads no API key).
+	// handing it back (`bearer-scoped-key`). It needs REST_SCOPE_ENFORCE set (Validate) and adds no
+	// primary read (so no miss fill and no eval-mode override). Inert without FEED_GO_SEARCH_SERVE_CREDENTIAL (the route then reads no API key).
 	SearchServeScopedKey bool
 	// AnswerUnknownKey is FEED_GO_V1_ANSWER_UNKNOWN_KEY (default off): on the PUBLIC `/api/v1/images`,
 	// `/api/v1/models` and `/api/v1/models/[id]` routes, an API key the primary has no ApiKey row for

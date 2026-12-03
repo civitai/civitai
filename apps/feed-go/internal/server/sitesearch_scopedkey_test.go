@@ -181,7 +181,7 @@ func TestServeSearchScopedKey(t *testing.T) {
 		{name: "control: user 42's full personal key reads as the owner", key: "s-full", enforce: "enforce", off: true,
 			window: user42, has: []string{`"poi != true OR user.id = 42"`, `"availability != Private OR user.id = 42"`}, lacks: []string{poi, private}},
 		{name: "control: the moderator's full personal key reads as a moderator", key: "s-mod-full", enforce: "enforce",
-			window: user44, lacks: []string{poi}},
+			window: user44, lacks: []string{"poi != true"}}, // neither the bare clause nor the owner's form
 
 		// Keys the switch does not change.
 		{name: "a banned user's key: no session, signed out", key: "s-banned", enforce: "off",

@@ -4,7 +4,7 @@ import "testing"
 
 // FEED_GO_SEARCH_SERVE_SCOPED_KEY defaults off, is read apart from FEED_GO_SEARCH_SERVE_OAUTH_KEY, and is
 // refused at startup without REST_SCOPE_ENFORCE set (Validate: the key's answer follows the app's
-// value), with its own literal message. It reads nothing from the primary, so the miss fill is no
+// value), with its own literal message. It adds no primary read, so the miss fill is no
 // prerequisite.
 func TestSearchScopedKeySwitch(t *testing.T) {
 	t.Setenv("FEED_GO_SEARCH_SERVE_SCOPED_KEY", "")
