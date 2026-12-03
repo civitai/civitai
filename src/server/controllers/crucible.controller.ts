@@ -480,6 +480,7 @@ export const getUserActiveCruciblesHandler = async ({ ctx }: { ctx: ProtectedCon
     blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
     site: { isGreen: !!ctx.features?.isGreen, isModerator: !!ctx.user.isModerator },
     asOwner: isSessionOrFullUserKey(ctx),
+    asModerator: actsAsModerator(ctx),
   });
 };
 

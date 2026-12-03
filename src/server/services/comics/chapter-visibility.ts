@@ -2,6 +2,7 @@ import { blockLeavesMedia } from '~/server/common/image-block-marker';
 import {
   imageRestrictionSelect,
   isImageServable,
+  servableView,
   withReviewForViewer,
   withServableImage,
   type RestrictableImage,
@@ -48,20 +49,13 @@ export const coverBlockSelect = { ingestion: true, blockedFor: true } as const;
 
 export { blockLeavesMedia };
 
-/** The `isImageServable` options of a comics read: a moderator keeps a minor hold, an owner on a
- *  session or full key (`ownerSeesHeld`) their own held image. */
-const comicsView = (actsAsModerator: boolean, ownerSeesHeld: boolean) => ({
-  minorHoldVisible: actsAsModerator,
-  ownerSeesHeld,
-});
-
 /** Whether a comics read withholds `image` from `viewerId` (`withholdRestrictedPanelImages`'s rule). */
 export const isComicImageWithheld = (
   image: RestrictableImage,
   viewerId?: number | null,
   actsAsModerator = false,
   ownerSeesHeld = false
-) => !isImageServable(image, viewerId, comicsView(actsAsModerator, ownerSeesHeld));
+) => !isImageServable(image, viewerId, servableView(ownerSeesHeld, actsAsModerator));
 
 /** `withServableImage` for a cover or hero image, also withheld where `blockLeavesMedia` is false,
  *  carrying only the review state `withReviewForViewer` gives the viewer. */
@@ -73,7 +67,7 @@ export function withServableCover<
     row,
     key,
     viewerId,
-    comicsView(actsAsModerator, ownerSeesHeld)
+    servableView(ownerSeesHeld, actsAsModerator)
   );
   const image = servable[key];
   if (!image) return servable;
@@ -110,7 +104,7 @@ export function withholdRestrictedPanelImages<I extends PanelImage & { hash?: st
         panel.imageUrl = null;
         if (panel.image.hash != null) panel.image = { ...panel.image, hash: null };
       }
-      // withReviewForViewer's return type omits needsReview; the cast restores I.
+      // withReviewForViewer makes needsReview optional; the cast restores I's shape.
       panel.image = withReviewForViewer(panel.image, viewerId, actsAsModerator) as I;
     }
   }

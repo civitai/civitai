@@ -265,12 +265,17 @@ export const imageReviewedSql = (alias = 'i') => {
 
 /**
  * Not under an owner-hidden review hold, or uploaded by `ownerId` (the session user: never an id
- * from input). `needsReview` is nullable: `notIn` alone would drop every unflagged image.
+ * from input), or held only for a 'minor' review when `minorHoldVisible`. `needsReview` is
+ * nullable: `notIn` alone would drop every unflagged image.
  */
-export const notHeldForReviewWhere = (ownerId?: number | null): Prisma.ImageWhereInput => ({
+export const notHeldForReviewWhere = (
+  ownerId?: number | null,
+  { minorHoldVisible = false }: Pick<ServableOptions, 'minorHoldVisible'> = {}
+): Prisma.ImageWhereInput => ({
   OR: [
     { needsReview: null },
     { needsReview: { notIn: OWNER_HIDDEN_REVIEWS } },
+    ...(minorHoldVisible ? [{ needsReview: 'minor' }] : []),
     ...(isUploaderId(ownerId) ? [{ userId: ownerId }] : []),
   ],
 });
@@ -475,21 +480,38 @@ export type ServableOptions = {
   ownerSeesHeld?: boolean;
 };
 
+/** The `ServableOptions` of a read: the owner view, and a moderator's minor holds. */
+export const servableView = (asOwner: boolean, asModerator: boolean): ServableOptions => ({
+  ownerSeesHeld: asOwner,
+  minorHoldVisible: asModerator,
+});
+
+/**
+ * Whether `viewerId` may see `image` past its review hold: no owner-hidden hold, their own upload
+ * with `ownerSeesHeld` (as `notHeldForReviewWhere` decides), or a 'minor' hold with `minorHoldVisible`.
+ */
+export const isClearOfReviewHold = (
+  image: Pick<RestrictableImage, 'userId' | 'needsReview'>,
+  viewerId?: number | null,
+  { minorHoldVisible = false, ownerSeesHeld = false }: ServableOptions = {}
+) =>
+  !isHeldForReview(image.needsReview) ||
+  (ownerSeesHeld && isUploaderId(viewerId) && image.userId === viewerId) ||
+  (minorHoldVisible && image.needsReview === 'minor');
+
 /**
  * Whether `viewerId` may see `image`: not restricted, not rated Blocked unless they uploaded it, and
- * not under an owner-hidden review hold unless they uploaded it and `ownerSeesHeld`
- * (`notHeldForReviewWhere`'s TS twin).
+ * `isClearOfReviewHold`.
  */
 export const isImageServable = (
   image: RestrictableImage,
   viewerId?: number | null,
-  { minorHoldVisible = false, ownerSeesHeld = false }: ServableOptions = {}
+  options: ServableOptions = {}
 ) => {
   const isUploader = isUploaderId(viewerId) && image.userId === viewerId;
   if (!isImageNotRestricted(image, viewerId)) return false;
   if (image.nsfwLevel === NsfwLevel.Blocked && !isUploader) return false;
-  if (!isHeldForReview(image.needsReview) || (isUploader && ownerSeesHeld)) return true;
-  return minorHoldVisible && image.needsReview === 'minor';
+  return isClearOfReviewHold(image, viewerId, options);
 };
 
 /**

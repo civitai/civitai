@@ -66,6 +66,7 @@ import {
   imageRestrictionSelect,
   isImageServable,
   isImageShownToViewer,
+  servableView,
   withReviewForViewer,
   isLevelShownOnDomain,
   ownerMediaAllowedWhere,
@@ -921,10 +922,12 @@ function isRowShownToViewer(
   isGreen: boolean
 ) {
   return (
-    isImageShownToViewer(row, ctx.user?.id, isGreen, {
-      minorHoldVisible: actsAsModerator(ctx),
-      ownerSeesHeld: isSessionOrFullUserKey(ctx),
-    }) && blockLeavesMedia(row, ctx.user?.id, actsAsModerator(ctx))
+    isImageShownToViewer(
+      row,
+      ctx.user?.id,
+      isGreen,
+      servableView(isSessionOrFullUserKey(ctx), actsAsModerator(ctx))
+    ) && blockLeavesMedia(row, ctx.user?.id, actsAsModerator(ctx))
   );
 }
 

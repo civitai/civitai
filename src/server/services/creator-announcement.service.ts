@@ -29,7 +29,9 @@ import { DomainColor, UserEngagementType } from '~/shared/utils/prisma/enums';
 import {
   isImageShownAtLevels,
   isUploaderId,
+  servableView,
   withReviewForViewer,
+  type ServableOptions,
 } from '~/server/common/image-visibility';
 import { imageForViewer } from '~/shared/utils/image-blocked';
 import { blockLeavesMedia } from '~/server/common/image-block-marker';
@@ -99,11 +101,11 @@ function servableCover<C extends NonNullable<RawCreatorAnnouncement['cover']>>(
   cover: C | null,
   viewerId: number | undefined,
   servableLevels: number,
-  asOwner: boolean
+  view: ServableOptions
 ) {
   if (!cover) return null;
   if (
-    !isImageShownAtLevels(cover, viewerId, servableLevels, { ownerSeesHeld: asOwner }) ||
+    !isImageShownAtLevels(cover, viewerId, servableLevels, view) ||
     !blockLeavesMedia(cover, isUploaderId(viewerId) ? viewerId : undefined)
   )
     return null;
@@ -122,9 +124,9 @@ function servableCover<C extends NonNullable<RawCreatorAnnouncement['cover']>>(
  * number and cannot forget the cover, which is the only thing that can be mature.
  */
 const toCreatorAnnouncementDTO =
-  (viewerId: number | undefined, servableLevels: number, asOwner: boolean) =>
+  (viewerId: number | undefined, servableLevels: number, view: ServableOptions) =>
   <T extends RawCreatorAnnouncement>(announcement: T) => {
-    const cover = servableCover(announcement.cover, viewerId, servableLevels, asOwner);
+    const cover = servableCover(announcement.cover, viewerId, servableLevels, view);
     return {
       ...announcement,
       cover,
@@ -178,6 +180,7 @@ export async function getCreatorAnnouncements({
   viewerId,
   servableLevels,
   asOwner = false,
+  asModerator = false,
 }: {
   userId: number;
   limit?: number;
@@ -188,6 +191,8 @@ export async function getCreatorAnnouncements({
   servableLevels: number;
   /** `isSessionOrFullUserKey(ctx)`: the viewer's own held cover is served. */
   asOwner?: boolean;
+  /** `actsAsModerator(ctx)`: a cover whose only hold is a 'minor' review is served. */
+  asModerator?: boolean;
 }) {
   const now = new Date();
 
@@ -221,7 +226,9 @@ export async function getCreatorAnnouncements({
   // fields nothing reads. The FIELDS are still present so both queries have one DTO shape.
   // If a byline is ever added to the profile, flip this — do not remove the argument.
   return withAuthorIdentity(
-    announcements.map(toCreatorAnnouncementDTO(viewerId, servableLevels, asOwner)),
+    announcements.map(
+      toCreatorAnnouncementDTO(viewerId, servableLevels, servableView(asOwner, asModerator))
+    ),
     {
       hydrate: false,
     }
@@ -425,6 +432,7 @@ export async function getFollowedAnnouncements({
   domain,
   servableLevels,
   asOwner = false,
+  asModerator = false,
 }: {
   userId: number;
   limit?: number;
@@ -434,6 +442,8 @@ export async function getFollowedAnnouncements({
   servableLevels: number;
   /** `isSessionOrFullUserKey(ctx)`: the viewer's own held cover is served. */
   asOwner?: boolean;
+  /** `actsAsModerator(ctx)`: a cover whose only hold is a 'minor' review is served. */
+  asModerator?: boolean;
 }) {
   const now = new Date();
 
@@ -449,7 +459,9 @@ export async function getFollowedAnnouncements({
   });
 
   const items = await withAuthorIdentity(
-    announcements.slice(0, limit).map(toCreatorAnnouncementDTO(userId, servableLevels, asOwner)),
+    announcements
+      .slice(0, limit)
+      .map(toCreatorAnnouncementDTO(userId, servableLevels, servableView(asOwner, asModerator))),
     { hydrate: true }
   );
 

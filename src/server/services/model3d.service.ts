@@ -72,7 +72,12 @@ import {
   model3DPostImages,
 } from '~/server/services/model3d-rating-v2.service';
 import { NsfwLevel } from '~/server/common/enums';
-import { imageNotRestrictedWhere, withServableImage } from '~/server/common/image-visibility';
+import {
+  imageNotRestrictedWhere,
+  notHeldForReviewWhere,
+  servableView,
+  withServableImage,
+} from '~/server/common/image-visibility';
 import { imageForViewer } from '~/shared/utils/image-blocked';
 import { handlePolyGenWorkflowResult } from '~/server/services/orchestrator/handlers/polyGen.handler';
 import { getPolyGenPrimaryModel } from '~/server/orchestrator/polygen/polygen-output';
@@ -232,13 +237,6 @@ const periodStartDate = (period: MetricTimeframe): Date | null => {
 // Read helpers
 // ---------------------------------------------------------------------------
 
-/** The `isImageServable` options of a 3D model read: the owner view on a session or full-access
- *  key, and a moderator's minor holds. */
-const model3dView = (asOwner: boolean, asModerator: boolean) => ({
-  ownerSeesHeld: asOwner,
-  minorHoldVisible: asModerator,
-});
-
 export type Model3DGetById = NonNullable<Awaited<ReturnType<typeof getModel3DById>>>;
 export const getModel3DById = async ({
   id,
@@ -282,10 +280,10 @@ export const getModel3DById = async ({
       : null;
 
     const servable = withServableImage(
-      withServableImage(model3d, 'thumbnailImage', user?.id, model3dView(asOwner, asModerator)),
+      withServableImage(model3d, 'thumbnailImage', user?.id, servableView(asOwner, asModerator)),
       'sourceImage',
       user?.id,
-      model3dView(asOwner, asModerator)
+      servableView(asOwner, asModerator)
     );
     return {
       ...servable,
@@ -500,7 +498,7 @@ async function withUserReviews(
       rest,
       'thumbnailImage',
       user?.id,
-      model3dView(asOwner, asModerator)
+      servableView(asOwner, asModerator)
     );
     return {
       ...servable,
@@ -1441,7 +1439,7 @@ export const getModel3DByPostId = async ({
     model3d,
     'thumbnailImage',
     userId,
-    model3dView(asOwner, asModerator)
+    servableView(asOwner, asModerator)
   );
   return {
     id: model3d.id,
@@ -1729,8 +1727,8 @@ export const getModel3DRelatedPosts = async ({
 
     const viewerId = user?.id;
 
-    // Visibility:
-    //  - Moderators see everything.
+    //  - Moderators see every post; a cover held for review only if the hold is a minor one.
+    //  - Moderators see every post, with a cover past any hold but a minor one.
     //  - Everyone else sees published+public posts rated within their level AND their own posts
     //    (any state, so a user who just created a draft post linked to this
     //    model3d sees it on the page immediately, before they hit Publish).
@@ -1757,7 +1755,12 @@ export const getModel3DRelatedPosts = async ({
       images: { some: coverGate },
     };
     const coverWhere: Prisma.ImageWhereInput = isModerator
-      ? imageNotRestrictedWhere({ viewerId })
+      ? {
+          AND: [
+            imageNotRestrictedWhere({ viewerId }),
+            notHeldForReviewWhere(undefined, { minorHoldVisible: true }),
+          ],
+        }
       : viewerId
       ? { OR: [{ userId: viewerId }, coverGate] }
       : coverGate;

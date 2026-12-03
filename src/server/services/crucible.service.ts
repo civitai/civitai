@@ -152,8 +152,10 @@ import {
   imageNotRestrictedSql,
   imageNotRestrictedWhere,
   noBlockMarkerWhere,
+  isClearOfReviewHold,
   isImageServable,
-  withServableImage,
+  servableView,
+  type RestrictableImage,
 } from '~/server/common/image-visibility';
 import { isRestrictedImage, RESTRICTED_IMAGE_REASON } from '~/shared/utils/restricted-image';
 import { fetchThroughCache } from '~/server/utils/cache-helpers';
@@ -1984,14 +1986,16 @@ export const getCrucibleDetail = async ({
     stored.needsReview == null &&
     !stored.tosViolation &&
     isRestrictedImage(stored);
-  const { image, heroImage } = isModerator
-    ? crucible
-    : withServableImage(
-        withServableImage(crucible, 'image', userId, { ownerSeesHeld: asOwner }),
-        'heroImage',
-        userId,
-        { ownerSeesHeld: asOwner }
-      );
+  // A moderator sees a restricted or Blocked-rated image, but a review hold as the rule has it: a
+  // minor hold, never a csam one.
+  const view = servableView(asOwner, isModerator);
+  const shown = <I extends RestrictableImage>(img: I | null) =>
+    img &&
+    (isModerator ? isClearOfReviewHold(img, userId, view) : isImageServable(img, userId, view))
+      ? img
+      : null;
+  const image = shown(crucible.image);
+  const heroImage = shown(crucible.heroImage);
 
   // dbWrite: the owner refetches right after a removal, and the replica may not have it yet.
   const ownerRemovalsLeft =
@@ -2042,15 +2046,16 @@ export const getCrucibleDetail = async ({
     viewerEntriesSoFar,
     prizeWinners,
     ownerRemovalsLeft,
-    // An owner sees an image no longer usable only if it is their own upload: a moderator may have
-    // picked someone else's, since blocked or flagged.
-    managedStartingImages: isModerator
-      ? allStartingImages.map(toStartingImageView)
-      : isManager
+    // Past its review hold, an owner sees an image no longer usable only if it is their own upload:
+    // a moderator may have picked someone else's, since blocked or flagged.
+    managedStartingImages: isManager
       ? allStartingImages
           .filter(
             (image) =>
-              image.userId === crucible.userId || isUsableStartingImage(image, crucible.nsfwLevel)
+              isClearOfReviewHold(image, userId, view) &&
+              (isModerator ||
+                image.userId === crucible.userId ||
+                isUsableStartingImage(image, crucible.nsfwLevel))
           )
           .map(toStartingImageView)
       : null,
@@ -6516,11 +6521,14 @@ export const getUserActiveCrucibles = async ({
   blockedCreatorIds,
   site,
   asOwner = false,
+  asModerator = false,
 }: {
   userId: number;
   blockedCreatorIds?: number[];
   /** The viewer reads on a session or full-access key, so their own held cover is served. */
   asOwner?: boolean;
+  /** `actsAsModerator(ctx)`: a cover whose only hold is a 'minor' review is served. */
+  asModerator?: boolean;
   /** Required so no caller can serve green without its ceiling. */
   site: { isGreen: boolean; isModerator: boolean };
 }): Promise<
@@ -6643,7 +6651,7 @@ export const getUserActiveCrucibles = async ({
         // On green the ceiling holds for the host too, as on the crucible's own cards.
         imageUrl:
           !entry.crucible.image ||
-          !isImageServable(entry.crucible.image, userId, { ownerSeesHeld: asOwner }) ||
+          !isImageServable(entry.crucible.image, userId, servableView(asOwner, asModerator)) ||
           (site.isGreen && isImageHiddenFromGreenViewer(entry.crucible.image.nsfwLevel, userId))
             ? null
             : entry.crucible.image.url,

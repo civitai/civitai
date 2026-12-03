@@ -593,6 +593,21 @@ describe("an offering cover's review state", () => {
     expect(await pageCover(listed, SELLER)).toHaveProperty('needsReview', null);
   });
 
+  // The feed and a visitor's page leave out an offering under review; its seller and a moderator
+  // still open its page.
+  it('is withheld under a csam hold from its seller and a moderator on its page', async () => {
+    const held = row({ status: ServiceOfferingStatus.Draft, ...cover('csam') });
+    table = [held];
+    expect(await pageCover(held, SELLER)).toBeNull();
+    const asModerator = await getServiceOfferingById({
+      id: held.id,
+      servable: allBrowsingLevelsFlag,
+      viewerId: 5,
+      isModerator: true,
+    });
+    expect(asModerator.coverImage).toBeNull();
+  });
+
   it("reaches its uploader on their unlisted offering's page as the owner-visible state", async () => {
     const draft = row({ status: ServiceOfferingStatus.Draft, ...cover('poi') });
     table = [draft];

@@ -98,7 +98,6 @@ export const crucibleDetailSelect = Prisma.validator<Prisma.CrucibleSelect>()({
       width: true,
       height: true,
       ingestion: true,
-      // needsReview is selected for the review-hold check, not for the response.
       ...imageRestrictionSelect,
     },
   },

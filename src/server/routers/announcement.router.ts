@@ -95,6 +95,7 @@ export const announcementRouter = router({
         viewerId: ctx.user?.id,
         servableLevels: requestServableLevels(ctx),
         asOwner: isSessionOrFullUserKey(ctx),
+        asModerator: actsAsModerator(ctx),
       })
     ),
   getFollowedAnnouncements: protectedProcedure
@@ -116,6 +117,7 @@ export const announcementRouter = router({
         userId: ctx.user.id,
         servableLevels: requestServableLevels(ctx),
         asOwner: isSessionOrFullUserKey(ctx),
+        asModerator: actsAsModerator(ctx),
       })
     ),
   getMutedCreators: protectedProcedure

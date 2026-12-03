@@ -95,10 +95,19 @@ describe("a crucible's held background image", () => {
     }
   );
 
-  it('is served to a moderator on a session, not on an app token (csam)', async () => {
-    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible('csam'));
+  it('is served to a moderator on a session, not on an app token (minor)', async () => {
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible('minor'));
     expect(await heroFor(MODERATOR_ID, true, false)).toBe(11);
     expect(await heroFor(MODERATOR_ID, true, true)).toBeNull();
+  });
+
+  it('is never served to a moderator under a csam hold, as background or cover', async () => {
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue(
+      crucible('csam', { image: image(10, 'csam') })
+    );
+    const read = await caller(MODERATOR_ID, true, false).getById({ id: CRUCIBLE_ID });
+    expect(read?.heroImage).toBeNull();
+    expect(read?.image).toBeNull();
   });
 
   it('is previewed by a moderator on a session, not on an app token, before its scan', async () => {
@@ -141,5 +150,28 @@ describe("the host's held cover on their active crucibles", () => {
   it.each(['csam', 'minor'])('is served on a session, not on an app token (%s)', async (hold) => {
     expect(await coverFor(hold, false)).toBe('url-10');
     expect(await coverFor(hold, true)).toBeNull();
+  });
+});
+
+describe("a crucible's starting images, as managed on its page", () => {
+  const managed = async (id: number, isModerator: boolean) => {
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue(
+      crucible(null, { startingImageMode: 'Required' })
+    );
+    dbMock.dbRead.imageConnection.findMany.mockResolvedValue([
+      { entityId: CRUCIBLE_ID, image: { ...image(20, 'csam'), type: 'image' } },
+      { entityId: CRUCIBLE_ID, image: { ...image(21, 'minor'), type: 'image' } },
+      { entityId: CRUCIBLE_ID, image: { ...image(22, null), type: 'image' } },
+    ] as never);
+    const read = await caller(id, isModerator, false).getById({ id: CRUCIBLE_ID });
+    return read?.managedStartingImages?.map((i) => i.id);
+  };
+
+  it('are shown to a moderator past a minor hold, never past a csam one', async () => {
+    expect(await managed(MODERATOR_ID, true)).toEqual([21, 22]);
+  });
+
+  it('are shown to their owner on a session, held or not', async () => {
+    expect(await managed(HOST_ID, false)).toEqual([20, 21, 22]);
   });
 });

@@ -185,36 +185,40 @@ describe('getModel3DById images held by a rule', () => {
   });
 });
 
-describe('model3d.getById derives the owner and moderator views from the credential', () => {
-  const thumbnailId = async (
-    user: { id: number; isModerator: boolean },
-    needsReview: string,
-    appToken: boolean
-  ) => {
-    const { model3dRouter } = await import('~/server/routers/model3d.router');
-    const { TokenScope } = await import('~/shared/constants/token-scope.constants');
-    dbMock.dbRead.model3D.findUnique.mockResolvedValue({
-      id: 9,
-      userId: UPLOADER,
-      status: Model3DStatus.Published,
-      deletedAt: null,
-      thumbnailImage: {
-        id: 2,
-        url: 'u',
+describe.each(['getById', 'getInfinite'] as const)(
+  'model3d.%s derives the owner and moderator views from the credential',
+  (procedure) => {
+    const thumbnailId = async (
+      user: { id: number; isModerator: boolean },
+      needsReview: string,
+      appToken: boolean
+    ) => {
+      const { model3dRouter } = await import('~/server/routers/model3d.router');
+      const { TokenScope } = await import('~/shared/constants/token-scope.constants');
+      const row = {
+        id: 9,
         userId: UPLOADER,
-        nsfwLevel: NsfwLevel.PG,
-        modelRestricted: false,
-        ingestion: 'Scanned',
-        blockedFor: null,
-        needsReview,
-        metadata: null,
-      },
-      sourceImage: null,
-      tags: [],
-    } as never);
-    dbMock.dbRead.model3DReview.findUnique.mockResolvedValue(null as never);
-    const model = await model3dRouter
-      .createCaller({
+        status: Model3DStatus.Published,
+        deletedAt: null,
+        thumbnailImage: {
+          id: 2,
+          url: 'u',
+          userId: UPLOADER,
+          nsfwLevel: NsfwLevel.PG,
+          modelRestricted: false,
+          ingestion: 'Scanned',
+          blockedFor: null,
+          needsReview,
+          metadata: null,
+        },
+        sourceImage: null,
+        tags: [],
+      };
+      dbMock.dbRead.model3D.findUnique.mockResolvedValue(row as never);
+      dbMock.dbRead.model3D.findMany.mockResolvedValue([row] as never);
+      dbMock.dbRead.model3DReview.findUnique.mockResolvedValue(null as never);
+      dbMock.dbRead.model3DReview.findMany.mockResolvedValue([] as never);
+      const caller = model3dRouter.createCaller({
         user,
         acceptableOrigin: true,
         // A full-scope OAuth token: past the scope check, yet not a full user credential.
@@ -227,20 +231,24 @@ describe('model3d.getById derives the owner and moderator views from the credent
         cache: { edgeTTL: 0 },
         features: { model3dFeed: true, trpcFlagGuardPerRequest: true },
         track: {},
-      } as never)
-      .getById({ id: 9 });
-    return model.thumbnailImage?.id ?? null;
-  };
+      } as never);
+      const model =
+        procedure === 'getById'
+          ? await caller.getById({ id: 9 })
+          : (await caller.getInfinite({ limit: 10 } as never)).items[0];
+      return model.thumbnailImage?.id ?? null;
+    };
 
-  it('serves the uploader their held image on a session, not on an app token', async () => {
-    const uploader = { id: UPLOADER, isModerator: false };
-    expect(await thumbnailId(uploader, 'csam', false)).toBe(2);
-    expect(await thumbnailId(uploader, 'csam', true)).toBeNull();
-  });
+    it('serves the uploader their held image on a session, not on an app token', async () => {
+      const uploader = { id: UPLOADER, isModerator: false };
+      expect(await thumbnailId(uploader, 'csam', false)).toBe(2);
+      expect(await thumbnailId(uploader, 'csam', true)).toBeNull();
+    });
 
-  it('keeps a minor hold for a moderator on a session, not on an app token', async () => {
-    const moderator = { id: 6, isModerator: true };
-    expect(await thumbnailId(moderator, 'minor', false)).toBe(2);
-    expect(await thumbnailId(moderator, 'minor', true)).toBeNull();
-  });
-});
+    it('keeps a minor hold for a moderator on a session, not on an app token', async () => {
+      const moderator = { id: 6, isModerator: true };
+      expect(await thumbnailId(moderator, 'minor', false)).toBe(2);
+      expect(await thumbnailId(moderator, 'minor', true)).toBeNull();
+    });
+  }
+);
