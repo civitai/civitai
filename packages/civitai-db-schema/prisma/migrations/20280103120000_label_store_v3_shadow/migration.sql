@@ -370,7 +370,8 @@ $$;
 
 -- A text or training subject held by its own state: a live CSAM text hold on the entity, or, for a model's text or a
 -- training entry, a live CSAM text hold on the model, a model marked minor or poi (as the image rule reads it), or a
--- model or, for a training entry, its version taken down as a minor (v3_unpublished_minor). A missing model, version
+-- model or, for a training entry, its version (for a model's text, any of its versions) taken down as a minor
+-- (v3_unpublished_minor). A missing model, version
 -- or file is held. The hold test is liveCsamTextHoldText('h') from held-url.ts; label-store.v3.behavior.test.ts pins
 -- it. Comic and Model3D text have no text-scan hold type: owner legs only.
 CREATE OR REPLACE FUNCTION label_store.v3_text_held(p_subject_type TEXT, p_subject_id TEXT)
@@ -421,6 +422,11 @@ BEGIN
         WHERE m."id" = v_model AND m."minor" IS FALSE AND m."poi" IS FALSE
           AND NOT label_store.v3_unpublished_minor(m."status"::text, m."meta")
       )
+    ))
+    -- A model's text describes what its versions show: any version taken down as a minor holds it.
+    OR (p_subject_type = 'model_text' AND EXISTS (
+      SELECT 1 FROM public."ModelVersion" v
+      WHERE v."modelId" = v_model AND label_store.v3_unpublished_minor(v."status"::text, v."meta")
     ));
 END;
 $$;

@@ -21,7 +21,8 @@ beforeAll(async () => {
   db.pg = await PGlite.create();
   await bootLabelStore(db.pg);
   await db.pg.exec(`CREATE TABLE "Article" ("id" integer PRIMARY KEY, "userId" integer NOT NULL);
-    ALTER TABLE "Model" ADD COLUMN "status" text NOT NULL DEFAULT 'Published'`);
+    ALTER TABLE "Model" ADD COLUMN "status" text NOT NULL DEFAULT 'Published';
+    ALTER TABLE "ModelVersion" ADD COLUMN "status" text NOT NULL DEFAULT 'Published'`);
 });
 
 afterAll(async () => {

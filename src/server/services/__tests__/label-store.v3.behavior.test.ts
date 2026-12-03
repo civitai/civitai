@@ -621,6 +621,20 @@ describe('v3_text_held', () => {
                  "meta" = '{"unpublishedReason": "${reason}"}' WHERE "id" = 8`);
       expect(await subjectAllowed('training_entry', '9:blob-1')).toBe(false);
       expect(await subjectAllowed('training_entry', '19:blob-1')).toBe(true);
+    }
+  );
+
+  // Moderation ruling (2026-12-03): a version-only minor take-down routes its model's text restricted too, and
+  // only while some version is still taken down; recomputed from current state, never sticky.
+  it.each(MINOR_UNPUBLISH_REASONS)(
+    "refuses a model's text while any of its versions is unpublished as %s, and passes it once lifted",
+    async (reason) => {
+      await model();
+      expect(await subjectAllowed('model_text', '7')).toBe(true);
+      await run(`UPDATE "ModelVersion" SET "status" = 'UnpublishedViolation',
+                 "meta" = '{"unpublishedReason": "${reason}"}' WHERE "id" = 8`);
+      expect(await subjectAllowed('model_text', '7')).toBe(false);
+      await run(`UPDATE "ModelVersion" SET "status" = 'Published', "meta" = '{}' WHERE "id" = 8`);
       expect(await subjectAllowed('model_text', '7')).toBe(true);
     }
   );
