@@ -9,8 +9,10 @@ Lets an agent with no browser act inside exactly one App Block for a user. Ships
    has the shape of a recipe-runner client (`isRunnerClient`) but a client bound as both a runner
    and a delegate gets nothing beyond UserRead, so one consent's offline cap is never metered by
    two ledgers.
-2. The user consents once on the auth hub, with an offline grant and a Buzz cap per period. The
-   access token carries exactly `BlockDelegate | UserRead`.
+2. The user consents on the auth hub, with an offline grant and a Buzz cap per period. The
+   access token carries exactly `BlockDelegate | UserRead`. The app's own spend consent is the one
+   the user gives when they use the app on civitai.com (the App Block consent prompt): the delegate
+   path never creates or widens it, and without it the mint refuses `app_consent`.
 3. The agent calls `POST /api/v1/block-tokens` with `{ "delegate": {} }`. The app is never named in
    the body; it comes from the binding. The mint shares its admission (rate limits, exact scope,
    restricted users, flags) with the runner mint (`offline-mint-admission.ts`).

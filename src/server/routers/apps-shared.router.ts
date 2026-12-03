@@ -268,7 +268,6 @@ const TOKEN_REFUSAL_OUTCOME: Record<BlockTokenRefusal, SharedStorageOutcome> = {
   not_approved: 'unauthorized',
   invalid_slug: 'error',
   consent_unavailable: 'error',
-  // Cannot happen: this seam does not admit delegate tokens.
   delegate_refused: 'unauthorized',
 };
 

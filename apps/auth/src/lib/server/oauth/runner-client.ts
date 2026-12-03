@@ -29,10 +29,6 @@ export async function readRunnerAdmission(
   return status === 'active' ? 'active' : 'suspended';
 }
 
-/**
- * A delegate agent's token: the block-token mint for the one app its binding names, plus UserRead.
- * Nothing else.
- */
 export { DELEGATE_TOKEN_SCOPE };
 
 /**
