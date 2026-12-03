@@ -18,10 +18,7 @@ import { goalProgress } from './tree-farm.utils';
 
 const BULB_COLORS = ['#fa5252', '#fab005', '#40c057', '#4dabf7'];
 
-/**
- * The home page's Tree Farm slice: full, shrunk to a bar, or hidden, as the scored events' home
- * block is. The panel's X shrinks it, the bar's X hides it, and the event page brings it back.
- */
+/** The home page's Tree Farm slice; collapse/hide state is shared with the scored events' home blocks. */
 export function TreeFarmHomeHeader() {
   const { data: goal } = useTreeFarmGoal();
   const { canPlay } = useTreeFarmAccess();
