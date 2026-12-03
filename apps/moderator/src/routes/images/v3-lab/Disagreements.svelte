@@ -1,6 +1,5 @@
 <script lang="ts">
   import { browser } from '$app/environment';
-  import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import {
     Table,
@@ -11,19 +10,20 @@
     TableRow,
   } from '@civitai/ui/components/ui/table/index.js';
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
-  import NumberedPager from '$lib/components/NumberedPager.svelte';
   import { LINK_CLASS, dateTime } from '$lib/format';
   import { keepLast } from '$lib/keep-last.svelte';
-  import { PAGE_SIZE, V3_LAB_PATH, type DisagreementRow } from '$lib/v3-lab';
+  import { V3_LAB_PATH, type DisagreementRow } from '$lib/v3-lab';
   import { urlWith } from '$lib/url';
 
-  let { currentPage }: { currentPage: number } = $props();
+  let { currentPage, headRef }: { currentPage: number; headRef: string } = $props();
 
   // keepLast, not a derived promise: paging refines a list the moderator is reading.
   const list = keepLast(() => {
     if (!browser) return null;
-    return fetch(`${V3_LAB_PATH}/list${page.url.search}`).then(
-      (r): Promise<{ rows: DisagreementRow[]; total: number }> => {
+    const params = new URLSearchParams(page.url.search);
+    params.set('ref', headRef);
+    return fetch(`${V3_LAB_PATH}/list?${params}`).then(
+      (r): Promise<{ rows: DisagreementRow[]; more: boolean }> => {
         if (!r.ok) throw new Error(String(r.status));
         return r.json();
       }
@@ -39,10 +39,12 @@
 {/if}
 
 {#if list.value}
-  {@const { rows, total } = list.value}
+  {@const { rows, more } = list.value}
   <div class={list.loading ? 'opacity-60' : ''}>
     {#if rows.length === 0}
-      <p class="text-sm text-dark-2">{total ? 'No rows to show on this page.' : 'No disagreements in this window.'}</p>
+      <p class="text-sm text-dark-2">
+        {currentPage > 1 || more ? 'No rows to show on this page.' : 'No disagreements in this window.'}
+      </p>
     {:else}
       <Table>
         <TableHeader>
@@ -55,7 +57,7 @@
           </TableRow>
         </TableHeader>
         <TableBody>
-          {#each rows as row (`${row.imageId}:${row.surface}`)}
+          {#each rows as row (`${row.imageId}:${row.question}`)}
             <TableRow>
               <TableCell>
                 <a href="/retool/image-lookup?q={row.imageId}" class="font-mono {LINK_CLASS}">{row.imageId}</a>
@@ -70,13 +72,17 @@
       </Table>
     {/if}
 
-    <NumberedPager
-      page={currentPage}
-      {total}
-      perPage={PAGE_SIZE}
-      label="predictions"
-      onPageChange={(p) => goto(urlWith(page.url, { page: p }), { noScroll: true, keepFocus: true })}
-    />
+    <div class="mt-3 flex items-center gap-3 text-sm">
+      {#if currentPage > 1}
+        <a href={urlWith(page.url, { page: currentPage - 1 })} class={LINK_CLASS} data-sveltekit-noscroll>← Previous</a>
+      {/if}
+      <span class="text-dark-2">
+        Page {currentPage}{more ? '; more may exist' : ''}
+      </span>
+      {#if more}
+        <a href={urlWith(page.url, { page: currentPage + 1 })} class={LINK_CLASS} data-sveltekit-noscroll>Next →</a>
+      {/if}
+    </div>
   </div>
 {:else if !list.failed}
   <p class="text-sm text-dark-2">Loading…</p>

@@ -12,7 +12,7 @@
 
   let { cells }: { cells: AgreementCell[] } = $props();
 
-  const v1s = $derived([...new Set(cells.map((c) => c.v1))]);
+  const v1s = $derived([...new Set(cells.map((c) => c.v1))].sort());
   const v3s = $derived([...new Set(cells.map((c) => c.v3))].sort());
   const count = $derived(new Map(cells.map((c) => [`${c.v1}\u0000${c.v3}`, c.count])));
 </script>

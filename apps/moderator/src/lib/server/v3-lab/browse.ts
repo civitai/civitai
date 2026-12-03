@@ -80,29 +80,21 @@ export async function getAgreement(filters: Scoped): Promise<AgreementCell[]> {
   return rows.map((r) => ({ v1: String(r.v1), v3: String(r.v3), count: Number(r.count) }));
 }
 
-/**
- * One page of predictions that disagree with V1, newest first.
- *
- * 🔴 Every id is re-checked against `v3_allowed` before it is returned: a hold can land after the
- * row was written and before the sweep deletes it. A refused row is dropped from the page, so a page
- * can hold fewer than PAGE_SIZE; the total is the unfiltered count and says nothing about which.
- */
+/** One page of predictions that disagree with V1, newest first, each id re-checked against `v3_allowed`. */
 export async function getDisagreements(
   filters: Scoped & Pick<Browse, 'page'>
-): Promise<{ rows: DisagreementRow[]; total: number }> {
+): Promise<{ rows: DisagreementRow[]; more: boolean }> {
   const { from, params } = scoped(filters);
-  const where = `${from} AND v1Value != '' AND value != v1Value`;
-  const [rows, count] = await Promise.all([
-    run({
-      query: `SELECT subjectId, surface, v1Value, value, confidence, createdAt FROM ${where}
-        ORDER BY createdAt DESC, subjectId DESC LIMIT {limit:UInt32} OFFSET {offset:UInt32}`,
-      query_params: { ...params, limit: PAGE_SIZE, offset: (filters.page - 1) * PAGE_SIZE },
-    }),
-    run({ query: `SELECT count() AS total FROM ${where}`, query_params: params }),
-  ]);
+  const rows = await run({
+    query: `SELECT subjectId, question, surface, v1Value, value, confidence, createdAt
+      FROM ${from} AND v1Value != '' AND value != v1Value
+      ORDER BY createdAt DESC, subjectId DESC, question LIMIT {limit:UInt32} OFFSET {offset:UInt32}`,
+    query_params: { ...params, limit: PAGE_SIZE, offset: (filters.page - 1) * PAGE_SIZE },
+  });
   const parsed = rows
     .map((r) => ({
       imageId: Number(r.subjectId),
+      question: String(r.question),
       surface: String(r.surface),
       v1: String(r.v1Value),
       v3: String(r.value),
@@ -113,6 +105,6 @@ export async function getDisagreements(
   const allowed = await v3AllowedIds([...new Set(parsed.map((r) => r.imageId))]);
   return {
     rows: parsed.filter((r) => allowed.has(r.imageId)),
-    total: Number(count[0]?.total ?? 0),
+    more: rows.length === PAGE_SIZE,
   };
 }

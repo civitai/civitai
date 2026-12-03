@@ -5,11 +5,19 @@
   import { browsingLevelLabels, type BrowsingLevel } from '@civitai/shared/browsing-levels';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import { Label } from '@civitai/ui/components/ui/label/index.js';
+  import {
+    Table,
+    TableBody,
+    TableCell,
+    TableHead,
+    TableHeader,
+    TableRow,
+  } from '@civitai/ui/components/ui/table/index.js';
   import { Textarea } from '@civitai/ui/components/ui/textarea/index.js';
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
   import { LINK_CLASS } from '$lib/format';
   import { page } from '$app/state';
-  import { NOT_AVAILABLE, browseSchema } from '$lib/v3-lab';
+  import { NOT_AVAILABLE, browseSchema, type LabScore } from '$lib/v3-lab';
   import Agreement from './Agreement.svelte';
   import BrowseFilters from './BrowseFilters.svelte';
   import Daily from './Daily.svelte';
@@ -34,9 +42,26 @@
     };
   };
 
-  const refused = $derived(form && 'refused' in form ? (form.refused ?? []) : []);
-  const scores = $derived(form && 'scores' in form ? (form.scores ?? []) : []);
-  const classes = $derived(form && 'classes' in form ? (form.classes ?? []) : []);
+  // Held here, not read from `form`: SvelteKit clears `form` on any navigation, and changing a browse
+  // filter must not throw away a run that already counted against the limits.
+  type LastRun = { scores: LabScore[]; classes: string[]; refused: number[]; stopped: boolean };
+  let lastRun = $state<LastRun | null>(null);
+
+  const runAndKeep: SubmitFunction = () => {
+    submitting = true;
+    lastRun = null;
+    return async ({ result }) => {
+      try {
+        if (result.type === 'success' && result.data?.scores) lastRun = result.data as LastRun;
+        else if (result.type === 'failure' && result.data?.refused?.length)
+          lastRun = { scores: [], classes: [], refused: result.data.refused, stopped: false };
+        await applyAction(result);
+        await invalidateAll();
+      } finally {
+        submitting = false;
+      }
+    };
+  };
   // The same schema the server parses with, so both sides agree on the defaults.
   const browse = $derived(browseSchema.parse(Object.fromEntries(page.url.searchParams)));
   const matched = $derived(!!data.headSha && data.headSha === data.producerSha);
@@ -92,14 +117,14 @@
       {#if data.canReset && data.tripped?.length}
         <form method="POST" action="?/resetBreaker" use:enhance={applyAndReload} class="mt-3">
           <input type="hidden" name="runIds" value={data.tripped.map((r) => r.id).join(',')} />
-          <Button type="submit" variant="destructive">Reset the Lab</Button>
+          <Button type="submit" variant="destructive" disabled={submitting}>Reset the Lab</Button>
         </form>
       {/if}
     </div>
   {/if}
 
   {#if data.enabled && data.grants['image.v3Lab.run'] && data.stopped === false && matched}
-    <form method="POST" action="?/run" class="rounded-xl border border-dark-4 bg-dark-6 p-5" use:enhance={applyAndReload}>
+    <form method="POST" action="?/run" class="rounded-xl border border-dark-4 bg-dark-6 p-5" use:enhance={runAndKeep}>
       <Label for="ids">Image ids</Label>
       <Textarea id="ids" name="ids" rows={2} placeholder="123, 456" class="mt-1" />
       <Button type="submit" class="mt-3" disabled={submitting}>
@@ -115,67 +140,69 @@
   {:else if form && 'reset' in form}
     <p class="text-sm text-dark-2">The Lab is reset.</p>
   {/if}
-  {#if form && 'stopped' in form && form.stopped}
+  {#if lastRun?.stopped}
     <p class="text-sm text-dark-2">The batch stopped early; the rest were not submitted.</p>
   {/if}
-  {#if refused.length}
-    <p class="text-sm text-dark-2">{refused.join(', ')}: {NOT_AVAILABLE}</p>
+  {#if lastRun?.refused.length}
+    <p class="text-sm text-dark-2">{lastRun.refused.join(', ')}: {NOT_AVAILABLE}</p>
   {/if}
 
-  {#if scores.length}
-    <div class="overflow-x-auto rounded-xl border border-dark-4 bg-dark-6">
-      <table class="w-full text-sm">
-        <thead class="text-left text-dark-2">
-          <tr>
-            <th class="p-2">Image</th>
-            <th class="p-2">V3</th>
-            {#each classes as c (c)}<th class="p-2 font-mono">{c}</th>{/each}
-            <th class="p-2">V1</th>
-            <th class="p-2">V2 (S / V)</th>
-            <th class="p-2">Knights</th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each scores as score (score.imageId)}
-            <tr class="border-t border-dark-4">
-              <td class="p-2 font-mono">
+  {#if lastRun?.scores.length}
+    {@const classes = lastRun.classes}
+    <div class="rounded-xl border border-dark-4 bg-dark-6 p-5">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Image</TableHead>
+            <TableHead>V3</TableHead>
+            {#each classes as c (c)}<TableHead class="text-right font-mono">{c}</TableHead>{/each}
+            <TableHead>V1</TableHead>
+            <TableHead>V2 (S / V)</TableHead>
+            <TableHead>Knights</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {#each lastRun.scores as score (score.imageId)}
+            <TableRow>
+              <TableCell>
                 <a class="font-mono {LINK_CLASS}" href="/retool/image-lookup?q={score.imageId}">{score.imageId}</a>
-              </td>
+              </TableCell>
               {#if score.state === 'scored'}
                 {@const [cls, p] = top(score.probs)}
-                <td class="p-2 text-white">{cls} <span class="text-dark-2">{pct(p)}</span></td>
-                {#each classes as c (c)}<td class="p-2 font-mono text-dark-2">{pct(score.probs[c] ?? 0)}</td>{/each}
+                <TableCell class="text-white">{cls} <span class="text-dark-2">{pct(p)}</span></TableCell>
+                {#each classes as c (c)}
+                  <TableCell class="text-right font-mono tabular-nums text-dark-2">{pct(score.probs[c] ?? 0)}</TableCell>
+                {/each}
                 {#if score.context}
-                  <td class="p-2">
+                  <TableCell class="text-dark-0">
                     {level(score.context.v1NsfwLevel)}{score.context.modLocked ? ' (mod)' : ''}
-                  </td>
-                  <td class="p-2">
+                  </TableCell>
+                  <TableCell class="text-dark-0">
                     {#if score.context.v2}
                       {score.context.v2.sexual ?? '–'} / {score.context.v2.violence ?? '–'}{score.context.v2.moderator
                         ? ' (mod)'
                         : ''}
                     {:else}–{/if}
-                  </td>
-                  <td class="p-2">{score.context.knights ?? '–'}</td>
+                  </TableCell>
+                  <TableCell class="text-dark-0">{score.context.knights ?? '–'}</TableCell>
                 {:else}
-                  <td class="p-2 text-dark-2" colspan="3">–</td>
+                  <TableCell class="text-dark-2" colspan={3}>–</TableCell>
                 {/if}
               {:else}
-                <td class="p-2 text-dark-2" colspan={classes.length + 4}>
+                <TableCell class="text-dark-2" colspan={classes.length + 4}>
                   {score.state === 'failed' ? 'No embedding came back.' : 'Not submitted.'}
-                </td>
+                </TableCell>
               {/if}
-            </tr>
+            </TableRow>
           {/each}
-        </tbody>
-      </table>
+        </TableBody>
+      </Table>
     </div>
   {/if}
 
   <h2 class="mt-4 text-lg text-white">Browse the shadow</h2>
   <p class="text-sm text-dark-2">
-    What the V3 producers predicted, beside V1's answer at the time. Counts only, except the
-    disagreement list, which leaves out any image no longer allowed.
+    What the V3 producers predicted, beside V1's answer at the time.
   </p>
 
   {#snippet failed(what: string)}
@@ -203,7 +230,7 @@
     <div class="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
       <section class="rounded-xl border border-dark-4 bg-dark-6 p-5">
         <h3 class="mb-3 text-base font-semibold text-white">Disagreements</h3>
-        <Disagreements currentPage={browse.page} />
+        <Disagreements currentPage={browse.page} headRef={data.options.ref} />
       </section>
       <section class="rounded-xl border border-dark-4 bg-dark-6 p-5">
         <h3 class="mb-3 text-base font-semibold text-white">Agreement</h3>

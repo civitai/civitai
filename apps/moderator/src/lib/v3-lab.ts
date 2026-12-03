@@ -41,7 +41,7 @@ export const browseSchema = z.object({
     .int()
     .refine((n) => (DAY_OPTIONS as readonly number[]).includes(n))
     .catch(DEFAULT_DAYS),
-  /** `<head>@<sha>`; empty = the newest image sourceRef in the window. */
+  /** `<head>@<sha>`; empty = the newest image sourceRef in the window (resolved by the page load). */
   ref: z.string().max(200).catch(''),
   /** Empty = every surface. */
   surface: z.string().max(64).catch(''),
@@ -56,6 +56,7 @@ export type DailyRow = { day: string; predicted: number; compared: number; agree
 export type AgreementCell = { v1: string; v3: string; count: number };
 export type DisagreementRow = {
   imageId: number;
+  question: string;
   surface: string;
   v1: string;
   v3: string;
