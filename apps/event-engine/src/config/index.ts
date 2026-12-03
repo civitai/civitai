@@ -93,6 +93,19 @@ export function secondaryClickhouseConfig(
   };
 }
 
+export type PrimarySwapConfig = {
+  /** True only when METRICS_PRIMARY_SWAP_ENABLED is exactly 'true'. */
+  enabled: boolean;
+};
+
+/**
+ * Whether the metric batcher writes to the secondary destination (CLICKHOUSE_SECONDARY_*) as its
+ * primary, with the default ClickHouse demoted to a best-effort copy. Off unless exactly 'true'.
+ */
+export function primarySwapConfig(env: NodeJS.ProcessEnv = process.env): PrimarySwapConfig {
+  return { enabled: env.METRICS_PRIMARY_SWAP_ENABLED === 'true' };
+}
+
 export const config = {
   postgres: {
     connectionString: process.env.DATABASE_URL!,
@@ -108,6 +121,7 @@ export const config = {
     url: process.env.CLICKHOUSE_URL!,
     metricEventsTable: process.env.CLICKHOUSE_METRIC_EVENTS_TABLE ?? 'entityMetricEvents_month',
     secondary: secondaryClickhouseConfig(),
+    primarySwap: primarySwapConfig(),
   },
   redis: {
     url: process.env.REDIS_URL!,
