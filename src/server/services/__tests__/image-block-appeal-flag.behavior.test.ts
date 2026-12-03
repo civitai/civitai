@@ -972,6 +972,25 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
     });
   });
 
+  // The unblock settles the pending appeal, which lifts the row a second time.
+  it('an unblock that settles a pending appeal keeps a Hold under review', async () => {
+    await holder.db.query(`DELETE FROM "Appeal" WHERE "entityId" = $1 AND status <> 'Pending'`, [
+      APPEALED,
+    ]);
+    await withRule(APPEALED, HOLD, 'appeal');
+    await handleUnblockImages({ csamReview: true, ids: [APPEALED], moderatorId: 2 } as never);
+    expect(await row(APPEALED)).toEqual({
+      needsReview: 'modRule',
+      ingestion: 'Scanned',
+      metadata: KEPT,
+    });
+    const appeal = await holder.db.query<{ status: string }>(
+      `SELECT status FROM "Appeal" WHERE "entityId" = $1`,
+      [APPEALED]
+    );
+    expect(appeal.rows).toEqual([{ status: 'Approved' }]);
+  });
+
   it('an approved appeal lifts as before under a rule edited away from Hold', async () => {
     await withRule(APPEALED, HOLD, 'appeal');
     await holder.db.query(`UPDATE "ModerationRule" SET action = 'Block' WHERE id = $1`, [HOLD]);
@@ -1029,6 +1048,59 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
       needsReview: 'minor',
       ingestion: 'Scanned',
       metadata: KEPT,
+    });
+  });
+
+  // The appellant is told the image gets one more review before it shows, and the log says so beside
+  // the approval. Delete these and an appellant whose image stays hidden reads "restored".
+  describe('the appellant of an approval the Hold keeps is told it gets one more review', () => {
+    const notice = () =>
+      (createNotification.mock.calls as unknown as [{ details: Record<string, unknown> }][]).map(
+        ([n]) => n.details
+      );
+    const intro = () =>
+      (sendEmail.mock.calls as unknown as [{ intro?: string }][]).map(([e]) => e.intro);
+    const activities = () =>
+      dbMock.dbWrite.$executeRaw.mock.calls
+        .filter(([strings]) => (strings as unknown as string[]).join('').includes('"ModActivity"'))
+        .map(([, , , activity]) => activity);
+    // Calls only: the implementation the outer beforeEach set stays.
+    beforeEach(() => {
+      dbMock.dbWrite.$executeRaw.mockClear();
+    });
+
+    it('an approval kept under the Hold sends the variant and logs both', async () => {
+      await withRule(APPEALED, HOLD, 'appeal');
+      await approve();
+      expect(notice()).toEqual([
+        expect.objectContaining({ status: 'Approved', keptForReview: true }),
+      ]);
+      expect(intro()).toEqual([
+        'We have reviewed your appeal and approved it. It gets one more review before it shows.',
+      ]);
+      expect(activities()).toEqual(['resolveAppeal', 'appealKeptForReview']);
+    });
+
+    it('an approval with no Hold sends the normal notice and email', async () => {
+      await withRule(APPEALED, BLOCK, 'appeal');
+      await approve();
+      expect(notice()).toEqual([expect.not.objectContaining({ keptForReview: expect.anything() })]);
+      expect(intro()).toEqual([undefined]);
+      expect(activities()).toEqual([]);
+    });
+
+    it('the bell copy adds the one-more-review line only when kept', async () => {
+      const { reportNotifications } = await import('~/server/notifications/report.notifications');
+      const message = (keptForReview?: boolean) =>
+        (
+          reportNotifications['entity-appeal-resolved'].prepareMessage({
+            details: { entityType: 'Image', entityId: 1, status: 'Approved', keptForReview },
+          } as never) as { message: string }
+        ).message;
+      expect(message(true)).toBe(
+        'Your appeal regarding your Image has been approved. It gets one more review before it shows.'
+      );
+      expect(message()).toBe('Your appeal regarding your Image has been approved.');
     });
   });
 });

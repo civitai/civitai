@@ -8,7 +8,7 @@ import {
   liftedBlockedForSql,
   liftedIngestionSql,
   liftedMetadataSql,
-  liftedNeedsReviewSql,
+  appealLiftedNeedsReviewSql,
   reviewKeyAfterSql,
   csamBlockedSql,
   liftedNsfwLevelSql,
@@ -16,6 +16,11 @@ import {
   liftKeptBlockedSql,
   liftableByUnblockSql,
 } from '~/server/common/image-visibility';
+import {
+  APPEAL_KEPT_FOR_REVIEW_ACTIVITY,
+  RULE_HOLD_REVIEW,
+  appealKeptForReviewIntro,
+} from '@civitai/shared/rule-hold-review';
 import dayjs from '~/shared/utils/dayjs';
 import {
   NotificationCategory,
@@ -1994,7 +1999,13 @@ export async function resolveEntityAppeal({
   });
   if (appeals.length === 0) return [];
 
-  await settleResolvedAppeals(appeals, { status, resolvedMessage, refundBuzz, csamReview });
+  await settleResolvedAppeals(appeals, {
+    status,
+    resolvedMessage,
+    refundBuzz,
+    csamReview,
+    actorUserId: userId,
+  });
   return appeals;
 }
 
@@ -2019,12 +2030,15 @@ export async function settleResolvedAppeals(
     refundBuzz,
     lockReview,
     csamReview = false,
+    actorUserId,
   }: Pick<ResolveAppealInput, 'status' | 'resolvedMessage' | 'refundBuzz'> & {
     /** Set for a model's lock review: the owner's words come from `lockReviewRulingMessage`, not
      *  `resolvedMessage`. */
     lockReview?: { unlocked: RequestableLock[]; reason?: string | null; cooldown?: boolean };
     /** As `resolveEntityAppeal` takes it. */
     csamReview?: boolean;
+    /** The moderator resolving them, logged when an approval keeps an image for review. */
+    actorUserId?: number;
   }
 ) {
   const approved = status === AppealStatus.Approved;
@@ -2040,6 +2054,8 @@ export async function settleResolvedAppeals(
   const recipientMap = new Map(recipients.map((u) => [u.id, u]));
 
   const reopenedIds = new Set<number>();
+  // Approved appeals whose image the lift kept under a rule's review: the appellant is told so.
+  const keptForReviewIds = new Set<number>();
   for (const appeal of appeals) {
     let reopened = false;
     switch (appeal.entityType) {
@@ -2049,11 +2065,16 @@ export async function settleResolvedAppeals(
           // An approval never restores a row removed for CSAM or under the review flag, and a
           // rejection leaves that flag on. On a row an account deletion blocked, an approval settles
           // the appeal but not a review the deletion recorded, which comes back.
-          type Written = { postId: number | null; pHash: bigint | null; keptBlocked?: boolean };
+          type Written = {
+            postId: number | null;
+            pHash: bigint | null;
+            needsReview?: string | null;
+            keptBlocked?: boolean;
+          };
           const [updated] = approved
             ? await dbWrite.$queryRaw<Written[]>`
                 UPDATE "Image"
-                SET "needsReview" = ${reviewKeyAfterSql('human', liftedNeedsReviewSql)},
+                SET "needsReview" = ${reviewKeyAfterSql('human', appealLiftedNeedsReviewSql)},
                     "blockedFor" = ${liftedBlockedForSql},
                     "nsfwLevel" = ${liftedNsfwLevelSql},
                     "nsfwLevelLocked" = ${liftedNsfwLevelLockedSql},
@@ -2062,7 +2083,7 @@ export async function settleResolvedAppeals(
                 WHERE id = ${appeal.entityId}
                   AND ${liftableByUnblockSql}
                   AND ${notWithheld}
-                RETURNING "postId", "pHash", ${liftKeptBlockedSql} AS "keptBlocked"
+                RETURNING "postId", "pHash", "needsReview", ${liftKeptBlockedSql} AS "keptBlocked"
               `
             : await dbWrite.$queryRaw<Written[]>`
                 UPDATE "Image"
@@ -2078,6 +2099,24 @@ export async function settleResolvedAppeals(
 
           const restored = approved && !updated.keptBlocked;
           if (approved && !restored) await restartBlockedImageDeleteClock([appeal.entityId]);
+          if (restored && updated.needsReview === RULE_HOLD_REVIEW) {
+            keptForReviewIds.add(appeal.id);
+            // Best-effort: the log must not stop the rest of the lift.
+            if (actorUserId)
+              for (const activity of ['resolveAppeal', APPEAL_KEPT_FOR_REVIEW_ACTIVITY] as const)
+                await trackModActivity(actorUserId, {
+                  entityType: 'image',
+                  entityId: appeal.entityId,
+                  activity,
+                }).catch((e: Error) =>
+                  logToAxiom({
+                    type: 'error',
+                    name: 'appeal-kept-for-review-activity-failed',
+                    imageId: appeal.entityId,
+                    error: e.message,
+                  })
+                );
+          }
           if (restored) {
             await rerateLiftedImages([appeal.entityId]);
             await dropBlockedImageDeleteQueue([appeal.entityId]);
@@ -2191,6 +2230,7 @@ export async function settleResolvedAppeals(
         entityId: appeal.entityId,
         status,
         resolvedMessage,
+        ...(keptForReviewIds.has(appeal.id) && { keptForReview: true }),
         // Set only for an item civitai.com does not serve; the bell resolves a relative path on its own host.
         ...(url && { url }),
         ...(lockReview && {
@@ -2204,6 +2244,10 @@ export async function settleResolvedAppeals(
     });
   }
 
+  const keptIntro = (userAppeals: typeof appeals) => {
+    const kept = userAppeals.filter((a) => keptForReviewIds.has(a.id)).length;
+    return approved && kept ? appealKeptForReviewIntro(kept === userAppeals.length) : undefined;
+  };
   for (const [recipientId, userAppeals] of appealsByUser) {
     const recipient = recipientMap.get(recipientId);
     if (!recipient?.email) continue;
@@ -2222,12 +2266,12 @@ export async function settleResolvedAppeals(
           : approved
           ? 'appeal-approved'
           : 'appeal-rejected',
-        intro:
-          lockReview &&
-          lockReviewRulingMessage(approved, lockReview.unlocked, {
-            reason: lockReview.reason,
-            resolvedAt: lockReview.cooldown ? userAppeals[0].resolvedAt : null,
-          }),
+        intro: lockReview
+          ? lockReviewRulingMessage(approved, lockReview.unlocked, {
+              reason: lockReview.reason,
+              resolvedAt: lockReview.cooldown ? userAppeals[0].resolvedAt : null,
+            })
+          : keptIntro(userAppeals),
         items: userAppeals.map((a) => appealEntityLink(a.entityType, a.entityId, linkColor(a))),
       });
     } catch (error) {

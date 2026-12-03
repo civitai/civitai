@@ -695,12 +695,16 @@ export const graceBlockedSql = Prisma.sql`("ingestion" = 'Blocked'::"ImageIngest
 
 /** The metadata keys a lift strips: the rule's, unless its Hold is kept. */
 const liftedRuleKeysOnLiftSql = Prisma.raw(liftedRuleKeysSql('"Image"'));
+const appealLiftedRuleKeysSql = Prisma.raw(liftedRuleKeysSql('"Image"', { settlesAppeal: true }));
 
 /**
  * `needsReview` for a row a moderator lifts (an unblock or an approved appeal), before the
  * owner-deleted case. Shared with `reviewKeptWhenLifted` in apps/moderator image-moderation.service.ts.
  */
 export const reviewKeptWhenLiftedSql = Prisma.raw(reviewKeptWhenLiftedSharedSql('"Image"'));
+const appealReviewKeptSql = Prisma.raw(
+  reviewKeptWhenLiftedSharedSql('"Image"', { settlesAppeal: true })
+);
 
 /** The row holds a CSAM block, anywhere in its comma list of block reasons. */
 export const csamBlockedSql = (alias?: 'i' | 'o') =>
@@ -787,6 +791,8 @@ const { keeps: KEPT, records: RECORDED } = LIFT_WHILE_OWNER_DELETED;
 
 /** `needsReview` for a lifted row: none while it stays blocked, else the review a lift keeps. */
 export const liftedNeedsReviewSql = Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN NULL ELSE ${reviewKeptWhenLiftedSql} END)`;
+/** `liftedNeedsReviewSql` for an approved appeal, which keeps a Hold under its own review too. */
+export const appealLiftedNeedsReviewSql = Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN NULL ELSE ${appealReviewKeptSql} END)`;
 /** `blockedFor` for a lifted row. */
 export const liftedBlockedForSql = Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN ${KEPT.blockedFor}::text END)`;
 /** `ingestion` for a lifted row. */
@@ -808,19 +814,20 @@ const ratingKeptWhenLiftedSql = Prisma.sql`(CASE
   ELSE '{}'::jsonb END)`;
 
 /** `metadata` for a lifted row: the breadcrumbs off, or while the owner is deleted, recording the lift. */
-export function liftedUnderGraceSql(stripped: Prisma.Sql) {
+export function liftedUnderGraceSql(stripped: Prisma.Sql, keptReview = reviewKeptWhenLiftedSql) {
   return Prisma.sql`(CASE WHEN ${ownerDeletedSql}
   THEN COALESCE(${stripped}, '{}'::jsonb) || jsonb_build_object(
     ${PRIOR_INGESTION_KEY}::text, ${RECORDED.ingestion}::text, ${PRIOR_BLOCKED_FOR_KEY}::text, ${RECORDED.blockedFor}::text,
-    ${PRIOR_NEEDS_REVIEW_KEY}::text, ${reviewKeptWhenLiftedSql}) || ${ratingKeptWhenLiftedSql}
+    ${PRIOR_NEEDS_REVIEW_KEY}::text, ${keptReview}) || ${ratingKeptWhenLiftedSql}
   ELSE ${stripped} END)`;
 }
 
 /** `metadata` for an approved appeal: the grace markers and the rule keys off, unless its Hold is kept. */
 export const liftedMetadataSql = liftedUnderGraceSql(
   Prisma.sql`(CASE WHEN jsonb_typeof("metadata") = 'object'
-    THEN "metadata" - ${liftedRuleKeysOnLiftSql}${minusPriorKeysSql}
-    ELSE "metadata" END)`
+    THEN "metadata" - ${appealLiftedRuleKeysSql}${minusPriorKeysSql}
+    ELSE "metadata" END)`,
+  appealReviewKeptSql
 );
 
 /** `metadata` for an unblock: the grace markers and rule keys off, unless its Hold is kept. */

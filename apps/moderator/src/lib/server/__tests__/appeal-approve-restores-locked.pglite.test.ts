@@ -541,6 +541,65 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
     expect(await row()).toEqual({ needsReview: review, ingestion: 'Scanned', metadata: KEPT });
   });
 
+  // The appellant is told the image gets one more review before it shows, and the log says so beside
+  // the approval. Delete these and an appellant whose image stays hidden reads "restored".
+  describe('the appellant of an approval the Hold keeps is told it gets one more review', () => {
+    const activities = async () =>
+      (
+        await db.query<{ activity: string }>(
+          `SELECT activity FROM "ModActivity" WHERE "entityId" = $1 ORDER BY activity`,
+          [IMAGE_ID]
+        )
+      ).rows.map((r) => r.activity);
+    const noticeDetails = () => vi.mocked(notifyAppealResolved).mock.calls.at(-1)?.[0].details;
+    beforeEach(async () => {
+      vi.mocked(notifyAppealResolved).mockClear();
+      await db.query(`INSERT INTO "User" (id, email, username) VALUES (7, 'a@b.test', 'a')`);
+    });
+    const emailed = async () => {
+      const { emailAppealResolution } = await import('../image-moderation-effects');
+      return vi.mocked(emailAppealResolution).mock.calls.at(-1)?.[0].keptForReviewIds;
+    };
+
+    it('an approved appeal kept under the Hold sends the variant and logs both', async () => {
+      await withRule(HOLD, 'appeal');
+      expect(await approve()).toMatchObject({ keptForReview: true });
+      expect(noticeDetails()).toEqual({ keptForReview: true });
+      expect(await emailed()).toEqual([IMAGE_ID]);
+      expect(await activities()).toEqual(['appealKeptForReview', 'resolveAppeal']);
+    });
+
+    it('an approved appeal with no Hold sends the normal notice and email', async () => {
+      await withRule(BLOCK, 'appeal');
+      expect(await approve()).toMatchObject({ keptForReview: false });
+      expect(noticeDetails()).toBeUndefined();
+      expect(await emailed()).toEqual([]);
+      expect(await activities()).toEqual(['resolveAppeal']);
+    });
+
+    it('an accept out of the appeal review kept under the Hold sends the variant and logs both', async () => {
+      await withRule(HOLD, 'appeal');
+      expect(await accept()).toMatchObject({ keptForReview: true });
+      expect(noticeDetails()).toEqual({ keptForReview: true });
+      expect(await emailed()).toEqual([IMAGE_ID]);
+      expect(await activities()).toEqual(['appealKeptForReview', 'review']);
+    });
+
+    it('an accept out of the appeal review with no Hold sends the normal notice', async () => {
+      await withRule(null, 'appeal');
+      expect(await accept()).toMatchObject({ keptForReview: false });
+      expect(noticeDetails()).toBeUndefined();
+      expect(await activities()).toEqual(['review']);
+    });
+
+    // Its own review already under the Hold: the approval settles the appeal, never the Hold.
+    it('an approved appeal on a row already under the Hold keeps it', async () => {
+      await withRule(HOLD, 'modRule');
+      expect(await approve()).toMatchObject({ keptForReview: true });
+      expect(await row()).toEqual({ needsReview: 'modRule', ingestion: 'Scanned', metadata: KEPT });
+    });
+  });
+
   it('a lift while the owner is deleted records the Hold for the restore, keeping the rule keys', async () => {
     await graceBlocked('newUser', 'appeal');
     await db.query(`INSERT INTO "User" (id, "deletedAt") VALUES (7, now())`);
