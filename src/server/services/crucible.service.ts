@@ -1866,7 +1866,7 @@ export type CrucibleDetailEntry = Omit<
 > & {
   score: number | null;
   position: number | null;
-  /** Null on another viewer's entry while judging is blind (`crucibleRankingsAreFinal`). */
+  /** Null on another viewer's entry while judging is blind, unless `seesEntrants`. */
   userId: number | null;
   user: CrucibleEntryRow['user'] | null;
 };
@@ -2136,7 +2136,7 @@ export const getCrucibleEntries = async ({
   userId?: number;
   isGreen?: boolean;
   isModerator?: boolean;
-  /** `actsAsModerator(ctx)`: who entered stays visible while judging is blind. */
+  /** Who entered stays visible while judging is blind. */
   seesEntrants?: boolean;
   blockedCreatorIds?: number[];
 }) => {
