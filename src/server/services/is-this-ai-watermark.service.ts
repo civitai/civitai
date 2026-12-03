@@ -28,15 +28,30 @@ const MP3_KEY = /\.mp3$/i;
 // An ID3 tag can carry cover art; one past this is not read.
 const MAX_ID3_TAG_BYTES = 4 * 1024 * 1024;
 
+/**
+ * What the caller sees. A file the scan or the byte check refused and a check that failed are the
+ * same `cannot_check`, so the response never says whether the scan blocked a file.
+ */
 export type WatermarkCheckStatus =
   | { status: 'pending' }
   | { status: 'done'; found: boolean }
-  | { status: 'refused' }
+  | { status: 'cannot_check' }
   | { status: 'quota' }
-  | { status: 'busy' }
-  | { status: 'unavailable' };
+  | { status: 'busy' };
 
-type Terminal = Exclude<WatermarkCheckStatus, { status: 'pending' }>;
+/** How a check ended, kept server-side; `refused` and `unavailable` both reach the caller as `cannot_check`. */
+type Terminal =
+  | { status: 'done'; found: boolean }
+  | { status: 'refused' }
+  | { status: 'unavailable' }
+  | { status: 'quota' }
+  | { status: 'busy' };
+
+function toStatus(result: Terminal): WatermarkCheckStatus {
+  return result.status === 'refused' || result.status === 'unavailable'
+    ? { status: 'cannot_check' }
+    : result;
+}
 
 /** Ids only, never the blob's URL or anything the scan said. */
 type CheckRecord = {
@@ -162,7 +177,10 @@ async function submitCheck(record: CheckRecord, checkId: string, token: string) 
 
 type DetectionOutput = { detected?: boolean };
 
-async function readResult(workflowId: string, token: string): Promise<WatermarkCheckStatus> {
+async function readResult(
+  workflowId: string,
+  token: string
+): Promise<Terminal | { status: 'pending' }> {
   const workflow = await getWorkflow({ token, path: { workflowId } });
   switch (workflow.status) {
     case 'succeeded': {
@@ -183,7 +201,11 @@ async function readResult(workflowId: string, token: string): Promise<WatermarkC
 /** Deletion hook, a no-op for now. Blobs are keyed by content hash, so one blob can be another user's file too. */
 const afterWatermarkCheck: (record: CheckRecord) => Promise<void> = async () => undefined;
 
-async function finish(checkId: string, record: CheckRecord, result: Terminal) {
+async function finish(
+  checkId: string,
+  record: CheckRecord,
+  result: Terminal
+): Promise<WatermarkCheckStatus> {
   record.result = result;
   const writes: Promise<unknown>[] = [
     redis.packed.set(recordKey(checkId), record, { EX: secondsLeft(record.createdAt) }),
@@ -200,7 +222,7 @@ async function finish(checkId: string, record: CheckRecord, result: Terminal) {
     workflowId: record.workflowId,
     payload: { outcome: result.status === 'done' ? `found:${result.found}` : result.status },
   });
-  return result;
+  return toStatus(result);
 }
 
 export async function getWatermarkCheckStatus({
@@ -215,7 +237,7 @@ export async function getWatermarkCheckStatus({
   const record = await redis.packed.get<CheckRecord>(recordKey(checkId));
   if (!record || record.userId !== userId)
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Check not found. Upload the file again.' });
-  if (record.result) return record.result;
+  if (record.result) return toStatus(record.result);
 
   if (!record.workflowId) {
     const gate = await scanGate(record);

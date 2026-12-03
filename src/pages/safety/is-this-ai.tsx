@@ -226,14 +226,12 @@ function MarkResult({
     return <Alert color="yellow">The watermark check is taking too long. Try again later.</Alert>;
   if (!result || result.status === 'pending') return null;
   switch (result.status) {
-    case 'refused':
+    case 'cannot_check':
       return <Alert color="red">{REFUSED}</Alert>;
     case 'quota':
       return <Alert color="yellow">You&apos;ve used today&apos;s watermark checks.</Alert>;
     case 'busy':
       return <Alert color="yellow">Too many checks are running. Try again in a minute.</Alert>;
-    case 'unavailable':
-      return <Alert color="yellow">The watermark check is unavailable. Try again later.</Alert>;
     case 'done':
       if (result.found)
         return (

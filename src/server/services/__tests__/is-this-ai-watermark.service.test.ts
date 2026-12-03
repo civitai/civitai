@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as OrchestrationClient from '@civitai/orchestration-client';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import { envMock } from '~/__tests__/mocks/env.mock';
+import { encodeOwnedToken } from '~/server/orchestrator/orchestrator-token-identity';
+import { isThisAiRouter } from '~/server/routers/is-this-ai.router';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import {
   getWatermarkCheckStatus,
@@ -142,7 +146,7 @@ describe('the scan gate', () => {
   it('refuses a blocked blob without submitting, and says nothing of why', async () => {
     routes.head = headWith(verdictHeaders.blocked);
     const check = await poll('jpg');
-    expect(await check.status()).toEqual({ status: 'refused' });
+    expect(await check.status()).toEqual({ status: 'cannot_check' });
     expect(submitted).toHaveLength(0);
   });
 
@@ -163,7 +167,7 @@ describe('the scan gate', () => {
       store.clear(); // the HEAD backoff
       const fresh = await poll('png');
       vi.setSystemTime(Date.now() + WATERMARK_CHECK_SCAN_TIMEOUT_MS + 1000);
-      expect(await fresh.status()).toEqual({ status: 'refused' });
+      expect(await fresh.status()).toEqual({ status: 'cannot_check' });
     } finally {
       vi.useRealTimers();
     }
@@ -181,14 +185,14 @@ describe('MP3, which is never scanned', () => {
   it('refuses a JPEG uploaded as audio/mpeg', async () => {
     routes.bytes = rangeResponse(new Uint8Array([...JPEG, ...new Array(32).fill(0)]));
     const check = await poll('mp3');
-    expect(await check.status()).toEqual({ status: 'refused' });
+    expect(await check.status()).toEqual({ status: 'cannot_check' });
     expect(submitted).toHaveLength(0);
   });
 
   it('refuses an ID3 tag followed by something that is not audio', async () => {
     routes.bytes = rangeResponse(audioBytes(JPEG));
     const check = await poll('mp3');
-    expect(await check.status()).toEqual({ status: 'refused' });
+    expect(await check.status()).toEqual({ status: 'cannot_check' });
     expect(submitted).toHaveLength(0);
   });
 
@@ -254,7 +258,7 @@ describe('the submit', () => {
     // Dev mode shares one token across users, so the owner check runs only outside it.
     envMock.set({ ORCHESTRATOR_MODE: 'prod' });
     routes.workflowId = `${USER + 1}-1700000000000`;
-    expect(await (await poll('jpg')).status()).toEqual({ status: 'unavailable' });
+    expect(await (await poll('jpg')).status()).toEqual({ status: 'cannot_check' });
   });
 });
 
@@ -270,8 +274,45 @@ describe('a check that could not answer', () => {
     expect(again.checkId).toBe(check.checkId);
 
     workflow.status = 'failed';
-    expect(await check.status()).toEqual({ status: 'unavailable' });
+    expect(await check.status()).toEqual({ status: 'cannot_check' });
     const retry = await startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('jpg') });
     expect(retry.checkId).not.toBe(check.checkId);
+  });
+});
+
+describe('what the caller can tell apart', () => {
+  // Through the real router and token lookup, as the page calls it.
+  const caller = () =>
+    isThisAiRouter.createCaller({
+      acceptableOrigin: true,
+      user: { id: USER, username: 'Fox', isModerator: false, muted: false, onboarding: 0x1f },
+      tokenScope: TokenScope.Full,
+      req: { headers: {} },
+      features: { trpcFlagGuardPerRequest: true, isThisAiWatermark: true },
+      track: {},
+    } as never);
+
+  beforeEach(() => {
+    dbMock.dbWrite.user.findUnique.mockResolvedValue({ muted: false, bannedAt: null } as never);
+    redisMock.sysRedis.hGet.mockResolvedValue(encodeOwnedToken(USER, TOKEN) as never);
+  });
+
+  async function check() {
+    const { checkId } = await caller().checkWatermark({ uploadUrl: uploadUrl('jpg') });
+    return () => caller().watermarkStatus({ checkId });
+  }
+
+  it('gets the same response for a file the scan blocked as for a check that failed', async () => {
+    routes.head = headWith(verdictHeaders.blocked);
+    const blocked = await (await check())();
+
+    store.clear();
+    routes.head = headWith(verdictHeaders.clean);
+    const failing = await check();
+    expect(await failing()).toEqual({ status: 'pending' });
+    workflow.status = 'failed';
+    const failed = await failing();
+
+    expect(JSON.stringify(blocked)).toBe(JSON.stringify(failed));
   });
 });
