@@ -8776,6 +8776,9 @@ model Track {
   coverImage   Image?  @relation("TrackCover", fields: [coverImageId], references: [id], onDelete: SetNull)
   /// One of `SONG_GENRES` (src/shared/constants/song-genres.ts), checked in code.
   genre        String?
+  /// The waveform the player draws: `SONG_WAVEFORM_PEAKS` levels (0-255) from the orchestrator's
+  /// audioPeaks step. Empty until a viewer's request has measured them.
+  peaks        Int[]   @default([]) @db.SmallInt
 }
 
 model ScanLabelVote {

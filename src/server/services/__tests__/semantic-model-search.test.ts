@@ -131,6 +131,9 @@ const run = (
     candidateSource: ranking(ids, correctedQuery),
   });
 
+// Only a page that found a hash carries the key; a refused page has no such field at all.
+const hashMatchOf = (result: object) => ('hashMatch' in result ? result.hashMatch : undefined);
+
 beforeEach(() => {
   installFakeCacheRedis();
   h.visible = new Set();
@@ -478,9 +481,14 @@ describe('the query audit', () => {
 describe('a pasted file hash', () => {
   const HASH = 'A5F58EB1C3';
   const findFile = dbMock.dbRead.modelFile.findMany;
-  /** The files' models in the order the canonical query returns them. */
+  /** The files' models in the order the canonical query returns them; model N's version is N * 100. */
   const hashRows = (...modelIds: number[]) =>
-    findFile.mockResolvedValue(modelIds.map((modelId) => ({ modelVersion: { modelId } })) as never);
+    findFile.mockResolvedValue(
+      modelIds.map((modelId) => ({
+        modelVersionId: modelId * 100,
+        modelVersion: { modelId },
+      })) as never
+    );
   beforeEach(() => findFile.mockReset());
 
   it("lands on the hash's model without asking the index", async () => {
@@ -507,7 +515,18 @@ describe('a pasted file hash', () => {
     h.visible = new Set([31, 1]);
     const result = await run([1], { query: HASH });
     expect(result.items.map((m) => m.id)).toEqual([31]);
+    expect(hashMatchOf(result)).toEqual({ modelId: 31, modelVersionId: 3100 });
     expect(sent).toEqual([]);
+  });
+
+  it("opens the version of the holder's first file when it holds several", async () => {
+    findFile.mockResolvedValue([
+      { modelVersionId: 3002, modelVersion: { modelId: 30 } },
+      { modelVersionId: 3001, modelVersion: { modelId: 30 } },
+    ] as never);
+    h.visible = new Set([30, 1]);
+    const result = await run([1], { query: HASH });
+    expect(hashMatchOf(result)).toEqual({ modelId: 30, modelVersionId: 3002 });
   });
 
   it('searches by meaning when the hash belongs to a model the feed would not show', async () => {
@@ -515,6 +534,7 @@ describe('a pasted file hash', () => {
     h.visible = new Set([1]);
     const result = await run([1], { query: HASH });
     expect(result.items.map((m) => m.id)).toEqual([1]);
+    expect(hashMatchOf(result)).toBeUndefined();
   });
 
   it("never shows a hash's model the viewer hid", async () => {
@@ -522,6 +542,7 @@ describe('a pasted file hash', () => {
     h.visible = new Set([7, 1]);
     const result = await run([1], { query: HASH });
     expect(result.items.map((m) => m.id)).toEqual([1]);
+    expect(hashMatchOf(result)).toBeUndefined();
   });
 
   it("pages on by meaning instead of repeating the hash's model", async () => {

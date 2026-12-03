@@ -3,7 +3,7 @@ title: Privacy Policy
 description: "Civitai values the privacy of individuals who use our application, websites and related services. This privacy policy explains how we collect, use, and disclose information from users."
 ---
 
-**Last Updated**: November 20, 2026
+**Last Updated**: December 2, 2026
 
 Civit AI, Inc. (**"Civitai**," "**we**," "**our**," and/or "**us**") values the privacy of individuals who use our application, websites and related services (collectively, our "**Services**"). This privacy policy (the "**Privacy Policy**") explains how we collect, use, and disclose information from users of our Services ("**Users**" "**you**," and/or "**your**") to enable creators to share content with other creators and to continue to improve our Services. By using our Services, you agree to the collection, use, disclosure, and procedures this Privacy Policy describes. Beyond the Privacy Policy, your use of our Services is also subject to our [Terms of Service](/content/tos).
 
@@ -69,6 +69,11 @@ User Content. Our Services are a social service in which you can find, enjoy, an
 - Certain information may always be publicly available to others, and other information is made publicly available to others by default.
 - To change whether certain information is publicly viewable, you can adjust the settings in your account.
 - Additional information regarding privacy settings can be found here.
+
+**Advertising and Cookie Choices.**
+- Where European data protection law applies to you, we ask for your consent before we and our advertising partners use cookies and similar technologies for advertising. You can review or change your choices at any time using the "Privacy Preferences" link in the footer of our site.
+- If you live in a U.S. state whose privacy law gives you the right to opt out of the sale or sharing of your personal information, or of targeted advertising, you can opt out at any time using the "Do Not Sell or Share My Personal Information" link in the footer of our site.
+- If you are in California, we ask for your consent before loading third-party analytics and advertising technologies. You can change your choice at any time using the "Manage cookies" link in the footer of our site; if you decline, those technologies are not loaded.
 
 **Marketing Communications.** You can unsubscribe from our promotional emails via the link provided in the emails. Even if you opt out of receiving promotional messages from us, you will continue to receive administrative messages from us.
 

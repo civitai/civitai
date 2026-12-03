@@ -1,6 +1,6 @@
 import { env } from '$env/dynamic/private';
 import { dev } from '$app/environment';
-import { TokenScope } from '@civitai/auth/token-scope';
+import { SESSION_EXCHANGE_ONLY_SCOPES, TokenScope } from '@civitai/auth/token-scope';
 import { db } from '$lib/server/db/db';
 import { logToAxiom } from '$lib/server/axiom';
 import { SERVICE_GRANT, SYSTEM_USER_ID } from './constants';
@@ -54,7 +54,7 @@ export interface ServiceEntry {
   uid: number;
 }
 
-const CLIENT_ID = /^[A-Za-z0-9._-]{1,128}$/;
+export const CLIENT_ID = /^[A-Za-z0-9._-]{1,128}$/;
 const LIST_KEYS = ['apps', 'relays', 'introspectors'] as const;
 // Service client ids are random UUIDs: never numeric like a user id, never another id family's shape.
 const SERVICE_CLIENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -80,7 +80,7 @@ function allowsLocalResources(): boolean {
   }
 }
 
-function resourceError(value: unknown): string | null {
+export function resourceError(value: unknown): string | null {
   if (typeof value !== 'string' || !value) return 'resource must be a non-empty string';
   let url: URL;
   try {
@@ -111,6 +111,10 @@ function scopesFrom(value: unknown): bigint | string {
   // scopes (`AppsRead`, `AppDataRead`) are user scopes, so a resource may list them.
   if ((bits & TokenScope.UserRead) !== 0n) return 'scopes may not include UserRead';
   if (carriesNonUserScope(bits)) return 'scopes may not include a client-only scope';
+  // Those belong to the session registry (session-exchange-resources.ts).
+  if ((bits & SESSION_EXCHANGE_ONLY_SCOPES) !== 0n) {
+    return 'scopes may not include a session-exchange scope';
+  }
   return bits;
 }
 

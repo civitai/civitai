@@ -141,6 +141,13 @@ type V1Ports struct {
 	// a feed-path cursor in keysetCursorSchema's Date spelling carries the app's 400 too
 	// (AssertFeedOffsetCursorWith): toISOString of the Date it parses to is the cursor as sent.
 	AnswerDateCursor bool
+	// AnswerInputRouting is FEED_GO_V1_IMAGES_ANSWER_INPUT_ROUTING: a routing check this service hands
+	// back (`v1-user-zero`, `v1-image-id` for a `userId` / `imageId` reading as 0, NaN included,
+	// `v1-model-only`, `v1-with-tags`) no longer stops the parse: the app's handler writes the schema's
+	// 400 before it routes, so a query whose issues are each answered carries that 400 (counted on the
+	// `input-routing` port too). With no issue the query is handed back under the routing check's
+	// reason, as before. Alone it answers nothing.
+	AnswerInputRouting bool
 }
 
 // AnswersInput reports whether any schema-issue answer is on (nodeanswer.V1ImagesInputInvalid is
@@ -221,7 +228,7 @@ var (
 // repeated key becomes an array, in first-seen key order). A malformed escape or a non-UTF-8 value
 // falls back: URLSearchParams and Node's querystring disagree there.
 func ParseSearch(raw string) ([]QueryParam, error) {
-	return parseSearch(raw, false)
+	return parseSearch(raw, decodeStrict)
 }
 
 // ParseSearchLenient is ParseSearch with a `%` not followed by two hex digits kept as it is, as
@@ -229,10 +236,33 @@ func ParseSearch(raw string) ([]QueryParam, error) {
 // token `a%%2041` as `a% 41`, `%41%2` as `A%2`, `%` as `%`, `a%zz` as `a%zz`). A value whose decoded bytes are not UTF-8 still
 // falls back: the two decoders replace invalid sequences differently.
 func ParseSearchLenient(raw string) ([]QueryParam, error) {
-	return parseSearch(raw, true)
+	return parseSearch(raw, decodeLenient)
 }
 
-func parseSearch(raw string, lenient bool) ([]QueryParam, error) {
+// ParseSearchReplacing is ParseSearchLenient with decoded bytes that are not UTF-8 read as
+// URLSearchParams reads them: its percent-decode is followed by "UTF-8 decode without BOM", which
+// replaces each maximal invalid subpart with U+FFFD (DecodeUTF8WHATWG; civitai.com 2026-12-02:
+// `/api/v1/models?zz=%E2%82x%F0%9F%98%ED%A0%80` echoed `zz` in nextPage as
+// `%EF%BF%BDx%EF%BF%BD%EF%BF%BD%EF%BF%BD%EF%BF%BD`). A pair holding a raw byte outside ASCII (no
+// escape) still falls back: what the app reads for one depends on how the request line was decoded
+// before the URL parser saw it, which is not decided here.
+func ParseSearchReplacing(raw string) ([]QueryParam, error) {
+	return parseSearch(raw, decodeReplacing)
+}
+
+// decodeMode is how formDecode reads what the strict decoder refuses.
+type decodeMode int
+
+const (
+	// decodeStrict: a malformed escape, or decoded bytes that are not UTF-8, fall back.
+	decodeStrict decodeMode = iota
+	// decodeLenient: a `%` not followed by two hex digits is kept; bytes that are not UTF-8 fall back.
+	decodeLenient
+	// decodeReplacing: decodeLenient, and decoded bytes that are not UTF-8 are read as WHATWG reads them.
+	decodeReplacing
+)
+
+func parseSearch(raw string, mode decodeMode) ([]QueryParam, error) {
 	raw = strings.TrimPrefix(raw, "?")
 	var out []QueryParam
 	index := map[string]int{}
@@ -241,11 +271,11 @@ func parseSearch(raw string, lenient bool) ([]QueryParam, error) {
 			continue
 		}
 		k, v, _ := strings.Cut(seg, "=")
-		key, err := formDecode(k, lenient)
+		key, err := formDecode(k, mode)
 		if err != nil {
 			return nil, err
 		}
-		val, err := formDecode(v, lenient)
+		val, err := formDecode(v, mode)
 		if err != nil {
 			return nil, err
 		}
@@ -259,7 +289,7 @@ func parseSearch(raw string, lenient bool) ([]QueryParam, error) {
 	return objectKeyOrder(out), nil
 }
 
-func formDecode(s string, lenient bool) (string, error) {
+func formDecode(s string, mode decodeMode) (string, error) {
 	s = strings.ReplaceAll(s, "+", " ")
 	if !strings.Contains(s, "%") {
 		if !utf8.ValidString(s) {
@@ -274,7 +304,7 @@ func formDecode(s string, lenient bool) (string, error) {
 			continue
 		}
 		if i+2 >= len(s) || !isHex(s[i+1]) || !isHex(s[i+2]) {
-			if lenient {
+			if mode != decodeStrict {
 				b.WriteByte('%')
 				continue
 			}
@@ -286,9 +316,86 @@ func formDecode(s string, lenient bool) (string, error) {
 	}
 	out := b.String()
 	if !utf8.ValidString(out) {
+		if mode == decodeReplacing && asciiOnly(s) {
+			return DecodeUTF8WHATWG(out), nil
+		}
 		return "", fallback.New("v1-query-encoding")
 	}
 	return out, nil
+}
+
+// asciiOnly reports whether s holds no byte outside ASCII.
+func asciiOnly(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// DecodeUTF8WHATWG is the Encoding Standard's UTF-8 decoder (https://encoding.spec.whatwg.org/#utf-8-decoder)
+// in replacement mode, as URLSearchParams (and every WHATWG "UTF-8 decode") reads bytes: a byte that
+// cannot start a sequence, and each maximal prefix of a sequence that is cut short (by a byte outside the
+// range the next position allows, or by the end), is one U+FFFD; the byte that cut it short is read
+// again. Go's own decoders differ: utf8.DecodeRune yields one U+FFFD per byte of a truncated sequence,
+// strings.ToValidUTF8 one per run.
+func DecodeUTF8WHATWG(b string) string {
+	var out strings.Builder
+	out.Grow(len(b))
+	var cp rune
+	needed, seen := 0, 0
+	lower, upper := byte(0x80), byte(0xBF)
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if needed == 0 {
+			switch {
+			case c <= 0x7F:
+				out.WriteByte(c)
+			case c >= 0xC2 && c <= 0xDF:
+				needed, cp = 1, rune(c&0x1F)
+			case c >= 0xE0 && c <= 0xEF:
+				if c == 0xE0 {
+					lower = 0xA0
+				}
+				if c == 0xED {
+					upper = 0x9F
+				}
+				needed, cp = 2, rune(c&0x0F)
+			case c >= 0xF0 && c <= 0xF4:
+				if c == 0xF0 {
+					lower = 0x90
+				}
+				if c == 0xF4 {
+					upper = 0x8F
+				}
+				needed, cp = 3, rune(c&0x07)
+			default:
+				out.WriteRune(utf8.RuneError)
+			}
+			continue
+		}
+		if c < lower || c > upper {
+			// The sequence is cut short: one U+FFFD for it, and this byte is read again.
+			cp, needed, seen = 0, 0, 0
+			lower, upper = 0x80, 0xBF
+			out.WriteRune(utf8.RuneError)
+			i--
+			continue
+		}
+		lower, upper = 0x80, 0xBF
+		cp = cp<<6 | rune(c&0x3F)
+		seen++
+		if seen == needed {
+			out.WriteRune(cp)
+			cp, needed, seen = 0, 0, 0
+		}
+	}
+	if needed != 0 {
+		// Cut short by the end.
+		out.WriteRune(utf8.RuneError)
+	}
+	return out.String()
 }
 
 func isHex(c byte) bool {
@@ -419,20 +526,29 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 			return iss.fail(fb)
 		}
 	}
+	// The routing checks below (and withTags' at the end) decide nothing the schema reads: the app's
+	// handler writes the schema's 400 before it routes, so with AnswerInputRouting a query with an
+	// issue reads on past them (iss.route).
 	if has("userId") && in.UserID == 0 {
 		// `userId=0` is not nullish, so no username is looked up for the feed, while getAllImages
-		// still resolves the username for the hydrate: not ported.
-		return iss.fail(fallback.New("v1-user-zero"))
+		// still resolves the username for the hydrate: not ported. A NaN userId reads as 0 here.
+		if fb := iss.route(fallback.New("v1-user-zero")); fb != nil {
+			return iss.fail(fb)
+		}
 	}
 	if has("imageId") && in.ImageID == 0 {
 		// `imageId=0` is falsy to runImageSearch (no legacy path) yet a present key to the feed query
 		// mapper, which refuses it (an empty page, a 400 beside a feed cursor): not ported, so it stays
-		// the shape's fallback with the switch on.
-		return iss.fail(fallback.New("v1-image-id"))
+		// the shape's fallback with the switch on. A NaN imageId reads as 0 here.
+		if fb := iss.route(fallback.New("v1-image-id")); fb != nil {
+			return iss.fail(fb)
+		}
 	}
 	if in.ModelID != 0 && in.ModelVersionID == 0 && !ports.ModelOnly {
 		// A modelId without a version takes the legacy Postgres path (served with ports.ModelOnly).
-		return iss.fail(fallback.New("v1-model-only"))
+		if fb := iss.route(fallback.New("v1-model-only")); fb != nil {
+			return iss.fail(fb)
+		}
 	}
 	if v, ok := vals["username"]; ok {
 		if fb := fallback.New("v1-input-username"); !usernameRE.MatchString(v) {
@@ -565,12 +681,17 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 	}
 	if withTags {
 		if !ports.WithTags {
-			return iss.fail(fallback.New("v1-with-tags"))
+			if fb := iss.route(fallback.New("v1-with-tags")); fb != nil {
+				return iss.fail(fb)
+			}
 		}
 		in.WithTags = true
 	}
 	if len(iss.issues) > 0 {
 		return nil, iss.answer()
+	}
+	if iss.routed != nil {
+		return nil, iss.routed
 	}
 	if iss.unserved != nil {
 		return nil, iss.unserved

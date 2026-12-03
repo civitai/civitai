@@ -229,38 +229,13 @@ export async function clearHold(
 /**
  * The review BOOT CHECK's hold: an ordinary review hold placed by the system user under
  * `BOOT_CHECK_HOLD_LABEL`, so approve refuses it like any other and a moderator can override it
- * with a reason. Only these columns identify it; no other hold is ever matched by them.
+ * with a reason. Only these columns identify it; no other hold is ever matched by them. An enforced
+ * failure no longer places one (the build gate takes the failure, `syncBootCheckHold`); a pass
+ * still clears one placed before that.
  */
 const systemHoldMatch = (label: string) => Prisma.sql`
   placed_by_label = ${label} AND placed_by_user_id = ${constants.system.user.id}`;
 const BOOT_CHECK_HOLD_MATCH = systemHoldMatch(BOOT_CHECK_HOLD_LABEL);
-
-/**
- * Place the boot-check hold for the app this on-site request belongs to, unless one is already
- * open on the app (a second failure does not stack holds). Run inside a transaction.
- */
-export async function placeBootCheckHold(
-  tx: RawClient,
-  input: { publishRequestId: string; reason: string }
-): Promise<'placed' | 'exists'> {
-  const [request] = await tx.$queryRaw<{ slug: string }[]>`
-    SELECT slug FROM app_block_publish_requests WHERE id = ${input.publishRequestId}`;
-  if (!request) throw new PublishRequestHoldInputError('Publish request not found');
-  // Taken before the existence check, so two failures racing for one app place one hold.
-  await lockApp(tx, request.slug);
-  const open = await tx.$queryRaw<{ id: number }[]>`
-    SELECT id FROM app_publish_request_holds
-    WHERE slug = ${request.slug} AND cleared_at IS NULL AND ${BOOT_CHECK_HOLD_MATCH}`;
-  if (open.length > 0) return 'exists';
-  await placeHold(tx, {
-    publishRequestId: input.publishRequestId,
-    kind: 'onsite',
-    actorUserId: constants.system.user.id,
-    reason: input.reason,
-    label: BOOT_CHECK_HOLD_LABEL,
-  });
-  return 'placed';
-}
 
 /**
  * Clear the open boot-check holds of the app this on-site request belongs to, and no other hold.
@@ -412,12 +387,13 @@ export async function checkHoldsBeforeApprove(db: RawClient, input: ApproveHoldI
 }
 
 /**
- * The on-site approve's first check: the app's review holds ({@link checkHoldsBeforeApprove}),
+ * The on-site approve's hold check: the app's review holds ({@link checkHoldsBeforeApprove}),
  * then the review boot check recorded on the request's CURRENT preview detail. An enforced failure
  * there refuses unless an override reason is given, the same reason that passes the holds, so it
- * is never a hard block. It covers a failed check whose hold write did not land; the hold covers
- * a teardown or rebuild, which replace the detail. Read on whatever client the caller passes (the
- * approve passes the primary). Returns whether the recorded failure was overridden.
+ * is never a hard block. A failure recorded now is `preview-build-failed`, which the build gate
+ * refuses before this runs; this covers a `preview-failed` row an enforced failure left before the
+ * gate took the failure over. Read on whatever client the caller passes (the approve passes the
+ * primary). Returns whether the recorded failure was overridden.
  */
 export async function checkReviewGatesBeforeApprove(
   db: RawClient,

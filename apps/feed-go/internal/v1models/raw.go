@@ -29,13 +29,18 @@ const (
 // ListViewer, never a moderator.
 type RawInput struct {
 	// ViewerID is the list's signed-in viewer (ListViewer.ID), 0 when signed out.
-	ViewerID       int
-	Take           int // 0 = undefined (the query then reads 100 + 1)
-	Cursor         string
-	Archived       bool
-	DisablePoi     bool
-	DisableMinor   bool
-	ExcludedTagIDs []int
+	ViewerID int
+	// NoOwnerView drops the viewer from the taken-down, POI and minor clauses (getModelsRaw's
+	// moderationOwnerId with `ownerView` false): ListViewer.NoOwnerView.
+	NoOwnerView bool
+	Take        int // 0 = undefined (the query then reads 100 + 1)
+	Cursor      string
+	Archived    bool
+	// IncludeWithheld keeps taken-down models (the by-id route only), as getModelsRaw's includeWithheld.
+	IncludeWithheld bool
+	DisablePoi      bool
+	DisableMinor    bool
+	ExcludedTagIDs  []int
 	// TagID is the `tag` filter's tag as the replica named it (nil: no filter, or a name no tag has).
 	TagID        *int
 	TargetUserID int // the `username` filter's resolved user, 0 = none
@@ -370,18 +375,25 @@ func RawQuery(in *RawInput) (string, []any, error) {
 	if !in.Archived {
 		and = append(and, sqlRaw("("+pAlias+`."mode" IS NULL OR `+pAlias+`."mode" != `).arg("Archived").raw(`::"ModelModifier")`))
 	}
-	// The viewer is bound as Node binds `userId` (`sessionUser?.id`): NULL signed out.
-	var viewer any
-	if in.ViewerID != 0 {
-		viewer = in.ViewerID
+	// Bound as Node binds `moderationOwnerId`: the viewer, NULL signed out or without the owner view.
+	var owner any
+	if in.ViewerID != 0 && !in.NoOwnerView {
+		owner = in.ViewerID
+	}
+	// Port of modelNotWithheldSql (src/server/utils/model-withheld.ts): a taken-down model is its
+	// owner's and moderators' alone. A list viewer here is never a moderator.
+	if !in.IncludeWithheld {
+		and = append(and, sqlRaw("( "+pAlias+`."mode" IS DISTINCT FROM `).arg("TakenDown").
+			raw(`::"ModelModifier" OR (`).arg(owner != nil).raw(`::boolean AND mm."userId" = `).arg(owner).
+			raw(`) OR `).arg(false).raw(`::boolean )`))
 	}
 	if in.DisablePoi {
-		and = append(and, sqlRaw("("+pAlias+`."poi" = false OR mm."userId" = `).arg(viewer).raw(")"))
+		and = append(and, sqlRaw("("+pAlias+`."poi" = false OR mm."userId" = `).arg(owner).raw(")"))
 	}
 	if in.DisableMinor {
-		// `userId ? (minor = false OR mm."userId" = userId) : minor = false`.
-		if in.ViewerID != 0 {
-			and = append(and, sqlRaw("("+pAlias+`."minor" = false OR mm."userId" = `).arg(in.ViewerID).raw(")"))
+		// `moderationOwnerId ? (minor = false OR mm."userId" = moderationOwnerId) : minor = false`.
+		if owner != nil {
+			and = append(and, sqlRaw("("+pAlias+`."minor" = false OR mm."userId" = `).arg(owner).raw(")"))
 		} else {
 			and = append(and, sqlRaw(pAlias+`."minor" = false`))
 		}
@@ -444,7 +456,30 @@ func RawQuery(in *RawInput) (string, []any, error) {
 	}
 	and = append(and, sqlRaw(pAlias+`."status" = `).arg("Published").raw(`::"ModelStatus"`))
 	if len(in.AllowCommercialUse) > 0 {
-		and = append(and, sqlRaw(`m."allowCommercialUse" && ARRAY[`).sub(sqlJoinArgs(in.AllowCommercialUse, ",")).raw(`]::"CommercialUse"[]`))
+		// Keep in sync with getModelsRaw (model.service.ts): a card version on a non-commercial base
+		// allows [None] whatever is stored. The card shows the first published version the feed's
+		// version filters leave.
+		stored := sqlRaw(`m."allowCommercialUse" && ARRAY[`).sub(sqlJoinArgs(in.AllowCommercialUse, ",")).raw(`]::"CommercialUse"[]`)
+		shown := sqlRaw(`lv."modelId" = m.id AND lv.status = 'Published'::"ModelStatus"`)
+		if in.hidePrivate {
+			shown.raw(` AND lv.availability = 'Public'::"Availability"`)
+		}
+		if len(in.BaseModels) > 0 {
+			shown.raw(` AND lv."baseModel" IN (`).sub(sqlJoinArgs(in.BaseModels, ",")).raw(`)`)
+		}
+		if len(in.ModelVersionIDs) > 0 {
+			shown.raw(` AND lv.id IN (`).sub(sqlJoinArgs(in.ModelVersionIDs, ",")).raw(`)`)
+		}
+		nonCommercialBase := sqlRaw(`COALESCE((
+        SELECT lv."baseModel" FROM "ModelVersion" lv
+        WHERE `).sub(shown).raw(`
+        ORDER BY lv.index LIMIT 1
+      ) = ANY(ARRAY[`).sub(sqlJoinArgs(nonCommercialBaseModels, ",")).raw(`]::text[]), false)`)
+		if containsString(in.AllowCommercialUse, "None") {
+			and = append(and, sqlRaw("(").sub(nonCommercialBase).raw(" OR ").sub(stored).raw(")"))
+		} else {
+			and = append(and, sqlRaw("(NOT ").sub(nonCommercialBase).raw(" AND ").sub(stored).raw(")"))
+		}
 	}
 	if len(in.IDs) > 0 {
 		and = append(and, sqlRaw(`mm."modelId" IN (`).sub(sqlJoinArgs(in.IDs, ",")).raw(")"))

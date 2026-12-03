@@ -371,8 +371,9 @@ describe('ReviewActionBar — publish floor (icon + cover)', () => {
 });
 
 /**
- * 🔴 REVIEW BOOT CHECK. A failed ENFORCED check places a boot-check review hold on the app; the
- * hold (not the recorded result) disables Approve until an override reason, exactly like any
+ * 🔴 REVIEW BOOT CHECK. A failed ENFORCED check now goes to the build gate (`preview-build-failed`)
+ * and places no hold; these cases pin a failure recorded on a gate-passed build with the hold the
+ * code before that placed. The hold (not the recorded result) disables Approve until an override reason, exactly like any
  * other hold, and the bar says why. A check that could not run, or none under a current enforce
  * flag, leaves Approve enabled with a yellow notice; a SHADOW result changes nothing.
  */

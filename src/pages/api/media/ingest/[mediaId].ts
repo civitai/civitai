@@ -62,6 +62,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       url: media.url,
       type: media.type as MediaType,
       callbackUrl,
+      operatorInitiated: true,
     });
     if (!data) {
       return res

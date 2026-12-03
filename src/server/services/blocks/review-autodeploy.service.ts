@@ -1,4 +1,16 @@
 import {
+  BUILD_STEP_LABELS,
+  isBuildPipelineStep,
+} from '~/shared/constants/app-block-build.constants';
+import {
+  classifyReviewBuildFailure,
+  REVIEW_BUILD_MAX_ATTEMPTS,
+  reviewBuildFailureOutcome,
+  type ReviewBuildFailureClassification,
+  type ReviewBuildFailureSource,
+} from './review-build-failure';
+import type { ReviewBuildFailureRecord, ReviewPreviewDetail } from './publish-request.service';
+import {
   recordAppReviewAutodeployEvent,
   type AppReviewAutodeployEvent,
 } from '~/server/prom/app-review-autodeploy.metrics';
@@ -6,6 +18,7 @@ import type { RedisKeyTemplateSys } from '~/server/redis/client';
 import {
   BUILDING_REVIEW_PREVIEW_STATES,
   STARTED_REVIEW_BUILD_DETAIL_MARK,
+  type StoredReviewPreviewState,
 } from '~/shared/constants/app-review-preview.constants';
 
 /**
@@ -73,7 +86,39 @@ export type ClaimedReviewRequest = {
   slug: string;
   bundleKey: string;
   forgejoCommitSha: string | null;
+  /** Carried from the detail the claim replaced (claimCarry). */
+  carry: ClaimCarry;
 };
+
+/** What a claimed build keeps from the detail it replaces: a passed build, and its attempt number. */
+export type ClaimCarry = { verifiedSha?: string; verifiedAt?: string; attempt?: number };
+
+/**
+ * What a claim keeps from the detail it replaces. A passed build always survives (the request's
+ * source is fixed, so it stays passed). The attempt number survives only an AUTOMATIC claim of a
+ * queued retry: a moderator's start begins a fresh attempt.
+ */
+export function claimCarry(
+  previousDetail: string | null | undefined,
+  keepAttempt: boolean
+): ClaimCarry {
+  let prev: Record<string, unknown> = {};
+  try {
+    const parsed = previousDetail ? JSON.parse(previousDetail) : null;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) prev = parsed;
+  } catch {
+    /* a legacy plain-string detail carries nothing */
+  }
+  const out: ClaimCarry = {};
+  if (typeof prev.verifiedSha === 'string' && /^[0-9a-f]{40}$/.test(prev.verifiedSha)) {
+    out.verifiedSha = prev.verifiedSha;
+    if (typeof prev.verifiedAt === 'string') out.verifiedAt = prev.verifiedAt;
+  }
+  if (keepAttempt && Number.isInteger(prev.attempt) && (prev.attempt as number) >= 1) {
+    out.attempt = prev.attempt as number;
+  }
+  return out;
+}
 
 export type ReviewBuildSlotClaim =
   | {
@@ -109,7 +154,13 @@ export async function claimReviewBuildSlot(
     await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '${REVIEW_BUILD_SLOT_LOCK_TIMEOUT}'`);
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(${REVIEW_BUILD_SLOT_LOCK_CLASS}::int, 0::int)`;
 
-    const select = { id: true, slug: true, bundleKey: true, forgejoCommitSha: true } as const;
+    const select = {
+      id: true,
+      slug: true,
+      bundleKey: true,
+      forgejoCommitSha: true,
+      deployDetail: true,
+    } as const;
     if (target.kind === 'next-queued') {
       const held = await tx.appBlockPublishRequest.count({ where: buildSlotHolderWhere(now) });
       const next = await tx.appBlockPublishRequest.findFirst({
@@ -119,29 +170,32 @@ export async function claimReviewBuildSlot(
       });
       if (!next) return { claimed: null, reason: 'nothing-to-claim' as const };
       if (held >= MAX_CONCURRENT_REVIEW_BUILDS) return { claimed: null, reason: 'full' as const };
+      const { deployDetail: queuedDetail, ...queued } = next;
+      const carry = claimCarry(queuedDetail, true);
       const { count } = await tx.appBlockPublishRequest.updateMany({
         where: { id: next.id, status: 'pending', deployState: 'preview-queued' },
-        data: claimData(SYSTEM_REVIEW_ACTOR, now),
+        data: claimData(SYSTEM_REVIEW_ACTOR, now, carry),
       });
       if (count === 0) return { claimed: null, reason: 'nothing-to-claim' as const };
-      return { claimed: next };
+      return { claimed: { ...queued, carry } };
     }
 
     const row = await tx.appBlockPublishRequest.findFirst({
       where: { id: target.publishRequestId, status: 'pending' },
-      select: { ...select, deployDetail: true },
+      select,
     });
     if (!row) return { claimed: null, reason: 'nothing-to-claim' as const };
+    const { deployDetail, ...claimed } = row;
+    const carry = claimCarry(deployDetail, false);
     await tx.appBlockPublishRequest.updateMany({
       where: { id: row.id, status: 'pending' },
-      data: claimData(target.actor, now),
+      data: claimData(target.actor, now, carry),
     });
-    const { deployDetail, ...claimed } = row;
-    return { claimed, replacedDeployDetail: deployDetail };
+    return { claimed: { ...claimed, carry }, replacedDeployDetail: deployDetail };
   });
 }
 
-function claimData(actor: ReviewPreviewActor, now: Date) {
+function claimData(actor: ReviewPreviewActor, now: Date, carry: ClaimCarry) {
   return {
     deployState: 'preview-building',
     // buildStartedAt from the claim on: a teardown before startClaimedReviewBuild's first write
@@ -149,6 +203,7 @@ function claimData(actor: ReviewPreviewActor, now: Date) {
     deployDetail: JSON.stringify({
       ...reviewActorDetail(actor),
       buildStartedAt: now.toISOString(),
+      ...carry,
     }),
     deployUpdatedAt: now,
   };
@@ -187,6 +242,7 @@ export async function drainReviewPreviewQueue(): Promise<{ started: number; wait
         where: { status: 'pending', deployState: 'preview-queued' },
         data: { deployState: null, deployDetail: null, deployUpdatedAt: new Date() },
       });
+      await handBackAutomaticBuildsToModerators();
       return { started: 0, waiting: false };
     }
 
@@ -219,6 +275,36 @@ export async function drainReviewPreviewQueue(): Promise<{ started: number; wait
   }
 }
 
+/**
+ * Automatic builds are switched off: nothing automatic will verify a request any more, so what
+ * was waiting on them is shown to moderators (who can build it by hand) rather than left hidden.
+ * A deferred build loses its deferral (`awaiting-build`); a pending retry becomes a failed preview
+ * (`needs-attention`), keeping its recorded failure. Never throws.
+ */
+async function handBackAutomaticBuildsToModerators(): Promise<void> {
+  try {
+    const [{ dbWrite }, { REVIEW_BUILD_DEFERRED_DETAIL_MARK }] = await Promise.all([
+      import('~/server/db/client'),
+      import('~/shared/constants/app-review-build-gate'),
+    ]);
+    const now = new Date();
+    await dbWrite.appBlockPublishRequest.updateMany({
+      where: {
+        status: 'pending',
+        deployState: null,
+        deployDetail: { contains: REVIEW_BUILD_DEFERRED_DETAIL_MARK },
+      },
+      data: { deployDetail: null, deployUpdatedAt: now },
+    });
+    await dbWrite.appBlockPublishRequest.updateMany({
+      where: { status: 'pending', deployState: 'preview-retrying' },
+      data: { deployState: 'preview-failed', deployUpdatedAt: now },
+    });
+  } catch (err) {
+    warn('handBackAutomaticBuildsToModerators', 'failed', err);
+  }
+}
+
 export type AutoStartOutcome =
   | 'disabled'
   | 'budget-refused'
@@ -227,10 +313,31 @@ export type AutoStartOutcome =
   | 'queued'
   | 'error';
 
+/** How long an automatic build waits for an unreadable allowance counter before trying again. */
+export const DEFERRED_BUILD_RETRY_MS = 5 * 60 * 1000;
+
+/**
+ * When a deferred automatic build may try for the allowance again: the next UTC midnight for a
+ * spent daily allowance (the counters are per UTC day), a few minutes for an unreadable counter.
+ */
+export function deferredUntil(reason: 'daily-limit' | 'counter-unreadable', now: Date): Date {
+  if (reason === 'counter-unreadable') return new Date(now.getTime() + DEFERRED_BUILD_RETRY_MS);
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+}
+
 /**
  * Queue a new pending request's review preview for an automatic build. Inert unless the
- * `app-blocks-review-autodeploy` flag is on. Past the submitter's daily budget (or when the budget
- * cannot be read) nothing is queued and the preview waits for a moderator, as before this existed.
+ * `app-blocks-review-autodeploy` flag is on.
+ *
+ * 🔴 PAST THE SUBMITTER'S DAILY ALLOWANCE THE BUILD IS DEFERRED, NOT DROPPED. Under the build gate
+ * (`~/shared/constants/app-review-build-gate`) a request is not reviewable until its build passes,
+ * so "wait for a moderator" would leave it unverified and unseen. Instead the request records
+ * `deferredUntil` (the next UTC day, when the allowance resets; a few minutes when the counter
+ * could not be read) and stays `verifying`; the queue job (`resumeDeferredReviewBuilds`) tries
+ * again then, charging the new day's allowance. The allowance still bounds how many automatic
+ * builds an account gets per day. If automatic builds are switched off meanwhile, the deferral is
+ * cleared and the request shows to moderators as not built yet.
+ *
  * Never throws.
  */
 export async function autoStartReviewPreview(args: {
@@ -248,6 +355,10 @@ export async function autoStartReviewPreview(args: {
     const budget = await takeAutoBuildBudget(bucket);
     if (budget !== 'ok') {
       record(budget === 'limited' ? 'budget_refused' : 'budget_unavailable');
+      await deferAutoBuild(
+        args.publishRequestId,
+        budget === 'limited' ? 'daily-limit' : 'counter-unreadable'
+      );
       return budget === 'limited' ? 'budget-refused' : 'budget-unavailable';
     }
 
@@ -277,6 +388,117 @@ export async function autoStartReviewPreview(args: {
     warn('autoStartReviewPreview', `failed (id=${args.publishRequestId})`, err);
     return 'error';
   }
+}
+
+/**
+ * Record that a pending request's automatic build waits for the allowance (see
+ * autoStartReviewPreview). Only a request with no preview: a moderator's start wins.
+ */
+async function deferAutoBuild(
+  publishRequestId: string,
+  reason: 'daily-limit' | 'counter-unreadable'
+): Promise<void> {
+  const { dbWrite } = await import('~/server/db/client');
+  const now = new Date();
+  await dbWrite.appBlockPublishRequest.updateMany({
+    where: { id: publishRequestId, status: 'pending', deployState: null },
+    data: {
+      deployDetail: JSON.stringify({
+        ...reviewActorDetail(SYSTEM_REVIEW_ACTOR),
+        deferredUntil: deferredUntil(reason, now).toISOString(),
+        deferReason: reason,
+      }),
+      deployUpdatedAt: now,
+    },
+  });
+}
+
+/** Rows one maintenance pass reads per kind: the job runs every minute, so a backlog drains. */
+const MAINTENANCE_BATCH = 50;
+
+/** Pages of deferred rows one pass reads looking for due ones (a bound on the job's work). */
+const MAX_DEFERRED_PAGES = 20;
+
+/**
+ * Deferred automatic builds whose wait is over try for the allowance again (and are deferred
+ * again, to the next day, if it is still spent). Called by the queue job. Never throws.
+ */
+export async function resumeDeferredReviewBuilds(now: Date = new Date()): Promise<number> {
+  try {
+    const [{ dbRead }, { REVIEW_BUILD_DEFERRED_DETAIL_MARK, parseGateDetail }] = await Promise.all([
+      import('~/server/db/client'),
+      import('~/shared/constants/app-review-build-gate'),
+    ]);
+    // Due-ness lives in the JSON detail, which the query cannot order on, so page past the rows
+    // still waiting (a spent daily allowance waits for midnight) until a batch of DUE rows is
+    // found: otherwise a short wait (an unreadable counter) queued behind them would starve.
+    const where = {
+      status: 'pending',
+      deployState: null,
+      deployDetail: { contains: REVIEW_BUILD_DEFERRED_DETAIL_MARK },
+    };
+    const due: Array<{ id: string; slug: string; submittedByUserId: number }> = [];
+    for (let page = 0; page < MAX_DEFERRED_PAGES && due.length < MAINTENANCE_BATCH; page++) {
+      const batch = await dbRead.appBlockPublishRequest.findMany({
+        where,
+        orderBy: [{ deployUpdatedAt: 'asc' }, { id: 'asc' }],
+        skip: page * MAINTENANCE_BATCH,
+        take: MAINTENANCE_BATCH,
+        select: { id: true, slug: true, submittedByUserId: true, deployDetail: true },
+      });
+      for (const row of batch) {
+        const until = parseGateDetail(row.deployDetail).deferredUntil;
+        const at = typeof until === 'string' ? Date.parse(until) : NaN;
+        if (Number.isFinite(at) && at > now.getTime()) continue;
+        if (due.length < MAINTENANCE_BATCH) due.push(row);
+      }
+      if (batch.length < MAINTENANCE_BATCH) break;
+    }
+    let resumed = 0;
+    for (const row of due) {
+      const outcome = await autoStartReviewPreview({
+        publishRequestId: row.id,
+        submittedByUserId: row.submittedByUserId,
+        slug: row.slug,
+      });
+      if (outcome === 'queued') resumed++;
+    }
+    return resumed;
+  } catch (err) {
+    warn('resumeDeferredReviewBuilds', 'failed', err);
+    return 0;
+  }
+}
+
+/**
+ * The queue job's upkeep of the build gate, before it drains the queue: a review build whose
+ * callback never came is failed (and retried), due automatic retries are queued, and deferred
+ * automatic builds try for the allowance again. Never throws.
+ */
+export async function maintainReviewBuildGate(now: Date = new Date()): Promise<{
+  stalled: number;
+  retried: number;
+  resumed: number;
+}> {
+  try {
+    const { isAppBlocksReviewAutodeployEnabled } = await import(
+      '~/server/services/app-blocks-flag'
+    );
+    if (!(await isAppBlocksReviewAutodeployEnabled())) {
+      // A build whose callback never came must still leave `verifying`, flag or not (a
+      // moderator's build goes straight to moderators; an automatic one is handed back below).
+      const stalled = await failStalledReviewBuilds(now);
+      await handBackAutomaticBuildsToModerators();
+      return { stalled, retried: 0, resumed: 0 };
+    }
+  } catch (err) {
+    warn('maintainReviewBuildGate', 'flag read failed', err);
+    return { stalled: 0, retried: 0, resumed: 0 };
+  }
+  const stalled = await failStalledReviewBuilds(now);
+  const retried = await queueDueReviewRetries(now);
+  const resumed = await resumeDeferredReviewBuilds(now);
+  return { stalled, retried, resumed };
 }
 
 /** Which daily counter a reading or refusal is about. */
@@ -459,10 +681,14 @@ export type NewPendingSubmission = {
 };
 
 /**
- * Everything that follows a NEW pending publish request: the moderator alert and the automatic
- * preview, both behind `app-blocks-review-autodeploy` (off: nothing is posted or queued). Called
- * fire-and-forget after the row commits, once per new request (not on a refresh of an existing
- * one). Never throws.
+ * Everything that follows a NEW pending publish request: its automatic review build, behind
+ * `app-blocks-review-autodeploy` (off: nothing is queued). Called fire-and-forget after the row
+ * commits, once per new request (not on a refresh of an existing one). Never throws.
+ *
+ * 🔴 NO MODERATOR ALERT HERE. Under the build gate a new request is not reviewable until its
+ * build passes, so the alert is posted when it becomes reviewable
+ * ({@link notifyModsOfReviewableRequest}: on the first passed build, or when the build could not
+ * be checked) — never for a request moderators cannot see.
  */
 export async function onNewPendingSubmission(sub: NewPendingSubmission): Promise<void> {
   try {
@@ -474,23 +700,71 @@ export async function onNewPendingSubmission(sub: NewPendingSubmission): Promise
     warn('onNewPendingSubmission', `flag read failed (id=${sub.publishRequestId})`, err);
     return;
   }
-  await Promise.allSettled([
-    notifyModsOfNewSubmission(sub),
-    autoStartReviewPreview({
-      publishRequestId: sub.publishRequestId,
-      submittedByUserId: sub.submittedByUserId,
-      slug: sub.slug,
-    }),
-  ]);
+  await autoStartReviewPreview({
+    publishRequestId: sub.publishRequestId,
+    submittedByUserId: sub.submittedByUserId,
+    slug: sub.slug,
+  });
+}
+
+/** Why a request just became visible to moderators. */
+export type ReviewableReason = 'build-passed' | 'build-not-checked';
+
+/**
+ * A pending request just became reviewable: its first review build passed, or its build could not
+ * be checked for a reason that is not the author's. Post it to the moderator alerts channel (the
+ * alert that used to fire at submit). Behind `app-blocks-review-autodeploy`, as that alert was.
+ * Never throws.
+ */
+export async function notifyModsOfReviewableRequest(
+  publishRequestId: string,
+  reason: ReviewableReason
+): Promise<'delivered' | 'rejected' | 'unconfigured' | 'throttled' | 'skipped' | 'error'> {
+  try {
+    const [{ isAppBlocksReviewAutodeployEnabled }, { dbRead }] = await Promise.all([
+      import('~/server/services/app-blocks-flag'),
+      import('~/server/db/client'),
+    ]);
+    if (!(await isAppBlocksReviewAutodeployEnabled())) return 'skipped';
+    const row = await dbRead.appBlockPublishRequest.findUnique({
+      where: { id: publishRequestId },
+      select: {
+        id: true,
+        status: true,
+        slug: true,
+        version: true,
+        manifest: true,
+        bundleKey: true,
+        submittedByUserId: true,
+      },
+    });
+    if (!row || row.status !== 'pending') return 'skipped';
+    const name = (row.manifest as { name?: unknown } | null)?.name;
+    return await notifyModsOfNewSubmission(
+      {
+        publishRequestId: row.id,
+        slug: row.slug,
+        version: row.version,
+        appName: typeof name === 'string' && name ? name : row.slug,
+        submittedByUserId: row.submittedByUserId,
+        origin: row.bundleKey ? 'upload' : 'push',
+      },
+      reason
+    );
+  } catch (err) {
+    warn('notifyModsOfReviewableRequest', `failed (id=${publishRequestId})`, err);
+    return 'error';
+  }
 }
 
 /**
- * Post the new submission to the moderator alerts channel, at most
+ * Post a reviewable submission to the moderator alerts channel, at most
  * {@link SUBMISSION_ALERTS_PER_USER_PER_HOUR} per submitter per hour, then one roll-up notice.
  * Never throws.
  */
 export async function notifyModsOfNewSubmission(
-  sub: NewPendingSubmission
+  sub: NewPendingSubmission,
+  reason: ReviewableReason = 'build-passed'
 ): Promise<'delivered' | 'rejected' | 'unconfigured' | 'throttled' | 'error'> {
   try {
     const slot = await takeSubmissionAlertSlot(sub.submittedByUserId);
@@ -519,9 +793,16 @@ export async function notifyModsOfNewSubmission(
       `**${name}** ${discordText(sub.slug, 40)} v${discordText(sub.version, 32)}`,
       `Author: ${author}`,
       `Submitted by ${sub.origin === 'push' ? 'git push' : 'bundle upload'}`,
+      reason === 'build-passed'
+        ? 'Build check: passed'
+        : 'Build check: could not be checked (platform build trouble); rebuild the preview to review it',
       `Review: ${getBaseUrl()}/apps/review/${sub.publishRequestId}`,
     ].join('\n');
-    return await notifyModAlert(`New app submission: ${name}`, description, { noMentions: true });
+    const title =
+      reason === 'build-passed'
+        ? `New app submission: ${name}`
+        : `App submission needs a rebuild: ${name}`;
+    return await notifyModAlert(title, description, { noMentions: true });
   } catch (err) {
     warn('notifyModsOfNewSubmission', `failed (id=${sub.publishRequestId})`, err);
     return 'error';
@@ -550,9 +831,15 @@ export function discordText(value: string, max: number): string {
 export async function onReviewBuildSettled(args: {
   publishRequestId: string;
   live: boolean;
+  /**
+   * `false` when the request will not reach moderators from this build (the app's own build
+   * failed, or an automatic retry is coming): no agent review is spent on it yet.
+   */
+  startAgentReview?: boolean;
 }): Promise<void> {
   try {
     await drainReviewPreviewQueue();
+    if (args.startAgentReview === false) return;
     await maybeAutoStartAgentReview(args.publishRequestId);
   } catch (err) {
     warn('onReviewBuildSettled', `failed (id=${args.publishRequestId})`, err);
@@ -756,4 +1043,251 @@ async function releaseAgentAutostartBudget(
 function warn(fn: string, what: string, err: unknown): void {
   // eslint-disable-next-line no-console
   console.warn(`[${fn}] ${what}: ${err instanceof Error ? err.message : String(err)}`);
+}
+
+/**
+ * THE BUILD GATE'S WRITES (kept in this module: it is already in the import cycle with
+ * publish-request.service, so these add no module to it) for a failed review build (`~/shared/constants/app-review-build-gate`):
+ * classify the failure once (`review-build-failure`), then put the request where that leaves it.
+ *
+ * | outcome           | stored state           | author             | moderators           |
+ * |-------------------|------------------------|--------------------|----------------------|
+ * | the app's fault   | `preview-build-failed` | sees the error     | not in the queue     |
+ * | retry             | `preview-retrying`     | "checking build"   | not in the queue     |
+ * | not checked       | `preview-failed`       | "checking build"   | in the queue (*)     |
+ *
+ * (*) Alerted, unless the request was already verified (it was in the queue and alerted then) or
+ * the build was a moderator's own (that moderator is looking at it).
+ *
+ * A request whose build already passed (`verifiedSha`) stays verified whatever a later rebuild
+ * does: the gate reads the passed build first. The one exception is an ENFORCED boot-check
+ * failure (source `boot-check`): the build passed but the app never loads, so its caller
+ * (`review-build-callback`) removes the verification from `baseDetail` before this write.
+ */
+
+/** What every failed-build write needs. */
+export type SettleFailedReviewBuildArgs = {
+  publishRequestId: string;
+  /** The detail the failed build was running under (its sha, host, actor, attempt, verification). */
+  baseDetail: ReviewPreviewDetail;
+  source: ReviewBuildFailureSource;
+  /** The write's guard (see markReviewPreviewState). */
+  guard: {
+    requireActivePreview?: boolean;
+    expectedSha?: string;
+    expectedState?: StoredReviewPreviewState;
+  };
+  now?: Date;
+};
+
+export type SettledFailedReviewBuild = {
+  state: 'preview-build-failed' | 'preview-retrying' | 'preview-failed';
+  classification: ReviewBuildFailureClassification;
+  /** Rows written: 0 when the guard matched nothing, -1 when the write failed. */
+  marked: number;
+};
+
+/** The moderator-facing one-line summary of a failed review build. */
+export function reviewBuildFailureSummary(args: {
+  classification: ReviewBuildFailureClassification;
+  failedStep?: string;
+  state: SettledFailedReviewBuild['state'];
+  attempt: number;
+}): string {
+  const where = isBuildPipelineStep(args.failedStep)
+    ? ` at ${BUILD_STEP_LABELS[args.failedStep]}`
+    : args.classification.rule === 'stalled'
+    ? ' (no result: the build stalled)'
+    : args.classification.rule === 'start'
+    ? ' to start'
+    : args.classification.rule === 'boot-check'
+    ? ' at the boot check (the app never finished loading)'
+    : '';
+  switch (args.state) {
+    case 'preview-build-failed':
+      return `Review build failed${where}: a problem in the app. The developer is shown the error.`;
+    case 'preview-retrying':
+      return `Review build failed${where} (not the app's fault); retrying automatically (attempt ${args.attempt} of ${REVIEW_BUILD_MAX_ATTEMPTS}).`;
+    case 'preview-failed':
+      return `Review build failed${where} and could not be checked (${args.classification.cause} cause, attempt ${args.attempt}). Rebuild the preview.`;
+  }
+}
+
+/**
+ * Record a failed review build: classify it, then write `preview-build-failed`, `preview-retrying`
+ * or `preview-failed` under `guard`. Alerts moderators when the request becomes visible to them.
+ * Never throws (each write is best-effort, like markReviewPreviewState).
+ */
+export async function settleFailedReviewBuild(
+  args: SettleFailedReviewBuildArgs
+): Promise<SettledFailedReviewBuild> {
+  const now = args.now ?? new Date();
+  const classification = classifyReviewBuildFailure(args.source);
+  const attempt =
+    Number.isInteger(args.baseDetail.attempt) && (args.baseDetail.attempt as number) >= 1
+      ? (args.baseDetail.attempt as number)
+      : 1;
+  const outcome = reviewBuildFailureOutcome({
+    classification,
+    attempt,
+    automatic: args.baseDetail.actor !== 'moderator',
+    now,
+  });
+  const failedStep = args.source.kind === 'callback' ? args.source.failedStep : undefined;
+  const excerpt =
+    args.source.kind === 'callback' || args.source.kind === 'boot-check'
+      ? args.source.excerpt
+      : undefined;
+  const buildFailure: ReviewBuildFailureRecord = {
+    cause: classification.cause,
+    rule: classification.rule,
+    ...(failedStep && failedStep !== 'none' ? { failedStep } : {}),
+    ...(excerpt ? { excerpt } : {}),
+    attempt,
+    at: now.toISOString(),
+  };
+  const state: SettledFailedReviewBuild['state'] =
+    outcome.next === 'build-failed'
+      ? 'preview-build-failed'
+      : outcome.next === 'retry'
+      ? 'preview-retrying'
+      : 'preview-failed';
+  // An earlier `error` (a start or trigger message) is kept only when this write has nothing
+  // better: the summary names the step and the outcome.
+  const summary = reviewBuildFailureSummary({
+    classification,
+    failedStep,
+    state,
+    attempt: outcome.next === 'retry' ? outcome.attempt : attempt,
+  });
+  const detail: ReviewPreviewDetail = {
+    ...args.baseDetail,
+    buildFailure,
+    error:
+      args.source.kind === 'start' && args.baseDetail.error
+        ? `${summary} ${args.baseDetail.error}`.slice(0, 480)
+        : summary,
+    ...(outcome.next === 'retry'
+      ? { attempt: outcome.attempt, retryAt: outcome.retryAt.toISOString() }
+      : { retryAt: undefined }),
+  };
+  const { markReviewPreviewState } = await import('./publish-request.service');
+  const marked = await markReviewPreviewState(args.publishRequestId, state, detail, args.guard);
+
+  // The request reaches moderators only now, and only if its build had not passed before (a
+  // verified request was already in their queue and alerted) and the build was not a moderator's
+  // own (that moderator is looking at it already).
+  if (
+    marked > 0 &&
+    state === 'preview-failed' &&
+    !args.baseDetail.verifiedSha &&
+    args.baseDetail.actor !== 'moderator'
+  ) {
+    void notifyModsOfReviewableRequest(args.publishRequestId, 'build-not-checked');
+  }
+  return { state, classification, marked };
+}
+
+/**
+ * A review build still `preview-building` past the build-slot window never reported back (its
+ * callback was lost, the run was deleted). Fail it as a platform failure, so it is retried or
+ * shown to moderators rather than waiting unverified forever. The write requires the row to still
+ * be `preview-building` with the same detail, so a callback landing meanwhile wins. Never throws.
+ */
+export async function failStalledReviewBuilds(now: Date = new Date()): Promise<number> {
+  try {
+    const [{ dbRead }, { parseReviewDetail }] = await Promise.all([
+      import('~/server/db/client'),
+      import('./publish-request.service'),
+    ]);
+    const rows = await dbRead.appBlockPublishRequest.findMany({
+      where: {
+        status: 'pending',
+        deployState: 'preview-building',
+        deployUpdatedAt: { lt: new Date(now.getTime() - REVIEW_BUILD_SLOT_STALE_MS) },
+      },
+      orderBy: { deployUpdatedAt: 'asc' },
+      take: MAINTENANCE_BATCH,
+      select: { id: true, deployDetail: true },
+    });
+    let failed = 0;
+    for (const row of rows) {
+      const baseDetail = parseReviewDetail(row.deployDetail);
+      const settled = await settleFailedReviewBuild({
+        publishRequestId: row.id,
+        baseDetail,
+        source: { kind: 'stalled' },
+        guard: {
+          expectedState: 'preview-building',
+          ...(baseDetail.sha ? { expectedSha: baseDetail.sha } : {}),
+        },
+        now,
+      });
+      if (settled.marked > 0) failed++;
+    }
+    return failed;
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[failStalledReviewBuilds] failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+    return 0;
+  }
+}
+
+/**
+ * Due automatic retries (`preview-retrying` past `retryAt`) go back on the build queue, keeping
+ * their attempt number; the queue drain starts them under the platform-wide build cap. A retry
+ * charges nothing to the author's daily allowance: the failure was not theirs. Never throws.
+ */
+export async function queueDueReviewRetries(now: Date = new Date()): Promise<number> {
+  try {
+    const [{ dbRead, dbWrite }, { parseReviewDetail }] = await Promise.all([
+      import('~/server/db/client'),
+      import('./publish-request.service'),
+    ]);
+    const rows = await dbRead.appBlockPublishRequest.findMany({
+      where: { status: 'pending', deployState: 'preview-retrying' },
+      orderBy: { deployUpdatedAt: 'asc' },
+      take: MAINTENANCE_BATCH,
+      select: { id: true, deployDetail: true, deployUpdatedAt: true },
+    });
+    let queued = 0;
+    for (const row of rows) {
+      const detail = parseReviewDetail(row.deployDetail);
+      const due = detail.retryAt ? Date.parse(detail.retryAt) : NaN;
+      if (Number.isFinite(due) && due > now.getTime()) continue;
+      const { count } = await dbWrite.appBlockPublishRequest.updateMany({
+        // The row as read: a moderator's rebuild or teardown meanwhile wins.
+        where: {
+          id: row.id,
+          status: 'pending',
+          deployState: 'preview-retrying',
+          deployUpdatedAt: row.deployUpdatedAt,
+        },
+        data: {
+          deployState: 'preview-queued',
+          deployDetail: JSON.stringify({
+            actor: 'system',
+            queuedAt: now.toISOString(),
+            attempt: detail.attempt,
+            // A passed build stays passed (the build gate), though none reaches a retry today.
+            ...(detail.verifiedSha ? { verifiedSha: detail.verifiedSha } : {}),
+            ...(detail.verifiedAt ? { verifiedAt: detail.verifiedAt } : {}),
+            // The failure that caused the retry stays readable while it waits.
+            ...(detail.buildFailure ? { buildFailure: detail.buildFailure } : {}),
+          }),
+          deployUpdatedAt: now,
+        },
+      });
+      queued += count;
+    }
+    return queued;
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[queueDueReviewRetries] failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+    return 0;
+  }
 }

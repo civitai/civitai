@@ -117,6 +117,10 @@ export const TokenScope = {
   // A recipe-runner client's token; see `RUNNER_ONLY_SCOPES`.
   RunnerMint: 1n << 33n, // 8589934592
 
+  // Write one image's rating at one moderator endpoint, as the moderator. Only a session token
+  // exchange mints it; see `SESSION_EXCHANGE_ONLY_SCOPES`.
+  ModerationImageRating: 1n << 34n, // 17179869184
+
   // All scopes
   //
   // NOTE: `Full` is INTENTIONALLY frozen at (1n << 25n) - 1 = 33554431 — it is the
@@ -137,6 +141,13 @@ export type TokenScopeValue = (typeof TokenScope)[keyof typeof TokenScope];
  * explicitly. Never a system-app option, a consentable scope or an exchange resource.
  */
 export const RUNNER_ONLY_SCOPES: bigint = TokenScope.RunnerMint;
+
+/**
+ * Scopes only the session token exchange mints. Inside `ALL_SCOPES`, so a client's allowed scopes can
+ * name them, but every grant acting for a user refuses them (`isScopeGrantable`), and an opaque API
+ * key carrying one is refused on the site.
+ */
+export const SESSION_EXCHANGE_ONLY_SCOPES: bigint = TokenScope.ModerationImageRating;
 
 /**
  * Mask of every defined scope bit a scope value may carry, including opt-in scopes that are NOT

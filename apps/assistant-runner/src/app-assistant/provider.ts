@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import {
   APP_FEEDBACK_TOOLS,
+  CAPTURE_APP_SCREENSHOTS,
   CREATE_APP,
   NO_APP_REFUSAL,
   REPORT_READY,
@@ -19,6 +20,7 @@ import {
   createSourcePublishTools,
   createListingTextTools,
   createSourceSaveScheduler,
+  listingStatusFrom,
   chosenAppOf,
   createSandboxClient,
   openApp,
@@ -27,6 +29,7 @@ import {
   PUBLISH_APP_SOURCE,
   UPDATE_LISTING_TEXT,
   READ_DOCS,
+  SET_APP_ICON,
   WAKE_APP,
   sleepingNotLive,
   startOrWakeApp,
@@ -70,7 +73,9 @@ import {
 import { runnerCoverTools, unconfiguredCoverTools, type CoverListings } from './cover';
 import { DevTunnelError, type DevTunnels } from './dev-tunnel';
 import { toolResultsOf } from './history';
+import { runnerListingMediaTools, unconfiguredListingMediaTools } from './listing-media';
 import { openAppNativeDialogs } from './native-dialogs';
+import { openAppBuildCheck } from './build-check';
 import { RunnerPreview, type AutoPreview } from './preview';
 import { AppSandbox } from './sandbox';
 import { unjustifiedManifestScopes } from './scope-justifications';
@@ -150,7 +155,10 @@ export function reportOf(result: ChatToolResult): ChatToolResult {
  * same run mid-reply (`reopenTools`), and a recovered run opens them in another process, so a
  * counter would name a later offer as an earlier one and the page would show that one's card.
  */
-function offerId(runId: string, kind: 'cover' | 'feedback' | 'source' | 'listing-text'): string {
+function offerId(
+  runId: string,
+  kind: 'cover' | 'feedback' | 'source' | 'media' | 'listing-text'
+): string {
   return `${runId}-${kind}-${randomUUID()}`;
 }
 
@@ -175,6 +183,9 @@ const RUNNER_PAGE_TOOLS = [
   ...APP_FEEDBACK_TOOLS,
   // Offers a store cover; the page's card makes it.
   GENERATE_APP_COVER,
+  // Offer store screenshots and an icon; the page's cards capture, crop or generate, and attach.
+  CAPTURE_APP_SCREENSHOTS,
+  SET_APP_ICON,
   // Offers to make the open app's source public (or private); the page's card, as the user, does it.
   PUBLISH_APP_SOURCE,
   // Offers new listing text; the page's card reads block.manifest.json and, on the press, writes it.
@@ -419,6 +430,8 @@ export class AppAssistantTools implements ToolProvider {
         themeEvidence: () => openAppThemeEvidence(sandbox, signal),
         // report_ready is refused while the app calls window.confirm/alert/prompt/print.
         nativeDialogs: () => openAppNativeDialogs(sandbox, signal),
+        // submit_for_review is refused while Civitai's build of the app would fail.
+        buildCheck: () => openAppBuildCheck(sandbox, signal),
         // A sandbox with run_checks is told to run it; the others, npm test and tsc.
         sandboxFeatures: () => sandbox.features,
         ...(sourceSaves ? { onAppChanged: (app: string) => sourceSaves.changed(app) } : {}),
@@ -496,9 +509,21 @@ export class AppAssistantTools implements ToolProvider {
             signal,
           })
         : unconfiguredCoverTools();
+      // Store screenshots and the icon: the page's own tools, on the cover's listing read and price.
+      const mediaTools: Record<string, ChatTool> = covers
+        ? runnerListingMediaTools({
+            currentApp: () => sandbox.active?.app ?? null,
+            ...covers,
+            sandbox,
+            nextId: () => offerId(runId, 'media'),
+            signal,
+          })
+        : unconfiguredListingMediaTools();
+      const feedbackSource =
+        this.#options.appFeedback?.(runId, signal) ?? unconfiguredFeedbackSource;
       const feedback = createFeedbackTools({
         current: () => sandbox.active?.app ?? null,
-        source: this.#options.appFeedback?.(runId, signal) ?? unconfiguredFeedbackSource,
+        source: feedbackSource,
         nextId: () => offerId(runId, 'feedback'),
       });
       const pageTools: Record<string, ChatTool> = {
@@ -507,6 +532,7 @@ export class AppAssistantTools implements ToolProvider {
         ...createSourcePublishTools({
           current: () => sandbox.active?.app ?? null,
           nextId: () => offerId(runId, 'source'),
+          listingStatus: listingStatusFrom(feedbackSource),
         }),
         ...createListingTextTools({
           current: () => sandbox.active?.app ?? null,
@@ -519,6 +545,7 @@ export class AppAssistantTools implements ToolProvider {
         ),
         ...preview.tools(),
         ...coverTools,
+        ...mediaTools,
         ...runnerActivityTools({
           // The preview's block id, not the app's key: the two differ when the key's was taken.
           currentApp: () => livePreview.previewBlockId(signal),

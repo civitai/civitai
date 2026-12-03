@@ -27,6 +27,7 @@ import {
   isModelLockedBaseModel,
 } from '@civitai/shared/basemodel.constants';
 import { minorContentBrowsingLevelsFlag } from '@civitai/shared/minor-content-gate';
+import { nonCommercialBaseModels } from '~/server/common/constants';
 import { isMatureRestricted } from '~/shared/constants/basemodel.constants';
 import { targetBaseModels } from '~/shared/generation/gates';
 import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
@@ -69,6 +70,8 @@ export function buildFeedGoBaseModels() {
     generation,
     gateEcosystems,
     modelLocked: names.filter((name) => isModelLockedBaseModel(name)),
+    // getModelsRaw's allowCommercialUse clause: getEffectiveCommercialUse turns these into [None].
+    nonCommercial: [...nonCommercialBaseModels].sort(),
     // getResourceCanGenerate's isBaseModelGenerationDisabled (model.getAssociatedResourcesCardData's
     // canGenerate): a disabled base model, or ANY disabled generation override on it.
     generationDisabled: names.filter((name) => isBaseModelGenerationDisabled(name)),
