@@ -16,6 +16,7 @@ import {
 import { Flags } from '~/shared/utils/flags';
 import { Availability, ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
+import { ownerVisibleNeedsReview } from '~/shared/utils/image-blocked';
 import { KNIGHTS_VOTE_NSFW_LEVEL_REASON } from '@civitai/shared/new-order';
 import {
   IMAGE_REVIEW_PRECEDENCE,
@@ -526,6 +527,23 @@ export const isImageShownToViewer = (
     isGreen ? sfwBrowsingLevelsFlag : allBrowsingLevelsFlag,
     options
   );
+
+/**
+ * `image` with the review state a response may carry to `viewerId`: the raw reason for a moderator,
+ * `ownerVisibleNeedsReview` for its uploader, and no `needsReview` key for anyone else.
+ * `imageRestrictionSelect` reads the field for the servable check only.
+ */
+export function withReviewForViewer<T extends { userId: number; needsReview?: string | null }>(
+  image: T,
+  viewerId: number | null | undefined,
+  asModerator: boolean
+): Omit<T, 'needsReview'> & { needsReview?: string | null } {
+  const { needsReview, ...rest } = image;
+  if (asModerator) return image;
+  if (isUploaderId(viewerId) && image.userId === viewerId)
+    return { ...rest, needsReview: ownerVisibleNeedsReview(needsReview) };
+  return rest;
+}
 
 /** `row` with its image at `key` set to null when `viewerId` may not see it. */
 export function withServableImage<

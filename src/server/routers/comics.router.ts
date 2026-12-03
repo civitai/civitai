@@ -66,6 +66,7 @@ import {
   imageRestrictionSelect,
   isImageServable,
   isImageShownToViewer,
+  withReviewForViewer,
   isLevelShownOnDomain,
   ownerMediaAllowedWhere,
   type RestrictableImage,
@@ -963,7 +964,7 @@ function referenceForViewer<
       .filter(({ image }) => isRowShownToViewer(image, ctx, isGreen))
       .map(({ image, ...entry }: E) => {
         const { ingestion: _ingestion, blockedFor: _blockedFor, ...shown } = image;
-        return { ...entry, image: shown };
+        return { ...entry, image: withReviewForViewer(shown, ctx.user?.id, actsAsModerator(ctx)) };
       }),
   };
 }
@@ -1376,7 +1377,9 @@ export const comicsRouter = router({
         // visible and navigable but doesn't display mature imagery. This route is
         // protected so the viewer is always logged in — allow PG + PG13.
         const shown = <I extends PanelImageRow & RestrictableImage>(image: I | null) =>
-          image && isRowShownToViewer(image, ctx, !!ctx.features.isGreen) ? image : null;
+          image && isRowShownToViewer(image, ctx, !!ctx.features.isGreen)
+            ? withReviewForViewer(image, ctx.user.id, actsAsModerator(ctx))
+            : null;
         const coverImage = shown(p.coverImage);
         const heroImage = shown(p.heroImage);
         const safeThumbnailUrl =

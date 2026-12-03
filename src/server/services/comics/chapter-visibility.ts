@@ -2,6 +2,7 @@ import { blockLeavesMedia } from '~/server/common/image-block-marker';
 import {
   imageRestrictionSelect,
   isImageServable,
+  withReviewForViewer,
   withServableImage,
   type RestrictableImage,
 } from '~/server/common/image-visibility';
@@ -62,7 +63,8 @@ export const isComicImageWithheld = (
   ownerSeesHeld = false
 ) => !isImageServable(image, viewerId, comicsView(actsAsModerator, ownerSeesHeld));
 
-/** `withServableImage` for a cover or hero image, also withheld where `blockLeavesMedia` is false. */
+/** `withServableImage` for a cover or hero image, also withheld where `blockLeavesMedia` is false,
+ *  carrying only the review state `withReviewForViewer` gives the viewer. */
 export function withServableCover<
   K extends PropertyKey,
   T extends { [P in K]: PanelImage | null | undefined }
@@ -74,9 +76,13 @@ export function withServableCover<
     comicsView(actsAsModerator, ownerSeesHeld)
   );
   const image = servable[key];
-  return image && !blockLeavesMedia(image, viewerId, actsAsModerator)
-    ? { ...servable, [key]: null }
-    : servable;
+  if (!image) return servable;
+  return {
+    ...servable,
+    [key]: blockLeavesMedia(image, viewerId, actsAsModerator)
+      ? withReviewForViewer(image, viewerId, actsAsModerator)
+      : null,
+  };
 }
 
 /**
@@ -98,10 +104,14 @@ export function withholdRestrictedPanelImages<I extends PanelImage & { hash?: st
       if (isComicImageWithheld(panel.image, viewerId, actsAsModerator, ownerSeesHeld)) {
         panel.imageUrl = null;
         panel.image = null;
-      } else if (!blockLeavesMedia(panel.image, viewerId, actsAsModerator)) {
+        continue;
+      }
+      if (!blockLeavesMedia(panel.image, viewerId, actsAsModerator)) {
         panel.imageUrl = null;
         if (panel.image.hash != null) panel.image = { ...panel.image, hash: null };
       }
+      // The key goes for a stranger; `I` still names it, as the select does.
+      panel.image = withReviewForViewer(panel.image, viewerId, actsAsModerator) as I;
     }
   }
 }

@@ -102,6 +102,29 @@ describe('getModel3DById images held by a rule', () => {
     expect([model.thumbnailImage, model.sourceImage]).toEqual([null, null]);
   });
 
+  it('keep a minor hold, not a csam hold, for a moderator on a session or full key', async () => {
+    const asModerator = async (needsReview: string) => {
+      dbMock.dbRead.model3D.findUnique.mockResolvedValue({
+        id: 9,
+        userId: UPLOADER,
+        status: Model3DStatus.Published,
+        deletedAt: null,
+        thumbnailImage: { ...heldImage, needsReview },
+        sourceImage: null,
+        tags: [],
+      } as never);
+      dbMock.dbRead.model3DReview.findUnique.mockResolvedValue(null as never);
+      const model = await getModel3DById({
+        id: 9,
+        user: { id: 6, isModerator: true } as never,
+        asModerator: true,
+      });
+      return model.thumbnailImage?.id ?? null;
+    };
+    expect(await asModerator('minor')).toBe(2);
+    expect(await asModerator('csam')).toBeNull();
+  });
+
   const expectHeldOnly = (images: unknown) => {
     expect(JSON.stringify(images)).not.toMatch(/csam|ruleId|ruleReason|blockPublishedAppId/i);
     expect(JSON.stringify(images)).toContain('"needsReview":"review"');

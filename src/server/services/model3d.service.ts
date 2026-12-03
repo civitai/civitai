@@ -237,10 +237,13 @@ export const getModel3DById = async ({
   id,
   user,
   asOwner = false,
+  asModerator = false,
 }: GetModel3DByIdInput & {
   user?: SessionUser | null;
   /** `isSessionOrFullUserKey(ctx)`: the viewer's own held image is served. */
   asOwner?: boolean;
+  /** `actsAsModerator(ctx)`: a moderator keeps a minor hold, not a csam hold. */
+  asModerator?: boolean;
 }) => {
   try {
     const isModerator = !!user?.isModerator;
@@ -272,10 +275,13 @@ export const getModel3DById = async ({
       : null;
 
     const servable = withServableImage(
-      withServableImage(model3d, 'thumbnailImage', user?.id, { ownerSeesHeld: asOwner }),
+      withServableImage(model3d, 'thumbnailImage', user?.id, {
+        ownerSeesHeld: asOwner,
+        minorHoldVisible: asModerator,
+      }),
       'sourceImage',
       user?.id,
-      { ownerSeesHeld: asOwner }
+      { ownerSeesHeld: asOwner, minorHoldVisible: asModerator }
     );
     return {
       ...servable,
@@ -472,7 +478,8 @@ export const ensureModel3DFromWorkflow = async ({
 async function withUserReviews(
   rows: Prisma.Model3DGetPayload<{ select: typeof model3dListSelect }>[],
   user?: SessionUser | null,
-  asOwner = false
+  asOwner = false,
+  asModerator = false
 ) {
   const rowIds = rows.map((r) => r.id);
   const userReviews =
@@ -487,6 +494,7 @@ async function withUserReviews(
     const review = reviewByModel.get(rest.id);
     const servable = withServableImage(rest, 'thumbnailImage', user?.id, {
       ownerSeesHeld: asOwner,
+      minorHoldVisible: asModerator,
     });
     return {
       ...servable,
@@ -505,18 +513,21 @@ export async function getModel3DFeedItemsByIds({
   ids,
   user,
   asOwner = false,
+  asModerator = false,
 }: {
   ids: number[];
   user?: SessionUser | null;
   /** `isSessionOrFullUserKey(ctx)`: the viewer's own held thumbnail is served. */
   asOwner?: boolean;
+  /** `actsAsModerator(ctx)`: a moderator keeps a minor hold, not a csam hold. */
+  asModerator?: boolean;
 }) {
   if (!ids.length) return [];
   const rows = await dbRead.model3D.findMany({
     where: { id: { in: ids } },
     select: model3dListSelect,
   });
-  return withUserReviews(rows, user, asOwner);
+  return withUserReviews(rows, user, asOwner, asModerator);
 }
 
 export type Model3DGetInfinite = AsyncReturnType<typeof getModel3DsInfinite>;
@@ -538,10 +549,13 @@ export const getModel3DsInfinite = async ({
   browsingLevel,
   user,
   asOwner = false,
+  asModerator = false,
 }: GetModel3DsInfiniteInput & {
   user?: SessionUser | null;
   /** `isSessionOrFullUserKey(ctx)`: the viewer's own held thumbnail is served. */
   asOwner?: boolean;
+  /** `actsAsModerator(ctx)`: a moderator keeps a minor hold, not a csam hold. */
+  asModerator?: boolean;
 }) => {
   try {
     const isModerator = !!user?.isModerator;
@@ -716,7 +730,7 @@ export const getModel3DsInfinite = async ({
       nextCursor = nextItem?.id;
     }
 
-    const items = await withUserReviews(rows, user, asOwner);
+    const items = await withUserReviews(rows, user, asOwner, asModerator);
     return { items, nextCursor };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
@@ -1371,7 +1385,13 @@ export const getModel3DByPostId = async ({
   userId,
   isModerator = false,
   asOwner = false,
-}: GetModel3DByPostIdInput & { userId?: number; isModerator?: boolean; asOwner?: boolean }) => {
+  asModerator = false,
+}: GetModel3DByPostIdInput & {
+  userId?: number;
+  isModerator?: boolean;
+  asOwner?: boolean;
+  asModerator?: boolean;
+}) => {
   const post = await dbRead.post.findUnique({
     where: { id: postId },
     select: {
@@ -1413,6 +1433,7 @@ export const getModel3DByPostId = async ({
 
   const { thumbnailImage: thumbnail } = withServableImage(model3d, 'thumbnailImage', userId, {
     ownerSeesHeld: asOwner,
+    minorHoldVisible: asModerator,
   });
   return {
     id: model3d.id,
