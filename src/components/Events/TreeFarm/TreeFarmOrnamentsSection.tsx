@@ -3,6 +3,8 @@ import { IconCheck, IconGift, IconSnowflake } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useMemo, useState } from 'react';
 import { openDialog } from '~/components/Dialog/openDialog';
+import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
+import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
 import { formatDate } from '~/utils/date-helpers';
@@ -15,8 +17,9 @@ import {
 } from './tree-farm.data';
 import { firstOpenTree } from './tree-farm.utils';
 import type { TreeFarmStarter, TreeFarmTree } from './tree-farm.types';
+import { TREE_FARM_ART } from './tree-farm.types';
 
-const dataOf = (s: TreeFarmStarter) => s.data as { shape: string; color: string };
+const dataOf = (s: TreeFarmStarter) => s.data as { shape: string; color: string; url?: string };
 
 export function TreeFarmOrnamentsSection({
   trees,
@@ -39,7 +42,9 @@ export function TreeFarmOrnamentsSection({
         title="Your ornaments"
         subtitle="Each ornament you own can be hung once a day."
       />
-      <div className={clsx(styles.surface, 'flex flex-col gap-4 rounded-2xl p-4')}>
+      <div
+        className={clsx(styles.surface, 'flex flex-col gap-4 rounded-2xl', !needsStarter && 'p-4')}
+      >
         {needsStarter ? (
           <StarterPicker />
         ) : (
@@ -99,51 +104,125 @@ function StarterPicker() {
   const { canPlay } = useTreeFarmAccess();
   const shapes = useMemo(() => [...new Set(starters.map((s) => dataOf(s).shape))], [starters]);
   const colors = useMemo(() => [...new Set(starters.map((s) => dataOf(s).color))], [starters]);
-  const [shape, setShape] = useState(shapes[0]);
-  const [color, setColor] = useState(colors[0]);
-  const pick = starters.find((s) => dataOf(s).shape === shape && dataOf(s).color === color);
-
-  const chips = (label: string, values: string[], value: string, set: (v: string) => void) => (
-    <div role="radiogroup" aria-label={label} className="flex flex-wrap gap-2">
-      {values.map((v) => (
-        <button
-          key={v}
-          type="button"
-          role="radio"
-          aria-checked={v === value}
-          onClick={() => set(v)}
-          className={clsx(
-            styles.tile,
-            'min-h-[44px] rounded-full px-4 text-sm font-bold',
-            v === value && 'ring-2 ring-yellow-4'
-          )}
-        >
-          {v}
-        </button>
-      ))}
-    </div>
-  );
+  // Defaults are derived, not stored: the starters load after the first render.
+  const [chosenShape, setShape] = useState<string>();
+  const [chosenColor, setColor] = useState<string>();
+  const shape = chosenShape ?? shapes[0];
+  const color = chosenColor ?? colors[0];
+  const find = (sh: string, co: string) =>
+    starters.find((s) => dataOf(s).shape === sh && dataOf(s).color === co);
+  const pick = find(shape, color);
+  const pickUrl = pick ? dataOf(pick).url : undefined;
 
   return (
-    <div className="flex flex-col gap-3">
-      <Text fw={800} className="text-lg">
-        Pick your starter ornament
-      </Text>
-      <Text size="sm" c="gray.3">
-        Free, and yours to keep. Choose a shape and a color; you can hang it once a day.
-      </Text>
-      {chips('Shape', shapes, shape, setShape)}
-      {chips('Color', colors, color, setColor)}
-      <Button
-        radius="xl"
-        color="red"
-        loading={pending}
-        disabled={!pick || !canPlay}
-        onClick={() => pick && claim(pick.id)}
-        className="self-start max-@sm:w-full"
-      >
-        Keep {pick?.name ?? 'ornament'}
-      </Button>
+    <div className="grid @md:grid-cols-[1fr_1.1fr]">
+      <div className="relative min-h-[240px] @md:min-h-[320px]">
+        <EdgeMedia
+          src={TREE_FARM_ART.starter}
+          width={900}
+          alt=""
+          className="absolute inset-0 size-full object-cover"
+        />
+        <div
+          aria-hidden
+          className="to-indigo-9 @md:to-indigo-9/90 absolute inset-0 bg-gradient-to-b from-transparent @md:bg-gradient-to-r"
+        />
+        <div className="relative flex h-full flex-col items-center justify-start pt-2">
+          <div className="h-8 w-px bg-gray-2" aria-hidden />
+          {pickUrl ? (
+            <EdgeImage
+              src={pickUrl}
+              alt={pick?.name ?? 'Your starter ornament'}
+              options={{ height: 320, optimized: true }}
+              style={{
+                height: 150,
+                width: 'auto',
+                filter: 'drop-shadow(0 10px 22px rgba(0,0,0,.5))',
+              }}
+            />
+          ) : (
+            <div className="h-[150px]" />
+          )}
+          <Text fw={800} className="absolute bottom-3 text-lg drop-shadow">
+            {pick?.name ?? ''}
+          </Text>
+        </div>
+      </div>
+      <div className="flex flex-col gap-3 p-4">
+        <Text fw={800} className="text-lg">
+          Pick your starter ornament
+        </Text>
+        <Text size="sm" c="gray.3">
+          Free, and yours to keep. Choose a shape and a color; you can hang it once a day.
+        </Text>
+        <Text size="xs" fw={700} tt="uppercase" c="gray.4">
+          Shape
+        </Text>
+        <div role="radiogroup" aria-label="Shape" className="grid grid-cols-6 gap-2">
+          {shapes.map((sh) => {
+            const url = (() => {
+              const s = find(sh, color);
+              return s ? dataOf(s).url : undefined;
+            })();
+            return (
+              <button
+                key={sh}
+                type="button"
+                role="radio"
+                aria-checked={sh === shape}
+                aria-label={sh}
+                onClick={() => setShape(sh)}
+                className={clsx(
+                  styles.tile,
+                  'flex min-h-[56px] flex-col items-center justify-center gap-0.5 rounded-xl p-1',
+                  sh === shape && 'ring-2 ring-yellow-4'
+                )}
+              >
+                {url && (
+                  <EdgeImage
+                    src={url}
+                    alt=""
+                    options={{ height: 96, optimized: true }}
+                    style={{ height: 32, width: 'auto' }}
+                  />
+                )}
+                <span className="text-[10px] font-bold capitalize">{sh}</span>
+              </button>
+            );
+          })}
+        </div>
+        <Text size="xs" fw={700} tt="uppercase" c="gray.4">
+          Color
+        </Text>
+        <div role="radiogroup" aria-label="Color" className="flex flex-wrap gap-2">
+          {colors.map((co) => (
+            <button
+              key={co}
+              type="button"
+              role="radio"
+              aria-checked={co === color}
+              aria-label={co}
+              onClick={() => setColor(co)}
+              style={{ background: co }}
+              className={clsx(
+                'size-10 rounded-full border-2 border-white/40 shadow-inner',
+                co === color && 'ring-offset-indigo-9 ring-2 ring-yellow-4 ring-offset-2'
+              )}
+            />
+          ))}
+        </div>
+        <Button
+          radius="xl"
+          color="yellow"
+          c="dark.9"
+          loading={pending}
+          disabled={!pick || !canPlay}
+          onClick={() => pick && claim(pick.id)}
+          className="max-@sm:w-full self-start"
+        >
+          Keep {pick?.name?.toLowerCase() ?? 'ornament'}
+        </Button>
+      </div>
     </div>
   );
 }
