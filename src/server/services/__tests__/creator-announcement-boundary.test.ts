@@ -1398,7 +1398,7 @@ describe("a saved announcement's cover", () => {
         return (coverImage as { id: number }).id;
       }
     );
-    dbMock.dbWrite.image.findUnique.mockResolvedValue({
+    dbMock.dbRead.image.findUnique.mockResolvedValue({
       userId: AUTHOR,
       needsReview: 'csam',
     } as never);

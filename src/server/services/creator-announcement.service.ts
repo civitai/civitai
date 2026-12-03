@@ -666,7 +666,7 @@ async function upsertCreatorAnnouncementRow({
           if (!owner) throw throwAuthorizationError('Invalid cover image');
           // A moderator may set another user's image, but not one a review hold keeps from them.
           if (isModerator) {
-            const image = await dbWrite.image.findUnique({
+            const image = await dbRead.image.findUnique({
               where: { id: imageId },
               select: { userId: true, needsReview: true },
             });
