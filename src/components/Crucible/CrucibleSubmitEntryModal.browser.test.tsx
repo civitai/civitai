@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   createEntryPost: vi.fn(),
   upload: vi.fn(),
   downloadGeneratorImages: vi.fn(),
+  notifyGeneratorImportFailures: vi.fn(),
   submitEntry: vi.fn(),
   uploadOnComplete: undefined as undefined | ((props: unknown, context: unknown) => void),
   addImageOnSuccess: undefined as undefined | ((image: { id: number }) => void),
@@ -133,6 +134,7 @@ vi.mock('~/components/EdgeMedia/EdgeMedia', async (importOriginal) => ({
 
 vi.mock('~/utils/generator-import', () => ({
   downloadGeneratorImages: mocks.downloadGeneratorImages,
+  notifyGeneratorImportFailures: mocks.notifyGeneratorImportFailures,
 }));
 
 const { generatorSelectionStore } = await import('~/components/EntrySubmit/GeneratorMediaPicker');
@@ -207,11 +209,10 @@ beforeEach(() => {
   mocks.submitEntry.mockReset().mockResolvedValue({ id: 1 });
   let postId = 300;
   mocks.createEntryPost.mockReset().mockImplementation(async () => ({ id: postId++ }));
-  mocks.downloadGeneratorImages
-    .mockReset()
-    .mockImplementation(async (selected: unknown[]) =>
-      selected.map((_, i) => ({ file: new File(['x'], `gen-${i}.png`) }))
-    );
+  mocks.downloadGeneratorImages.mockReset().mockImplementation(async (selected: unknown[]) => ({
+    files: selected.map((_, i) => ({ file: new File(['x'], `gen-${i}.png`) })),
+    failedCount: 0,
+  }));
   generatorSelectionStore.actions.clear();
   mocks.reasonsById = {};
   mocks.minVotes = 0;

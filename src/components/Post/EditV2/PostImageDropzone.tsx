@@ -24,7 +24,7 @@ import {
   useOrchestratorUrlStore,
 } from '~/store/post-image-transmitter.store';
 import { hideNotification, showNotification } from '@mantine/notifications';
-import { downloadGeneratorImages } from '~/utils/generator-import';
+import { downloadGeneratorImages, notifyGeneratorImportFailures } from '~/utils/generator-import';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 import { isDefined } from '~/utils/type-guards';
@@ -237,7 +237,8 @@ export function PostImageDropzone({
         type: asset.type === 'video' ? 'video' : 'image',
       })),
       async () => {
-        const goodFiles = await downloadGeneratorImages(assets);
+        const { files: goodFiles, failedCount } = await downloadGeneratorImages(assets);
+        notifyGeneratorImportFailures(failedCount);
         if (goodFiles.length > 0) await handleUpload(goodFiles);
       }
     );

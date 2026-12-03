@@ -49,7 +49,7 @@ function hostOf(url: string) {
 }
 
 /** Error name and host only: the URL path and query can carry a signed token. */
-function reportFetchFailure(url: string, reason: unknown) {
+export function reportFetchFailure(url: string, reason: unknown) {
   // Duck-typed: a DOMException is not `instanceof Error` in every browser this targets.
   const name = (reason as { name?: unknown } | null)?.name;
   const errorName = typeof name === 'string' ? name : typeof reason;
