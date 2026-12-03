@@ -116,10 +116,13 @@ describe('song documents, against the real query', () => {
         (8, 'audio', 1, 7, 1, 'Scanned', 'moderated', NULL),
         (9, 'audio', 1, 7, 1, 'Scanned', NULL, 'csam'),
         (10, 'audio', NULL, 7, 1, 'Scanned', NULL, NULL),
-        (11, 'audio', 1, 9, 1, 'Scanned', NULL, NULL);
+        (11, 'audio', 1, 9, 1, 'Scanned', NULL, NULL),
+        (12, 'audio', 1, 7, 1, 'Scanned', NULL, NULL);
+      -- Clean on every column but listed on a CsamReport: only the CSAM-flag rule excludes it.
+      INSERT INTO "CsamReport" ("userId", images) VALUES (7, '[{"id": 12}]');
       `,
       async (pg) => {
-        const docs = await getSongDocs(pg, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+        const docs = await getSongDocs(pg, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
         expect([...docs.keys()]).toEqual([1]);
       }
     );
