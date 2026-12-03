@@ -70,6 +70,7 @@ const TREES = [
   { id: 6, status: 'shipped', shippedAt: AFTER_START, published: true, collected: true },
   { id: 7, status: 'line', ornaments: 2, event: 'other' },
   { id: 8, status: 'shipped', shippedAt: BEFORE_START, published: true, event: 'other' },
+  { id: 9, status: 'failed', ornaments: 1 },
 ] as const;
 const image = (treeId: number) => 500 + treeId;
 const post = (treeId: number) => 700 + treeId;
@@ -175,14 +176,14 @@ describe('resetTreeFarmPreview', () => {
     expect(result.after).toBeNull();
     expect(result.before.publishedPosts.sort()).toEqual([post(1), post(2)]);
     expect(result.before.collectedImages.sort()).toEqual([image(1), image(2)]);
-    expect(result.before.ornaments).toHaveLength(24);
+    expect(result.before.ornaments).toHaveLength(25);
     expect(result.before.fullTrees).toBe(1);
     expect(await rows(`SELECT id FROM "Post" WHERE "publishedAt" IS NULL ORDER BY id`)).toEqual(
-      [3, 4, 5, 7].map((t) => ({ id: post(t) }))
+      [3, 4, 5, 7, 9].map((t) => ({ id: post(t) }))
     );
     expect(
       await rows(`SELECT COUNT(*)::int AS n FROM "Placement" WHERE status = 'approved'`)
-    ).toEqual([{ n: 26 }]);
+    ).toEqual([{ n: 27 }]);
   });
 
   it('a real run empties the open trees and unpublishes preview trees, keeping the ready buffer and live trees', async () => {
@@ -202,6 +203,7 @@ describe('resetTreeFarmPreview', () => {
       { id: 6, status: 'shipped', fullAt: null },
       { id: 7, status: 'line', fullAt: null },
       { id: 8, status: 'shipped', fullAt: null },
+      { id: 9, status: 'failed', fullAt: null },
     ]);
     // Tree 6 shipped after START, tree 8 is another event's: both still published.
     expect(await rows(`SELECT id FROM "Post" WHERE "publishedAt" IS NOT NULL ORDER BY id`)).toEqual(
@@ -218,7 +220,7 @@ describe('resetTreeFarmPreview', () => {
     ).toEqual([
       { status: 'approved', removedBy: null, takenDownById: null, takenDown: false, n: 2 },
       { status: 'pending', removedBy: null, takenDownById: null, takenDown: false, n: 1 },
-      { status: 'removed', removedBy: 'owner', takenDownById: OFFICIAL, takenDown: true, n: 24 },
+      { status: 'removed', removedBy: 'owner', takenDownById: OFFICIAL, takenDown: true, n: 25 },
     ]);
   });
 
@@ -229,7 +231,9 @@ describe('resetTreeFarmPreview', () => {
     await h.pg.exec(`UPDATE "Post" SET "publishedAt" = NULL WHERE id IN (${post(1)}, ${post(2)})`);
     await h.pg.exec(`DELETE FROM "CollectionItem" WHERE "imageId" IN (${image(1)}, ${image(2)})`);
     await h.pg.exec(`UPDATE "Placement" SET status = 'removed', "removedBy" = 'owner'
-      WHERE "targetId" IN (${image(1)}, ${image(3)}, ${image(4)}) AND status = 'approved'`);
+      WHERE "targetId" IN (${image(1)}, ${image(3)}, ${image(4)}, ${image(
+      9
+    )}) AND status = 'approved'`);
     await h.pg.exec(`UPDATE "EventTree" SET status = 'line', "fullAt" = NULL WHERE id = 4`);
     await resetTreeFarmPreview({ moderatorId: MOD, dryRun: false, now: NOW, steps: steps() });
     expect(
@@ -318,7 +322,7 @@ describe('resetTreeFarmPreview', () => {
         now: NOW,
         steps: steps({ skipTakeDown: true }),
       })
-    ).rejects.toThrow('The preview reset left: ornaments 24, fullTrees 1');
+    ).rejects.toThrow('The preview reset left: ornaments 25, fullTrees 1');
   });
 
   it('refuses a real run while the line is on, and any run once the event has opened', async () => {
@@ -330,9 +334,10 @@ describe('resetTreeFarmPreview', () => {
         steps: steps({ lineOn: true }),
       })
     ).rejects.toThrow('Turn the tree-farm-2026-line switch off');
-    await expect(
-      resetTreeFarmPreview({ moderatorId: MOD, dryRun: false, now: START, steps: steps() })
-    ).rejects.toThrow('The Tree Farm has opened');
+    for (const dryRun of [true, false])
+      await expect(
+        resetTreeFarmPreview({ moderatorId: MOD, dryRun, now: START, steps: steps() })
+      ).rejects.toThrow('The Tree Farm has opened');
     expect(
       await rows(`SELECT COUNT(*)::int AS n FROM "Post" WHERE "publishedAt" IS NOT NULL`)
     ).toEqual([{ n: 4 }]);

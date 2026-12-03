@@ -39,9 +39,10 @@ export const ornamentOnImageSql = (imageId: Prisma.Sql) =>
     AND p.status = 'approved'`;
 
 /**
- * A Placement `p` that used this ornament's day, in any status: a taken-down one still did. Except a
- * preview hang the preview reset took off as the tree's owner (`removedBy = 'owner'`; a moderator's
- * takedown still uses the day), so a tester can hang it again on launch day.
+ * A Placement `p` that used this ornament's day, in any status: a taken-down one still did. Except an
+ * owner removal of a pre-START hang, so a tester can hang it again on launch day. Only the preview
+ * reset makes one for a hang this day: the owner path's week-long lock refuses a recent hang, and a
+ * moderator's takedown is `removedBy = 'moderator'`, which still uses the day.
  */
 export const hungTodaySql = (
   placerId: Prisma.Sql,

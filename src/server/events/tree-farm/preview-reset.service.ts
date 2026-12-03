@@ -24,8 +24,8 @@ const MAX_PASSES = 3;
 
 /**
  * What a reset before launch would touch, read from the primary: trees shipped during the preview
- * that are still public, and the ornaments on them and on trees in `line` or `full` status (all of
- * them, so every preview hang gives the tester their launch day back alike). Kept: the ready buffer
+ * that are still public, and every ornament on a preview tree, whatever its status (a tree failed
+ * off the line keeps its ornaments), so every preview hang gives the tester their launch day back. Kept: the ready buffer
  * (drafts, never public) and the leaderboard/goal (they only count from START). Shipped trees are
  * found by `shippedAt`, not status: a published tree the repair later marked failed is still public.
  */
@@ -50,7 +50,7 @@ async function readPreview(now: Date) {
   const ornaments = await dbWrite.$queryRaw<{ placementId: number; treeId: number }[]>`
     SELECT p.id AS "placementId", t.id AS "treeId"
     FROM "EventTree" t JOIN "Placement" p ON ${ornamentOnImageSql(Prisma.raw('t."imageId"'))}
-    WHERE t.event = ${EVENT} AND (t.status IN ('line', 'full') OR t."shippedAt" < ${START})
+    WHERE t.event = ${EVENT} AND (t."shippedAt" IS NULL OR t."shippedAt" < ${START})
   `;
   const [full] = await dbWrite.$queryRaw<{ n: number }[]>`
     SELECT COUNT(*)::int AS n FROM "EventTree" WHERE event = ${EVENT} AND status = 'full'
