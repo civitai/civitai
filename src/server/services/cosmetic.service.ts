@@ -228,7 +228,6 @@ export const getPaginatedCosmetics = async (input: GetPaginatedCosmeticsInput) =
   const search = input.name?.trim();
   if (search) {
     const byName = { name: { contains: search, mode: 'insensitive' as const } };
-    // A number also finds the cosmetic with that id.
     where.OR = /^\d{1,9}$/.test(search) ? [byName, { id: Number(search) }] : [byName];
   }
   if (input.types && input.types.length) where.type = { in: input.types };

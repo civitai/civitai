@@ -90,7 +90,6 @@ const cosmeticSourceOptions: { value: CosmeticSource; label: string }[] = [
   { value: CosmeticSource.Claim, label: 'Claim' },
 ];
 
-/** The data keys the inline creator asks for, per type. */
 const creatorDataKeys = (type: CosmeticType): string[] => {
   switch (type) {
     case CosmeticType.Badge:
@@ -108,7 +107,6 @@ const creatorDataKeys = (type: CosmeticType): string[] => {
   }
 };
 
-/** The stored `data` for a new cosmetic, from the fields the creator filled in. */
 const newCosmeticData = (
   type: CosmeticType,
   fields: CosmeticData,
