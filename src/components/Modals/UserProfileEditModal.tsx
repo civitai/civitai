@@ -42,7 +42,11 @@ import remarkGfm from 'remark-gfm';
 import { CardColorPicker } from '~/components/Profile/CardColorPicker';
 import { SidebarColorPicker } from '~/components/Profile/SidebarColorPicker';
 import { CREATOR_STUDIO_URL } from '~/shared/constants/creator-studio.constants';
-import { pageThemeOrNull, profileReactionsOpacityMin } from '~/server/schema/user-profile.schema';
+import {
+  pageThemeColors,
+  pageThemeOrNull,
+  profileReactionsOpacityMin,
+} from '~/server/schema/user-profile.schema';
 import type { ProfilePageTheme } from '~/server/schema/user-profile.schema';
 import type {
   ProfileSectionSchema,
@@ -1403,7 +1407,9 @@ function SfwColorFields() {
       <Switch
         label="Different colours on civitai.com"
         checked={sfwPageTheme != null}
-        onChange={(e) => set(e.currentTarget.checked ? form.getValues('pageTheme') ?? {} : null)}
+        onChange={(e) =>
+          set(e.currentTarget.checked ? pageThemeColors(form.getValues('pageTheme') ?? {}) : null)
+        }
       />
       {sfwPageTheme != null && (
         <>
