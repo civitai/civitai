@@ -24,6 +24,7 @@ import type {
 import {
   customShowcaseKey,
   customShowcaseKeyPrefix,
+  pageThemeColors,
   profilePinnedItemsLimit,
   showcaseSectionLimits,
   showcaseSectionTypes,
@@ -580,7 +581,7 @@ export const updateUserProfile = async ({
   backgroundImage,
   sfwBackgroundImage,
   pageTheme,
-  sfwPageTheme,
+  sfwPageTheme: sfwPageThemeInput,
   // leaderboardShowcase,
   // profilePicture,
   creatorCardStatsPreferences,
@@ -627,6 +628,7 @@ export const updateUserProfile = async ({
   // withheld from anyone who can't edit the profile. Drop it and both read back null, so every
   // save looks like a changed announcement and re-stamps `messageAddedAt`.
   const current = await getUserWithProfile({ id: userId, sessionUserId: userId }); // Ensures user exists && has a profile record.
+  const sfwPageTheme = sfwPageThemeInput && pageThemeColors(sfwPageThemeInput);
 
   await assertPageCustomizationAllowed({
     userId,
