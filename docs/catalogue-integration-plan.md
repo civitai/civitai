@@ -52,14 +52,14 @@ Several PRs, not one release:
         the rollout.
       - Once the rollout is done, run the preset migration's `UPDATE` again (not its `ALTER`):
         it fills `surface` on presets the previous release created in between.
-   3. **Once a rollback is off the table**, also drop the stored checkpoint default turbo LoRA,
-      which nothing reads any more:
+   3. **After the cutover** (decided 2026-12-03; by then a rollback of this release is off the
+      table), drop the stored checkpoint default turbo LoRA, which nothing reads any more:
 
       ```sql
       UPDATE "ModelVersion" SET settings = settings - 'generation' WHERE settings ? 'generation';
       ```
 
-   4. **Once a rollback is off the table:** the cleanup PR. It stops writing the turbo block, and
+   4. **After the cutover:** the cleanup PR. It stops writing the turbo block, and
       deletes `readAcceleratorSettings`, `writeAcceleratorSettings`, the old-block branch of
       `getLoraAccelerator`, and `turboSettingsSchema`. The generator step's compatibility goes with
       it: the resource search's `filterTurbo` and `versions.turbo` in the index (the picker's chip
