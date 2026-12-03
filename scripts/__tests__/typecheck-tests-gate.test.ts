@@ -824,6 +824,31 @@ describe('the gate, end to end: a broken checker must never PASS', () => {
     expect(res.all).not.toContain('PASS —');
   });
 
+  it('a compiler run that stalls past TYPECHECK_TESTS_TIMEOUT_MIN is killed -> exit 3', () => {
+    const started = Date.now();
+    const res = runGate(
+      wrapperStub('stalls', 'setInterval(() => {}, 1000);'),
+      fixtureBaseline('b-stall', BASE_FILES),
+      [],
+      { TYPECHECK_TESTS_TIMEOUT_MIN: '0.01' }
+    );
+    expect(res.status).toBe(3);
+    expect(res.all).toContain('CANNOT MEASURE');
+    expect(res.all).toContain('did not finish within 0.01 min');
+    expect(Date.now() - started).toBeLessThan(15_000);
+  });
+
+  it('a TYPECHECK_TESTS_TIMEOUT_MIN that is not a positive number -> exit 3', () => {
+    const res = runGate(
+      wrapperStub('timeout-env', 'process.exit(0);'),
+      fixtureBaseline('b-timeout-env', BASE_FILES),
+      [],
+      { TYPECHECK_TESTS_TIMEOUT_MIN: 'ten' }
+    );
+    expect(res.status).toBe(3);
+    expect(res.all).toContain('TYPECHECK_TESTS_TIMEOUT_MIN must be a positive number');
+  });
+
   it('a run killed by a signal -> exit 3', () => {
     const res = runGate(
       wrapperStub('killed', 'process.kill(process.pid, "SIGKILL");'),
