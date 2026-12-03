@@ -2,10 +2,6 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { bustFetchThroughCache } from '~/server/utils/cache-helpers';
 
-// bustFetchThroughCache must thread `compress` to BOTH the get and the set, so busting a
-// compressed key reads and writes it with the matching codec instead of failing to decode,
-// evicting, and silently doing nothing.
-
 const store = new Map<string, unknown>();
 const setCompressFlags = new Map<string, boolean | undefined>();
 const packedGet = redisMock.redis.packed.get;

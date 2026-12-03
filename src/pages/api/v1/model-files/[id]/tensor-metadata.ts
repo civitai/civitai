@@ -136,17 +136,9 @@ async function handler(
       fileType: file.type,
     });
 
-    // Tensor metadata is derived purely from immutable file content, so it is stored by file id.
-    // Auth is still re-checked per request above via getFileForModelVersion.
-    //
-    // Two stores, by access pattern:
-    //  - FULL: the whole `analysis` incl. the large `tensors[]` array, in redis,
-    //    brotli-compressed at rest. Only touched on accordion expand (!summaryOnly),
-    //    or when a file's summary has not been stored yet.
-    //  - SUMMARY: the small summary fields with `tensors` dropped, on `ModelFile.tensorSummary`,
-    //    written by the fill-model-file-tensor-summary job. Fired on EVERY model-version view (the
-    //    badge) and read from the row fetched above; a file the job hasn't stored falls back to
-    //    the FULL fetch.
+    // Stored by file id; auth is still re-checked per request above via getFileForModelVersion.
+    // The badge reads the summary on the row; the full analysis, with every tensor, is cached in
+    // redis for the expanded panel and for files whose summary isn't stored.
     //
     // A full read pays a brotli decompress and a synchronous msgpack unpack on the shared event
     // loop, so `getFullTensorAnalysisCached` holds the decoded analysis in a bounded per-pod LRU;

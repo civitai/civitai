@@ -63,6 +63,7 @@ export function queuedFilesQuery() {
       'mf.sizeKB',
       'mf.dataPurged',
       'mf.replacedAt',
+      'mf.scannedAt',
     ])
     .where('mf.tensorSummary', 'is', null)
     .where('mf.type', 'in', [...CHECKPOINT_WEIGHT_FILE_TYPES])
@@ -115,7 +116,7 @@ export async function fillTensorSummaries(
   let finished = 0;
   let stored = 0;
   let unreadable = 0;
-  const transient: { id: number; error: unknown }[] = [];
+  const transient: { file: QueuedFile; error: unknown }[] = [];
   const isOutage = () => transient.length >= OUTAGE_MIN_FAILURES && transient.length * 2 > finished;
 
   await limitConcurrency(
@@ -129,7 +130,7 @@ export async function fillTensorSummaries(
         stored++;
       } catch (error) {
         if (isTransientTensorReadError(error)) {
-          transient.push({ id: file.id, error });
+          transient.push({ file, error });
           return;
         }
         result = { error: errorMessage(error) };
@@ -137,7 +138,7 @@ export async function fillTensorSummaries(
       } finally {
         finished++;
       }
-      await storeTensorSummary(file.id, result);
+      await storeTensorSummary(file, result);
     }),
     CONCURRENCY
   );
@@ -145,8 +146,8 @@ export async function fillTensorSummaries(
   const outage = isOutage();
   if (!outage) {
     // A host failing on one file at a time: mark it so it leaves the queue, and say it can retry.
-    for (const { id, error } of transient)
-      await storeTensorSummary(id, { error: errorMessage(error), retryable: true });
+    for (const { file, error } of transient)
+      await storeTensorSummary(file, { error: errorMessage(error), retryable: true });
   }
   tensorSummaryFillCounter.inc({ result: 'stored' }, stored);
   tensorSummaryFillCounter.inc({ result: 'unreadable' }, unreadable);
@@ -156,7 +157,11 @@ export async function fillTensorSummaries(
       type: 'warning',
       ...safeError(transient[0].error),
       name: 'fill-model-file-tensor-summary',
-      payload: { outage, transientFailures: transient.length, fileIds: transient.map((t) => t.id) },
+      payload: {
+        outage,
+        transientFailures: transient.length,
+        fileIds: transient.map((t) => t.file.id),
+      },
     });
   }
 

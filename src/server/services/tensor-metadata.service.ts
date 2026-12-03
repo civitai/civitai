@@ -53,17 +53,12 @@ export type TensorSummaryFailure = { error: string; retryable?: true };
 /** What the fill job wrote: the header's summary, or why the file has none. */
 export type StoredTensorSummary = { version: number } & (ModelTensorSummary | TensorSummaryFailure);
 
-/** For a reader that selects single fields out of the column instead of the whole of it. */
-export function isCurrentTensorSummaryVersion(version: unknown) {
-  return version === TENSOR_SUMMARY_VERSION;
-}
-
 function isCurrentTensorSummary(stored: unknown): stored is StoredTensorSummary {
   return (
     typeof stored === 'object' &&
     stored !== null &&
     'version' in stored &&
-    isCurrentTensorSummaryVersion(stored.version)
+    stored.version === TENSOR_SUMMARY_VERSION
   );
 }
 
@@ -80,16 +75,16 @@ export function isUnreadableTensorSummary(stored: unknown) {
 }
 
 /**
- * Writes only over NULL, so a second run reading the same file changes nothing, and a file deleted
- * since it was queued is skipped rather than throwing.
+ * Writes only over NULL and only while the file is still on the scan that was read, so a second run
+ * changes nothing, a file reset or rescanned mid-read stays queued, and a deleted file is skipped.
  */
 export async function storeTensorSummary(
-  fileId: number,
+  file: { id: number; scannedAt: Date | null },
   result: ModelTensorSummary | TensorSummaryFailure
 ) {
   const stored: StoredTensorSummary = { ...result, version: TENSOR_SUMMARY_VERSION };
   await dbWrite.modelFile.updateMany({
-    where: { id: fileId, tensorSummary: { equals: Prisma.DbNull } },
+    where: { id: file.id, scannedAt: file.scannedAt, tensorSummary: { equals: Prisma.DbNull } },
     data: { tensorSummary: stored },
   });
 }

@@ -461,26 +461,20 @@ describe('GET /api/v1/model-versions/mini/[id] — isPromoted', () => {
 });
 
 describe('GET /api/v1/model-versions/mini/[id] — precision', () => {
-  // The query reads the summary's version and precision out of the column, as these two fields.
   it.each([
-    ['the stored summary', 1, 'bf16', 'bf16'],
-    ['no stored summary', null, null, null],
-    ['a file the fill job could not read', 1, null, null],
-    ['a summary stored under another version', 2, 'bf16', null],
-  ])(
-    'reports the precision from %s',
-    async (_case, tensorSummaryVersion, tensorPrecision, expected) => {
-      const { status, body } = await run([
-        { ...SAFETENSOR, tensorSummaryVersion, tensorPrecision },
-      ]);
-      expect(status).toBe(200);
-      expect(body.precision).toBe(expected);
-    }
-  );
+    ['the stored summary', { version: 1, precision: 'bf16' }, 'bf16'],
+    ['no stored summary', null, null],
+    ['a file the fill job could not read', { version: 1, error: 'unsupported format' }, null],
+    ['a summary stored under another version', { version: 2, precision: 'bf16' }, null],
+  ])('reports the precision from %s', async (_case, tensorSummary, expected) => {
+    const { status, body } = await run([{ ...SAFETENSOR, tensorSummary }]);
+    expect(status).toBe(200);
+    expect(body.precision).toBe(expected);
+  });
 
   it('reports none for an epoch download, whose bytes the summary does not describe', async () => {
     const { status, body } = await run(
-      [{ ...TRAINING_FILE, tensorSummaryVersion: 1, tensorPrecision: 'bf16' }],
+      [{ ...TRAINING_FILE, tensorSummary: { version: 1, precision: 'bf16' } }],
       {},
       { availability: 'Private' }
     );

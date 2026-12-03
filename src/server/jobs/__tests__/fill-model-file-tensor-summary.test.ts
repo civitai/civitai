@@ -17,6 +17,8 @@ import {
 
 type QueuedFile = Parameters<TensorSummaryReader>[0];
 
+const SCANNED_AT = new Date('2026-12-01T00:00:00Z');
+
 const file = (id: number): QueuedFile => ({
   id,
   url: `https://storage.test/${id}`,
@@ -25,6 +27,7 @@ const file = (id: number): QueuedFile => ({
   sizeKB: 1024,
   dataPurged: false,
   replacedAt: null,
+  scannedAt: SCANNED_AT,
 });
 
 const SUMMARY = { format: 'SafeTensor', precision: 'bf16' } as unknown as ModelTensorSummary;
@@ -53,6 +56,7 @@ describe('fillTensorSummaries', () => {
     const result = await fillTensorSummaries([file(1), file(2), file(3)], read);
 
     expect(result).toMatchObject({ stored: 1, unreadable: 1, transient: 1, outage: false });
+    expect(writes()).toHaveLength(3);
     expect(writes()).toEqual(
       expect.arrayContaining([
         { id: 1, tensorSummary: { ...SUMMARY, version: 1 } },
@@ -63,9 +67,12 @@ describe('fillTensorSummaries', () => {
     expect(tensorSummaryFillCounter.inc).toHaveBeenCalledWith({ result: 'stored' }, 1);
     expect(tensorSummaryFillCounter.inc).toHaveBeenCalledWith({ result: 'unreadable' }, 1);
     expect(tensorSummaryFillCounter.inc).toHaveBeenCalledWith({ result: 'retryable' }, 1);
-    // Only over NULL, so an overlapping run cannot overwrite what this one stored.
-    for (const [args] of dbMock.dbWrite.modelFile.updateMany.mock.calls)
+    // Only over NULL and on the scan that was read, so an overlapping run cannot overwrite what this
+    // one stored, and a file reset mid-read stays queued.
+    for (const [args] of dbMock.dbWrite.modelFile.updateMany.mock.calls) {
       expect(args?.where?.tensorSummary).toEqual({ equals: Prisma.DbNull });
+      expect(args?.where?.scannedAt).toBe(SCANNED_AT);
+    }
   });
 
   it('treats a file the host says is gone as unreadable, not retryable', async () => {
