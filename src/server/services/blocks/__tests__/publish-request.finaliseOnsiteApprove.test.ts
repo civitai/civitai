@@ -23,7 +23,8 @@ const SHA = 'a'.repeat(40);
 
 function fakeTx() {
   return {
-    appBlockPublishRequest: { update: vi.fn(async () => ({})) },
+    // The request's approved flip is compare-and-set on `pending` (count 0: no longer pending).
+    appBlockPublishRequest: { updateMany: vi.fn(async () => ({ count: 1 })) },
     appBlock: {
       update: vi.fn(async () => ({})),
       findUnique: vi.fn(async () => ({ appId: 'appblk-app-a', status: 'suspended' })),
@@ -101,7 +102,7 @@ describe('finaliseOnsiteApprove', () => {
       data: { status: 'suspended' },
     });
     // 🔴 The held request stays pending, so the next version is reviewed against the live one.
-    expect(tx.appBlockPublishRequest.update).not.toHaveBeenCalled();
+    expect(tx.appBlockPublishRequest.updateMany).not.toHaveBeenCalled();
   });
 
   it('🔴 a late hold revokes the app tokens in the same transaction; no late hold revokes none', async () => {
@@ -290,8 +291,23 @@ describe('finaliseOnsiteApprove', () => {
     const [{ data }] = tx.appBlock.update.mock.calls[0] as unknown as [{ data: object }];
     expect(data).not.toHaveProperty('status');
     expect(data).toMatchObject({ currentVersionSha: SHA });
-    expect(tx.appBlockPublishRequest.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: 'approved' }) })
+    expect(tx.appBlockPublishRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'pubreq_a', status: 'pending' },
+        data: expect.objectContaining({ status: 'approved' }),
+      })
     );
+  });
+
+  // RESUBMIT REPLACES: its author's newer submission replaced the version (or they withdrew it)
+  // after this approve's claim lapsed. It must never be marked approved, nor its sha made current.
+  it('🔴 a version no longer pending (replaced meanwhile) is not approved: the transaction fails and the block is untouched', async () => {
+    resolveHoldsAtApprove.mockResolvedValue({ overridden: [], late: [] });
+    const tx = fakeTx();
+    tx.appBlockPublishRequest.updateMany.mockResolvedValue({ count: 0 });
+    await expect(finaliseOnsiteApprove(tx as never, input)).rejects.toThrow(
+      /no longer waiting for review/
+    );
+    expect(tx.appBlock.update).not.toHaveBeenCalled();
   });
 });

@@ -468,7 +468,7 @@ export const data: Tables = {
       settings: {
         sampling: {
           cfgScale: { min: 1, max: 10, default: 3, step: 0.5 },
-          steps: { min: 4, max: 60, default: 25, step: 1 },
+          steps: { min: 4, max: 60, default: 40, step: 1 },
         },
       },
       hidden: false,
@@ -3034,6 +3034,13 @@ export const data: Tables = {
       support: 'auction',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
+      settings: null,
+    },
+    {
+      baseModelId: BM.Fibo2,
+      support: 'training',
+      enabled: true,
+      modelTypes: ['LORA'],
       settings: null,
     },
     // ---- Flux 3 Video ----

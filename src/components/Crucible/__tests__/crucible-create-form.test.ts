@@ -5,6 +5,7 @@ import {
   crucibleCreateDefaultValues,
   crucibleCreateDraftSchema,
   crucibleToFormValues,
+  getCrucibleBaseModelSelectData,
   getCrucibleCostBreakdown,
   getCrucibleEditableFields,
   getCrucibleUpdateChanges,
@@ -458,5 +459,25 @@ describe('crucible edit', () => {
       editableFields: allFields,
     });
     expect(changes).toEqual({ contentType: MediaType.image, minViewSeconds: null });
+  });
+});
+
+describe('the base models a crucible may require', () => {
+  const offered = (contentType: Parameters<typeof getCrucibleBaseModelSelectData>[0]) =>
+    getCrucibleBaseModelSelectData(contentType).map(({ value }) => value);
+
+  it('offers YuE2 to a video crucible, beside the shown music bases', () => {
+    expect(offered(MediaType.video)).toEqual(
+      expect.arrayContaining(['YuE2', 'ACE Audio', 'Sonilo'])
+    );
+  });
+
+  it('does not offer YuE2 to an image crucible', () => {
+    expect(offered(MediaType.image)).not.toContain('YuE2');
+    expect(offered(MediaType.image)).toContain('SDXL 1.0');
+  });
+
+  it('offers no other hidden base: Seed Audio has no checkpoint to enter with', () => {
+    expect(offered(MediaType.video)).not.toContain('Seed Audio');
   });
 });

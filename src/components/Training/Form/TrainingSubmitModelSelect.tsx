@@ -1,3 +1,4 @@
+import { splitAceStepSamplePrompt } from '@civitai/shared/training-audio';
 import type { MantineColor } from '@mantine/core';
 import {
   Alert,
@@ -86,7 +87,6 @@ import {
   aiToolkitSaveEveryDefault,
   getDefaultEngine,
   isSamplePromptsRequired,
-  parseAudioCaption,
   type TrainingBaseModelType,
   trainingLicenseBaseModel,
   trainingModelInfo,
@@ -390,13 +390,9 @@ export const ModelSelect = ({
           for (let i = 0; i < numPromptsNeeded; i++) {
             const raw = randomCaptions[i] ?? '';
             if (raw) {
-              const parsed = parseAudioCaption(raw);
-              finalPrompts.push(parsed.caption ?? raw);
-              finalOverrides.push({
-                ...(parsed.lyrics && { lyrics: parsed.lyrics }),
-                ...(parsed.duration && { duration: parsed.duration }),
-                ...(parsed.language && { language: parsed.language }),
-              });
+              const { prompt, override } = splitAceStepSamplePrompt(raw);
+              finalPrompts.push(prompt);
+              finalOverrides.push(override);
             } else {
               finalPrompts.push('');
               finalOverrides.push({});

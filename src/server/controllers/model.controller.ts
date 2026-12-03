@@ -1223,6 +1223,8 @@ export const getModelsWithVersionsHandler = async ({
       user: ctx.user,
       browsingLevel: input.browsingLevel,
       pending: input.pending,
+      ownerSeesHeld: isSessionOrFullUserKey(ctx),
+      asModerator: actsAsModerator(ctx),
     });
     const modelIds = rawResults.items.map(({ id }) => id);
     const tagsOnModels = await modelTagCache.fetch(modelIds);
@@ -2224,6 +2226,8 @@ export const getAssociatedResourcesCardDataHandler = async ({
           excludedUserIds: modelInput.excludedUserIds,
           user,
           pending: modelInput.pending,
+          ownerSeesHeld: isSessionOrFullUserKey(ctx),
+          asModerator: actsAsModerator(ctx),
           browsingLevel: modelInput.browsingLevel,
         })
       : [];

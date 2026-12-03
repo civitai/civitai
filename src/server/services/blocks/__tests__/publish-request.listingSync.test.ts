@@ -251,6 +251,13 @@ beforeAll(async () => {
   holder.zipBytes = await zip.generateAsync({ type: 'uint8array' });
 });
 
+/** The request's approved flips (a compare-and-set `updateMany` on `pending`). */
+const approvedWrites = () =>
+  db.write.appBlockPublishRequest.updateMany.mock.calls.filter(
+    (c: unknown[]) =>
+      (c[0] as { data?: { status?: string } } | undefined)?.data?.status === 'approved'
+  );
+
 beforeEach(() => {
   vi.clearAllMocks();
   db.write.appBlockPublishRequest.update.mockImplementation(
@@ -784,7 +791,7 @@ describe('approveRequest — on-site publish floor (icon + cover)', () => {
     expect(db.write.appBlock.create).not.toHaveBeenCalled();
     expect(db.write.oauthClient.update).not.toHaveBeenCalled();
     expect(db.write.appListing.updateMany).not.toHaveBeenCalled();
-    expect(db.write.appBlockPublishRequest.update).not.toHaveBeenCalled();
+    expect(approvedWrites()).toEqual([]);
     expect(forgejo.commitFiles).not.toHaveBeenCalled();
   }
 
@@ -1025,7 +1032,7 @@ describe('approveRequest — media removed between the floor check and the trans
     );
     // Refused before the commit/build and before the request is finalised.
     expect(forgejo.commitFiles).not.toHaveBeenCalled();
-    expect(db.write.appBlockPublishRequest.update).not.toHaveBeenCalled();
+    expect(approvedWrites()).toEqual([]);
   });
 
   it('a 0-row transition whose draft still has both (already approved / cleaned) does not refuse', async () => {
@@ -1042,7 +1049,7 @@ describe('approveRequest — media removed between the floor check and the trans
     await expect(
       approveRequest({ publishRequestId: 'req_1', reviewerUserId: 9 })
     ).resolves.toMatchObject({ publishRequestId: 'req_1' });
-    expect(db.write.appBlockPublishRequest.update).toHaveBeenCalledOnce();
+    expect(approvedWrites()).toHaveLength(1);
   });
 });
 

@@ -9,6 +9,7 @@ import {
   runKeyFor,
   runRecipeRunnerLoop,
   STUCK_SUBMITTING_MS,
+  stillShadow,
   verdictFromOutput,
   type RecipeRunnerLoopDeps,
   type SubmitResult,
@@ -148,6 +149,32 @@ describe('runRecipeRunnerLoop: requesting runs', () => {
     expect(calls.map((c) => (c.fn === 'run-request' ? c.input.report : c.fn))).toEqual([`${R}old`]);
   });
 
+  it('reads the reports and their bodies once per tick, however many pipes it serves', async () => {
+    const store: Store = {
+      [`${P}spam`]: pipe(),
+      [`${P}scam`]: pipe({ reportType: 'Scam' }),
+      [`${R}r1`]: report(),
+      [`${R}r2`]: report('Scam'),
+    };
+    const { d, calls } = deps(store, { pipeAuthorizations: { spam: 'auth_1', scam: 'auth_2' } });
+    const listIndex = vi.spyOn(d.reader, 'listIndex');
+    const getRecords = vi.spyOn(d.reader, 'getRecords');
+    await runRecipeRunnerLoop(d);
+    expect(calls.map((c) => c.fn === 'run-request' && c.input.ref)).toEqual(['spam:r1', 'scam:r2']);
+    expect(listIndex.mock.calls.filter(([index]) => index === 'reports')).toHaveLength(1);
+    expect(getRecords.mock.calls.filter(([schema]) => schema.includes('recipe-report@'))).toEqual([
+      [expect.any(String), [`${R}r2`, `${R}r1`]],
+    ]);
+  });
+
+  it('reads no run bodies when the runs index fails', async () => {
+    const store: Store = { [`${P}spam`]: pipe(), [`${R}r1`]: report() };
+    const { d } = deps(store, {}, { incompleteRunIndex: true });
+    const getRecords = vi.spyOn(d.reader, 'getRecords');
+    await runRecipeRunnerLoop(d);
+    expect(getRecords.mock.calls.filter(([schema]) => schema.includes('recipe-run@'))).toEqual([]);
+  });
+
   it.each([
     ['the runs index fails', { incompleteRunIndex: true }],
     ['the run bodies come back short', { incompleteRunBodies: true }],
@@ -283,7 +310,7 @@ describe('runRecipeRunnerLoop: picking up', () => {
       pipeAuthorizations: { spam: 'auth_1', scam: 'auth_2' },
       submit: vi.fn(async (): Promise<SubmitResult> => ({ kind: 'ambiguous' })),
     });
-    await runRecipeRunnerLoop(failing.d);
+    expect(await runRecipeRunnerLoop(failing.d)).toMatchObject({ submitted: 0, skipped: 10 });
     expect(failing.d.submit).toHaveBeenCalledTimes(10);
   });
 
@@ -767,6 +794,14 @@ describe('mirrorFinalAttempt', () => {
     expect(calls.map((c) => c.fn)).toEqual(['run-update', 'verdict-post']);
   });
 
+  it('mirrors a settled attempt whose workflow is gone, without output, instead of retrying it forever', async () => {
+    const { calls, deps } = setup({ urn, charged: 12 });
+    const fetchWorkflow = vi.fn(async (): Promise<Workflow | null> => null);
+    await mirrorFinalFromLedger('att', 'settled', 'wf-1', { fetchWorkflow, mirror: deps });
+    expect(calls.map((c) => c.fn)).toEqual(['run-update']);
+    expect(calls[0].input).toMatchObject({ run: urn, status: 'settled', workflowId: 'wf-1' });
+  });
+
   it.each(['failed', 'refunded'] as const)(
     'still mirrors a %s attempt whose workflow cannot be read: it has no verdict to lose',
     async (state) => {
@@ -790,5 +825,30 @@ describe('mirrorFinalAttempt', () => {
         on: async () => true,
       })
     ).resolves.toBeUndefined();
+  });
+});
+
+describe('stillShadow', () => {
+  const runUrn = `${RUN}a`;
+  const auths = { spam: 'auth_1' };
+
+  it.each([
+    ['in shadow', {}, auths, true],
+    ['live', { mode: 'live' }, auths, false],
+    ['disabled', { enabled: false }, auths, false],
+    ['unlisted', {}, { scam: 'auth_2' }, false],
+  ] as const)('is %s', async (_name, over, authorizations, expected) => {
+    const store: Store = { [`${P}spam`]: pipe(over), [runUrn]: run('spam', 'r0', 'settled') };
+    expect(await stillShadow(runUrn, fakeReader(store), authorizations)).toBe(expected);
+  });
+
+  it('is a no when the read does not return the pipe', async () => {
+    const store: Store = { [runUrn]: run('spam', 'r0', 'settled') };
+    expect(await stillShadow(runUrn, fakeReader(store), auths)).toBe(false);
+  });
+
+  it('is a no when the read does not return the run', async () => {
+    const store: Store = { [`${P}spam`]: pipe() };
+    expect(await stillShadow(runUrn, fakeReader(store), auths)).toBe(false);
   });
 });

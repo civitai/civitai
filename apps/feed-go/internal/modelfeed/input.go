@@ -146,6 +146,12 @@ type Input struct {
 	// marked POI / minor; for anyone else they change nothing (getModelsRaw's `if (isModerator)`).
 	PoiOnly   bool
 	MinorOnly bool
+	// PriceMin / PriceMax are `priceMin` / `priceMax` (numericString over an integer 0–10,000,000; read
+	// only with Ports.Price, otherwise a value getModelsRaw filters on falls back): the price range.
+	// PriceMin 0 is no lower bound (getModelsRaw's `priceMin ?`), a nil PriceMax no upper bound
+	// (`priceMax != null`); a maximum of 0 is a bound (free models only).
+	PriceMin int
+	PriceMax *int
 }
 
 // Ports are the input shapes ported behind their own serve switch, each off by default: off, the
@@ -206,6 +212,10 @@ type Ports struct {
 	// `minorOnly` (a moderator's POI / minor filter). Off, a truthy one is the `input-poiOnly` /
 	// `input-minorOnly` fallback.
 	PoiMinorOnly bool
+	// Price is FEED_GO_GETALL_SERVE_PRICE: compute a request with `priceMin` / `priceMax` (the price
+	// range, DESIGN.md §15.2.23). Off, a bound getModelsRaw filters on is the `input-priceMin` /
+	// `input-priceMax` fallback.
+	Price bool
 }
 
 // modelsSchema is model.getAll's allow-list and defaults (why: the inputschema package doc).
@@ -282,7 +292,8 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 			((k == "publishedFrom" || k == "publishedTo") && p.PublishedRange) || (k == "query" && p.Query) ||
 			(k == "hidden" && p.Hidden) || (k == "supportsGeneration" && p.SupportsGeneration) ||
 			(k == "isFeatured" && p.IsFeatured) || (k == "availability" && p.Availability) ||
-			(k == "pending" && p.Pending) || ((k == "poiOnly" || k == "minorOnly") && p.PoiMinorOnly) {
+			(k == "pending" && p.Pending) || ((k == "poiOnly" || k == "minorOnly") && p.PoiMinorOnly) ||
+			((k == "priceMin" || k == "priceMax") && p.Price) {
 			continue
 		}
 		// priceMax: 0 is a filter (free models only), and "" coerces to it, so any non-null priceMax
@@ -563,6 +574,21 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		}
 		in.Availability = s
 	}
+	// `priceMin` / `priceMax`, in the schema's key order.
+	if p.Price {
+		if v, ok := m["priceMin"]; ok {
+			if in.PriceMin, err = priceBound("priceMin", v); err != nil {
+				return nil, err
+			}
+		}
+		if v, ok := m["priceMax"]; ok {
+			n, err := priceBound("priceMax", v)
+			if err != nil {
+				return nil, err
+			}
+			in.PriceMax = &n
+		}
+	}
 	// getModelsRaw's first throw, after every schema check: Recently Added without a collection is
 	// Node's 400 (`Recently Added sort requires a collectionId`), never answered here.
 	if in.Sort == SortRecentlyAdded && in.CollectionID == 0 {
@@ -588,6 +614,54 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		return nil, fallback.New("input-hidePaid")
 	}
 	return in, nil
+}
+
+// maxPriceFilter is MAX_PRICE_FILTER (src/server/schema/model.schema.ts), the price bounds' maximum.
+const maxPriceFilter = 10_000_000
+
+// plainDigits is a string JS Number reads as the decimal integer it spells.
+var plainDigits = regexp.MustCompile(`^[0-9]+$`)
+
+// priceBound reads a present `priceMin` / `priceMax` through
+// numericString(z.number().int().min(0).max(MAX_PRICE_FILTER)): a string is JS `Number(val)` ("" is 0),
+// any other value goes to z.number as it is. Read here: a JSON number, "" and a string of decimal
+// digits, each an integer from 0 to maxPriceFilter (-0 is 0, as Node binds it). A value the schema
+// certainly refuses (null, a boolean, an array or object, a fraction, below 0, above the maximum, not
+// finite) is `input-price-invalid`: Node's ZodError 400, whose body this service does not write. Any
+// other string (blanks, a sign, a hex, exponent or fractional spelling, words) is
+// `input-price-unread`: JS Number may read it as a number this parser does not.
+func priceBound(key string, v any) (int, error) {
+	invalid := func() error {
+		return fallback.NewfSafe("input-price-invalid", fallback.Token(key), "%s %T", key, v)
+	}
+	var f float64
+	switch t := v.(type) {
+	case json.Number:
+		n, err := t.Float64()
+		if err != nil {
+			return 0, invalid() // beyond float64: JSON.parse reads ±Infinity, which z.number refuses
+		}
+		f = n
+	case string:
+		if t != "" && !plainDigits.MatchString(t) {
+			return 0, fallback.NewfSafe("input-price-unread", fallback.Token(key), "%s string", key)
+		}
+		if t != "" {
+			n, err := strconv.ParseFloat(t, 64)
+			if err != nil {
+				return 0, invalid() // a digit string beyond float64: Number reads Infinity
+			}
+			f = n
+		}
+	case nil, bool, []any, map[string]any:
+		return 0, invalid()
+	default:
+		return 0, fallback.NewfSafe("input-price-unread", fallback.Token(key), "%s %T", key, v)
+	}
+	if f != math.Trunc(f) || f < 0 || f > maxPriceFilter {
+		return 0, invalid()
+	}
+	return int(f), nil
 }
 
 // publishedDayPattern is publishedDateSchema's DATE_RE (src/shared/utils/published-range.ts): JS `\d`

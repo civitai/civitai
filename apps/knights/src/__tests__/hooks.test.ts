@@ -71,11 +71,14 @@ describe('knights access gate', () => {
     expect(await response.text()).toBe('game');
   });
 
-  it('keeps the cookie slot that signed the user in, so their session is relayed from it', async () => {
+  it('keeps the session token that signed the user in, for the Inquisitor to exchange', async () => {
     accessFor.mockResolvedValue('allow');
-    guardCheck.mockResolvedValue({ ...signedIn({ id: 1, isModerator: true }), slot: 'host' });
+    guardCheck.mockResolvedValue({
+      ...signedIn({ id: 1, isModerator: true }),
+      sessionToken: 'guard-session',
+    });
     const { locals } = await run('/play');
-    expect(locals.sessionSlot).toBe('host');
+    expect(locals.sessionToken).toBe('guard-session');
   });
 
   it('shows everyone else the not-open-yet page', async () => {

@@ -275,7 +275,7 @@ describe('removeCollectionItem authorization', () => {
 // A type-NULL collection holds items of every type, so `itemId` alone does not say which table it
 // is in; the caller's `type` does. A typed collection ignores the caller's `type`.
 describe('removeCollectionItem entity type', () => {
-  function arrange(collectionType: string | null) {
+  function arrange(collectionType: string | null, write: 'Public' | 'Private' = 'Private') {
     mockDbRead.$queryRaw.mockReset();
     mockDbRead.user.findFirst.mockResolvedValue({ id: AUTO_FEATURE_USER_ID });
     mockDbWrite.$queryRaw.mockReset();
@@ -286,7 +286,7 @@ describe('removeCollectionItem entity type', () => {
         {
           id: COLLECTION_ID,
           read: 'Public',
-          write: 'Private',
+          write,
           userId: COLLECTION_OWNER_ID,
           type: collectionType,
           mode: null,
@@ -303,12 +303,12 @@ describe('removeCollectionItem entity type', () => {
     return strings.map((chunk, i) => chunk + (i < values.length ? render(values[i]) : '')).join('');
   }
 
-  function removeAs(type?: string) {
+  function removeAs(type?: string, userId = COLLECTION_OWNER_ID) {
     return removeCollectionItem({
       collectionId: COLLECTION_ID,
       itemId: ITEM_ID,
       type,
-      userId: COLLECTION_OWNER_ID,
+      userId,
     } as never);
   }
 
@@ -324,6 +324,25 @@ describe('removeCollectionItem entity type', () => {
     expect(sqlOf(mockDbWrite.$queryRaw, 0)).toContain(
       `"collectionId" = ${COLLECTION_ID} AND "modelId" = ${ITEM_ID}`
     );
+    expect(mockDbWrite.collectionItem.deleteMany).toHaveBeenCalledWith({
+      where: { id: { in: [ITEM_ROW_ID] } },
+    });
+  });
+
+  // The caller's `type` picks the table ownership is read from, so it needs its own controls.
+  it('rejects an outsider on a write:Public type-NULL collection', async () => {
+    arrange(null, 'Public');
+
+    await expect(removeAs('Model', OUTSIDER_ID)).rejects.toThrow(/permission/i);
+    expect(mockDbWrite.collectionItem.deleteMany).not.toHaveBeenCalled();
+    expect(mockDbWrite.collectionItem.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('allows the item author to remove their entry from a type-NULL collection', async () => {
+    arrange(null, 'Public');
+
+    await expect(removeAs('Model', ITEM_AUTHOR_ID)).resolves.toMatchObject({ type: 'Model' });
+    expect(sqlOf(mockDbRead.$queryRaw, 1)).toContain(`FROM "Model" WHERE id = ${ITEM_ID}`);
     expect(mockDbWrite.collectionItem.deleteMany).toHaveBeenCalledWith({
       where: { id: { in: [ITEM_ROW_ID] } },
     });

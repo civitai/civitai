@@ -14,6 +14,7 @@ import { checkNotUpToDate } from '~/server/db/db-helpers';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
+import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
 import {
   applySessionScope,
   INSUFFICIENT_SCOPE_MESSAGE,
@@ -743,6 +744,7 @@ export function PublicEndpoint(
     // client still got its 200, at the cost of a thrown exception per preflight.
     // A preflight carries no body, so it needs no cache directive at all.
     if (addCorsHeaders(req, res, allowedMethods)) return;
+    if (await refusePreviewApiRequest(req, res)) return;
 
     // 🔴 `public, s-maxage` is a claim that ANY caller may be served this exact
     // body. Several routes on this wrapper resolve the session themselves and
@@ -794,6 +796,7 @@ export function AuthedEndpoint(
 
     if (!req.method || !allowedMethods.includes(req.method))
       return res.status(405).json({ error: 'Method not allowed' });
+    if (await refusePreviewApiRequest(req, res)) return;
 
     // allowBanned uses are pinned by authed-endpoint-ban-gate.test.ts.
     const session = allowBanned
@@ -852,6 +855,7 @@ export function MixedAuthEndpoint(
     // Below the preflight: an OPTIONS is never in `allowedMethods`, and a 405 fails it.
     if (!req.method || !allowedMethods.includes(req.method))
       return res.status(405).json({ error: 'Method not allowed' });
+    if (await refusePreviewApiRequest(req, res)) return;
 
     if (credentialed || requestVerifiedCrawler(req) !== null)
       res.setHeader('Cache-Control', PRIVATE_CACHE_CONTROL);

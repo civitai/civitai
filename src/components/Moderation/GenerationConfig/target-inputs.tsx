@@ -1,9 +1,22 @@
 import type { ComboboxProps } from '@mantine/core';
-import { Badge, Group, MultiSelect, Stack, TagsInput, Text } from '@mantine/core';
+import {
+  Anchor,
+  Badge,
+  CloseButton,
+  Group,
+  MultiSelect,
+  Paper,
+  Stack,
+  TagsInput,
+  Text,
+} from '@mantine/core';
 import { useMemo } from 'react';
 import { getBaseModelName, getBaseModelSelectData } from '@civitai/shared/basemodel2';
+import { NextLink } from '~/components/NextLink/NextLink';
 import { ecosystemByKey, ecosystems } from '~/shared/constants/basemodel.constants';
 import { workflowConfigByKey } from '~/shared/generation/config/workflows';
+import { chunkIds } from '~/utils/array-helpers';
+import { trpc } from '~/utils/trpc';
 
 /** Parse a TagsInput value (strings) into positive integers; returns the bad entries separately. */
 export function parseIds(values: string[] | undefined): { ids: number[]; invalid: string[] } {
@@ -33,6 +46,90 @@ type Targets = {
   modelVersionIds: (string | number)[];
 };
 
+// getModelVersionsByIdsInput caps `ids` at 50.
+const VERSION_LOOKUP_CHUNK = 50;
+
+function useVersionDetails(ids: number[]) {
+  const fingerprint = ids.join(',');
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- ids is rebuilt each render; compare by value
+  const chunks = useMemo(() => chunkIds(ids, VERSION_LOOKUP_CHUNK), [fingerprint]);
+  const queries = trpc.useQueries((t) =>
+    chunks.map((chunk) => t.modelVersion.getVersionsByIds({ ids: chunk }))
+  );
+  const byId = new Map(queries.flatMap((q) => q.data ?? []).map((v) => [v.id, v]));
+  return {
+    byId,
+    isLoading: queries.some((q) => q.isLoading),
+    isError: queries.some((q) => q.isError),
+  };
+}
+
+/** Each version as a one-line card: base model, model name (linked), version name. */
+function VersionList({ ids, onRemove }: { ids: number[]; onRemove?: (id: number) => void }) {
+  const { byId, isLoading, isError } = useVersionDetails(ids);
+
+  return (
+    <div className="flex min-w-0 flex-1 flex-wrap gap-1">
+      {ids.map((id) => {
+        const version = byId.get(id);
+        return (
+          <Paper
+            key={id}
+            withBorder
+            radius="sm"
+            px={6}
+            py={2}
+            className="flex min-w-0 max-w-full items-center gap-1.5"
+          >
+            {version ? (
+              <>
+                <Badge size="xs" variant="light" tt="none" fw={500} className="shrink-0">
+                  {version.baseModel}
+                </Badge>
+                <Anchor
+                  component={NextLink}
+                  href={`/models/${version.modelId}?modelVersionId=${id}`}
+                  target="_blank"
+                  size="xs"
+                  fw={600}
+                  className="min-w-0 truncate"
+                >
+                  {version.modelName}
+                </Anchor>
+                <Text size="xs" c="dimmed" truncate="end" className="min-w-0">
+                  {version.name}
+                </Text>
+              </>
+            ) : (
+              <Text size="xs" c={isLoading || isError ? 'dimmed' : 'red'}>
+                {isLoading ? 'Loading…' : isError ? 'Lookup failed' : 'Version not found'}
+              </Text>
+            )}
+            <Text size="xs" c="dimmed" className="shrink-0">
+              #{id}
+            </Text>
+            {onRemove && (
+              <CloseButton
+                size="xs"
+                className="-mr-1 shrink-0"
+                aria-label={`Remove version ${id}`}
+                onClick={() => onRemove(id)}
+              />
+            )}
+          </Paper>
+        );
+      })}
+    </div>
+  );
+}
+
+const targetBadges = (values: string[]) =>
+  values.map((value) => (
+    <Badge key={value} size="sm" variant="default" tt="none" fw={500}>
+      {value}
+    </Badge>
+  ));
+
 /** Every target, grouped by kind and named, for a read-only card. */
 export function TargetDetails({
   baseModels = [],
@@ -42,17 +139,27 @@ export function TargetDetails({
   emptyText,
 }: Targets & { emptyText: string }) {
   const groups = [
-    { label: 'Base models', values: baseModels.map(getBaseModelName) },
+    {
+      label: 'Base models',
+      count: baseModels.length,
+      content: targetBadges(baseModels.map(getBaseModelName)),
+    },
     {
       label: 'Ecosystems',
-      values: ecosystems.map((key) => ecosystemByKey.get(key)?.displayName ?? key),
+      count: ecosystems.length,
+      content: targetBadges(ecosystems.map((key) => ecosystemByKey.get(key)?.displayName ?? key)),
     },
     {
       label: 'Workflows',
-      values: workflows.map((key) => workflowConfigByKey.get(key)?.label ?? key),
+      count: workflows.length,
+      content: targetBadges(workflows.map((key) => workflowConfigByKey.get(key)?.label ?? key)),
     },
-    { label: 'Versions', values: modelVersionIds.map(String) },
-  ].filter((group) => group.values.length);
+    {
+      label: 'Versions',
+      count: modelVersionIds.length,
+      content: <VersionList ids={modelVersionIds.map(Number)} />,
+    },
+  ].filter((group) => group.count);
 
   if (!groups.length)
     return (
@@ -64,15 +171,11 @@ export function TargetDetails({
   return (
     <Stack gap={4}>
       {groups.map((group) => (
-        <Group key={group.label} gap={4} wrap="wrap">
+        <Group key={group.label} gap={4} wrap="wrap" align="flex-start">
           <Text size="xs" c="dimmed" w={72} className="shrink-0">
             {group.label}
           </Text>
-          {group.values.map((value) => (
-            <Badge key={value} size="sm" variant="default" tt="none" fw={500}>
-              {value}
-            </Badge>
-          ))}
+          {group.content}
         </Group>
       ))}
     </Stack>
@@ -153,6 +256,7 @@ export function TargetInputs({
 }) {
   const workflowOptions = useWorkflowOptions(value.workflows);
   const baseModelOptions = useBaseModelOptions(value.baseModels ?? []);
+  const versionIds = parseIds(value.modelVersionIds).ids;
 
   return (
     <>
@@ -200,6 +304,16 @@ export function TargetInputs({
         splitChars={[',', ' ']}
         clearable
       />
+      {versionIds.length > 0 && (
+        <VersionList
+          ids={versionIds}
+          onRemove={(id) =>
+            onChange({
+              modelVersionIds: value.modelVersionIds.filter((raw) => Number(raw.trim()) !== id),
+            })
+          }
+        />
+      )}
     </>
   );
 }

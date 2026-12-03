@@ -47,6 +47,7 @@ import {
   crucibleToFormValues,
   entryFeeRangeLabel,
   getCrucibleCostBreakdown,
+  getCrucibleBaseModelSelectData,
   getCrucibleEditableFields,
   getCrucibleUpdateChanges,
   getMaxCrucibleSeed,
@@ -106,7 +107,6 @@ import {
   isCustomPrizeDistribution,
   type CrucibleContentType,
 } from '~/shared/constants/crucible.constants';
-import { baseModelSelectData } from '~/shared/constants/basemodel.constants';
 import {
   CHALLENGE_CREATE_DAILY_LIMIT,
   describeActiveLimitsByTier,
@@ -129,10 +129,6 @@ import { trpc } from '~/utils/trpc';
 
 const InputContentRatingSelect = withController(ContentRatingSelect);
 
-const getCrucibleBaseModelSelectData = (contentType: CrucibleContentType) =>
-  baseModelSelectData.flatMap(({ items }) =>
-    items.filter(({ value }) => baseModelFitsCrucible(value, contentType))
-  );
 const InputModelVersionMultiSelect = withController(ModelVersionMultiSelect);
 const InputCrucibleImage = withController(CrucibleImageUpload);
 

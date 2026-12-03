@@ -148,7 +148,7 @@ function UserFolderPage() {
       </Group>
 
       {folder.counts.total === 0 ? (
-        <Text c="dimmed" ta="center" py="xl">
+        <Text c="dimmed" ta="center" py="xl" data-profile-panel>
           {folder.isOwner
             ? 'This folder is empty. Use Edit folder to add your work.'
             : 'This folder is empty.'}

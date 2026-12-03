@@ -1344,6 +1344,7 @@ export const ecosystemSupport: EcosystemSupport[] = [
   { ecosystemId: ECO.MiniMaxH3Image, supportType: 'training', modelTypes: loraOnly },
   // Fibo 2.0 - fine-tunes and LoRAs of `dev` apply to create only; edit runs the official weights.
   { ecosystemId: ECO.Fibo2, supportType: 'generation', modelTypes: checkpointAndLora },
+  { ecosystemId: ECO.Fibo2, supportType: 'training', modelTypes: loraOnly },
 
   // Kling - checkpoint only
   { ecosystemId: ECO.Kling, supportType: 'generation', modelTypes: checkpointOnly },

@@ -10,6 +10,7 @@ import { CreatorAnnouncementsEntry } from '~/components/Announcements/CreatorAnn
 import { useQueryCreatorAnnouncements } from '~/components/Announcements/creator-announcements.utils';
 import { ProfileNavigation } from '~/components/Profile/ProfileNavigation';
 import { ProfileSidebar } from '~/components/Profile/ProfileSidebar';
+import { ProfileCoverFill } from '~/components/Profile/ProfileCoverFill';
 import { shouldShowProfileMessage } from '~/components/Profile/profile.utils';
 import { DaysFromNow } from '~/components/Dates/DaysFromNow';
 import { CustomMarkdown } from '~/components/Markdown/CustomMarkdown';
@@ -85,20 +86,7 @@ export function ProfileHeader({ username }: { username: string }) {
                 {!safe ? (
                   <MediaHash {...image} style={{ width: '100%', height: '100%' }} />
                 ) : features.profileRedesign ? (
-                  // Fill the box so a cover wider than it doesn't leave bands above and below.
-                  // EdgeVideo ignores className, so the fill goes through style and wrapperProps.
-                  // transform-none undoes the `.coverImage > div` centring translate.
-                  <div className="absolute inset-0 transform-none">
-                    <EdgeMedia
-                      src={image.url}
-                      name={image.name ?? image.id.toString()}
-                      alt={image.name ?? undefined}
-                      type={image.type}
-                      width={Math.min(image.width ?? 1920, 1920)}
-                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                      wrapperProps={{ className: 'size-full' }}
-                    />
-                  </div>
+                  <ProfileCoverFill image={image} />
                 ) : (
                   <EdgeMedia
                     src={image.url}

@@ -1,4 +1,5 @@
 import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
+import { WITHHELD_RULE_TABLES_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -72,7 +73,10 @@ let primary: PGlite;
 beforeAll(async () => {
   replica = new PGlite();
   primary = new PGlite();
-  await Promise.all([replica.exec(SCHEMA), primary.exec(SCHEMA)]);
+  await Promise.all([
+    replica.exec(SCHEMA + WITHHELD_RULE_TABLES_SQL),
+    primary.exec(SCHEMA + WITHHELD_RULE_TABLES_SQL),
+  ]);
   const replicaRaw = pgliteRaw(replica);
   const primaryRaw = pgliteRaw(primary);
   dbMock.dbRead.$queryRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>

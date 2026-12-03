@@ -102,6 +102,13 @@ type Config struct {
 	// error, or a follow list whose fill failed: `'failed'`, no lead, nothing written), instead of the
 	// model-getall-personal-hot-lead-read-failed / -failed / user-follows-miss hand-backs.
 	ServePersonalLeadFailed bool
+	// ServePendingHeld is FEED_GO_GETALL_SERVE_PENDING_HELD (default off): the `pending` image read
+	// applies getImagesForModelVersion's review-hold rule (pendingImageQuery.Held).
+	ServePendingHeld bool
+	// HandBackPendingHeld is FEED_GO_GETALL_HANDBACK_PENDING_HELD (default off): with ServePendingHeld
+	// off, a `pending` page whose image read the rule changes (pendingImageQuery.heldDiffers) falls
+	// back, ReasonPendingHeld, instead of being answered without it.
+	HandBackPendingHeld bool
 }
 
 // Deps are model.getAll's collaborators.
@@ -163,6 +170,14 @@ type Viewer struct {
 	IsModerator bool
 	// CanSeeSongs is Node's canSeeSongs: a moderator, or the `music` flag is on for the viewer.
 	CanSeeSongs bool
+	// KeyUser: the viewer is an API key's user read without the owner's view (credentialViews: any key
+	// but a full-scope personal one; withModeratorRightsFor has already cleared IsModerator). As
+	// getModelsFeed reads such a key (modelFeedQueryOptions' `heldViewer: isSessionOrFullUserKey(ctx)`,
+	// getModelsRaw's `ownerView`): the owner's carve-outs of the taken-down, poi and minor clauses
+	// (ownerViewOrModerator) and of the showcase hold (`holdExempt`) are no one's; every other read of
+	// the user's id (hidden, followed, collections, excluded tags, metric privacy, the image filter) is
+	// the session's.
+	KeyUser bool
 }
 
 // Request is one call.
@@ -603,8 +618,8 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		}
 	}
 	// `!ids && !username && !user && !followed && !collectionId`: `ids` present at all, `[]` included,
-	// and `followed` signed out too. The page query reads it under Hide Paid (PageQuery.HidePrivate),
-	// the per-row transform for the versions it lists.
+	// and `followed` signed out too. The page query reads it under Hide Paid and a price range
+	// (PageQuery.HidePrivate), the per-row transform for the versions it lists.
 	hidePrivateModels := !in.HasIDs && in.Username == "" && in.User == "" && !in.Followed && in.CollectionID == 0
 	q := PageQuery{
 		Take: scope.take, Cursor: cursor, Sort: in.Sort, BrowsingLevel: level, ViewerID: viewerID,
@@ -622,7 +637,10 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		SearchIDs: searchIDs, Hidden: in.Hidden && viewerID != 0,
 		Availability: in.Availability, SupportsGeneration: in.SupportsGeneration, FeaturedModelIDs: featuredIDs,
 		Pending: in.Pending, PoiOnly: in.PoiOnly, MinorOnly: in.MinorOnly,
+		PriceMin: in.PriceMin, PriceMax: in.PriceMax,
 	}
+	// getModelsRaw's `ownerView` (modelFeedQueryOptions' heldViewer): false for a key user.
+	q.KeyUser = viewer != nil && viewer.KeyUser
 	if in.Period != "AllTime" && in.PeriodMode != "stats" {
 		q.PeriodCutoff = decreaseDate(now, in.Period)
 	}
@@ -1002,6 +1020,12 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 	if viewer != nil {
 		viewerID, isMod, canSeeSongs = viewer.ID, viewer.IsModerator, viewer.CanSeeSongs
 	}
+	// holdExempt (`heldViewer ? user : undefined`): the owner whose own showcase is not held; nobody for
+	// a key user.
+	holdExempt := viewerID
+	if viewer != nil && viewer.KeyUser {
+		holdExempt = 0
+	}
 	var versionIDs []int
 	for _, it := range items {
 		if !it.withheld() {
@@ -1014,8 +1038,15 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 	if len(versionIDs) > 0 {
 		if in.Pending {
 			// `if (input.pending)`: the uncached getImagesForModelVersion read, its tags only beside
-			// excluded tags (`include: excludedTagIds ? ['tags'] : undefined`).
-			images, err = pendingImages(ctx, d, pendingImageQuery{VersionIDs: versionIDs, ViewerID: viewerID, IsModerator: isMod, Level: level}, raw.excluded != nil)
+			// excluded tags (`include: excludedTagIds ? ['tags'] : undefined`), with `ownerSeesHeld:
+			// !!heldViewer` (a key user's read has no owner view).
+			q := pendingImageQuery{VersionIDs: versionIDs, ViewerID: viewerID, IsModerator: isMod, Level: level,
+				Held: d.Config.ServePendingHeld, OwnerSeesHeld: viewer != nil && !viewer.KeyUser}
+			if !q.Held && d.Config.HandBackPendingHeld && q.heldDiffers() {
+				// Without the rule this read would answer otherwise than the app: hand it back.
+				return nil, fallback.New(ReasonPendingHeld)
+			}
+			images, err = pendingImages(ctx, d, q, raw.excluded != nil)
 		} else {
 			images, err = d.Sources.VersionImages(ctx, versionIDs)
 		}
@@ -1028,7 +1059,7 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 			if levels, err = showcaseHeldLevels(ctx, d.holdGallery(), items); err != nil {
 				return nil, err
 			}
-			images = holdForViewer(images, items, levels, viewerID)
+			images = holdForViewer(images, items, levels, holdExempt)
 		}
 	}
 	// sameVersionOnly: `!!input.baseModels?.length || !!input.hidePaid`.
@@ -1042,7 +1073,7 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 				return nil, err
 			}
 		}
-		covers = holdCovers(covers, items, levels, viewerID)
+		covers = holdCovers(covers, items, levels, holdExempt)
 	}
 
 	// Metric privacy: the owners' defaults (read with the page), then the memberships of the owners

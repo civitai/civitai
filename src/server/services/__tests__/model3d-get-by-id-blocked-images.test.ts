@@ -130,6 +130,85 @@ describe('getModel3DById images held by a rule', () => {
     expect(await asModerator('csam')).toBeNull();
   });
 
+  const modelWith = (image: typeof heldImage) =>
+    dbMock.dbRead.model3D.findUnique.mockResolvedValue({
+      id: 9,
+      userId: UPLOADER,
+      status: Model3DStatus.Published,
+      deletedAt: null,
+      thumbnailImage: image,
+      sourceImage: image,
+      tags: [],
+    } as never);
+
+  it.each([
+    ['a stranger', { id: 6 }],
+    ['a signed-out viewer', undefined],
+  ])(
+    '🔴 are withheld from %s under any hold, on the page and on a feed card',
+    async (_who, user) => {
+      // 'poi' is not owner-hidden: it fails if the rule narrows to the owner-hidden holds.
+      for (const needsReview of ['csam', 'poi']) {
+        const image = { ...heldImage, needsReview };
+        modelWith(image);
+        dbMock.dbRead.model3DReview.findUnique.mockResolvedValue(null as never);
+        const model = await getModel3DById({ id: 9, user: user as never, asOwner: !!user });
+        expect([needsReview, model.thumbnailImage, model.sourceImage]).toEqual([
+          needsReview,
+          null,
+          null,
+        ]);
+
+        dbMock.dbRead.model3D.findMany.mockResolvedValue([
+          { id: 9, userId: UPLOADER, thumbnailImage: image, tags: [] },
+        ] as never);
+        const [card] = await getModel3DFeedItemsByIds({
+          ids: [9],
+          user: user as never,
+          asOwner: !!user,
+        });
+        expect([needsReview, card.thumbnailImage]).toEqual([needsReview, null]);
+      }
+    }
+  );
+
+  // Decision (civitai/civitai#11442): one hold is its uploader's only; moderators review it on
+  // the dedicated surfaces, not here. Every other hold reaches the uploader and moderators.
+  it.each([
+    ['csam', [true, false, false, false, false]],
+    ['minor', [true, true, false, false, false]],
+    ['poi', [true, true, false, false, false]],
+    ['appeal', [true, true, false, false, false]],
+  ] as const)(
+    '🔴 a %s hold reaches [uploader, moderator, moderator on an app token, stranger, signed-out] as pinned',
+    async (needsReview, expected) => {
+      modelWith({ ...heldImage, needsReview } as typeof heldImage);
+      dbMock.dbRead.model3DReview.findUnique.mockResolvedValue(null as never);
+      const moderator = { id: 6, isModerator: true };
+      const viewers = [
+        { user: { id: UPLOADER }, asOwner: true, asModerator: false },
+        { user: moderator, asOwner: true, asModerator: true },
+        { user: moderator, asOwner: false, asModerator: false },
+        { user: { id: 6 }, asOwner: true, asModerator: false },
+        { user: undefined, asOwner: false, asModerator: false },
+      ];
+      const shown = [];
+      for (const { user, ...view } of viewers) {
+        const model = await getModel3DById({ id: 9, user: user as never, ...view });
+        shown.push(model.thumbnailImage !== null && model.sourceImage !== null);
+      }
+      expect([needsReview, shown]).toEqual([needsReview, expected]);
+    }
+  );
+
+  it('are shown to a stranger once no review holds them (control)', async () => {
+    modelWith({ ...heldImage, needsReview: null as never });
+    dbMock.dbRead.model3DReview.findUnique.mockResolvedValue(null as never);
+    const model = await getModel3DById({ id: 9, user: { id: 6 } as never, asOwner: true });
+    expect(model.thumbnailImage).toMatchObject({ id: 2 });
+    expect(model.sourceImage).toMatchObject({ id: 2 });
+  });
+
   const expectHeldOnly = (images: unknown) => {
     expect(JSON.stringify(images)).not.toMatch(/csam|ruleId|ruleReason|blockPublishedAppId/i);
     expect(JSON.stringify(images)).toContain('"needsReview":"review"');
@@ -169,6 +248,27 @@ describe('getModel3DById images held by a rule', () => {
     expectHeldOnly(items[0].images);
   });
 
+  it("come back from a write as null without the owner's view", async () => {
+    dbMock.dbWrite.model3D.findUnique.mockResolvedValue({
+      id: 9,
+      userId: UPLOADER,
+      status: Model3DStatus.Published,
+      deletedAt: null,
+    } as never);
+    dbMock.dbWrite.model3D.update.mockResolvedValue({
+      id: 9,
+      userId: UPLOADER,
+      thumbnailImage: heldImage,
+      sourceImage: heldImage,
+    } as never);
+    const updated = await unpublishModel3D({
+      input: { id: 9 } as never,
+      user: { id: UPLOADER } as never,
+      asOwner: false,
+    });
+    expect([updated.thumbnailImage, updated.sourceImage]).toEqual([null, null]);
+  });
+
   it('come back from a write with only that they are held', async () => {
     dbMock.dbWrite.model3D.findUnique.mockResolvedValue({
       id: 9,
@@ -185,6 +285,7 @@ describe('getModel3DById images held by a rule', () => {
     const updated = await unpublishModel3D({
       input: { id: 9 } as never,
       user: { id: UPLOADER } as never,
+      asOwner: true,
     });
     expectHeldOnly([updated.thumbnailImage, updated.sourceImage]);
   });
@@ -226,6 +327,11 @@ describe("a moderator's write to another user's 3D model", () => {
   it('returns its images under a minor hold, never under a csam hold', async () => {
     expect(await returnedIds('minor')).toEqual([2, 3]);
     expect(await returnedIds('csam')).toEqual([null, null]);
+  });
+
+  it('returns its images under every other hold (civitai/civitai#11442)', async () => {
+    expect(await returnedIds('poi')).toEqual([2, 3]);
+    expect(await returnedIds('appeal')).toEqual([2, 3]);
   });
 });
 
@@ -293,6 +399,19 @@ describe.each(['getById', 'getInfinite'] as const)(
       const moderator = { id: 6, isModerator: true };
       expect(await thumbnailId(moderator, 'minor', false)).toBe(2);
       expect(await thumbnailId(moderator, 'minor', true)).toBeNull();
+    });
+
+    it('keeps every hold but one for a moderator on a session, none on an app token', async () => {
+      const moderator = { id: 6, isModerator: true };
+      for (const needsReview of ['poi', 'appeal', 'csam']) {
+        const onSession = await thumbnailId(moderator, needsReview, false);
+        const onAppToken = await thumbnailId(moderator, needsReview, true);
+        expect([needsReview, onSession, onAppToken]).toEqual([
+          needsReview,
+          needsReview === 'csam' ? null : 2,
+          null,
+        ]);
+      }
     });
   }
 );

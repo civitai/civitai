@@ -58,8 +58,25 @@ describe('expandTitleTemplate', () => {
 });
 
 describe('groupIntoPosts', () => {
-  it('fills groups in order and keeps the remainder', () => {
+  it('spreads the images evenly over the fewest posts, in order', () => {
     expect(groupIntoPosts([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]]);
+    expect(groupIntoPosts([1, 2, 3, 4, 5, 6, 7], 5)).toEqual([
+      [1, 2, 3, 4],
+      [5, 6, 7],
+    ]);
+    const sizes = groupIntoPosts(
+      Array.from({ length: 22 }, (_, i) => i),
+      10
+    ).map((group) => group.length);
+    expect(sizes).toEqual([8, 7, 7]);
+  });
+
+  it('keeps full posts when the count divides evenly, and nothing for no images', () => {
+    expect(groupIntoPosts([1, 2, 3, 4], 2)).toEqual([
+      [1, 2],
+      [3, 4],
+    ]);
+    expect(groupIntoPosts([], 4)).toEqual([]);
   });
 
   it('treats a size under one as one per post', () => {

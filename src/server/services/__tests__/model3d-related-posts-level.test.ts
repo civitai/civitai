@@ -207,6 +207,21 @@ describe('getModel3DRelatedPosts', () => {
     ).toBe(false);
   });
 
+  it("shows the owner their own held cover only with the owner's view", async () => {
+    const ownCover = async (asOwner: boolean) => {
+      const { items } = await getModel3DRelatedPosts({
+        input: { model3dId: MODEL3D, limit: 50 },
+        user: { id: OWNER } as never,
+        browsingLevel: allBrowsingLevelsFlag,
+        asOwner,
+      });
+      return items.find((p) => p.id === 7)?.images[0]?.nsfwLevel ?? null;
+    };
+    // Post 7's one image is the owner's, under a csam hold.
+    expect(await ownCover(true)).toBe(PG);
+    expect(await ownCover(false)).toBe(null);
+  });
+
   it('pages through what the viewer may see', async () => {
     const a = await page(undefined, publicBrowsingLevelsFlag, { limit: 2 });
     expect(a.items.map((p) => p.id)).toEqual([13, 4]);

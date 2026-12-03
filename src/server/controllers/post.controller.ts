@@ -798,13 +798,11 @@ export const addResourceToPostImageHandler = async ({
 
 export const removeResourceFromPostImageHandler = async ({
   input,
-  ctx,
 }: {
   input: RemoveResourceFromPostImageInput;
-  ctx: ProtectedContext;
 }) => {
   try {
-    return await removeResourceFromPostImage({ ...input, user: ctx.user });
+    return await removeResourceFromPostImage(input);
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
@@ -826,6 +824,7 @@ export const reorderPostImagesHandler = async ({
       user: ctx.user,
       servableLevels: requestServableLevels(ctx),
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
+      asModerator: actsAsModerator(ctx),
     });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
