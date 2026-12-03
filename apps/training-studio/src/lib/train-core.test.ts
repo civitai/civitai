@@ -993,16 +993,20 @@ describe('mature charge: Blue first, never Green', () => {
         { air: 'urn:air:other:blob:civitai:blob@safe-1', caption: 'a' },
         { air: 'urn:air:other:blob:civitai:blob@spicy-2', caption: 'b' },
       ];
-      await expect(
-        submitTrainingBatch(
-          client,
-          [
-            { ...baseRun(), items, currencies: ['blue', 'green'] },
-            { ...baseRun(), epochs: 12, items, currencies: ['blue', 'green'] },
-          ],
-          { checkText }
-        )
-      ).rejects.toBeInstanceOf(MatureRepriceError);
+      const err = await submitTrainingBatch(
+        client,
+        [
+          { ...baseRun(), items, currencies: ['blue', 'green'] },
+          { ...baseRun(), epochs: 12, items, currencies: ['blue', 'green'] },
+        ],
+        { checkText }
+      ).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(MatureRepriceError);
+      // So the Data step can mark the image the server counted, whatever its tile said.
+      expect((err as MatureRepriceError).ratings).toEqual({
+        verdicts: {},
+        levels: { [items[0].air]: 'PG', [items[1].air]: 'R' },
+      });
       expect(submitWorkflow.mock.calls.length).toBe(before);
       expect(headBlob).toHaveBeenCalledTimes(2);
       for (const [args] of headBlob.mock.calls) expect(args.query?.workflowId).toBeUndefined();

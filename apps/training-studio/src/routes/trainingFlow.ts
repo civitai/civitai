@@ -358,13 +358,27 @@ export function setVerdicts(images: Img[], verdicts: Record<string, boolean> | u
   return changed;
 }
 
-/** Apply a v2 rating answer: set its verdicts on `images` in place, and return Review's count unless
- *  the answer says Review should keep its own (null). */
+/** Set each upload rating the server read (X-NSFW-Level) on the image it names, in place like
+ *  `setVerdicts`, so the Data step counts the images the server's mature count did. */
+export function setLevels(images: Img[], levels: Record<string, string> | undefined) {
+  for (const img of images) {
+    const level = img.blobId !== undefined ? levels?.[img.blobId] : undefined;
+    if (typeof level === 'string') img.nsfwLevel = level;
+  }
+}
+
+/** Apply a v2 rating answer: set its verdicts and upload ratings on `images` in place, and return
+ *  Review's count unless the answer says Review should keep its own (null). */
 export function applyRatingAnswer(
   images: Img[],
-  answer: { matureCount: number | null; verdicts?: Record<string, boolean> }
+  answer: {
+    matureCount: number | null;
+    verdicts?: Record<string, boolean>;
+    levels?: Record<string, string>;
+  }
 ): number | undefined {
   setVerdicts(images, answer.verdicts);
+  setLevels(images, answer.levels);
   return answer.matureCount ?? undefined;
 }
 

@@ -38,5 +38,6 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     matureCount: count.failed > 0 ? null : count.mature,
     unrated: count.images - count.rated,
     verdicts: count.verdicts,
+    levels: count.levels,
   } satisfies DatasetRatingCount);
 };

@@ -1366,6 +1366,18 @@ describe('v2 verdicts on tiles', () => {
     // An answer from a server without verdicts changes nothing, rather than throwing.
     expect(applyRatingAnswer([tile], { matureCount: 1 })).toBe(1);
   });
+
+  // The reported mismatch: the server counted 3 mature images, the Data step's Mature view showed 0.
+  it('an image the server counted mature by its upload rating counts mature on its tile too', () => {
+    const [unrated, pg, verdict] = [img('a', undefined), img('b', 'pg'), img('c', 'pg')];
+    applyRatingAnswer([unrated, pg, verdict], {
+      matureCount: 3,
+      verdicts: { c: true },
+      levels: { a: 'r', b: 'x', c: 'pg' },
+    });
+    expect([unrated, pg, verdict].filter(isImgMature)).toHaveLength(3);
+    expect(imgRatingLabel(pg)).toBe('X');
+  });
 });
 
 describe('dataset batches', () => {

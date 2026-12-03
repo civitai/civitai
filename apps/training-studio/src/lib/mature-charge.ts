@@ -30,17 +30,26 @@ export function matureSpend(args: {
   return { amount: price - Math.max(0, blue), currency, uncertain: false };
 }
 
+/** Per blob id: the stored v2 verdict, and the upload rating (X-NSFW-Level). */
+export interface DatasetBlobRatings {
+  verdicts: Record<string, boolean>;
+  levels: Record<string, string>;
+}
+
 /** The server rated a dataset mature that the client priced as not mature, on a charge that would spend
  *  Green: nothing was charged, and the client reprices it (Yellow, not Green) before the user starts again. */
 export class MatureRepriceError extends Error {
   readonly matureCount: number;
-  constructor(matureCount: number) {
+  readonly ratings: DatasetBlobRatings;
+  /** `ratings` is what the server counted by, so the Data step can show the same images it counted. */
+  constructor(matureCount: number, ratings: DatasetBlobRatings = { verdicts: {}, levels: {} }) {
     super(
       `This dataset has ${matureCount} mature image${
         matureCount === 1 ? '' : 's'
       }, which Green Buzz can't pay for, so anything beyond your Blue Buzz is charged in Yellow. Nothing was charged; check the price and start again.`
     );
     this.matureCount = matureCount;
+    this.ratings = ratings;
   }
 }
 
