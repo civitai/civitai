@@ -4,7 +4,7 @@ import "testing"
 
 // FEED_GO_V1_MODELS_ID_SERVE_ORIGIN_PREFLIGHT is off unless set to a true value, turns on no other
 // switch, and is refused without FEED_GO_V1_MODELS_SERVE_ORIGIN (the block-app allow-list decision it
-// reads). Red before the change: it was not read.
+// reads). A wiring guard: it landed with the switch, so it was never run against code without it.
 func TestLoadV1ModelsIDServeOriginPreflight(t *testing.T) {
 	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
 		t.Setenv("FEED_GO_V1_MODELS_SERVE_ORIGIN", "")
