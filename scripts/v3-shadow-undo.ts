@@ -1,4 +1,4 @@
-// Undo one V3 shadow producer run: deletes every prediction it recorded under one sourceRef, from label_store (in
+// Undo one V3 shadow producer run on one surface: deletes every prediction it recorded under one sourceRef, from label_store (in
 // batches of 5000, through label_store.delete_predictions) and from the V3 ClickHouse table, then reads both back
 // until they hold none of its rows. Exits 1 if either still does after 10 minutes (a ClickHouse DELETE completes
 // asynchronously).
@@ -6,7 +6,7 @@
 // Usage (dry run: counts only, deletes nothing):
 //   V3_UNDO_DATABASE_URL=postgres://...primary... \
 //   CLICKHOUSE_HOST=... CLICKHOUSE_USERNAME=... CLICKHOUSE_PASSWORD=... \
-//   pnpm exec tsx scripts/v3-shadow-undo.ts --source-ref '<head>@<sha>'
+//   pnpm exec tsx scripts/v3-shadow-undo.ts --source-ref '<head>@<sha>/<surface>'
 // Add --confirm to delete.
 
 import { setTimeout as sleep } from 'timers/promises';
@@ -14,7 +14,11 @@ import { createClient } from '@clickhouse/client';
 import { Kysely, PostgresDialect, sql } from 'kysely';
 import { Pool } from 'pg';
 import type { DB } from '@civitai/db-schema/kysely';
-import { V3_CLICKHOUSE_TABLE, V3_DELETE_BATCH } from '@civitai/db-queries/v3-shadow';
+import {
+  V3_CLICKHOUSE_TABLE,
+  V3_DELETE_BATCH,
+  V3_SOURCE_REF_PATTERN,
+} from '@civitai/db-queries/v3-shadow';
 
 const READ_BACK_TIMEOUT_MS = 10 * 60 * 1000;
 const POLL_MS = 10_000;
@@ -28,8 +32,8 @@ async function main() {
   const sourceRef = arg('--source-ref');
   const confirm = process.argv.includes('--confirm');
   const databaseUrl = process.env.V3_UNDO_DATABASE_URL;
-  if (!sourceRef || !/^[a-z][a-z0-9_]*@[0-9a-f]{12}$/.test(sourceRef))
-    throw new Error('--source-ref <head>@<sha> is required');
+  if (!sourceRef || !V3_SOURCE_REF_PATTERN.test(sourceRef))
+    throw new Error('--source-ref <head>@<sha>/<surface> is required');
   if (!databaseUrl) throw new Error('V3_UNDO_DATABASE_URL is required');
 
   const db = new Kysely<DB>({

@@ -369,6 +369,16 @@ describe('the V3 deletes and feeds', () => {
     expect(await predictionChanges()).toEqual(['v3.s1.head', 'image.sexual_prompt']);
   });
 
+  it("delete_predictions undoes one surface's run and leaves another surface on the same head", async () => {
+    await submit(IMAGE, 'v3.uploads.rating', 'rating@abcdef012345/uploads');
+    await submit(IMAGE, 'v3.training.rating', 'rating@abcdef012345/training');
+    await db.pg.query(`SELECT label_store.delete_predictions('rating@abcdef012345/uploads', 5000)`);
+    const left = (await predictions()).filter((p) => p.sourceRef.startsWith('pipeline:rating'));
+    expect(left).toEqual([
+      { sourceRef: 'pipeline:rating@abcdef012345/training', question: 'v3.training.rating' },
+    ]);
+  });
+
   it('delete_predictions refuses a limit outside 1-5000', async () => {
     await expect(
       db.pg.query(`SELECT label_store.delete_predictions('run-a', 5001)`)

@@ -2,7 +2,9 @@ import { createHash } from 'crypto';
 import {
   submitV3Prediction,
   V3_CLICKHOUSE_TABLE,
+  V3_SOURCE_REF_PATTERN,
   v3ProducerCanWrite,
+  v3SourceRef,
   v3SubjectRoute,
   type V3Prediction,
   type V3SubjectType,
@@ -198,7 +200,9 @@ export function defineV3Producer(def: V3ProducerDef, deps: V3ProducerDeps = defa
     throw new Error(`V3 producer sha "${def.sha}" is not 12 hex`);
 
   const question = v3QuestionKey(def.surface, def.head);
-  const sourceRef = `${def.head}@${def.sha}`;
+  const sourceRef = v3SourceRef(def.head, def.sha, def.surface);
+  if (!V3_SOURCE_REF_PATTERN.test(sourceRef))
+    throw new Error(`V3 producer source ref "${sourceRef}" is not <head>@<sha>/<surface>`);
   const count = (stage: 'submit' | 'callback' | 'write', result: string) =>
     v3ShadowCounter.inc({ producer: def.name, stage, result });
   const config = createTtlMemo(
@@ -307,7 +311,7 @@ export function defineV3Producer(def: V3ProducerDef, deps: V3ProducerDeps = defa
       contentHash: row.contentHash,
       question,
       value: row.value,
-      modelRef: sourceRef,
+      modelRef: `${def.head}@${def.sha}`,
       sourceRef,
       predictedAt: row.predictedAt,
       confidence: row.confidence,

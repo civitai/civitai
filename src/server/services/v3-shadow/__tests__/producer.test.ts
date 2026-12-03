@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { V3_SOURCE_REF_PATTERN } from '@civitai/db-queries/v3-shadow';
 import { FLIPT_FEATURE_FLAGS } from '~/server/flipt/client';
 import { createLuaRedis } from '~/server/utils/__tests__/redis-lua-harness';
 import {
@@ -147,7 +148,7 @@ describe('write', () => {
         question: 'v3.test_surface.rating',
         value: 'pg13',
         modelRef: 'rating@abcdef012345',
-        sourceRef: 'rating@abcdef012345',
+        sourceRef: 'rating@abcdef012345/test_surface',
         predictedAt: ROW.predictedAt,
         confidence: 0.9,
         scores: { pg13: 0.9, r: 0.1 },
@@ -156,7 +157,7 @@ describe('write', () => {
     ]);
     expect(calls.insert).toEqual([
       {
-        sourceRef: 'rating@abcdef012345',
+        sourceRef: 'rating@abcdef012345/test_surface',
         subjectType: 'image',
         subjectId: '501',
         question: 'v3.test_surface.rating',
@@ -204,6 +205,23 @@ describe('write', () => {
     expect(calls.insert).toEqual([]);
   });
 
+  it('differs per surface on one head, in label_store and ClickHouse, so one surface undoes alone', async () => {
+    const refs: string[] = [];
+    for (const surface of ['uploads', 'training']) {
+      const { deps, calls } = fakes();
+      await defineV3Producer({ ...DEF, surface }, deps).write(ROW);
+      const submitted = calls.submit as { sourceRef: string; modelRef: string }[];
+      const inserted = calls.insert as { sourceRef: string }[];
+      expect(inserted[0].sourceRef).toBe(submitted[0].sourceRef);
+      expect(submitted[0].modelRef).toBe('rating@abcdef012345');
+      refs.push(submitted[0].sourceRef);
+    }
+    expect(refs).toEqual(['rating@abcdef012345/uploads', 'rating@abcdef012345/training']);
+    // The undo script takes nothing narrower or wider than one surface's run.
+    expect(refs.every((r) => V3_SOURCE_REF_PATTERN.test(r))).toBe(true);
+    expect(V3_SOURCE_REF_PATTERN.test('rating@abcdef012345')).toBe(false);
+  });
+
   it.each(['restricted', 'restricted_x', 'a failed route read'])(
     'deletes the ClickHouse row it just wrote when the subject is no longer general (%s)',
     async (route) => {
@@ -220,7 +238,7 @@ describe('write', () => {
         {
           subjectType: 'image',
           subjectId: '501',
-          sourceRef: 'rating@abcdef012345',
+          sourceRef: 'rating@abcdef012345/test_surface',
           question: 'v3.test_surface.rating',
         },
       ]);

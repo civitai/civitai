@@ -7,6 +7,14 @@ import type { DB } from '@civitai/db-schema/kysely';
 /** The ClickHouse table every V3 prediction is mirrored to (src/server/clickhouse/migrations/2026-12-04-v3-shadow-predictions.sql). */
 export const V3_CLICKHOUSE_TABLE = 'v3ShadowPredictions';
 
+/**
+ * A producer's run id in both stores: `<head>@<sha>/<surface>`. Surfaces share a head, so the surface keeps one
+ * surface's undo off another's rows.
+ */
+export const v3SourceRef = (head: string, sha: string, surface: string) =>
+  `${head}@${sha}/${surface}`;
+export const V3_SOURCE_REF_PATTERN = /^[a-z][a-z0-9_]*@[0-9a-f]{12}\/[a-z][a-z0-9_]*$/;
+
 /** At most this many rows per delete call, as the routines enforce. */
 export const V3_DELETE_BATCH = 5000;
 

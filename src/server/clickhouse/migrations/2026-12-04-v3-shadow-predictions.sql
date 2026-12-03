@@ -11,7 +11,7 @@
 
 CREATE TABLE IF NOT EXISTS default.v3ShadowPredictions
 (
-  sourceRef String,                    -- '<head>@<sha>'
+  sourceRef String,                    -- '<head>@<sha>/<surface>'
   subjectType LowCardinality(String),  -- 'image', 'training_entry', '<domain>_text'
   subjectId String,
   question LowCardinality(String),     -- 'v3.<surface>.<head>'
