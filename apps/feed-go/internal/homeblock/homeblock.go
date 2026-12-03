@@ -19,6 +19,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
+	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/jspack"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
@@ -166,28 +167,34 @@ func readRow(ctx context.Context, db Querier, id int) (homeBlockRow, bool, error
 
 // Serve answers the call as getHomeBlockById does on the shared entry's hit, as the superjson value
 // the procedure returns: `{ ...cachedHomeBlock, ...homeBlock, metadata }` (getHomeBlockCached), the
-// cached block with the row's own members laid over it in place and the row's metadata. It answers
-// only when every viewer would get the same answer and the entry is there; every other case is a
-// fallback, each under its own reason, in getHomeBlockById's order:
+// cached block with the row's own members laid over it in place and the RESOLVED metadata (a clone's
+// source's, resolveHomeBlockSource). It answers only when every viewer would get the same answer and
+// every entry it reads is there; every other case is a fallback, each under its own reason, in
+// getHomeBlockById's order:
 //
 //   - `home-block-row-miss` (no row on the replica: Node then asks the primary), `home-block-row-failed`;
-//   - `home-block-source`: a clone (sourceId) resolves its metadata from the system block's;
-//   - `home-block-metadata`: a metadata that is not an object (Node reads null as `{}`);
+//   - a clone's metadata (resolveSource): `home-block-source-miss`, `home-block-source-stale`,
+//     `home-block-source-failed`, `home-block-source-decode`;
+//   - `home-block-metadata`: a metadata that is not an object (Node reads a row's null as `{}`);
 //   - `home-block-gated`: a `featureFlag` member (any value: isHomeBlockGated tests `!== undefined`) or
 //     an Event block: canViewHomeBlock decides per viewer, and the controller keeps it off the edge;
 //   - `home-block-announcement` (the controller keeps it off the edge), `home-block-cosmetic-shop` (its
 //     entry is a section, read with a rotation and never measured a hit), `home-block-type` (Social has
 //     no identifier, and any other type is unknown here);
-//   - `home-block-collection-audience`: a Collection block not owned by the system user. Only
-//     blockUserId -1 is `shared` whatever the viewer without a read (getCollectionBlockAudience); a
-//     user's block reads the collection, and can be answered for one viewer only;
+//   - `home-block-collection-audience`: a Collection block neither owned by the system user nor a clone
+//     of a system block. Only blockUserId -1 (a system block, or `fromSystem`) is `shared` whatever the
+//     viewer without a read (getCollectionBlockAudience); a user's own block reads the collection, and
+//     can be answered for one viewer only;
 //   - `home-block-identifier`: no identifier, or one this service does not spell as Node's String() does;
 //   - `home-block-cache-failed` (Node reads a failed read as a miss and builds the block),
 //     `home-block-cache-miss` (Node builds and writes the entry: never done here),
 //     `home-block-cache-decode` (not msgpack, or not an object: Node evicts it, or spreads a scalar);
 //   - `home-block-value`: a value in the answer superjson would write otherwise than this service
-//     (see wireValue);
-//   - `home-block-shop-rotation`: an entry holding a shop section on a block whose metadata rotates it.
+//     (see wireValue).
+//
+// The shop-section rotation (a CosmeticShop block with `random`) needs no check: CosmeticShop is handed
+// back before the entry is read, and the entry's key carries the type, so no other type's entry holds
+// a section.
 func Serve(ctx context.Context, d *Deps, req Request) (any, error) {
 	r, found, err := readRow(ctx, d.Replica, req.ID)
 	if err != nil {
@@ -196,17 +203,20 @@ func Serve(ctx context.Context, d *Deps, req Request) (any, error) {
 	if !found {
 		return nil, fallback.New("home-block-row-miss")
 	}
+	var metadata jspack.Obj
+	fromSystem := false
 	if r.sourceID != nil {
-		return nil, fallback.New("home-block-source")
-	}
-	metadata, err := rowMetadata(r.metadata)
-	if err != nil {
+		if metadata, err = d.resolveSource(ctx, *r.sourceID); err != nil {
+			return nil, err
+		}
+		fromSystem = true
+	} else if metadata, err = rowMetadata(r.metadata); err != nil {
 		return nil, err
 	}
 	if _, flagged := metadata.Get("featureFlag"); flagged || r.typ == "Event" {
 		return nil, fallback.New("home-block-gated")
 	}
-	identifier, err := blockIdentifier(r, metadata)
+	identifier, err := blockIdentifier(r, metadata, fromSystem)
 	if err != nil {
 		return nil, err
 	}
@@ -226,23 +236,82 @@ func Serve(ctx context.Context, d *Deps, req Request) (any, error) {
 	if !isObj {
 		return nil, fallback.Newf("home-block-cache-decode", "a %T entry", decoded)
 	}
-	block := spread(cached, jspack.O(
+	var sourceID any
+	if r.sourceID != nil {
+		sourceID = float64(*r.sourceID)
+	}
+	return wireValue(spread(cached, jspack.O(
 		"id", float64(r.id),
 		"metadata", metadata,
 		"type", r.typ,
 		"userId", float64(r.userID),
-		"sourceId", nil,
-	))
-	if section, _ := block.Get("cosmeticShopSection"); truthy(section) {
-		if rotation, _ := metadata.Get("cosmeticShopSection"); rotation != nil {
-			if o, ok := rotation.(jspack.Obj); ok {
-				if random, _ := o.Get("random"); truthy(random) {
-					return nil, fallback.New("home-block-shop-rotation")
-				}
-			}
-		}
+		"sourceId", sourceID,
+	)))
+}
+
+// keySystemMetadata is REDIS_KEYS.CACHES.HOME_BLOCKS_SYSTEM: getSystemBlockMetadata's fetchThroughCache
+// entry, `{ data, cachedAt }`, data every system block's metadata by id (written uncompressed).
+const keySystemMetadata = "packed:caches:home-blocks-system"
+
+// systemMetadataTTL is getSystemBlockMetadata's fetchThroughCache ttl (CacheTTL.sm).
+const systemMetadataTTL = 180 * time.Second
+
+func (d *Deps) now() time.Time {
+	if d.Now != nil {
+		return d.Now()
 	}
-	return wireValue(block)
+	return clock.Now()
+}
+
+// resolveSource is resolveHomeBlockSource for a clone of sourceID, read only: the source's metadata
+// from getSystemBlockMetadata's entry as fetchThroughCache answers a fresh hit (one GET, never a write,
+// never the database). Every other case is handed back:
+//
+//   - `home-block-source-failed`: the read failed (Node then reads the database);
+//   - `home-block-source-decode`: not msgpack, not an object, `data` absent or undefined, `cachedAt`
+//     not a number (fetchThroughCache refetches each), or a `data` that is not an object (Node's lookup
+//     on null throws);
+//   - `home-block-source-stale`: `now - ttl*1000 > cachedAt`: fetchThroughCache refreshes it from the
+//     database (or, losing the lock, serves it), so the answer depends on a refresh this service does not
+//     make;
+//   - `home-block-source-miss`: no entry, or no truthy metadata for the source in it (Node then reads the
+//     source row, `userId: -1`, from the replica);
+//   - `home-block-metadata`: a source metadata that is not an object.
+func (d *Deps) resolveSource(ctx context.Context, sourceID int) (jspack.Obj, error) {
+	raw, err := d.Cache.Get(ctx, d.Prefix+keySystemMetadata).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return nil, fallback.New("home-block-source-miss")
+	}
+	if err != nil {
+		return nil, fallback.Wrap("home-block-source-failed", err)
+	}
+	decoded, err := jspack.Decode(raw)
+	if err != nil {
+		return nil, fallback.Wrap("home-block-source-decode", err)
+	}
+	ent, isObj := decoded.(jspack.Obj)
+	if !isObj {
+		return nil, fallback.Newf("home-block-source-decode", "a %T entry", decoded)
+	}
+	data, _ := ent.Get("data")
+	stamp, _ := ent.Get("cachedAt")
+	byID, isObj := data.(jspack.Obj)
+	cachedAt, isNum := stamp.(float64)
+	if !isObj || !isNum {
+		return nil, fallback.New("home-block-source-decode")
+	}
+	if float64(d.now().UnixMilli())-float64(systemMetadataTTL.Milliseconds()) > cachedAt {
+		return nil, fallback.New("home-block-source-stale")
+	}
+	source, _ := byID.Get(strconv.Itoa(sourceID))
+	if !truthy(source) {
+		return nil, fallback.New("home-block-source-miss")
+	}
+	metadata, isObj := source.(jspack.Obj)
+	if !isObj {
+		return nil, fallback.Newf("home-block-metadata", "a %T source metadata", source)
+	}
+	return metadata, nil
 }
 
 // rowMetadata is the row's metadata as an object, its members in the order JSON.parse gives them.
@@ -261,20 +330,24 @@ func rowMetadata(text *string) (jspack.Obj, error) {
 	return o, nil
 }
 
-// blockIdentifier is getHomeBlockIdentifier for a row with no source, for the types this service
-// answers, after getCollectionBlockAudience's shared case for a Collection.
-func blockIdentifier(r homeBlockRow, metadata jspack.Obj) (string, error) {
+// blockIdentifier is getHomeBlockIdentifier for the types this service answers (`sourceId ?? id`, or
+// the resolved collection id), after getCollectionBlockAudience's shared case for a Collection
+// (blockUserId: fromSystem ? -1 : the row's userId).
+func blockIdentifier(r homeBlockRow, metadata jspack.Obj, fromSystem bool) (string, error) {
 	switch r.typ {
 	case "Announcement":
 		return "", fallback.New("home-block-announcement")
 	case "CosmeticShop":
 		return "", fallback.New("home-block-cosmetic-shop")
 	case "Leaderboard", "FeaturedCollections", "Feed":
+		if r.sourceID != nil {
+			return strconv.Itoa(*r.sourceID), nil
+		}
 		return strconv.Itoa(r.id), nil
 	case "FeaturedModelVersion":
 		return featuredModelsKey, nil
 	case "Collection":
-		if r.userID != -1 {
+		if !fromSystem && r.userID != -1 {
 			return "", fallback.New("home-block-collection-audience")
 		}
 		collection, _ := metadata.Get("collection")

@@ -279,11 +279,12 @@ over the same files. Upstream bodies are written in `JSON.stringify`'s form, so 
 ## `home-block/`
 
 `homeBlock.getHomeBlock` on the shared-cache hit (DESIGN.md §21): one file per block (a Feed, a
-Leaderboard, a FeaturedModelVersion, a FeaturedCollections and a system Collection block, each with
-Dates), holding the request (`host`, the raw `input`), the HomeBlock row (`db.homeBlock`, its
+Leaderboard, a FeaturedModelVersion, a FeaturedCollections and a system Collection block, and a user's
+clone of the Feed and of the Collection block, each with Dates), holding the request (`host`, the raw `input`), the HomeBlock row (`db.homeBlock`, its
 `metadata` as the text Postgres prints for the jsonb), the one cache entry (`redis`: its key, the
 msgpackr bytes as base64 and the readable `value`) and Node's answer (`expect`: status, every
-response header, the body). `hosts.json` is the host → domain table for the same `SERVER_DOMAIN_*`
+response header, the body); a clone's file also holds `now` and `systemRedis`, the system-metadata
+entry (`{ data, cachedAt }`) its metadata resolves from. `hosts.json` is the host → domain table for the same `SERVER_DOMAIN_*`
 config. `gen-home-block.mjs` writes them through the real msgpackr, superjson, tRPC `resolveResponse`,
 `getHomeBlockByIdInputSchema`, `getRequestBoardDomainColor` and `buildTrpcCacheHeaders`; the hit's
 spread, the cache key and `edgeCacheIt`'s assignments are transcribed (each names its source line).

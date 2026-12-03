@@ -2,6 +2,10 @@ package server
 
 import (
 	"context"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -61,5 +65,41 @@ func TestHomeBlockCachePolicyByViewer(t *testing.T) {
 			t.Errorf("%s: Cache-Control %q", c.name, got)
 		}
 		out.release()
+	}
+}
+
+// An outdated web client (x-client: web with a version and date older than any the app could force)
+// gets the same answer as any other caller, byte for byte and header for header, and no
+// x-update-required: what every Go-served tRPC route does, since none reads the client version
+// (enforceClientVersion's `edgeTTL = 0` and responseMeta's x-update-required are not ported; DESIGN.md
+// §9). The served-call counter (feed_go_requests_total{feed_endpoint="home-block",outcome="served"})
+// counts it, as it counts every answer this route writes.
+func TestHomeBlockOutdatedWebClientAnsweredAsAnyCaller(t *testing.T) {
+	fx := homeBlockFixtureNamed(t, "featured-model-version-unscoped")
+	answer := func(headers map[string]string) (*httptest.ResponseRecorder, *prometheus.Registry) {
+		reg := prometheus.NewRegistry()
+		s, _, _ := homeBlockServer(t, reg, fx)
+		r := homeBlockRequest(fx.Request.Host, fx.Request.Input)
+		for k, v := range headers {
+			r.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, r)
+		return w, reg
+	}
+	plain, _ := answer(nil)
+	outdated, reg := answer(map[string]string{"x-client": "web", "x-client-version": "0.0.1", "x-client-date": "0"})
+	if outdated.Code != http.StatusOK || outdated.Body.String() != plain.Body.String() || outdated.Body.String() != fx.Expect.Body {
+		t.Fatalf("outdated client: code %d, body differs from the plain answer or Node's golden", outdated.Code)
+	}
+	if !maps.EqualFunc(outdated.Header(), plain.Header(), slices.Equal[[]string]) {
+		t.Errorf("headers %v, want the plain answer's %v", outdated.Header(), plain.Header())
+	}
+	if v := outdated.Header().Get("x-update-required"); v != "" {
+		t.Errorf("x-update-required = %q, want none", v)
+	}
+	l := map[string]string{"feed_endpoint": EndpointHomeBlock, "mode": "serve", "outcome": "served"}
+	if v, _ := metricValue(t, reg, "feed_go_requests_total", l); v != 1 {
+		t.Errorf("requests%v = %v, want 1", l, v)
 	}
 }

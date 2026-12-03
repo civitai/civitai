@@ -240,8 +240,6 @@ func TestServeHandsBack(t *testing.T) {
 		// msgpackr writes a lone surrogate in a 3-byte form that is not UTF-8 (and reads it back as three
 		// U+FFFD, which JSON.stringify writes raw); the writer here would write three \ufffd escapes.
 		{"a lone surrogate in an entry string", []row{feedRow}, map[string][]byte{key: loneSurrogate}, nil, nil, "home-block-value"},
-		{"a shop section the block rotates", []row{withMeta(`{"cosmeticShopSection": {"id": 3, "random": true}}`)},
-			map[string][]byte{key: entry(jspack.O("id", float64(7), "cosmeticShopSection", jspack.O("items", []any{})))}, nil, nil, "home-block-shop-rotation"},
 	}
 	for _, c := range cases {
 		d, db, rdb := store(c.rows, c.entries)
@@ -256,20 +254,6 @@ func TestServeHandsBack(t *testing.T) {
 		}
 		if after := snapshot(rdb); after != before {
 			t.Errorf("%s: the cache changed:\n before %s\n after  %s", c.name, before, after)
-		}
-	}
-	// Controls: a section that does not rotate, and a rotating one whose entry holds no section, are
-	// answered (getHomeBlockById returns the block unless both hold).
-	for _, c := range []struct {
-		meta string
-		ent  []byte
-	}{
-		{`{"cosmeticShopSection": {"id": 3, "random": false}}`, entry(jspack.O("id", float64(7), "cosmeticShopSection", jspack.O("items", []any{})))},
-		{`{"cosmeticShopSection": {"id": 3, "random": true}}`, entry(jspack.O("id", float64(7)))},
-	} {
-		d, _, _ := store([]row{withMeta(c.meta)}, map[string][]byte{key: c.ent})
-		if _, err := Serve(context.Background(), d, Request{ID: 7, Domain: "green"}); err != nil {
-			t.Errorf("control %s: %v, want an answer", c.meta, err)
 		}
 	}
 }

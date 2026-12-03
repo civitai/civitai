@@ -6259,8 +6259,12 @@ Node implementation.
 One home-page block by id. Its Node CPU is payload handling, not a build: the large majority of calls
 are answered from the shared Redis entry (or the per-process copy of it), and the cost is unpacking
 that entry and serializing the answer. So this port answers exactly that hit, and nothing that needs a
-build, a viewer or a write. No shadow: the hit is a cache read laid over one row, and its parity is
-pinned by goldens Node's own code writes (§21.4).
+build or a viewer. It writes nothing of the block's: neither the home-block entries, the L1, nor the
+system-metadata entry. The one write the route can make is the shared bearer resolver's (§4.2 rule 13):
+with `FEED_GO_BEARER_LAST_USED_WRITE` on, a full-scope API key whose `lastUsedAt` is due gets the hourly
+`ApiKey.lastUsedAt` claim and update, the same write Node makes on the same request, moved here rather
+than added (off, such a key is the `bearer-last-used` hand-back). No shadow: the hit is a cache read
+laid over one row, and its parity is pinned by goldens Node's own code writes (§21.4).
 
 ### 21.1 What the Node path does
 
@@ -6272,11 +6276,16 @@ Router `src/server/routers/home-block.router.ts` (`getHomeBlock`: `publicProcedu
 
 1. the HomeBlock row (`id, metadata, type, userId, sourceId`) from the replica (Kysely; a miss or an
    error asks the primary), through a 10 s per-process copy when `home-block-server-cache` is on;
-2. the metadata, a clone's (`sourceId`) resolved from its system block;
+2. the metadata, a clone's (`sourceId`) resolved from its system block (`resolveHomeBlockSource`): the
+   source's metadata from `getSystemBlockMetadata`, a `fetchThroughCache` entry
+   (`packed:caches:home-blocks-system`, `{ data, cachedAt }`, ttl 180 s) holding every system block's
+   metadata by id, refreshed from the replica once expired; a source missing from it is read from the
+   replica (`userId: -1`). A clone resolved there is `fromSystem`;
 3. `canViewHomeBlock`: a `featureFlag` member or an Event block is decided per viewer (Flipt, event
    access);
-4. a Collection block's audience (`getCollectionBlockAudience`): `shared` for a system block
-   (`userId -1`) or a collection everyone may read, else this viewer only, or no one;
+4. a Collection block's audience (`getCollectionBlockAudience`, `blockUserId: fromSystem ? -1 : userId`):
+   `shared` for a system block or a clone of one (`blockUserId -1`, before any read) or a collection
+   everyone may read, else this viewer only, or no one;
 5. `getHomeBlockCached`: the identifier per type (`getHomeBlockIdentifier`), the key
    `packed:home-blocks:<type>:<identifier>:<domain|unscoped>`, the per-process L1 (behind the same
    flag) then `redis.packed.get` (plain msgpack: this entry is written without `compress`, so no brotli
@@ -6293,10 +6302,13 @@ always true), except a verified crawler's (TTL 0) and a batch's.
 
 Served (`internal/homeblock`, `computeHomeBlock`): an unbatched GET whose input is `{ id }` (a positive
 int4; an enum `domain` is accepted and ignored, as the middleware overwrites it), on a host with no
-port, for a row on the replica with no `sourceId`, no `featureFlag` member, of type Feed, Leaderboard,
-FeaturedModelVersion, FeaturedCollections, or Collection with `userId -1`, whose shared entry is
-present. The answer is the entry's object with the row's `id`, `metadata`, `type`, `userId` and
-`sourceId` assigned in place (appended when the entry lacks one), in JS own-key order, written as
+port, for a row on the replica whose metadata (a clone's: its source's, read from a fresh
+system-metadata entry with one GET) has no `featureFlag` member, of type Feed, Leaderboard,
+FeaturedModelVersion, FeaturedCollections, or Collection with `userId -1` or a clone of a system
+block, whose shared entry is present (a clone's identifier is its `sourceId`, or the resolved
+collection id). The answer is the entry's object with the row's `id`, `type`, `userId` and `sourceId`
+(the clone's own) and the resolved `metadata` assigned in place (appended when the entry lacks one),
+in JS own-key order, written as
 superjson (the edge-cacheable answer is never devalue), with the public TTL above (private for a
 verified crawler with `FEED_GO_SERVE_CRAWLERS`). The viewer is resolved only so a credential the app
 would refuse or read differently is handed back (`bearer-*`); the answer does not depend on it.
@@ -6313,17 +6325,20 @@ Handed back, each under its own reason:
 | `home-block-host-port` | the Host carries a port: Node matches it port included (and has a localhost fallback), the host map here strips it |
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
 | `home-block-row-miss`, `home-block-row-failed` | no row on the replica (Node asks the primary); the read failed |
-| `home-block-source` | a clone: its metadata is the system block's |
+| `home-block-source-miss` | a clone whose source the system-metadata entry does not hold (no entry, no id, a null metadata): Node reads the replica |
+| `home-block-source-stale` | the system-metadata entry is past its ttl (`now - 180 s > cachedAt`): Node refreshes it from the replica, or serves it on losing the refresh lock |
+| `home-block-source-failed`, `home-block-source-decode` | the read failed (Node reads the replica); not msgpack, not `{ data, cachedAt }` with an object `data` and a number `cachedAt` |
 | `home-block-metadata` | a metadata that is not an object |
 | `home-block-gated` | a `featureFlag` member (any value) or an Event block: per-viewer, and kept off the edge |
 | `home-block-announcement`, `home-block-cosmetic-shop`, `home-block-type` | kept off the edge; a section entry with a per-request rotation (always a miss in production); Social (no identifier) or an unknown type |
-| `home-block-collection-audience` | a user's Collection block: its audience reads the collection and may be this viewer only. A system block's is `shared` without a read, so it is served |
+| `home-block-collection-audience` | a user's own Collection block: its audience reads the collection and may be this viewer only. A system block's, and a clone of one (`fromSystem`), is `shared` without a read, so it is served |
 | `home-block-identifier` | a Collection with no collection id, or one that is not a positive integer |
 | `home-block-cache-miss`, `home-block-cache-failed`, `home-block-cache-decode` | Node builds (and writes) the entry; a failed read is Node's miss; an entry that is not a msgpack object |
 | `home-block-value` | a value superjson writes otherwise than the writer here: NaN, ±Infinity, -0, a Date finer than a millisecond or outside four-digit years, a Buffer, a `__proto__` member |
-| `home-block-shop-rotation` | an entry holding a shop section on a block whose metadata rotates it |
 
-The entry and the L1 are never written: `homeblock.Deps.Cache` is a GET-only interface.
+The entries and the L1 are never written: `homeblock.Deps.Cache` is a GET-only interface. No
+rotation check is needed: CosmeticShop is handed back before any entry is read, and an entry's key
+carries its type, so no other type's entry holds a shop section.
 
 ### 21.3 Flags and settings
 
@@ -6337,19 +6352,30 @@ client) routes `homeBlock.getHomeBlock` here; nothing in this change does.
 ### 21.4 Parity evidence and known divergences
 
 `testdata/golden/home-block/` (README "home-block") holds Node's answer to a Feed, a Leaderboard, a
-FeaturedModelVersion, a FeaturedCollections and a system Collection block, each with Dates, written by
+FeaturedModelVersion, a FeaturedCollections and a system Collection block, and to a user's clone of the
+Feed and of the Collection block, each with Dates, written by
 `gen-home-block.mjs` through the real msgpackr, superjson, tRPC `resolveResponse`, input schema,
-`getRequestBoardDomainColor` and `buildTrpcCacheHeaders` (the hit spread, the key and `edgeCacheIt`'s
-assignments are transcribed). `TestHomeBlockGolden` compares the body and every header byte for byte;
+`getRequestBoardDomainColor` and `buildTrpcCacheHeaders` (the hit spread, the key, `edgeCacheIt`'s
+assignments and resolveHomeBlockSource's read of a fresh system-metadata entry are transcribed). `TestHomeBlockGolden` compares the body and every header byte for byte;
 `hosts.json` holds the real host → domain answers (`TestDomainMatchesNode`).
 
-Known divergences, none in the body:
+Known divergences, none in the body, each accepted:
 
 - the per-process copies: Node may answer from a row or an entry up to 10 s older than the replica and
-  Redis (`home-block-server-cache`); this service always reads both;
+  Redis (`home-block-server-cache`); this service reads the same shared entries, fresh;
 - the per-caller response headers `responseMeta` adds (`x-update-required` on a non-edge-cached answer
-  only, the site-alerts version) and the `next.config.mjs` headers (`X-Frame-Options`) are not sent, as
-  on the other tRPC routes (§9); an outdated web client's answer, which Node keeps off the edge
-  (`enforceClientVersion` sets `edgeTTL` 0), carries the public TTL here (the same body);
+  only, the site-alerts version) and the `next.config.mjs` headers (`X-Frame-Options`) are not sent: the
+  gap every Go-served tRPC route has (§9), to be closed once for all of them if wanted. An outdated web
+  client's answer, which Node keeps off the edge (`enforceClientVersion` sets `edgeTTL` 0), carries the
+  public TTL here, exactly as on the other Go-served tRPC routes, none of which reads the client version
+  (`TestHomeBlockOutdatedWebClientAnsweredAsAnyCaller`); the body is the same;
 - an `alternateHome` override by a `FEATURE_FLAG_*` env on a Node pod is not read (the flag is public);
-- `home_block_get_total` and the L1 counters count only the calls Node still answers.
+  no production deployment sets it as of 2026-12-03;
+- `home_block_get_total` and the L1 counters count only the calls Node still answers; the calls served
+  here are `feed_go_requests_total{feed_endpoint="home-block",mode="serve",outcome="served"}` (and the
+  hand-backs `outcome="fallback"` by reason in `feed_go_fallback_total`), seeded at 0;
+- the system-metadata entry's freshness is read at this service's clock: within a clock skew of the
+  180 s boundary, Node may refresh where this service answers from the entry (or the reverse, a hand-back);
+  the entry is the one Node reads, so the two differ only if a system block's metadata changed in that
+  window without a bust. A bust (`bustSystemHomeBlockCaches`, on the system-block writers) sets
+  `cachedAt` to 0, which reads as stale here (`home-block-source-stale`) at once.
