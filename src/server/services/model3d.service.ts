@@ -73,6 +73,7 @@ import {
 } from '~/server/services/model3d-rating-v2.service';
 import { NsfwLevel } from '~/server/common/enums';
 import {
+  CSAM_REVIEW_FLAG,
   imageNotRestrictedWhere,
   isUploaderId,
   type RestrictableImage,
@@ -122,14 +123,12 @@ const model3dImageSelect = { ...imageSelect, meta: false } satisfies Prisma.Imag
 const forDisplay = <T extends Parameters<typeof imageForViewer>[0]>(image: T | null) =>
   image && imageForViewer(image, false);
 
-const UPLOADER_ONLY_REVIEW = 'csam';
-
 type Model3dViewer = { id?: number; isModerator?: boolean | null } | null | undefined;
 
 /**
  * `row` with its image at `key` set to null when `viewer` may not see it: `withServableImage`, and
- * no image under any review hold for anyone but its uploader or a moderator (`UPLOADER_ONLY_REVIEW`:
- * its uploader only).
+ * no image under any review hold for anyone but its uploader or a moderator (`CSAM_REVIEW_FLAG`: its
+ * uploader only).
  */
 function withShownImage<
   K extends PropertyKey,
@@ -137,11 +136,11 @@ function withShownImage<
 >(row: T, key: K, viewer: Model3dViewer) {
   const servable = withServableImage(row, key, viewer?.id);
   const image = servable[key];
-  // Moderators review that one on its dedicated surfaces, not here.
+  // Moderators review a `CSAM_REVIEW_FLAG` hold on its dedicated surfaces, not here.
   const held =
     !!image &&
     image.needsReview !== null &&
-    !(viewer?.isModerator && image.needsReview !== UPLOADER_ONLY_REVIEW) &&
+    !(viewer?.isModerator && image.needsReview !== CSAM_REVIEW_FLAG) &&
     !(isUploaderId(viewer?.id) && image.userId === viewer?.id);
   return held ? { ...servable, [key]: null } : servable;
 }
