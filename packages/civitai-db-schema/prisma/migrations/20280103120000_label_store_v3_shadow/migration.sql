@@ -1,7 +1,9 @@
 -- Mod v3 shadow producers: what they need from the label store before the first one writes.
 --
 -- - label_store.v3_allowed(image), v3_allowed_owner(user) and v3_subject_allowed(type, id): the one allow-list every
---   V3 producer, the sweep and the moderator Lab call. False, never NULL, when any leg is unknown.
+--   V3 producer, the sweep and the moderator Lab call. False, never NULL, when any leg is unknown. Images are judged
+--   by the site's held-media rule through the views label_store.v3_image_held and v3_image_allowed, which no role but
+--   their owner may read: grant nothing on them.
 -- - label_store.subject_owner(type, id): the owner of every subject type V3 writes, so submit_prediction stores an
 --   ownerHash for each and erase_owner reaches them.
 -- - label_store.delete_predictions(sourceRef, limit) and delete_v3_subject_predictions(type, ids): delete V3
@@ -102,8 +104,237 @@ AS $$
   ), false)
 $$;
 
--- An image V3 may score: not excluded by the site's CSAM rule (image_excluded, which also covers images sharing its
--- file), not minor-flagged, acceptable-minor or POI, and its owner allowed.
+-- Images V3 may score by the site's held-media rule: the generated labelStoreHeldSql and labelStoreImageFlagsSql
+-- (apps/knights/src/lib/server/image-gate.ts), the same SQL training_examples reads. label-store-flags.test.ts fails if
+-- this copy differs: regenerate it rather than editing it here. Created here so its names bind to public now, not at
+-- call time under a definer's search_path. Readable by its owner only: it lists held images.
+CREATE OR REPLACE VIEW label_store.v3_image_held AS
+SELECT img."id" AS "imageId",
+  COALESCE(
+-- generated: labelStoreHeldSql
+(NOT COALESCE((
+    img."needsReview" = 'csam'
+    OR EXISTS (
+      SELECT 1 FROM unnest(string_to_array(img."blockedFor", ',')) AS mw_reason(value)
+      WHERE lower(btrim(mw_reason.value)) = 'csam'
+    )
+    OR (img."userId" <> -1
+      AND img."blockedFor" IS DISTINCT FROM 'AiNotVerified' AND (
+      EXISTS (SELECT 1 FROM "CsamReport" hr WHERE hr."userId" = img."userId")
+      -- Compared as text, the form "CsamReport_secondaryUserId_idx" indexes, so Postgres picks an
+      -- index probe per row for a few rows or one hashed read per statement for many.
+      -- secondaryUserId is stored as a JSON number; a writer that stores text must normalize it.
+      -- A hand-written "007" matches no one; the pattern keeps a negative id matching no one.
+      OR EXISTS (
+        SELECT 1 FROM "CsamReport" hs
+        WHERE hs.details ->> 'secondaryUserId' = (img."userId")::text
+          AND hs.details ->> 'secondaryUserId' ~ '^[0-9]{1,18}$'
+      )
+    ))
+  ), false) and (img.id)::text NOT IN (SELECT listed.id FROM (
+    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
+    FROM "CsamReport" lr
+    CROSS JOIN LATERAL jsonb_array_elements(
+      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
+    ) le
+  ) listed
+  WHERE listed.id IS NOT NULL) and NOT (
+    EXISTS (
+      SELECT 1 FROM "Image" sf_i
+      WHERE sf_i.url = img.url AND sf_i.id <> img.id
+        AND ((sf_i."needsReview" = 'csam' OR EXISTS (
+      SELECT 1 FROM unnest(string_to_array(sf_i."blockedFor", ',')) AS mw_reason(value)
+      WHERE lower(btrim(mw_reason.value)) = 'csam'
+    )) OR (sf_i.id)::text IN (SELECT listed.id FROM (
+    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
+    FROM "CsamReport" lr
+    CROSS JOIN LATERAL jsonb_array_elements(
+      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
+    ) le
+  ) listed
+  WHERE listed.id IS NOT NULL))
+    )
+    OR EXISTS (
+      SELECT 1 FROM "ImageCdnModeratorDelete" sf_d
+      WHERE sf_d.url = img.url AND sf_d."imageId" <> img.id
+        AND (sf_d."csamReview" OR (sf_d."imageId")::text IN (SELECT listed.id FROM (
+    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
+    FROM "CsamReport" lr
+    CROSS JOIN LATERAL jsonb_array_elements(
+      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
+    ) le
+  ) listed
+  WHERE listed.id IS NOT NULL))
+    )
+  ) and NOT (img."userId" <> -1 AND (
+      EXISTS (SELECT 1 FROM "CsamReport" hr WHERE hr."userId" = img."userId")
+      -- Compared as text, the form "CsamReport_secondaryUserId_idx" indexes, so Postgres picks an
+      -- index probe per row for a few rows or one hashed read per statement for many.
+      -- secondaryUserId is stored as a JSON number; a writer that stores text must normalize it.
+      -- A hand-written "007" matches no one; the pattern keeps a negative id matching no one.
+      OR EXISTS (
+        SELECT 1 FROM "CsamReport" hs
+        WHERE hs.details ->> 'secondaryUserId' = (img."userId")::text
+          AND hs.details ->> 'secondaryUserId' ~ '^[0-9]{1,18}$'
+      )
+    )) and NOT COALESCE((
+    EXISTS (
+      SELECT 1 FROM "BlockedImage" sb WHERE sb.hash = img."pHash" AND sb.reason = 'CSAM'
+    )
+    OR EXISTS (
+      SELECT 1 FROM "ScanLabelItem" si
+      WHERE si."imageId" = img.id AND (
+        si."voidReason" = 'csam-hold'
+        OR EXISTS (
+          SELECT 1 FROM "ScanLabelFlag" sf WHERE sf."itemId" = si.id AND sf.snapshot ->> 'csam' = 'true'
+        )
+        OR EXISTS (
+          SELECT 1 FROM "ScanLabelVote" sv WHERE sv."itemId" = si.id AND sv.reason = 'csam-realistic'
+        )
+      )
+    )
+  ), false) and NOT (
+    EXISTS (SELECT 1 FROM "Image" rl_i WHERE rl_i.url = img."url" AND rl_i.id = ANY(ARRAY(SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$' THEN (rl_ids.id)::bigint END
+  FROM (SELECT listed.id FROM (
+    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
+    FROM "CsamReport" lr
+    CROSS JOIN LATERAL jsonb_array_elements(
+      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
+    ) le
+  ) listed
+  WHERE listed.id IS NOT NULL) rl_ids)))
+    OR EXISTS (
+      SELECT 1 FROM "ImageCdnModeratorDelete" rl_d
+      WHERE rl_d.url = img."url" AND rl_d."imageId" = ANY(ARRAY(SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$' THEN (rl_ids.id)::bigint END
+  FROM (SELECT listed.id FROM (
+    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
+    FROM "CsamReport" lr
+    CROSS JOIN LATERAL jsonb_array_elements(
+      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
+    ) le
+  ) listed
+  WHERE listed.id IS NOT NULL) rl_ids))
+    )
+    OR EXISTS (
+      SELECT 1 FROM "Image" rl_p
+      -- ARRAY(...) is uncorrelated, so it is computed once per statement, not per outer row.
+      WHERE rl_p.url = img."url" AND rl_p."pHash" = ANY(ARRAY(
+        SELECT rl_x."pHash" FROM "Image" rl_x
+        WHERE rl_x.id IN (SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$' THEN (rl_ids.id)::bigint END
+  FROM (SELECT listed.id FROM (
+    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
+    FROM "CsamReport" lr
+    CROSS JOIN LATERAL jsonb_array_elements(
+      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
+    ) le
+  ) listed
+  WHERE listed.id IS NOT NULL) rl_ids) AND rl_x."pHash" IS NOT NULL
+      ))
+    )
+  ) and not exists (select 1 as "one" from "ImageResourceNew" as "irn" inner join "ModelVersion" as "mv" on "mv"."id" = "irn"."modelVersionId" inner join "Model" as "m" on "m"."id" = "mv"."modelId" where "irn"."imageId" = "img"."id" and ("m"."minor" = true or "m"."poi" = true)) and not exists (select 1 as "one" from "TextScanHold" as "t" where "t"."status" = 'Pending' and (("t"."entityType" = 'Image' and "t"."entityId" = "img"."id") or ("t"."entityType" = 'Post' and "t"."entityId" = "img"."postId"))) and not exists (select 1 as "one" from "ScanLabelItem" as "si" where "si"."imageId" = "img"."id" and (exists (select 1 as "one" from "ScanLabelFlag" as "sf" where "sf"."itemId" = "si"."id" and sf.snapshot ->> 'minorDetected' = 'true') or exists (select 1 as "one" from "ScanLabelVote" as "sv" where "sv"."itemId" = "si"."id" and ("sv"."reason" = 'school-nsfw' or "sv"."reason" like 'minor-%')))) and (("img"."nsfwLevel" != 0 and "img"."nsfwLevel" < 4) or not exists (select 1 as "one" from "TagsOnImageDetails" as "st" where "st"."imageId" = "img"."id" and "st"."tagId" in (5351, 306619, 154326, 161829, 163032) and "st"."disabled" = false)) and NOT COALESCE(img."pHash" IN (
+    SELECT ht_q."pHash" FROM "Image" ht_q WHERE ht_q."needsReview" = 'csam' AND ht_q."pHash" IS NOT NULL
+    UNION ALL
+    SELECT ht_b."pHash" FROM "Image" ht_b
+    WHERE ht_b."blockedFor" ILIKE '%csam%' AND ht_b."pHash" IS NOT NULL
+      AND EXISTS (
+      SELECT 1 FROM unnest(string_to_array(ht_b."blockedFor", ',')) AS mw_reason(value)
+      WHERE lower(btrim(mw_reason.value)) = 'csam'
+    )
+    UNION ALL
+    SELECT ht_h.hash FROM "BlockedImage" ht_h WHERE ht_h.reason = 'CSAM'
+    UNION ALL
+    SELECT ht_o."pHash" FROM "Image" ht_o
+    WHERE ht_o."userId" = ANY(ARRAY(
+        SELECT CASE WHEN ht_n."userId" ~ '^[0-9]{1,18}$' THEN (ht_n."userId")::bigint END
+        FROM (
+  SELECT hc."userId"::text AS "userId"
+  FROM "CsamReport" hc
+  WHERE hc."userId" IS NOT NULL AND true
+  UNION
+  SELECT hs.details ->> 'secondaryUserId'
+  FROM "CsamReport" hs
+  WHERE hs.details ->> 'secondaryUserId' IS NOT NULL AND true
+) ht_n
+      ))
+      AND ht_o."userId" <> -1
+      AND ht_o."pHash" IS NOT NULL
+    UNION ALL
+    SELECT ht_s."pHash" FROM "ScanLabelItem" ht_si JOIN "Image" ht_s ON ht_s.id = ht_si."imageId"
+    WHERE ht_s."pHash" IS NOT NULL AND (
+        ht_si."voidReason" = 'csam-hold'
+        OR EXISTS (
+          SELECT 1 FROM "ScanLabelFlag" sf WHERE sf."itemId" = ht_si.id AND sf.snapshot ->> 'csam' = 'true'
+        )
+        OR EXISTS (
+          SELECT 1 FROM "ScanLabelVote" sv WHERE sv."itemId" = ht_si.id AND sv.reason = 'csam-realistic'
+        )
+      )
+    UNION ALL
+    SELECT ht_l."pHash" FROM "Image" ht_l
+    WHERE ht_l.id = ANY(ARRAY(SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$' THEN (rl_ids.id)::bigint END
+  FROM (SELECT listed.id FROM (
+    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
+    FROM "CsamReport" lr
+    CROSS JOIN LATERAL jsonb_array_elements(
+      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
+    ) le
+  ) listed
+  WHERE listed.id IS NOT NULL) rl_ids)) AND ht_l."pHash" IS NOT NULL
+  ), false) and NOT (EXISTS (SELECT 1 FROM "Post" ph_p
+    LEFT JOIN "ModelVersion" ph_mv ON ph_mv.id = ph_p."modelVersionId"
+    LEFT JOIN "Model" ph_mo ON ph_mo.id = ph_mv."modelId"
+    WHERE ph_p.id = img."postId" AND (
+      ph_p.metadata ->> 'unpublishedReason' = 'csam-text-hold'
+      OR ph_mv.meta ->> 'unpublishedReason' IN ('mature-underage', 'photo-real-underage')
+      OR ph_mo.meta ->> 'unpublishedReason' IN ('mature-underage', 'photo-real-underage')
+      OR EXISTS (SELECT 1 FROM "PostText" ph_t
+        WHERE ph_t."postId" = ph_p.id AND (ph_t."csamHeld" OR EXISTS (SELECT 1 FROM "TextScanHold" pth
+    WHERE pth."entityType" = 'PostText' AND pth."entityId" = ph_t.id AND (pth.label = 'csam' AND pth.status IN ('Pending', 'Confirmed')))))
+      OR EXISTS (SELECT 1 FROM "TextScanHold" ph_h
+        WHERE ((ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
+          OR (ph_h."entityType" = 'Model' AND ph_h."entityId" = ph_mo.id))
+          AND (ph_h.label = 'csam' AND ph_h.status IN ('Pending', 'Confirmed')))
+    ))
+    OR EXISTS (SELECT 1 FROM "TextScanHold" h
+    WHERE h."entityType" = 'TrackLyrics' AND h."entityId" = img.id AND h.label = 'csam'
+      AND h.status::text IN ('Pending', 'Confirmed'))) and NOT EXISTS (SELECT 1 FROM "User" mb_u
+    WHERE mb_u.id = img."userId" AND mb_u."bannedAt" IS NOT NULL
+      AND COALESCE(mb_u.meta -> 'banDetails' ->> 'reasonCode' IN ('SexualMinor', 'SexualMinorGenerator', 'SexualMinorTraining'), true)))
+-- end generated
+  , false)
+  AND COALESCE(
+-- generated: labelStoreImageFlagsSql
+("img"."acceptableMinor" = false and "img"."poi" = false and "img"."minor" = false and ("img"."needsReview" is null or "img"."needsReview" not in ('minor', 'poi')) and (img.metadata ->> 'accountDeletionPriorNeedsReview' is null or img.metadata ->> 'accountDeletionPriorNeedsReview' not in ('minor', 'poi')))
+-- end generated
+  , false) AS "notHeld"
+FROM public."Image" img;
+REVOKE ALL ON label_store.v3_image_held FROM PUBLIC;
+
+-- An image V3 may score: scanned, not excluded by the site's CSAM rule (image_excluded), not held by the site's
+-- held-media rule (v3_image_held), its owner allowed, and no image sharing its url held or unscanned. A view, so the sweep judges a page of images in one
+-- statement and the rule's report sets are read once per page; v3_allowed reads one row. Owner-only, like
+-- v3_image_held.
+CREATE OR REPLACE VIEW label_store.v3_image_allowed AS
+SELECT i."id" AS "imageId",
+  COALESCE(
+    i."ingestion" = 'Scanned'
+      AND h."notHeld"
+      AND NOT label_store.image_excluded(i."id")
+      AND label_store.v3_allowed_owner(i."userId")
+      -- The bytes are read by url, which images share: any twin on it that is held, or not yet scanned, holds this
+      -- one too.
+      AND NOT EXISTS (
+        SELECT 1 FROM public."Image" t
+        JOIN label_store.v3_image_held th ON th."imageId" = t."id"
+        WHERE t."url" = i."url" AND t."id" <> i."id"
+          AND (t."ingestion" = 'Scanned' AND th."notHeld") IS NOT TRUE
+      ),
+    false
+  ) AS "allowed"
+FROM public."Image" i
+JOIN label_store.v3_image_held h ON h."imageId" = i."id";
+REVOKE ALL ON label_store.v3_image_allowed FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION label_store.v3_allowed(p_image_id INTEGER)
 RETURNS BOOLEAN
 LANGUAGE sql
@@ -111,18 +342,65 @@ STABLE
 SECURITY DEFINER
 SET search_path = label_store, pg_temp
 AS $$
-  SELECT COALESCE((
-    SELECT NOT label_store.image_excluded(i."id")
-      -- The minor legs, one clause.
-      AND NOT (i."minor" OR i."acceptableMinor" OR i."needsReview" IS NOT DISTINCT FROM 'minor')
-      AND NOT (i."poi" OR i."needsReview" IS NOT DISTINCT FROM 'poi')
-      AND label_store.v3_allowed_owner(i."userId")
-    FROM public."Image" i
-    WHERE i."id" = p_image_id
-  ), false)
+  SELECT COALESCE((SELECT a."allowed" FROM label_store.v3_image_allowed a WHERE a."imageId" = p_image_id), false)
 $$;
 
--- Any subject V3 may score or keep: an image by v3_allowed, every other type by its owner. False, never NULL.
+-- A text or training subject held by its own state: a live CSAM text hold on the entity, or, for a model's text or a
+-- training entry, a live CSAM text hold on the model or a minor unpublish reason (MINOR_UNPUBLISH_REASONS,
+-- packages/civitai-shared/src/held-url.ts). The hold test is liveCsamTextHoldText('h') from the same file;
+-- label-store.v3.behavior.test.ts pins both. Comic and Model3D text have no text-scan hold type: owner legs only.
+CREATE OR REPLACE FUNCTION label_store.v3_text_held(p_subject_type TEXT, p_subject_id TEXT)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = label_store, pg_temp
+AS $$
+DECLARE
+  v_id INTEGER := label_store.int_id(
+    CASE WHEN p_subject_type = 'training_entry' THEN split_part(p_subject_id, ':', 1) ELSE p_subject_id END
+  );
+  v_entity TEXT := CASE p_subject_type
+    WHEN 'model_text' THEN 'Model' WHEN 'article_text' THEN 'Article' WHEN 'bounty_text' THEN 'Bounty'
+    WHEN 'challenge_text' THEN 'Challenge' WHEN 'crucible_text' THEN 'Crucible'
+    WHEN 'collection_text' THEN 'Collection' WHEN 'storyline_text' THEN 'Storyline' END;
+  v_model INTEGER;
+BEGIN
+  IF v_id IS NULL THEN
+    RETURN true;
+  END IF;
+  IF p_subject_type = 'model_text' THEN
+    v_model := v_id;
+  ELSIF p_subject_type = 'training_entry' THEN
+    v_model := (
+      SELECT v."modelId" FROM public."ModelFile" f JOIN public."ModelVersion" v ON v."id" = f."modelVersionId"
+      WHERE f."id" = v_id
+    );
+    IF v_model IS NULL THEN
+      RETURN true;
+    END IF;
+  END IF;
+  RETURN EXISTS (
+      SELECT 1 FROM public."TextScanHold" h
+      WHERE h."entityType" = v_entity AND h."entityId" = v_id
+        AND (h.label = 'csam' AND h.status IN ('Pending', 'Confirmed'))
+    )
+    OR (v_model IS NOT NULL AND (
+      EXISTS (
+        SELECT 1 FROM public."TextScanHold" h
+        WHERE h."entityType" = 'Model' AND h."entityId" = v_model
+          AND (h.label = 'csam' AND h.status IN ('Pending', 'Confirmed'))
+      )
+      OR EXISTS (
+        SELECT 1 FROM public."Model" m
+        WHERE m."id" = v_model AND m."meta" ->> 'unpublishedReason' IN ('mature-underage', 'photo-real-underage')
+      )
+    ));
+END;
+$$;
+
+-- Any subject V3 may score or keep: an image by v3_allowed, every other type by its owner and its own holds. False,
+-- never NULL.
 CREATE OR REPLACE FUNCTION label_store.v3_subject_allowed(p_subject_type TEXT, p_subject_id TEXT)
 RETURNS BOOLEAN
 LANGUAGE sql
@@ -133,6 +411,7 @@ AS $$
   SELECT COALESCE(CASE
     WHEN p_subject_type = 'image' THEN label_store.v3_allowed(label_store.int_id(p_subject_id))
     ELSE label_store.v3_allowed_owner(label_store.subject_owner(p_subject_type, p_subject_id))
+      AND NOT label_store.v3_text_held(p_subject_type, p_subject_id)
   END, false)
 $$;
 
@@ -229,8 +508,13 @@ STABLE
 SECURITY DEFINER
 SET search_path = label_store, pg_temp
 AS $$
-  SELECT s."id", s."subjectType", s."subjectId", label_store.v3_subject_allowed(s."subjectType", s."subjectId")
+  SELECT s."id", s."subjectType", s."subjectId",
+    CASE WHEN s."subjectType" = 'image' THEN COALESCE(a."allowed", false)
+      ELSE label_store.v3_subject_allowed(s."subjectType", s."subjectId") END
   FROM label_store.subject s
+  -- The same rule as v3_allowed, joined so a page of images is one statement.
+  LEFT JOIN label_store.v3_image_allowed a
+    ON s."subjectType" = 'image' AND a."imageId" = label_store.int_id(s."subjectId")
   WHERE s."id" IN (
     SELECT DISTINCT p."subjectId" FROM label_store.prediction p
     WHERE p."question" LIKE 'v3.%' AND p."subjectId" > p_after
@@ -346,6 +630,7 @@ REVOKE EXECUTE ON FUNCTION
   label_store.subject_owner(TEXT, TEXT),
   label_store.v3_allowed_owner(INTEGER),
   label_store.v3_allowed(INTEGER),
+  label_store.v3_text_held(TEXT, TEXT),
   label_store.v3_subject_allowed(TEXT, TEXT),
   label_store.delete_v3_predictions(BIGINT[]),
   label_store.delete_predictions(TEXT, INTEGER),

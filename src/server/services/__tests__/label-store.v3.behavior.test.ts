@@ -1,7 +1,11 @@
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'fs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BAN_REASONS_ALWAYS_REMOVING_MEDIA } from '@civitai/shared/held-url';
+import {
+  BAN_REASONS_ALWAYS_REMOVING_MEDIA,
+  liveCsamTextHoldText,
+  MINOR_UNPUBLISH_REASONS,
+} from '@civitai/shared/held-url';
 import { submitV3Prediction } from '@civitai/db-queries/v3-shadow';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { bootLabelStore, V3_SHADOW_MIGRATION } from './label-store.fixture';
@@ -43,7 +47,8 @@ beforeEach(async () => {
     TRUNCATE label_store.subject, label_store.change, label_store.record_failure,
       label_store.erased_subject, label_store.erased_owner RESTART IDENTITY CASCADE;
     TRUNCATE "Image", "CsamReport", "User", "Model", "ModelVersion", "ModelFile", "Article", "Challenge",
-      "Bounty", "Crucible", "Collection", "Storyline", "ComicProject", "Model3D" RESTART IDENTITY CASCADE;
+      "Bounty", "Crucible", "Collection", "Storyline", "ComicProject", "Model3D", "Post", "TextScanHold",
+      "ImageResourceNew" RESTART IDENTITY CASCADE;
   `);
   await db.pg.query(`INSERT INTO "User" ("id") VALUES ($1), (12)`, [OWNER]);
   await db.pg.query(`INSERT INTO "Image" ("id", "userId", "url") VALUES ($1, $2, 'u-501')`, [
@@ -294,6 +299,7 @@ describe('grants', () => {
     'subject_owner(text, text)',
     'v3_allowed_owner(integer)',
     'v3_allowed(integer)',
+    'v3_text_held(text, text)',
     'v3_subject_allowed(text, text)',
     'delete_v3_predictions(bigint[])',
     'delete_predictions(text, integer)',
@@ -431,5 +437,126 @@ describe('submitV3Prediction', () => {
     await run(`UPDATE "Image" SET "poi" = true`);
     expect(await write(String(IMAGE))).toEqual({ status: 'refused', error: null });
     expect(await stored()).toEqual([]);
+  });
+});
+
+describe('v3_image_held and the held-media legs', () => {
+  it('refuses an image until its scan completes', async () => {
+    await run(`UPDATE "Image" SET "ingestion" = 'Pending'`);
+    expect(await allowed()).toBe(false);
+    await run(`UPDATE "Image" SET "ingestion" = 'Scanned'`);
+    expect(await allowed()).toBe(true);
+  });
+
+  it.each([
+    ['minor-flagged', `"minor" = true`],
+    ['poi-flagged', `"poi" = true`],
+    ['unscanned', `"ingestion" = 'Pending'`],
+  ])(
+    'refuses an image whose url twin is %s, and passes it while the twin is clear',
+    async (_n, set) => {
+      await run(`INSERT INTO "Image" ("id", "userId", "url") VALUES (590, 12, 'u-501')`);
+      expect(await allowed()).toBe(true);
+      await run(`UPDATE "Image" SET ${set} WHERE "id" = 590`);
+      expect(await allowed()).toBe(false);
+    }
+  );
+
+  it('passes a mature image with no minor signal (V3 scores mature content)', async () => {
+    await run(`UPDATE "Image" SET "nsfwLevel" = 32`);
+    expect(await allowed()).toBe(true);
+  });
+
+  it.each([
+    [
+      'a pending text-scan hold of any label on the image',
+      `INSERT INTO "TextScanHold" ("entityType", "entityId", "label", "status", "textHash", "text", "reason", "updatedAt")
+       VALUES ('Image', ${IMAGE}, 'harassment', 'Pending', 't', 't', 'r', now())`,
+    ],
+    [
+      'a resource model flagged minor',
+      `INSERT INTO "Model" ("id", "minor") VALUES (70, true);
+       INSERT INTO "ModelVersion" ("id", "modelId") VALUES (71, 70);
+       INSERT INTO "ImageResourceNew" VALUES (${IMAGE}, 71)`,
+    ],
+    [
+      'a post unpublished for a CSAM text hold',
+      `INSERT INTO "Post" ("id", "metadata") VALUES (80, '{"unpublishedReason": "csam-text-hold"}');
+       UPDATE "Image" SET "postId" = 80`,
+    ],
+  ])('refuses %s', async (_name, setup) => {
+    expect(await allowed()).toBe(true);
+    await run(setup);
+    expect(await allowed()).toBe(false);
+  });
+
+  it.each(['v3_image_held', 'v3_image_allowed'])(
+    '%s is readable by no role but its owner',
+    async (view) => {
+      await run(`DO $$ BEGIN CREATE ROLE v3_reader; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+               GRANT USAGE ON SCHEMA label_store TO v3_reader`);
+      // The control: the owner reads it.
+      expect((await db.pg.query(`SELECT "imageId" FROM label_store.${view}`)).rows).toHaveLength(1);
+      await run(`SET ROLE v3_reader`);
+      try {
+        await expect(db.pg.query(`SELECT 1 FROM label_store.${view}`)).rejects.toThrow(
+          new RegExp(`permission denied for (view|table|relation) ${view}`)
+        );
+      } finally {
+        await run(`RESET ROLE`);
+      }
+    }
+  );
+});
+
+describe('v3_text_held', () => {
+  const subjectAllowed = async (subjectType: string, subjectId: string) =>
+    (
+      await db.pg.query<{ ok: boolean }>(`SELECT label_store.v3_subject_allowed($1, $2) AS ok`, [
+        subjectType,
+        subjectId,
+      ])
+    ).rows[0].ok;
+  const hold = (entityType: string, entityId: number, label = 'csam', status = 'Pending') =>
+    run(`INSERT INTO "TextScanHold" ("entityType", "entityId", "label", "status", "textHash", "text", "reason", "updatedAt")
+         VALUES ('${entityType}', ${entityId}, '${label}', '${status}', '${label}-${status}', 't', 'r', now())`);
+
+  it('refuses a text subject under a live CSAM text hold, and no other hold', async () => {
+    await run(`INSERT INTO "Article" VALUES (5, ${OWNER})`);
+    await hold('Article', 5, 'csam', 'Dismissed');
+    await hold('Article', 5, 'harassment', 'Pending');
+    expect(await subjectAllowed('article_text', '5')).toBe(true);
+    await hold('Article', 5, 'csam', 'Confirmed');
+    expect(await subjectAllowed('article_text', '5')).toBe(false);
+  });
+
+  it.each(MINOR_UNPUBLISH_REASONS)(
+    'refuses a model and its training entries once unpublished as %s',
+    async (reason) => {
+      await run(`INSERT INTO "Model" ("id", "userId") VALUES (7, ${OWNER});
+                 INSERT INTO "ModelVersion" ("id", "modelId") VALUES (8, 7);
+                 INSERT INTO "ModelFile" VALUES (9, 8);`);
+      expect(await subjectAllowed('model_text', '7')).toBe(true);
+      expect(await subjectAllowed('training_entry', '9:0123456789abcdef')).toBe(true);
+      await run(`UPDATE "Model" SET "meta" = '{"unpublishedReason": "${reason}"}'`);
+      expect(await subjectAllowed('model_text', '7')).toBe(false);
+      expect(await subjectAllowed('training_entry', '9:0123456789abcdef')).toBe(false);
+    }
+  );
+
+  it("refuses a training entry under its model's CSAM text hold, and one whose file is gone", async () => {
+    await run(`INSERT INTO "Model" ("id", "userId") VALUES (7, ${OWNER});
+               INSERT INTO "ModelVersion" ("id", "modelId") VALUES (8, 7);
+               INSERT INTO "ModelFile" VALUES (9, 8);`);
+    expect(await subjectAllowed('training_entry', '10:0123456789abcdef')).toBe(false);
+    await hold('Model', 7);
+    expect(await subjectAllowed('training_entry', '9:0123456789abcdef')).toBe(false);
+  });
+
+  it('restates the shared CSAM text-hold test and minor unpublish reasons', () => {
+    const migration = readFileSync(V3_SHADOW_MIGRATION, 'utf8');
+    const reasons = MINOR_UNPUBLISH_REASONS.map((r) => `'${r}'`).join(', ');
+    expect(migration).toContain(`IN (${reasons})`);
+    expect(migration.split(liveCsamTextHoldText('h')).length - 1).toBe(2);
   });
 });

@@ -127,7 +127,10 @@ question, `v3.<surface>.<head>`, never a human-labelled one, so they cannot move
 `20280103120000_label_store_v3_shadow` adds what they need:
 
 - `v3_allowed(image_id)`, `v3_allowed_owner(user_id)` and `v3_subject_allowed(type, id)`: the one allow-list the
-  producers, the sweep and the moderator Lab call. False, never NULL, when a leg cannot be read.
+  producers, the sweep and the moderator Lab call. False, never NULL, when a leg cannot be read. An image must be
+  scanned and pass the same held-media rule `training_examples` reads, through the views `v3_image_held` and
+  `v3_image_allowed` (readable by their owner only); every other type is judged by its owner and its own CSAM text
+  holds. `submit_prediction` refuses a V3 question on a subject the allow-list refuses, whoever calls it.
 - `subject_owner(type, id)`: `submit_prediction` stores an owner for images, `training_entry`
   (`<ModelFile.id>:<entry hash>`) and each `<domain>_text` type, so `erase_owner` reaches them.
 - `delete_predictions(sourceRef, limit)` (one run's undo, `scripts/v3-shadow-undo.ts`) and
