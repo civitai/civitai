@@ -1056,7 +1056,9 @@ export async function getPlatformAccountLogin(): Promise<string> {
 // developer so they can `git push` to their own civitai-apps/<slug> repo. The
 // admin token (createForgejoUser / getForgejoUser) creates/looks up the user;
 // the user's OWN HTTP-Basic creds (mintForgejoUserToken) mint their token —
-// Forgejo refuses to mint a user token via the admin PAT.
+// Forgejo refuses to mint a user token via the admin PAT. When the internal
+// token minter is configured, mintForgejoUserTokenViaMinter mints it instead
+// and no user password is used.
 //
 // Isolation: the created user is `restricted:true` + `visibility:'private'`, so
 // it has NO ambient access; write on a specific repo comes only from an explicit
@@ -1179,6 +1181,68 @@ export async function mintForgejoUserToken(opts: {
     throw new Error('Forgejo token mint returned no sha1');
   }
   return token.sha1;
+}
+
+/**
+ * True when the internal token minter is configured: FORGEJO_TOKEN_MINTER_URL
+ * AND FORGEJO_TOKEN_MINTER_SECRET are both set. While true, dev tokens are minted
+ * through the minter (mintForgejoUserTokenViaMinter) and no per-user password is
+ * needed; while false, the password path (mintForgejoUserToken) is used unchanged.
+ */
+export function isForgejoTokenMinterConfigured(): boolean {
+  return !!env.FORGEJO_TOKEN_MINTER_URL && !!env.FORGEJO_TOKEN_MINTER_SECRET;
+}
+
+/**
+ * Mint a fine-grained access token FOR a Forgejo dev user through the internal
+ * token minter, instead of authenticating as the user with a password.
+ *
+ *   POST {FORGEJO_TOKEN_MINTER_URL}/mint
+ *   X-Minter-Secret: {FORGEJO_TOKEN_MINTER_SECRET}
+ *   {"username":"dev-<id>","name":"<token name>","scopes":[...]}
+ *   → 200 {"token":"<sha1>"}
+ *
+ * The minter answers 400 for a username outside `dev-<digits>`, 401 for a wrong
+ * secret and 5xx when the mint itself fails. Every non-2xx, a 2xx without a
+ * token, and a network/timeout failure throw an Error, as mintForgejoUserToken
+ * does, so callers (ensureForgejoIdentity's claim rollback) behave the same on
+ * either path. The secret is never put in an error message.
+ */
+export async function mintForgejoUserTokenViaMinter(opts: {
+  username: string;
+  name: string;
+  scopes: string[];
+}): Promise<string> {
+  const base = env.FORGEJO_TOKEN_MINTER_URL;
+  const secret = env.FORGEJO_TOKEN_MINTER_SECRET;
+  if (!base || !secret) {
+    throw new Error('Forgejo token minter not configured');
+  }
+  const res = await fetch(`${base.replace(/\/+$/, '')}/mint`, {
+    method: 'POST',
+    headers: {
+      'X-Minter-Secret': secret,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({ username: opts.username, name: opts.name, scopes: opts.scopes }),
+    signal: AbortSignal.timeout(apiTimeoutMs()),
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`Forgejo token minter ${res.status} ${res.statusText}: ${body.slice(0, 240)}`);
+  }
+  const text = await res.text();
+  let parsed: { token?: unknown } | null = null;
+  try {
+    parsed = text ? (JSON.parse(text) as { token?: unknown }) : null;
+  } catch {
+    throw new Error('Forgejo token minter returned a non-JSON body');
+  }
+  if (typeof parsed?.token !== 'string' || !parsed.token) {
+    throw new Error('Forgejo token minter returned no token');
+  }
+  return parsed.token;
 }
 
 /**
