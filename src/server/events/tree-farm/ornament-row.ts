@@ -1,6 +1,10 @@
 import { Prisma } from '@prisma/client';
 import { EVENT_WAIVER } from '~/server/services/placement-count-predicates';
-import { TREE_CAPACITY, TREE_FARM_2026_EVENT } from '~/shared/constants/treefarm2026.constants';
+import {
+  TREE_CAPACITY,
+  TREE_FARM_2026_EVENT,
+  TREE_FARM_2026_STARTS_AT,
+} from '~/shared/constants/treefarm2026.constants';
 import type { StickerPlacementInput } from '~/shared/utils/sticker-placement';
 import { normalizeStickerPlacement } from '~/shared/utils/sticker-placement';
 
@@ -34,11 +38,20 @@ export const ornamentOnImageSql = (imageId: Prisma.Sql) =>
   Prisma.sql`p.surface = 'sticker' AND p."targetType" = 'image' AND p."targetId" = ${imageId}
     AND p.status = 'approved'`;
 
-/** A Placement `p` that used this ornament's day, in any status: a taken-down one still did. */
-export const hungTodaySql = (placerId: Prisma.Sql, cosmeticId: Prisma.Sql) =>
+/**
+ * A Placement `p` that used this ornament's day, in any status: a taken-down one still did. Except a
+ * preview hang the preview reset took off as the tree's owner (`removedBy = 'owner'`; a moderator's
+ * takedown still uses the day), so a tester can hang it again on launch day.
+ */
+export const hungTodaySql = (
+  placerId: Prisma.Sql,
+  cosmeticId: Prisma.Sql,
+  startsAt: Date = TREE_FARM_2026_STARTS_AT
+) =>
   Prisma.sql`p."placerId" = ${placerId}
     AND p.free = true
     AND p."createdAt" >= ${utcDayStartSql}
+    AND NOT (p.status = 'removed' AND p."removedBy" = 'owner' AND p."createdAt" < ${startsAt})
     AND p.data ->> 'waiver' = ${EVENT_WAIVER}
     AND p.data ->> 'event' = ${TREE_FARM_2026_EVENT}
     AND (p.data ->> 'cosmeticId')::int = ${cosmeticId}`;

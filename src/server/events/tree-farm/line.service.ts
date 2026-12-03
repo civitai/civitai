@@ -53,7 +53,7 @@ const ALERT_EVERY_S = 15 * 60;
 const STUCK_AFTER_MS = 60 * 60 * 1000;
 const TERMINAL_WORKFLOW = new Set(['succeeded', 'failed', 'expired', 'canceled']);
 /** Advisory-lock class for one tree's publish, so the job's repair and a ship cannot both add it. */
-const TREE_PUBLISH_LOCK = 0x74ee0011;
+export const TREE_PUBLISH_LOCK = 0x74ee0011;
 
 const keys = {
   breaker: `${EVENT}:line:breaker`,
