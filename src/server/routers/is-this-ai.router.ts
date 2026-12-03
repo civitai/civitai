@@ -1,6 +1,5 @@
 import * as z from 'zod';
 import { rateLimit } from '~/server/middleware.trpc';
-import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
 import {
   getWatermarkCheckStatus,
   startWatermarkCheck,
@@ -17,17 +16,13 @@ export const isThisAiRouter = router({
     .use(rateLimit({ limit: 10, period: 10 * 60 }))
     .input(z.object({ uploadUrl: z.string().url() }))
     .mutation(({ input, ctx }) =>
-      startWatermarkCheck({ userId: ctx.user.id, uploadUrl: input.uploadUrl })
+      startWatermarkCheck({ userId: ctx.user.id, uploadUrl: input.uploadUrl, req: ctx.req })
     ),
 
   watermarkStatus: watermarkCheckProcedure
     .use(rateLimit({ limit: 120, period: 60 }))
     .input(z.object({ checkId: z.string().uuid() }))
-    .query(async ({ input, ctx }) =>
-      getWatermarkCheckStatus({
-        userId: ctx.user.id,
-        checkId: input.checkId,
-        token: await getOrchestratorToken(ctx.user.id, ctx),
-      })
+    .query(({ input, ctx }) =>
+      getWatermarkCheckStatus({ userId: ctx.user.id, checkId: input.checkId })
     ),
 });

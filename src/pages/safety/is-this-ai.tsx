@@ -259,8 +259,6 @@ function MarkResult({
       return <Alert color="red">{REFUSED}</Alert>;
     case 'quota':
       return <Alert color="yellow">You&apos;ve used today&apos;s watermark checks.</Alert>;
-    case 'busy':
-      return <Alert color="yellow">Too many checks are running. Try again in a minute.</Alert>;
     case 'done':
       if (result.found)
         return (
