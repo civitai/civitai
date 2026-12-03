@@ -86,7 +86,8 @@ const leftovers = (p: Preview) =>
 /**
  * Takes ornaments off as the tree's owner, CivitaiOfficial: no "a moderator removed your sticker"
  * notice (that branch is moderator modes only) and no staff takedown in the tester's export. Not
- * `removeApprovedSticker`, whose week-long owner lock is for paid stickers. `removedBy = 'owner'` on
+ * `removeApprovedSticker`: its week-long owner lock (free rows included) refuses an ornament hung this
+ * week. `removedBy = 'owner'` on
  * a pre-START ornament is also what lets `hungTodaySql` give the tester their day back.
  */
 async function takeDownOrnaments(placementIds: number[]) {

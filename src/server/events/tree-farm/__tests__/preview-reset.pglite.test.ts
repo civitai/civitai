@@ -231,6 +231,40 @@ describe('resetTreeFarmPreview', () => {
     ).toEqual([{ done: true }]);
   });
 
+  // A ship already running when the switch went off: tree 3 ships and publishes during the first
+  // pass, after that pass's read. Only a second pass unpublishes and stamps it.
+  it('a tree shipped during a pass is caught by the next pass', async () => {
+    let shipped = false;
+    await resetTreeFarmPreview({
+      moderatorId: MOD,
+      dryRun: false,
+      now: NOW,
+      steps: {
+        ...steps(),
+        takeDown: async (ids: number[]) => {
+          await realSteps.takeDown(ids);
+          if (shipped) return;
+          shipped = true;
+          await h.pg.query(
+            `UPDATE "EventTree" SET status = 'shipped', "shippedAt" = $1, "shipDoneAt" = NULL WHERE id = 3`,
+            [BEFORE_START]
+          );
+          await h.pg.query(`UPDATE "Post" SET "publishedAt" = $1 WHERE id = $2`, [
+            BEFORE_START,
+            post(3),
+          ]);
+        },
+      },
+    });
+    expect(shipped).toBe(true);
+    expect(
+      await rows(
+        `SELECT p."publishedAt" IS NULL AS unpublished, t."shipDoneAt" IS NOT NULL AS stamped
+         FROM "EventTree" t JOIN "Post" p ON p.id = t."postId" WHERE t.id = 3`
+      )
+    ).toEqual([{ unpublished: true, stamped: true }]);
+  });
+
   // Positive control: a step that leaves its rows behind must fail the run, naming what is left.
   it('throws when ornaments are left on an open tree', async () => {
     await expect(
