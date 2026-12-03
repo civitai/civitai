@@ -388,6 +388,10 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 		// zod strips it too, whatever its value; it alone is lifted (strippedNextCursor).
 		absent = withAbsentKeys(absent, strippedNextCursor)
 	}
+	if ports.ClientKeys {
+		// zod strips them too, whatever their value; only they are lifted (strippedClientKeys).
+		absent = withAbsentKeys(absent, strippedClientKeys...)
+	}
 	base, err := parseInput(parsed, unsupported, absent, true)
 	if err != nil {
 		return nil, err
