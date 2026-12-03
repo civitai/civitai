@@ -1062,6 +1062,10 @@ const CREATOR_SHOP_COSMETIC_CATALOG_FIELDS = ['availableStart', 'availableEnd'];
  * writes the item's history. The catalog routes (the cosmetic editor, the REST `cosmetic.update` and
  * `upsertCosmetic`) may change only its availability window.
  */
+/** True for a creator's cosmetic that has a shop item; `c` is the "Cosmetic" row. */
+export const isCreatorShopCosmeticSql = Prisma.sql`(c."createdById" IS NOT NULL
+  AND EXISTS (SELECT 1 FROM "CosmeticShopItem" s WHERE s."cosmeticId" = c.id))`;
+
 export async function assertCatalogMayEdit(
   id: number,
   fields: string[],
@@ -1071,8 +1075,7 @@ export async function assertCatalogMayEdit(
   if (!locked.length) return;
   const [creatorItem] = await client.$queryRaw<{ id: number }[]>`
     SELECT c.id FROM "Cosmetic" c
-    WHERE c.id = ${id} AND c."createdById" IS NOT NULL
-      AND EXISTS (SELECT 1 FROM "CosmeticShopItem" s WHERE s."cosmeticId" = c.id)
+    WHERE c.id = ${id} AND ${isCreatorShopCosmeticSql}
   `;
   if (creatorItem)
     throw throwBadRequestError(

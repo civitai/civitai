@@ -11,6 +11,7 @@ import {
 import {
   asObject,
   assertCatalogMayEdit,
+  isCreatorShopCosmeticSql,
   isEventCosmeticData,
   mergedCosmeticDataSql,
   refreshEventDecorationWearers,
@@ -119,8 +120,7 @@ export async function patchCosmetic(
       -- An event hat's data has its own editor. A row without these keys reads NULL here, hence COALESCE.
       AND NOT (${touchesData} AND COALESCE(
         jsonb_typeof(c.data->'event') = 'string' AND c.data->>'type' = 'hat', false))
-      AND NOT (${locked} AND c."createdById" IS NOT NULL
-        AND EXISTS (SELECT 1 FROM "CosmeticShopItem" s WHERE s."cosmeticId" = c.id))
+      AND NOT (${locked} AND ${isCreatorShopCosmeticSql})
     RETURNING c.id, c.name, c.description, c.data, c."availableStart", c."availableEnd"
   `;
   if (!updated) throw throwBadRequestError(`Cosmetic ${id} cannot take this edit`);

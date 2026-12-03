@@ -192,7 +192,6 @@ export const editableCosmeticData = {
   }),
   [CosmeticType.ProfileBackground]: z.object({ url: imageKeySchema, animated: z.boolean() }),
   [CosmeticType.SidebarBackground]: z.object({ url: imageKeySchema, animated: z.boolean() }),
-  // A CSS frame. Its values reach every viewer's stylesheet, so each is typed and none is free text.
   [CosmeticType.ContentDecoration]: z.object({
     cssFrame: z
       .string()
