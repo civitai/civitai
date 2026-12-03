@@ -36,6 +36,26 @@ import (
 // InfiniteKeyScopeMessage is enforceTokenScope's FORBIDDEN message.
 const InfiniteKeyScopeMessage = "Your API key does not have the required scope for this action"
 
+// infiniteCredentialPaths reports whether image.getInfinite's other paths decide a key with
+// infiniteViewer too: FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS, which needs
+// FEED_GO_INFINITE_SERVE_CREDENTIAL (without it infiniteViewer decides nothing).
+func (s *Server) infiniteCredentialPaths() bool {
+	return s.InfiniteServeCredential && s.InfiniteServeCredentialPaths
+}
+
+// viewerAheadOfInput is the viewer step the app runs ahead of endpoint's input validator (createContext's
+// session, then enforceTokenScope): on image.getInfinite with infiniteCredentialPaths, infiniteViewer's
+// decision, whose 403 to a key without MediaRead (nodeanswer.InfiniteKeyScope) is the answer itself;
+// otherwise Resolve's. A nil error is a viewer the validator's answer may follow.
+func (s *Server) viewerAheadOfInput(ctx context.Context, r *http.Request, endpoint string) error {
+	if endpoint == EndpointInfinite && s.infiniteCredentialPaths() {
+		_, _, err := s.infiniteViewer(ctx, r)
+		return err
+	}
+	_, err := s.Resolver.Resolve(ctx, r)
+	return err
+}
+
 // infiniteViewer is image.getInfinite's viewer: the resolver's answer, and with
 // InfiniteServeCredential on, a `bearer-scoped-key` hand-back decided as the app decides it. keyUser
 // reports a user read with neither the owner's nor the moderator's view (feed.InfiniteRequest.KeyUser).
