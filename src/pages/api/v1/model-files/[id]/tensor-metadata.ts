@@ -174,8 +174,8 @@ async function handler(
         const { tensors, ...parsed } = await fetchFull();
         summary = parsed;
       }
-      // A file retyped since the job read it keeps its stored estimate; serve it only where the
-      // estimate applies today.
+      // The fill job stores an estimate for every file, since the model's type can change later;
+      // serve it only where it applies today.
       if (!estimateVram) summary = { ...summary, vramEstimate: null };
       res.setHeader('Cache-Control', TENSOR_METADATA_CACHE_CONTROL);
       return res.status(200).json(summary);

@@ -21,12 +21,10 @@ const file = (id: number): QueuedFile => ({
   id,
   url: `https://storage.test/${id}`,
   name: `${id}.safetensors`,
-  type: 'Model',
   metadata: { format: 'SafeTensor' },
   sizeKB: 1024,
   dataPurged: false,
   replacedAt: null,
-  modelType: 'Checkpoint',
 });
 
 const SUMMARY = { format: 'SafeTensor', precision: 'bf16' } as unknown as ModelTensorSummary;

@@ -13,7 +13,6 @@ import {
   isTransientTensorReadError,
   ModelFileFetchError,
   parseModelTensorMetadata,
-  supportsTensorVramEstimate,
 } from '~/utils/model-tensor-metadata';
 import { createJob } from './job';
 
@@ -26,9 +25,8 @@ const READ_TIMEOUT_MS = 30_000;
 const OUTAGE_MIN_FAILURES = 10;
 
 /**
- * Files per outcome. A run that hits a host outage or stores bad markers still finishes without
- * an error, so `stored` stalling or `unreadable` climbing is the only sign. `deferred` counts files
- * an outage left queued.
+ * Files per outcome. A run that hits a host outage or stores bad markers still finishes without an
+ * error. `deferred` counts files an outage left queued, `retryable` files marked for a later retry.
  */
 export const tensorSummaryFillCounter = registerCounterWithLabels({
   name: 'tensor_summary_fill_files_total',
@@ -36,7 +34,7 @@ export const tensorSummaryFillCounter = registerCounterWithLabels({
   labelNames: ['result'] as const,
 });
 
-type QueuedFile = Awaited<ReturnType<typeof getQueuedFiles>>[number];
+type QueuedFile = Awaited<ReturnType<ReturnType<typeof queuedFilesQuery>['execute']>>[number];
 export type TensorSummaryReader = (file: QueuedFile) => Promise<ModelTensorSummary>;
 
 /**
@@ -49,33 +47,28 @@ export const fillModelFileTensorSummaryJob = createJob(
   'fill-model-file-tensor-summary',
   '* * * * *',
   async ({ checkIfCanceled }) =>
-    fillTensorSummaries(await getQueuedFiles(), readTensorSummary, checkIfCanceled),
+    fillTensorSummaries(await queuedFilesQuery().execute(), readTensorSummary, checkIfCanceled),
   { lockExpiration: 10 * 60 }
 );
 
-function getQueuedFiles() {
+export function queuedFilesQuery() {
   // primary: a replica behind by more than a minute would hand the next run the files this one wrote.
   return kyselyWrite
     .selectFrom('ModelFile as mf')
-    .innerJoin('ModelVersion as mv', 'mv.id', 'mf.modelVersionId')
-    .innerJoin('Model as m', 'm.id', 'mv.modelId')
     .select([
       'mf.id',
       'mf.url',
       'mf.name',
-      'mf.type',
       'mf.metadata',
       'mf.sizeKB',
       'mf.dataPurged',
       'mf.replacedAt',
-      'm.type as modelType',
     ])
     .where('mf.tensorSummary', 'is', null)
     .where('mf.type', 'in', [...CHECKPOINT_WEIGHT_FILE_TYPES])
     .where('mf.scannedAt', 'is not', null)
     .orderBy('mf.id', 'desc')
-    .limit(BATCH_SIZE)
-    .execute();
+    .limit(BATCH_SIZE);
 }
 
 export async function readTensorSummary(file: QueuedFile): Promise<ModelTensorSummary> {
@@ -100,7 +93,9 @@ export async function readTensorSummary(file: QueuedFile): Promise<ModelTensorSu
     url,
     format,
     fileSizeBytes: file.sizeKB * 1024,
-    estimateVram: supportsTensorVramEstimate({ modelType: file.modelType, fileType: file.type }),
+    // Always estimated: the model's type can change after this read, so the tensor-metadata
+    // endpoint decides per request whether to show it.
+    estimateVram: true,
     signal: fetchTimeoutSignal(READ_TIMEOUT_MS),
   });
   return summary;
