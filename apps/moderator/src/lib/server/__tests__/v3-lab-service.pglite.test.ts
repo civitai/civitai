@@ -249,6 +249,29 @@ describe('runLab', () => {
     expect({ ...during, refused: [] }).toEqual({ ...before, refused: [] });
   });
 
+  // Decision (civitai/civitai#11520): no id's outcome may depend on whether another id was sent. Do
+  // not bring back a batch-wide deadline.
+  it('gives a later id the same outcome whether or not an earlier one was held', async () => {
+    let clock = 0;
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    try {
+      // Each submit takes longer than a whole batch's time.
+      h.onSubmit = async () => {
+        clock += 130_000;
+      };
+      const sent = await runLab(MODERATOR, [1, 2]);
+      await mainPg.exec(`CREATE OR REPLACE FUNCTION label_store.v3_allowed(p_image_id integer)
+        RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT p_image_id NOT IN (1, ${MINOR}) $$;`);
+      const held = await runLab(MODERATOR, [1, 2]);
+      const later = (r: typeof sent) =>
+        r.ok ? r.scores.filter((s) => s.imageId !== 1).map((s) => [s.imageId, s.state]) : r;
+      expect(later(held)).toEqual([[2, 'scored']]);
+      expect(later(sent)).toEqual(later(held));
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   // Decision (civitai/civitai#11520): every requested id is audited and counts toward the limits,
   // refused or not. Do not move the refusal back in front of reserveRuns.
   it('records a refused id in the audit table and counts it toward the hourly limit', async () => {

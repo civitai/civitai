@@ -19,7 +19,8 @@ import { buildEmbedWorkflow, embedImageUrl, readEmbedding } from './workflow';
 
 const WAIT_SECONDS = 20;
 const REQUEST_TIMEOUT_MS = (WAIT_SECONDS + 10) * 1000;
-/** No new submit starts after this much of a batch has passed; the rest are skipped, not sent. */
+/** Split evenly across the ids pasted: each id waits on its own share only, never on time other ids
+ *  took. One that has not finished inside its share reads as failed. */
 const BATCH_BUDGET_MS = 120_000;
 /** Statuses that mean the orchestrator turned the request away before running it. Anything else,
  *  408 and gateway errors included, may have run and trips the breaker. */
@@ -45,8 +46,8 @@ export type RunLabResult =
 /**
  * Embeds and scores `imageIds` with the Lab's head, one submit at a time. A refusal of the request
  * is decided before anything is submitted. Inside the batch each id is checked against `v3_route`
- * again right before its own submit, and a stop (breaker, time budget, a failed submit) leaves the
- * rest unsent. An id `v3_route` does not route to general is never sent.
+ * again right before its own submit, and a stop (breaker, a failed submit) leaves the rest unsent.
+ * An id `v3_route` does not route to general is never sent.
  */
 export async function runLab(moderatorId: number, imageIds: number[]): Promise<RunLabResult> {
   if (!labEnabled()) return { ok: false, reason: 'disabled', refused: [] };
@@ -88,7 +89,7 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
   // Refused ids are reported only with a request that was recorded.
   if (!reserved.ok) return { ok: false, reason: reserved.reason, refused: [] };
 
-  const started = Date.now();
+  const shareMs = BATCH_BUDGET_MS / imageIds.length;
   const vectors = new Map<number, number[]>();
   const done = new Set<number>();
   const heldMidBatch = new Set<number>();
@@ -99,7 +100,7 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
     let held = false;
     if (!stopped && url) {
       try {
-        if (Date.now() - started > BATCH_BUDGET_MS || (await isTripped(db))) stopped = true;
+        if (await isTripped(db)) stopped = true;
         // 🔴 Re-checked per image, right before its submit: a hold can land while the batch runs.
         else held = !(await routedToGeneral([run.imageId])).has(run.imageId);
       } catch (e) {
@@ -114,7 +115,7 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
       await settleRun(db, run.id, { notSent: held || !url ? 'held' : 'stopped' });
       continue;
     }
-    const { outcome, workflow } = await embedOne(url);
+    const { outcome, workflow } = await embedOne(url, shareMs);
     if (!(await settleRun(db, run.id, outcome)))
       console.error('[v3-lab] run row did not settle', { runId: run.id, outcome });
     if ('rejected' in outcome) rejectedId = run.imageId;
@@ -169,15 +170,18 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
 }
 
 async function embedOne(
-  imageUrl: string
+  imageUrl: string,
+  shareMs: number
 ): Promise<{ outcome: RunOutcome; workflow: Workflow | null }> {
+  const deadline = Date.now() + shareMs;
+  const waitFor = (ms: number) => Math.min(WAIT_SECONDS, Math.floor(ms / 1000));
   let workflow: Workflow | undefined;
   let status: number | undefined;
   try {
     const { data, response } = await submitWorkflow({
       client: getOrchestratorClient(),
       body: buildEmbedWorkflow(imageUrl),
-      query: { wait: WAIT_SECONDS },
+      query: { wait: Math.max(1, waitFor(shareMs)) },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     workflow = data;
@@ -197,12 +201,13 @@ async function embedOne(
 
   // Ephemeral: once terminal the workflow is gone, so its result comes back on the submit or a held
   // poll. One that finished between the two is lost and reads as failed.
-  if (!TERMINAL.has(String(workflow.status))) {
+  const pollWait = waitFor(deadline - Date.now());
+  if (!TERMINAL.has(String(workflow.status)) && pollWait > 0) {
     try {
       const { data, response } = await getWorkflow({
         client: getOrchestratorClient(),
         path: { workflowId },
-        query: { wait: WAIT_SECONDS, until: 'completion' },
+        query: { wait: pollWait, until: 'completion' },
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
       if (data) workflow = data;
