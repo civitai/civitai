@@ -64,7 +64,7 @@ import {
   getAllImages,
   enqueueImageIngestion,
 } from '~/server/services/image.service';
-import { assertCatalogMayEdit, validateStickerCosmetic } from '~/server/services/cosmetic.service';
+import { updateCosmetic, validateStickerCosmetic } from '~/server/services/cosmetic.service';
 import {
   diffSectionItems,
   logSectionPlacements,
@@ -213,47 +213,22 @@ export const getPaginatedCosmeticShopItems = async (input: GetPaginatedCosmeticS
 };
 
 export const upsertCosmetic = async (input: UpsertCosmeticInput) => {
-  const { id, videoUrl, name, description, type, source, permanentUnlock, data } = input;
+  const { id, videoUrl, name, description, type, source, permanentUnlock, data, unsetData } = input;
 
-  if (id) {
-    await assertCatalogMayEdit(
+  if (id)
+    return updateCosmetic({
       id,
-      Object.entries({ videoUrl, name, description, type, source, permanentUnlock, data })
-        .filter(([, value]) => value !== undefined)
-        .map(([key]) => key)
-    );
-    const existing = await dbWrite.cosmetic.findUnique({
-      where: { id },
-      select: { type: true, data: true },
-    });
-    await validateStickerCosmetic({
-      id,
-      type: type ?? existing?.type,
-      data: data ?? existing?.data,
-    });
-
-    const previous =
-      data !== undefined ? await dbRead.cosmetic.findUnique({ where: { id } }) : null;
-    const cosmetic = await dbWrite.cosmetic.update({
-      where: { id },
       data: {
         videoUrl,
-        ...(name !== undefined ? { name } : {}),
-        ...(description !== undefined ? { description } : {}),
-        ...(type !== undefined ? { type } : {}),
-        ...(source !== undefined ? { source } : {}),
-        ...(permanentUnlock !== undefined ? { permanentUnlock } : {}),
-        ...(data !== undefined ? { data: data as Prisma.InputJsonValue } : {}),
+        name,
+        description,
+        type,
+        source,
+        permanentUnlock,
+        data: data as Prisma.InputJsonValue | undefined,
       },
+      unsetData,
     });
-
-    const url = getCosmeticArtworkUrl(cosmetic.data);
-    if (previous && url && url !== getCosmeticArtworkUrl(previous.data)) {
-      queueCosmeticPerceptualHash({ id: cosmetic.id, url });
-    }
-
-    return cosmetic;
-  }
 
   // Create — schema-level refinement guarantees these are present.
   if (!name || !type || !source) {

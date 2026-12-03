@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { omit } from 'lodash-es';
 import { DEFAULT_CANVAS } from '~/components/Cosmetics/EventDecoration/event-decoration-placement';
 import type { CosmeticEntity } from '~/shared/utils/prisma/enums';
 import { CosmeticType } from '~/shared/utils/prisma/enums';
@@ -1078,29 +1079,56 @@ export async function assertCatalogMayEdit(id: number, fields: string[]) {
     );
 }
 
+const asDataObject = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+
+/**
+ * The update behind the REST `cosmetic.update` and `upsertCosmetic`. A `data` it is given merges into
+ * the stored one key by key, and `unsetData` drops keys, so keys the caller never sent survive.
+ */
 export async function updateCosmetic({
   id,
-  data,
+  data: { data: dataSet, ...columns },
+  unsetData = [],
 }: {
   id: number;
   data: Prisma.CosmeticUncheckedUpdateInput;
+  unsetData?: string[];
 }) {
-  await assertCatalogMayEdit(
-    id,
-    Object.keys(data).filter((key) => data[key as keyof typeof data] !== undefined)
-  );
+  const touchesData = dataSet !== undefined || unsetData.length > 0;
+  await assertCatalogMayEdit(id, [
+    ...Object.keys(columns).filter((key) => columns[key as keyof typeof columns] !== undefined),
+    ...(touchesData ? ['data'] : []),
+  ]);
   const existing = await dbWrite.cosmetic.findUnique({
     where: { id },
     select: { type: true, data: true },
   });
+  const set = asDataObject(dataSet);
+  const merged = touchesData
+    ? omit({ ...asDataObject(existing?.data), ...set }, unsetData)
+    : existing?.data;
   await validateStickerCosmetic({
     id,
-    type: (data.type as CosmeticType | undefined) ?? existing?.type,
-    data: data.data ?? existing?.data,
+    type: (columns.type as CosmeticType | undefined) ?? existing?.type,
+    data: merged,
   });
 
-  const previous = data.data !== undefined ? await getCosmeticDetail({ id }) : undefined;
-  const cosmetic = await dbWrite.cosmetic.update({ where: { id }, data });
+  const previous = touchesData ? await getCosmeticDetail({ id }) : undefined;
+  const cosmetic = await dbWrite.$transaction(async (tx) => {
+    if (touchesData)
+      await tx.$queryRaw`
+        UPDATE "Cosmetic"
+        SET data = (CASE WHEN jsonb_typeof(data) = 'object' THEN data ELSE '{}'::jsonb END
+          - ${unsetData}::text[]) || ${JSON.stringify(set)}::jsonb
+        WHERE id = ${id}
+        RETURNING id
+      `;
+    return tx.cosmetic.update({ where: { id }, data: columns });
+  });
+  await cosmeticCache.refresh([id]);
 
   const url = getCosmeticArtworkUrl(cosmetic.data);
   if (previous && url && url !== getCosmeticArtworkUrl(previous.data)) {

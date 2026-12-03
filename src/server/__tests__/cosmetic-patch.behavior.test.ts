@@ -69,6 +69,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   vi.clearAllMocks();
   db.$queryRaw.mockImplementation(runRaw);
+  db.$transaction.mockImplementation(((run: (tx: typeof db) => unknown) => run(db)) as never);
   await holder.db.exec(`DELETE FROM "Cosmetic"; DELETE FROM "CosmeticShopItem";`);
 });
 
@@ -183,6 +184,35 @@ describe('the availability window', () => {
     const saved = await save({ id: 1, type: 'Badge', availableStart: '2026-12-24T23:30:00Z' });
     expect((await row(1)).start).toBe('2026-12-24T23:30');
     expect(saved.availableStart?.toISOString()).toBe('2026-12-24T23:30:00.000Z');
+  });
+});
+
+describe('the other catalog routes merge data too', () => {
+  beforeEach(() => db.cosmetic.update.mockResolvedValue({ id: 1, data: BADGE } as never));
+
+  it('a REST update keeps the keys it did not send', async () => {
+    await seed({ id: 1, type: 'Badge', data: BADGE });
+    await updateCosmetic({ id: 1, data: { data: { url: 'new-key' } } });
+    expect((await row(1)).data).toEqual({ ...BADGE, url: 'new-key' });
+  });
+
+  it('a REST update drops only the keys it names in unsetData', async () => {
+    await seed({ id: 1, type: 'Badge', data: BADGE });
+    await updateCosmetic({ id: 1, data: {}, unsetData: ['rung'] });
+    const { rung: _, ...rest } = BADGE;
+    expect((await row(1)).data).toEqual(rest);
+  });
+
+  it('upsertCosmetic keeps the keys it did not send', async () => {
+    await seed({ id: 1, type: 'Badge', data: BADGE });
+    await upsertCosmetic({ id: 1, data: { animated: false } });
+    expect((await row(1)).data).toEqual({ ...BADGE, animated: false });
+  });
+
+  it('refreshes the cached cosmetic', async () => {
+    await seed({ id: 1, type: 'Badge', data: BADGE });
+    await updateCosmetic({ id: 1, data: { name: 'Renamed' } });
+    expect(caches.cosmeticCache.refresh).toHaveBeenCalledExactlyOnceWith([1]);
   });
 });
 
