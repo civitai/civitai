@@ -240,6 +240,18 @@ func TestIntegrationModelPageFilters(t *testing.T) {
 		c.set(&q)
 		integWant(t, c.name, integIDs(integPage(t, pool, q)), c.want)
 	}
+	// getEffectiveCommercialUse: once the latest published version is on a non-commercial base, the
+	// stored {Image,Sell} of 3101001 reads as {None}.
+	commercial := func(uses ...string) []int {
+		q := base()
+		q.AllowCommercialUse = uses
+		return integIDs(integPage(t, pool, q))
+	}
+	integWant(t, "commercial use, a commercial base", commercial("Image"), []int{3101001})
+	integtest.Exec(t, pool, `UPDATE "ModelVersion" SET "baseModel" = '`+table.NonCommercial[0]+`' WHERE id = 3101601`)
+	integWant(t, "commercial use, a non-commercial base", commercial("Image"), []int{})
+	integWant(t, "no commercial use, a non-commercial base", commercial("None"), []int{3101001, 3101002})
+	integtest.Exec(t, pool, `UPDATE "ModelVersion" SET "baseModel" = 'Pony' WHERE id = 3101601`)
 	// The poi and minor switches, with the owner's carve-out.
 	integtest.Exec(t, pool, `UPDATE "ModelMetric" SET poi = true, minor = true WHERE "modelId" = 3101001`)
 	integWant(t, "poi", integIDs(integPage(t, pool, PageQuery{Take: 10, Sort: SortHighestRated, BrowsingLevel: 1, DisablePoi: true})), []int{3101002})
