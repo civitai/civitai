@@ -13,11 +13,11 @@ const TARGET = 107;
 const CONTROL = 10; // servable image: stays a candidate
 const CONTENT_FAILED = 11; // passes every check the query had, but the gate says not servable
 const NO_GATE_ROW = 12; // an image the gate has no row for
-const VIDEO = 13; // bypasses the gate, keeps the candidate query's checks: stays a candidate
+const VIDEO = 13; // passes the candidate query, but the gate marks every video unservable
 const BLOCKED_VIDEO = 14; // Scanned, but carries a block marker the query must refuse
 const PHASH_TWIN = 15; // servable, but a copy of a held image's bytes (same pHash)
 const HELD = 16; // the held original; not a candidate itself
-const VIDEO_TWIN = 17; // a video bypasses the image gate, but not the twin check
+const VIDEO_TWIN = 17; // a video copy of a held image's bytes
 
 let db: PGlite;
 
@@ -70,7 +70,8 @@ afterAll(async () => {
 });
 
 describe('auto-feature candidates and the shared image gate', () => {
-  it('drops images the gate does not mark servable, and copies of held images; keeps the control and videos', async () => {
+  // A video skips the gate's post checks (published, not Private) unless the gate reads it too.
+  it('drops every candidate the gate does not mark servable, videos included, and copies of held images', async () => {
     const q = buildCandidatesQuery({
       collectionIds: [SOURCE],
       targetCollectionId: TARGET,
@@ -81,7 +82,8 @@ describe('auto-feature candidates and the shared image gate', () => {
     const rows = (await db.query<{ imageId: number; type: string }>(q.text, q.values as unknown[]))
       .rows;
     const kept = await withoutUnservable(rows, run);
-    expect(kept.map((r) => r.imageId).sort((a, b) => a - b)).toEqual([CONTROL, VIDEO]);
+    expect(rows.map((r) => r.imageId)).toContain(VIDEO);
+    expect(kept.map((r) => r.imageId)).toEqual([CONTROL]);
   });
 
   it('reads every batch, not only the first', async () => {
@@ -96,8 +98,8 @@ describe('auto-feature candidates and the shared image gate', () => {
     expect(kept.map((r) => r.imageId)).toEqual([CONTROL, LATER_BATCH]);
   });
 
-  // Ruled for civitai/civitai#11125: videos bypass the image gate, so the candidate query itself must
-  // refuse a block marker on every candidate. Don't drop it as redundant with the gate.
+  // Ruled for civitai/civitai#11125: the candidate query itself must refuse a block marker on every
+  // candidate. Don't drop it as redundant with the gate.
   it('refuses a Scanned video with a block marker; an unblocked video stays (the control)', async () => {
     const q = buildCandidatesQuery({
       collectionIds: [SOURCE],
@@ -109,10 +111,5 @@ describe('auto-feature candidates and the shared image gate', () => {
     );
     expect(ids).toContain(VIDEO);
     expect(ids).not.toContain(BLOCKED_VIDEO);
-  });
-
-  it('treats a row of unknown type as an image, so it must pass the gate', async () => {
-    const run = async () => [] as { imageId: number }[];
-    expect(await withoutUnservable([{ imageId: 1, type: 'unknown' }], run)).toEqual([]);
   });
 });
