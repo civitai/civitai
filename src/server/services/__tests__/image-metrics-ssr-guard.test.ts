@@ -124,6 +124,16 @@ describe('image-metrics-ssr-guard on the image page metric read', () => {
     expect(ssrRead.ms).toBeLessThan(400);
   });
 
+  it('a client read past its budget answers unknown but lets the lookup finish, so it still fills the cache', async () => {
+    // Operator decision on #11475 round 0: only the server render's read is cancelled.
+    setEnv({ CLICKHOUSE_IMAGE_METRICS_TIMEOUT_MS: 100 });
+    ch.state.delayMs = 300;
+
+    expect((await read(4, fill))[4]).toBeUndefined();
+    await expect(ch.query.mock.results[0].value).resolves.toBeDefined();
+    expect(ch.state.signals[0]?.aborted).not.toBe(true);
+  });
+
   it('a server render past the per-process cap answers unknown at once, without querying', async () => {
     // A budget long enough that the capped reads still hold their slots however slow the run.
     setEnv({ CLICKHOUSE_IMAGE_METRICS_SSR_TIMEOUT_MS: 2_000 });
