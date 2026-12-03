@@ -130,6 +130,18 @@ describe('update-nsfw-levels-collections', () => {
     );
   });
 
+  it('drains up to 2,000 queued collections a run, oldest first', async () => {
+    mockUpdateCollectionsNsfwLevels.mockResolvedValue([]);
+
+    await runJob();
+
+    expect(dbMock.dbRead.jobQueue.findMany).toHaveBeenCalledWith({
+      where: { type: JobQueueType.UpdateNsfwLevel, entityType: EntityType.Collection },
+      take: 2000,
+      orderBy: { createdAt: 'asc' },
+    });
+  });
+
   it('enqueues nothing when the queue is empty', async () => {
     dbMock.dbRead.jobQueue.findMany.mockResolvedValue([]);
 

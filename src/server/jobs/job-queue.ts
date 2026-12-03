@@ -189,7 +189,8 @@ const updateNsfwLevelsCollectionsJob = createJob(
           type: JobQueueType.UpdateNsfwLevel,
           entityType: EntityType.Collection,
         },
-        take: 500, // Limit total items per run
+        // Organic inflow alone nearly filled a take of 500, leaving a backlog no room to drain.
+        take: 2000,
         orderBy: { createdAt: 'asc' }, // Process oldest items first
       });
 
