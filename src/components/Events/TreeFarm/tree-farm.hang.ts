@@ -6,10 +6,7 @@ import { useStickerPlacementDraftStore } from '~/store/sticker-placement-draft.s
 import type { TreeFarmTree } from './tree-farm.types';
 import { defaultSpot } from './tree-farm.utils';
 
-/**
- * Puts an ornament on a tree as a draft at its default spot, ready to drag and place. The one way
- * any entry point starts a hang.
- */
+/** Puts an ornament on a tree as a draft at its default spot, ready to drag and place. */
 export function startHang(tree: TreeFarmTree, cosmeticId: number) {
   const { open, begin, closeTray } = useStickerPlacementDraftStore.getState();
   open(tree.imageId);

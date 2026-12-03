@@ -121,13 +121,13 @@ export function ImageStickerOverlay({
   );
 
   const all = byImage.get(imageId) ?? [];
-  // Off means off, pending included, except where `alwaysShow` is set. The owner still finds a pending placement
+  // Off means off, pending included. The owner still finds a pending placement
   // because the count chip counts it and toggles reveal — the fetch above stays
   // ungated so that total is right, which is the part the notification path
   // actually depends on.
-  // A replay in progress shows them regardless: stepping through the history
-  // with the reveal off would drive a panel against a blank image, and the
-  // person stepping has already asked for exactly this.
+  // Two exceptions show them regardless: `alwaysShow`, and a replay in progress
+  // (stepping through the history with the reveal off would drive a panel
+  // against a blank image, and the person stepping has already asked for it).
   const placements = revealed || isPlacing || alwaysShow || historyStep != null ? all : [];
 
   const active = placements.length > 0 || isPlacing;
