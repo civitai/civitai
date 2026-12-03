@@ -168,8 +168,10 @@ export async function saveVoteLimitsConfig(
 
   const before = ownedFields(raw);
   const after = ownedFields(next);
-  if (raw !== null && raw !== undefined && sameJson(before, after))
-    return { ok: true, changed: false };
+  // A stored value missing a usable limit is written even when the form matches what the page shows: the page fills
+  // the default in, but the old game denies every vote until the key carries all three.
+  const storedLimitsUsable = LIMIT_KEYS.every((limitKey) => isLimit(asObject(raw)[limitKey]));
+  if (storedLimitsUsable && sameJson(before, after)) return { ok: true, changed: false };
 
   const smiteWidens =
     after.autoSmiteAbusers &&

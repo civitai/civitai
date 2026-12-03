@@ -125,6 +125,16 @@ describe('saveVoteLimitsConfig', () => {
     });
   });
 
+  it.each([
+    ['missing', { poolQuotas: { Knight: [1, 1, 1] } }],
+    ['zero', { perMinute: 0, perHour: 600, perDay: 3000 }],
+  ])('repairs a stored limit that is %s, even when the form shows the defaults', async (_label, stored) => {
+    packedStore.set(KEY, stored);
+    const defaults = form({ limits: { perMinute: 40, perHour: 600, perDay: 3000 } });
+    expect(await saveVoteLimitsConfig(defaults, MOD)).toEqual({ ok: true, changed: true });
+    expect(packedStore.get(KEY)).toMatchObject({ perMinute: 40, perHour: 600, perDay: 3000 });
+  });
+
   it('keeps keys the page does not own', async () => {
     const stored = {
       ...LIMITS,
