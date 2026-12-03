@@ -55,8 +55,9 @@ const lineHasTree = (line: unknown, treeId: number) =>
 
 /**
  * Mount once on the line, with the line's `liveTopic`. Keeps the line and the ornaments on its trees
- * live for signed-in viewers. `onHung` and `onLine` see each push after it is applied (e.g. to
- * animate a new ornament); a hang on a tree this line does not show is dropped before either.
+ * live for signed-in viewers. `onHung` sees a hang after it is applied to the cached line and
+ * placements (e.g. to animate a new ornament); `onLine` fires when the line's re-read is scheduled,
+ * not after it lands. A hang on a tree this line does not show is dropped before `onHung`.
  */
 export function useTreeFarmLive({
   topic,
