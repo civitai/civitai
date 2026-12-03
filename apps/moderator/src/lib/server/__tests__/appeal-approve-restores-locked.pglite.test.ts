@@ -435,9 +435,8 @@ describe('approving an appeal on an image a rule held', () => {
   });
 });
 
-// Deliberate: approving any review other than the rule's own puts an image a Hold rule still holds
-// back under that Hold. Before deleting this, know that the lift used to strip the rule's keys and
-// put the image live with the Hold never reviewed. Twin of the main app's cases in
+// Deliberate (civitai/civitai#11540): a lift keeps a rule's Hold unless the review being cleared is
+// the Hold's own. Twin of the main app's cases in
 // src/server/services/__tests__/image-block-appeal-flag.behavior.test.ts.
 describe('a lift keeps the review of a rule that still holds the image', () => {
   const HOLD = 1;
@@ -490,8 +489,7 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
     expect(await row()).toEqual({ needsReview: null, ingestion: 'Scanned', metadata: { keep: 1 } });
   });
 
-  // A decision lifts only what it reviewed. The CSAM accept settles the CSAM question, not the rule
-  // that held the image, so the Hold comes back. Do not restore the old "lifts as before" here.
+  // A decision lifts only what it reviewed: the CSAM accept is no exception to the Hold.
   it.each([
     ['puts a Hold back under review', HOLD, { needsReview: 'modRule', metadata: KEPT }],
     ['lifts as before with no Hold', BLOCK, { needsReview: null, metadata: { keep: 1 } }],

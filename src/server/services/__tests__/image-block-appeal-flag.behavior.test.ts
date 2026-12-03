@@ -887,9 +887,8 @@ describe('an explicit unblock of an image an account deletion blocked', () => {
   });
 });
 
-// Deliberate: approving any review other than the rule's own puts an image a Hold rule still holds
-// back under that Hold. Before deleting this, know that the lift used to strip the rule's keys and
-// put the image live with the Hold never reviewed.
+// Deliberate (civitai/civitai#11540): a lift keeps a rule's Hold unless the review being cleared is
+// the Hold's own.
 describe('a lift keeps the review of a rule that still holds the image', () => {
   const HOLD = 1;
   const BLOCK = 2;
@@ -1087,6 +1086,38 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
       expect(notice()).toEqual([expect.not.objectContaining({ keptForReview: expect.anything() })]);
       expect(intro()).toEqual([undefined]);
       expect(activities()).toEqual([]);
+    });
+
+    it("one appellant's email says some content is kept when only one of two approvals is", async () => {
+      const SECOND = 45;
+      await withRule(APPEALED, HOLD, 'appeal');
+      await holder.db.query(
+        `INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "needsReview", metadata)
+         VALUES ($1, 7, 'Blocked', 'moderated', 32, 'appeal', '{"keep": 1}'::jsonb)`,
+        [SECOND]
+      );
+      await holder.db.query(
+        `INSERT INTO "Appeal" ("entityType", "entityId", "userId", status, "buzzTransactionId")
+         VALUES ('Image', $1, 7, 'Pending', NULL)`,
+        [SECOND]
+      );
+      await holder.db.query(`DELETE FROM "Appeal" WHERE "entityId" = $1 AND status <> 'Pending'`, [
+        APPEALED,
+      ]);
+      await resolveEntityAppeal({
+        ids: [APPEALED, SECOND],
+        entityType: 'Image',
+        status: 'Approved',
+        userId: 2,
+      } as never);
+      expect(await row(SECOND)).toEqual({
+        needsReview: null,
+        ingestion: 'Scanned',
+        metadata: { keep: 1 },
+      });
+      expect(intro()).toEqual([
+        'We have reviewed your appeal and approved it. Some of the content below gets one more review before it shows; the rest has been restored.',
+      ]);
     });
 
     it('the bell copy adds the one-more-review line only when kept', async () => {
