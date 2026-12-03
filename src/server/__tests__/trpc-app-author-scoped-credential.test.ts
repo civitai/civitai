@@ -244,6 +244,10 @@ describe('blocks router App Blocks flag gates', () => {
 
   const APPS_OFF = { code: 'UNAUTHORIZED', message: 'Apps are not enabled' };
   const TUNNELS_OFF = { code: 'FORBIDDEN', message: 'Dev tunnels are not available' };
+  const SCOPE_REFUSED = {
+    code: 'FORBIDDEN',
+    message: 'Your API key does not have the required scope for this action',
+  };
 
   // Past both flags the call reaches the app lookup, which answers however it can here; what it
   // must not answer is either flag's refusal.
@@ -272,12 +276,13 @@ describe('blocks router App Blocks flag gates', () => {
     await expect(blocks.startDevTunnel(START)).rejects.toMatchObject(APPS_OFF);
   });
 
-  // An `Access` key at `Full` withholds moderator status and carries no App Blocks bit, so the flags
-  // read it as `ctx.user`; a full-scope personal key keeps moderator status and reads as the account.
-  it('reads a moderator on an Access key without an App Blocks bit as `ctx.user`', async () => {
+  // An `Access` key at `Full` withholds moderator status and lacks the dev-tunnel scope bit, so the
+  // scope check refuses it before the flags run; a full-scope personal key keeps moderator status
+  // and reads as the account.
+  it("refuses a moderator's Full Access key without the dev-tunnel scope, before the Apps flag", async () => {
     const { ctx, blocks } = await blocksAs(MOD, { ...fullKey, apiKeyType: 'Access' });
     expect(ctx.user?.isModerator).toBe(false);
-    await expect(blocks.startDevTunnel(START)).rejects.toMatchObject(APPS_OFF);
+    await expect(blocks.startDevTunnel(START)).rejects.toMatchObject(SCOPE_REFUSED);
   });
 
   it('reads a moderator on a full-scope personal key as the account', async () => {
@@ -286,9 +291,9 @@ describe('blocks router App Blocks flag gates', () => {
     await expect(pastTheFlags(blocks.startDevTunnel(START))).resolves.toBe('passed');
   });
 
-  it('reads a moderator on a token without an App Blocks bit as `ctx.user`', async () => {
+  it("refuses a moderator's full-scope app token without the dev-tunnel scope, before the Apps flag", async () => {
     const { blocks } = await blocksAs(MOD, fullAppToken);
-    await expect(blocks.startDevTunnel(START)).rejects.toMatchObject(APPS_OFF);
+    await expect(blocks.startDevTunnel(START)).rejects.toMatchObject(SCOPE_REFUSED);
   });
 
   describe.each(['stopDevTunnel', 'devTunnelStatus', 'devTunnelDnsReady'] as const)(
