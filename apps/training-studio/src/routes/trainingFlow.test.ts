@@ -49,6 +49,7 @@ import {
   recommendedCardFor,
   kohyaSeedCard,
   cardSupportsKohya,
+  customOnlyOnKohya,
   runExtraCapabilities,
   runEngine,
   runParamsKey,
@@ -979,6 +980,14 @@ describe('Kohya engine selection and options', () => {
     expect(versionOptions(card, undefined, 'kohya').some((v) => v.key === CUSTOM_VERSION_KEY)).toBe(
       true
     );
+  });
+
+  it('points AI Toolkit users at Kohya only where Custom needs it', () => {
+    expect(customOnlyOnKohya(cardByType('chroma')!)).toBe(true);
+    expect(customOnlyOnKohya(cardByType('flux')!)).toBe(true);
+    // Custom on both engines, and no Kohya at all.
+    expect(customOnlyOnKohya(cardByType('sdxl')!)).toBe(false);
+    expect(customOnlyOnKohya(cardByType('qwen')!)).toBe(false);
   });
 
   it('keeps Kohya resolution editable while AI Toolkit resolution is locked', () => {

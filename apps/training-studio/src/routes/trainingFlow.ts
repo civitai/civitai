@@ -243,6 +243,10 @@ export function versionOptions(
   ];
 }
 
+/** Custom appears for this card only under Kohya: AI Toolkit trains it on the official base alone. */
+export const customOnlyOnKohya = (card: ModelCard): boolean =>
+  !allowsCustomBase(card) && cardSupportsKohya(card);
+
 /** A run on the card's first version the viewer can see (`enabledFlags` omitted → `versions[0]`),
  *  skipping a version that is down when `status` is given and another one is up. */
 export function newRun(
