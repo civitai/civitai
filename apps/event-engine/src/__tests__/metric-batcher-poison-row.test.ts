@@ -100,6 +100,10 @@ describe('a batch with one row ClickHouse cannot parse', () => {
     expect(commits).toEqual([new Map([['clickhouse.jobs:3', '900']])]);
     expect(batcher.getStats()).toEqual({ currentQueueSize: 0, partitionsTracked: 0 });
     expect((await rejectedCount()) - before).toBe(1);
+    // The row never reached ClickHouse: one insert of the 49 good rows. Isolating it after a
+    // refusal would take a refused insert of all 50 and then several more.
+    expect(ch.client.insert).toHaveBeenCalledTimes(1);
+    expect(ch.client.insert.mock.calls[0][0].values).toHaveLength(49);
   });
 
   test('a digits-only string entityId is coerced and lands as a number', async () => {

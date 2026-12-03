@@ -96,7 +96,6 @@ export const eventProcessorMetrics = {
   }),
 };
 
-// Metric Event Batcher Metrics
 export const jobsHandlerMetrics = {
   invalidRemixOfId: new Counter({
     name: 'mew_jobs_invalid_remix_of_id_total',
@@ -105,6 +104,7 @@ export const jobsHandlerMetrics = {
   }),
 };
 
+// Metric Event Batcher Metrics
 export const metricBatcherMetrics = {
   batchesFlushed: new Counter({
     name: 'mew_metric_batches_flushed_total',
