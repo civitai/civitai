@@ -179,7 +179,9 @@ export function defineV3Producer(def: V3ProducerDef, deps: V3ProducerDeps = defa
     head: def.head,
   }))
     if (!NAME.test(value)) throw new Error(`V3 producer ${field} "${value}" must match ${NAME}`);
-  if (!/^[0-9a-f]{8,64}$/.test(def.sha)) throw new Error(`V3 producer sha "${def.sha}" is not hex`);
+  // The Lab compares against ratingHeadSha's 12 hex; any other hash would read as head drift forever.
+  if (!/^[0-9a-f]{12}$/.test(def.sha))
+    throw new Error(`V3 producer sha "${def.sha}" is not 12 hex`);
 
   const question = v3QuestionKey(def.surface, def.head);
   const sourceRef = `${def.head}@${def.sha}`;

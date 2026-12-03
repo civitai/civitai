@@ -11,8 +11,9 @@
 -- Apply MANUALLY, per environment, as the owner of the label_store schema, after 20271231210400. Re-runnable.
 -- CREATE OR REPLACE keeps the owner and grants of submit_prediction and of the two views. The new routines are
 -- revoked from PUBLIC below and granted by the apply package, per environment: to the main app's role, EXECUTE on
--- v3_subject_allowed, delete_v3_subject_predictions and delete_v3_predictions (the producers and the nightly sweep);
--- to the moderator app's role, EXECUTE on v3_allowed. delete_predictions is for an operator running the undo.
+-- v3_subject_allowed, delete_v3_subject_predictions, v3_subject_page, delete_expired_v3_predictions and
+-- v3_erased_page (the producers and the nightly sweep); to the moderator app's role, EXECUTE on v3_allowed.
+-- delete_predictions is for an operator running the undo.
 --
 -- The two indexes at the end are CONCURRENTLY: run them outside a transaction, after the rest.
 
@@ -219,6 +220,58 @@ BEGIN
 END;
 $$;
 
+-- The nightly sweep's reads, as routines so the app's role needs no SELECT on prediction or erased_subject.
+
+-- One page of subjects holding V3 predictions, by id after p_after, with whether each is still allowed.
+CREATE OR REPLACE FUNCTION label_store.v3_subject_page(p_after BIGINT, p_limit INTEGER)
+RETURNS TABLE ("id" BIGINT, "subjectType" TEXT, "subjectId" TEXT, "allowed" BOOLEAN)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = label_store, pg_temp
+AS $$
+  SELECT s."id", s."subjectType", s."subjectId", label_store.v3_subject_allowed(s."subjectType", s."subjectId")
+  FROM label_store.subject s
+  WHERE s."id" IN (
+    SELECT DISTINCT p."subjectId" FROM label_store.prediction p
+    WHERE p."question" LIKE 'v3.%' AND p."subjectId" > p_after
+    ORDER BY 1 LIMIT least(greatest(p_limit, 0), 5000)
+  )
+  ORDER BY s."id"
+$$;
+
+-- Deletes up to 5000 V3 predictions made before p_before; loop until it returns 0.
+CREATE OR REPLACE FUNCTION label_store.delete_expired_v3_predictions(p_before TIMESTAMPTZ)
+RETURNS INTEGER
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = label_store, pg_temp
+AS $$
+  SELECT label_store.delete_v3_predictions(ARRAY(
+    SELECT p."id" FROM label_store.prediction p
+    WHERE p."question" LIKE 'v3.%' AND p."predictedAt" < p_before
+    LIMIT 5000
+  ))
+$$;
+
+-- One page of erased subjects of the types V3 writes, erased since p_since, after the (type, id) key.
+CREATE OR REPLACE FUNCTION label_store.v3_erased_page(
+  p_since TIMESTAMPTZ, p_after_type TEXT, p_after_id TEXT, p_limit INTEGER
+)
+RETURNS TABLE ("subjectType" TEXT, "subjectId" TEXT)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = label_store, pg_temp
+AS $$
+  SELECT e."subjectType", e."subjectId" FROM label_store.erased_subject e
+  WHERE e."erasedAt" >= p_since
+    AND (e."subjectType" = 'image' OR e."subjectType" = 'training_entry' OR e."subjectType" LIKE '%\_text')
+    AND (e."subjectType", e."subjectId") > (p_after_type, p_after_id)
+  ORDER BY e."subjectType", e."subjectId"
+  LIMIT least(greatest(p_limit, 0), 5000)
+$$;
+
 -- Same as 20261103120000, with the owner taken from subject_owner for every type V3 writes (it was images only).
 CREATE OR REPLACE FUNCTION label_store.submit_prediction(
   p_subject_type     TEXT,
@@ -293,7 +346,10 @@ REVOKE EXECUTE ON FUNCTION
   label_store.v3_subject_allowed(TEXT, TEXT),
   label_store.delete_v3_predictions(BIGINT[]),
   label_store.delete_predictions(TEXT, INTEGER),
-  label_store.delete_v3_subject_predictions(TEXT, TEXT[])
+  label_store.delete_v3_subject_predictions(TEXT, TEXT[]),
+  label_store.v3_subject_page(BIGINT, INTEGER),
+  label_store.delete_expired_v3_predictions(TIMESTAMPTZ),
+  label_store.v3_erased_page(TIMESTAMPTZ, TEXT, TEXT, INTEGER)
 FROM PUBLIC;
 
 -- Run outside a transaction. All three are empty until a V3 producer writes. The sweep pages V3 subjects by the

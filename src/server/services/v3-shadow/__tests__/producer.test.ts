@@ -138,6 +138,12 @@ describe('config and sampling', () => {
     expect(keys.some((k) => inV3Sample('p', k, 0))).toBe(false);
   });
 
+  it('refuses a sha that is not ratingHeadSha-shaped (12 hex)', () => {
+    expect(() => defineV3Producer({ ...DEF, sha: 'abcdef0123456789' }, fakes().deps)).toThrow(
+      /12 hex/
+    );
+  });
+
   it('refuses a name that would not make a clean question key', () => {
     expect(() => defineV3Producer({ ...DEF, surface: 'Bad.Surface' }, fakes().deps)).toThrow(
       /surface/

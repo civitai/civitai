@@ -31,6 +31,9 @@ const V3_ROUTINES = [
   'delete_predictions(text, integer)',
   'delete_v3_predictions(bigint[])',
   'delete_v3_subject_predictions(text, text[])',
+  'delete_expired_v3_predictions(timestamptz)',
+  'v3_subject_page(bigint, integer)',
+  'v3_erased_page(timestamptz, text, text, integer)',
   'v3_allowed(integer)',
   'v3_allowed_owner(integer)',
   'v3_subject_allowed(text, text)',
@@ -81,7 +84,12 @@ export type V3Prediction = {
  * Records one prediction through `submit_predictions`, only while the subject is allowed. 'refused' = the
  * allow-list said no and nothing was written.
  */
-export async function submitV3Prediction(db: Kysely<DB>, p: V3Prediction) {
+export type V3SubmitResult = {
+  status: 'recorded' | 'duplicate' | 'rejected' | 'refused';
+  error: string | null;
+};
+
+export async function submitV3Prediction(db: Kysely<DB>, p: V3Prediction): Promise<V3SubmitResult> {
   const item = JSON.stringify({ ...p, predictedAt: p.predictedAt.toISOString() });
   const { rows } = await sql<{
     status: 'recorded' | 'duplicate' | 'rejected';
@@ -92,7 +100,7 @@ export async function submitV3Prediction(db: Kysely<DB>, p: V3Prediction) {
         THEN jsonb_build_array(${item}::jsonb) ELSE '[]'::jsonb END
     ) s
   `.execute(db);
-  return rows[0] ?? { status: 'refused' as const, error: null };
+  return rows[0] ?? { status: 'refused', error: null };
 }
 
 /** Deletes V3 predictions on these subjects, at most V3_DELETE_BATCH per call; loop until it returns 0. */
@@ -115,15 +123,8 @@ export async function v3SubjectPage(db: Kysely<DB>, afterId: string, limit = V3_
     subjectId: string;
     allowed: boolean;
   }>`
-    SELECT s."id"::text AS "id", s."subjectType", s."subjectId",
-      label_store.v3_subject_allowed(s."subjectType", s."subjectId") AS allowed
-    FROM label_store.subject s
-    WHERE s."id" IN (
-      SELECT DISTINCT p."subjectId" FROM label_store.prediction p
-      WHERE p."question" LIKE 'v3.%' AND p."subjectId" > ${afterId}::bigint
-      ORDER BY 1 LIMIT ${limit}::int
-    )
-    ORDER BY s."id"
+    SELECT p."id"::text AS "id", p."subjectType", p."subjectId", p."allowed"
+    FROM label_store.v3_subject_page(${afterId}::bigint, ${limit}::int) p
   `.execute(db);
   return rows;
 }
@@ -131,11 +132,7 @@ export async function v3SubjectPage(db: Kysely<DB>, afterId: string, limit = V3_
 /** Deletes one batch of V3 predictions made before `before`. Returns how many. */
 export async function deleteExpiredV3Batch(db: Kysely<DB>, before: Date) {
   const { rows } = await sql<{ n: number }>`
-    SELECT label_store.delete_v3_predictions(ARRAY(
-      SELECT p."id" FROM label_store.prediction p
-      WHERE p."question" LIKE 'v3.%' AND p."predictedAt" < ${before}
-      LIMIT ${V3_DELETE_BATCH}::int
-    )) AS n
+    SELECT label_store.delete_expired_v3_predictions(${before}::timestamptz) AS n
   `.execute(db);
   return rows[0].n;
 }
@@ -147,12 +144,10 @@ export async function erasedV3SubjectPage(
   after: { subjectType: string; subjectId: string }
 ) {
   const { rows } = await sql<{ subjectType: string; subjectId: string }>`
-    SELECT e."subjectType", e."subjectId" FROM label_store.erased_subject e
-    WHERE e."erasedAt" >= ${since}
-      AND e."subjectType" = ANY(${[...V3_SUBJECT_TYPES]}::text[])
-      AND (e."subjectType", e."subjectId") > (${after.subjectType}, ${after.subjectId})
-    ORDER BY e."subjectType", e."subjectId"
-    LIMIT ${V3_DELETE_BATCH}::int
+    SELECT e."subjectType", e."subjectId"
+    FROM label_store.v3_erased_page(
+      ${since}::timestamptz, ${after.subjectType}, ${after.subjectId}, ${V3_DELETE_BATCH}::int
+    ) e
   `.execute(db);
   return rows;
 }

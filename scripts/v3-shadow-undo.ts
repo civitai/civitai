@@ -28,7 +28,7 @@ async function main() {
   const sourceRef = arg('--source-ref');
   const confirm = process.argv.includes('--confirm');
   const databaseUrl = process.env.V3_UNDO_DATABASE_URL;
-  if (!sourceRef || !/^[a-z][a-z0-9_]*@[0-9a-f]{8,64}$/.test(sourceRef))
+  if (!sourceRef || !/^[a-z][a-z0-9_]*@[0-9a-f]{12}$/.test(sourceRef))
     throw new Error('--source-ref <head>@<sha> is required');
   if (!databaseUrl) throw new Error('V3_UNDO_DATABASE_URL is required');
 

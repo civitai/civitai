@@ -264,6 +264,9 @@ describe('grants', () => {
     'delete_v3_predictions(bigint[])',
     'delete_predictions(text, integer)',
     'delete_v3_subject_predictions(text, text[])',
+    'v3_subject_page(bigint, integer)',
+    'delete_expired_v3_predictions(timestamptz)',
+    'v3_erased_page(timestamptz, text, text, integer)',
   ])('a role with no grant cannot run label_store.%s', async (routine) => {
     await run(
       `DO $$ BEGIN CREATE ROLE v3_ungranted; EXCEPTION WHEN duplicate_object THEN NULL; END $$`
