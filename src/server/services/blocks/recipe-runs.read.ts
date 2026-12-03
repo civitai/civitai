@@ -7,8 +7,17 @@ import { outboundFetch } from '~/server/utils/fetch-timeout';
  * record bodies from the registry relay. Neither call carries a token. Contract: portable-data
  * `docs/contracts/platform-wire.md` § 7.3.
  *
- * A read never says a record is absent: an error, a timeout or a short answer is `complete: false`,
- * and the loop does nothing with an incomplete read but try again next tick.
+ * A read never says a record is absent: an error, a timeout or a short answer is `complete: false`.
+ * What the loop does with what an incomplete read did return depends on the step:
+ * - pickup and in-flight reconcile act on the URNs and bodies it did get, each checked by status
+ *   and pipe, and leave the rest for the next tick;
+ * - run requests skip the pipe for the tick when the run bodies are incomplete, or when the runs
+ *   list is incomplete and short of the scan window; an incomplete list that fills the window, and
+ *   an incomplete report list or report read, are used as they are (a report with no body gets no
+ *   run);
+ * - closing a run on a re-pinned recipe needs a complete fresh pipe read and closes nothing without
+ *   one; the tick's pipe read and the mirror's shadow check treat a pipe the read did not return as
+ *   not served.
  */
 
 export const RECIPE_RUNS_SCHEMAS = {
@@ -124,13 +133,18 @@ function filterNode(filter: Record<string, string> | undefined) {
  * The records an event stream holds so far: each `upsert` sets `entity.body` under its URN, each
  * `delete` drops it. `done` once the relay sends `live` (complete) or `end`/`error` (incomplete).
  */
-export function parseSubscribeStream(text: string): {
+export function parseSubscribeStream(
+  text: string,
+  records = new Map<string, Record<string, unknown>>()
+): {
   records: Map<string, Record<string, unknown>>;
   done: 'live' | 'ended' | null;
+  /** The partial last frame, to prepend to the next chunk. */
+  rest: string;
 } {
-  const records = new Map<string, Record<string, unknown>>();
   // The last frame may be partial until its blank line arrives.
-  const frames = text.split(/\r?\n\r?\n/).slice(0, -1);
+  const frames = text.split(/\r?\n\r?\n/);
+  const rest = frames.pop() ?? '';
   for (const frame of frames) {
     let event = 'message';
     const data: string[] = [];
@@ -138,8 +152,8 @@ export function parseSubscribeStream(text: string): {
       if (line.startsWith('event:')) event = line.slice(6).trim();
       else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
     }
-    if (event === 'live') return { records, done: 'live' };
-    if (event === 'end' || event === 'error') return { records, done: 'ended' };
+    if (event === 'live') return { records, done: 'live', rest };
+    if (event === 'end' || event === 'error') return { records, done: 'ended', rest };
     if ((event !== 'upsert' && event !== 'delete') || !data.length) continue;
     let payload: { urn?: unknown; entity?: { urn?: unknown; body?: unknown } };
     try {
@@ -155,7 +169,7 @@ export function parseSubscribeStream(text: string): {
     if (typeof entity?.urn === 'string' && entity.body && typeof entity.body === 'object')
       records.set(entity.urn, entity.body as Record<string, unknown>);
   }
-  return { records, done: null };
+  return { records, done: null, rest };
 }
 
 async function subscribeOnce(base: string, schema: string, urns: string[]): Promise<RecordRead> {
@@ -176,16 +190,19 @@ async function subscribeOnce(base: string, schema: string, urns: string[]): Prom
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
-    let text = '';
+    const records = new Map<string, Record<string, unknown>>();
+    // Each frame is parsed once: only the partial tail is carried into the next chunk.
+    let rest = '';
     for (;;) {
       const { done, value } = await reader.read();
-      if (value) text += decoder.decode(value, { stream: true });
+      if (value) rest += decoder.decode(value, { stream: true });
       // A stream that closes before `live` is incomplete.
-      const parsed = parseSubscribeStream(done ? `${text}\n\n` : text);
+      const parsed = parseSubscribeStream(done ? `${rest}\n\n` : rest, records);
+      rest = parsed.rest;
       if (parsed.done || done) {
         controller.abort();
-        const complete = parsed.done === 'live' && urns.every((u) => parsed.records.has(u));
-        return { records: parsed.records, complete };
+        const complete = parsed.done === 'live' && urns.every((u) => records.has(u));
+        return { records, complete };
       }
     }
   } catch (error) {

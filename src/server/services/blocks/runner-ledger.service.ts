@@ -183,6 +183,8 @@ export interface RunnerAttemptRow {
   workflowId: string | null;
   reservation: RunnerReservation | null;
   updatedAt: Date;
+  /** The recipe-run the attempt mirrors; null for an attempt that serves none. */
+  pdRunUrn: string | null;
 }
 
 /** Attempts in `state` last moved before `updatedBefore`, oldest first. */
@@ -194,7 +196,7 @@ export async function listRunnerAttempts(
     SELECT a.attempt_id AS "attemptId", a.run_id AS "runId", a.user_id AS "userId",
            a.app_block_id AS "appBlockId", b.app_id AS "appId", a.state,
            a.reserved_amount AS "reservedAmount", a.workflow_id AS "workflowId",
-           a.reservation, a.updated_at AS "updatedAt"
+           a.reservation, a.updated_at AS "updatedAt", a.pd_run_urn AS "pdRunUrn"
     FROM runner_run_attempts a
     LEFT JOIN app_blocks b ON b.id = a.app_block_id
     WHERE a.state = ${input.state} AND a.updated_at < ${input.updatedBefore}
