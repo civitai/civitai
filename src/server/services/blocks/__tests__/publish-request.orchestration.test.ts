@@ -5085,6 +5085,69 @@ describe('reconstructBundleFromForgejo', () => {
   });
 });
 
+// ---- readRequestBundle -----------------------------------------------------
+//
+// The one reader of a publish request's bytes (approve, the review screenshots and diff, the
+// pending-bundle load). A wrong branch here ships or shows the wrong version's code.
+
+describe('readRequestBundle', () => {
+  const s3Gets = () =>
+    mockS3Send.mock.calls
+      .map((c) => c[0])
+      .filter((cmd) => cmd?.constructor?.name === 'GetObjectCommand')
+      .map((cmd) => (cmd as { input: { Key?: string } }).input.Key);
+
+  it('a ZIP submit reads its stored object, even when the row also carries a sha', async () => {
+    const { readRequestBundle } = await import('../publish-request.service');
+    const stored = Buffer.from('stored-zip-bytes');
+    mockBundleBuffer.current = stored;
+
+    const buf = await readRequestBundle({
+      id: 'pubreq_zip',
+      slug: 'zip-app',
+      bundleKey: 'bundles/abc.zip',
+      forgejoCommitSha: 'sha-should-not-be-read',
+    });
+
+    expect(buf.equals(stored)).toBe(true);
+    expect(s3Gets()).toEqual(['bundles/abc.zip']);
+    expect(mockForgejo.listRepoTreeAtRef).not.toHaveBeenCalled();
+  });
+
+  it('a push submit rebuilds the repo at its exact sha', async () => {
+    const { readRequestBundle } = await import('../publish-request.service');
+    mockForgejo.listRepoTreeAtRef.mockResolvedValue(new Map([['index.html', 'blobH']]));
+    mockForgejo.getBlobContent.mockResolvedValue(Buffer.from('<p>pushed</p>'));
+
+    const buf = await readRequestBundle({
+      id: 'pubreq_push',
+      slug: 'push-app',
+      bundleKey: '',
+      forgejoCommitSha: 'pushsha456',
+    });
+
+    expect(mockForgejo.listRepoTreeAtRef).toHaveBeenCalledWith('push-app', 'pushsha456');
+    const zip = await JSZip.loadAsync(buf);
+    expect(await zip.file('index.html')?.async('string')).toBe('<p>pushed</p>');
+    expect(s3Gets()).toEqual([]);
+  });
+
+  it('a row with neither pointer throws and reads nothing', async () => {
+    const { readRequestBundle } = await import('../publish-request.service');
+
+    await expect(
+      readRequestBundle({
+        id: 'pubreq_none',
+        slug: 'none-app',
+        bundleKey: '',
+        forgejoCommitSha: null,
+      })
+    ).rejects.toThrow('publish request pubreq_none has neither a bundle nor a forgejo commit');
+    expect(s3Gets()).toEqual([]);
+    expect(mockForgejo.listRepoTreeAtRef).not.toHaveBeenCalled();
+  });
+});
+
 // ---- recordPendingFromPush -------------------------------------------------
 //
 // The no-trust-on-push recorder: a direct git push OR the web manifest editor
