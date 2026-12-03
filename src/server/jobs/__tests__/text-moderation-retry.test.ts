@@ -96,6 +96,30 @@ describe('retryFailedTextModeration', () => {
     expect(await run()).toMatchObject({ retried: 0, missing: 0, errors: 2 });
     expect(dbMock.dbWrite.entityModeration.deleteMany).not.toHaveBeenCalled();
   });
+
+  // A scan still waiting in a slow queue is not stuck: resubmitting it at 30 minutes started a
+  // second workflow per row and fed the queue it was waiting in. Keep this past the queue's backlog.
+  it('leaves a Pending row 2 hours old alone and resends one over 3 hours old', async () => {
+    const now = new Date('2026-12-03T12:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now);
+    try {
+      await run();
+    } finally {
+      vi.useRealTimers();
+    }
+    const [{ where }] = dbMock.dbRead.entityModeration.findMany.mock.calls[0] as unknown as [
+      { where: { OR: Array<{ status: unknown; updatedAt: { lte: Date } }> } }
+    ];
+    const pending = where.OR.find((branch) => branch.status === 'Pending')!;
+    const hoursAgo = (hours: number) => new Date(now.getTime() - hours * 3_600_000);
+    const selected = (updatedAt: Date) => updatedAt <= pending.updatedAt.lte;
+
+    expect({
+      twoHoursOld: selected(hoursAgo(2)),
+      overThreeHoursOld: selected(hoursAgo(3.1)),
+    }).toEqual({ twoHoursOld: false, overThreeHoursOld: true });
+  });
 });
 
 describe('review text while its scan cannot ask every label (civitai/civitai#10118)', () => {

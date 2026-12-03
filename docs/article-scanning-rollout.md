@@ -135,7 +135,7 @@ Before merging and deploying:
 - [ ] **Redis is reachable** — webhook debounce (`src/server/utils/webhook-debounce.ts`, 5-second window) uses Redis. Without Redis, debounce degrades to per-webhook DB updates — functional but expensive under scan burst.
 - [ ] **Orchestrator client is healthy** — `internalOrchestratorClient` is used by both submission and `getWorkflow` in the webhook. If it's unreachable, submissions will log to Axiom (`article-text-moderation`) and webhook processing will 400.
 - [ ] **Feature flag review** — confirm `articles: ['public']`, `articleCreate: ['public']`, `articleImageScanning: ['public']` in `feature-flags.service.ts` are the intended values for this cut. All three are set on this branch.
-- [ ] **`retry-failed-text-moderation` job is scheduled** — cron `*/15 * * * *`, defined in `src/server/jobs/text-moderation-retry.ts`. Verify it's registered in the job runner. Picks up Failed/Expired/Canceled workflows after 60 min, stuck Pending after 30 min, retry cap 9.
+- [ ] **`retry-failed-text-moderation` job is scheduled** — cron `*/15 * * * *`, defined in `src/server/jobs/text-moderation-retry.ts`. Verify it's registered in the job runner. Picks up Failed/Expired/Canceled workflows after 60 min, stuck Pending after 3 h, retry cap 9.
 - [ ] **Axiom dataset contains expected streams**: `article-text-moderation`, `article-image-linking`, `text-moderation-result`, `article-image-scan`.
 - [ ] **Staging dry-run of both backfills** — at minimum run each with `dryRun=true` and confirm the logged counts look sane before flipping `dryRun=false`.
 
