@@ -34,9 +34,11 @@ import {
   isCustomPrizeDistribution,
   type CrucibleContentType,
 } from '~/shared/constants/crucible.constants';
+import { baseModelByName, imageBaseModelSelectData } from '~/shared/constants/basemodel.constants';
 import { Flags } from '~/shared/utils/flags';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import {
+  baseModelFitsCrucible,
   getCruciblePrizeAmount,
   getCrucibleTotalPrizePool,
   parsePrizePositions,
@@ -44,6 +46,22 @@ import {
 } from '~/utils/crucible-helpers';
 
 export const CRUCIBLE_CREATE_STEP_COUNT = 4;
+
+/**
+ * Hidden base models a Crucible may still require. Hidden keeps a base out of uploads, training and
+ * generation lists, but these have public checkpoints an entrant can use.
+ */
+const CRUCIBLE_HIDDEN_BASE_MODELS = new Set(['YuE2']);
+
+/** The base models a Crucible of this content type may require, in the shared picker's order. */
+export const getCrucibleBaseModelSelectData = (contentType: CrucibleContentType) =>
+  imageBaseModelSelectData.flatMap(({ items }) =>
+    items.filter(
+      ({ value }) =>
+        (!baseModelByName.get(value)?.hidden || CRUCIBLE_HIDDEN_BASE_MODELS.has(value)) &&
+        baseModelFitsCrucible(value, contentType)
+    )
+  );
 export const CRUCIBLE_CREATE_DRAFT_KEY = 'crucible_new';
 
 export const entryFeeRangeLabel = `${CRUCIBLE_MIN_ENTRY_FEE.toLocaleString()}–${CRUCIBLE_MAX_ENTRY_FEE.toLocaleString()} Buzz`;
