@@ -371,6 +371,7 @@ src/tests/api/v1/blocks/shared-storage-append-endpoint.test.ts
 src/tests/build/mantine-style-props-fast-path.test.ts
 src/tests/build/next-request-requires.test.ts
 src/tests/build/react-jsx-runtime-props-reuse.test.ts
+src/__tests__/dockerfile-deps-install-layer.test.ts
 src/__tests__/pages/api/download/client-ip-derivation-ledger.test.ts
 src/__tests__/pages/api/download/download-blocklist-call-sites.test.ts
 src/tests/pages/app-faro-page-attributes.test.ts
