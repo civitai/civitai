@@ -42,8 +42,9 @@ export async function upsertPartnerRunStrategies(
 /**
  * Brings on-demand partners' run URLs in line with the OnDemandRunStrategy view: adds the rows
  * changed since `since` and removes the ones the view no longer holds. The view checks the model's
- * stored license only, so a version on a non-commercial base is left out here too, except for a
- * personal partner, which the view already lets through whatever the license.
+ * stored license only, so a version on a non-commercial base is left out here too, and any
+ * partner's existing row on one is removed, except for a personal partner, which the view already
+ * lets through whatever the license.
  */
 export async function syncOnDemandRunStrategies(db: Db, since: Date) {
   await db.$executeRaw`
@@ -62,12 +63,15 @@ export async function syncOnDemandRunStrategies(db: Db, since: Date) {
     USING "Partner" p, "ModelVersion" mv
     WHERE p.id = t."partnerId"
       AND mv.id = t."modelVersionId"
-      AND p."onDemand" = TRUE
       AND (
-        NOT EXISTS (
-          SELECT 1 FROM "OnDemandRunStrategy"
-          WHERE "modelVersionId" = t."modelVersionId" AND "partnerId" = t."partnerId"
+        (
+          p."onDemand" = TRUE
+          AND NOT EXISTS (
+            SELECT 1 FROM "OnDemandRunStrategy"
+            WHERE "modelVersionId" = t."modelVersionId" AND "partnerId" = t."partnerId"
+          )
         )
+        -- On-demand or not: rows written before the upsert skipped non-commercial bases remain.
         OR (NOT p.personal AND ${onNonCommercialBase})
       )
   `;
