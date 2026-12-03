@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { REDIS_KEYS } from '~/server/redis/client';
 
 let db: PGlite;
 
@@ -115,6 +116,20 @@ describe('profile picture lookup', () => {
     await setIngestion(10, 'Pending');
     await db.query(`UPDATE "Image" SET "nsfwLevelLocked" = true WHERE id = 10`);
     expect((await lookupProfilePictures([OWNER], true))[OWNER]).toMatchObject({ id: 10 });
+  });
+});
+
+// An app still on the previous key version (moderator, feed-go) reads and fills it until it is
+// released, so a clear here reaches that version too (REDIS_KEYS.CACHES.PROFILE_PICTURES_PREVIOUS).
+describe('profile picture cache, previous key version', () => {
+  it.each([
+    ['refresh', () => profilePictureCache.refresh(OWNER)],
+    ['bust', () => profilePictureCache.bust(OWNER)],
+  ])('🔴 a %s also deletes the entry under the previous key version', async (_, clear) => {
+    redisMock.redis.del.mockClear();
+    await clear();
+    const deleted = redisMock.redis.del.mock.calls.flatMap(([keys]) => [keys].flat());
+    expect(deleted).toContain(`${REDIS_KEYS.CACHES.PROFILE_PICTURES_PREVIOUS}:${OWNER}`);
   });
 });
 

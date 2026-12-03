@@ -3439,6 +3439,10 @@ const REDIS_KEYS_UNPREFIXED = {
     COSMETICS_OLD: 'packed:caches:cosmetics',
     COSMETICS: 'packed:caches:cosmetics2',
     PROFILE_PICTURES: 'packed:caches:profile-pictures:v5',
+    // The version before PROFILE_PICTURES: cleared beside it until every app that reads it (main,
+    // moderator, feed-go) runs the new key, so the apps can release in any order. Remove a release
+    // after that.
+    PROFILE_PICTURES_PREVIOUS: 'packed:caches:profile-pictures:v4',
     // `<prefix>:<folderId>` — a profile folder's item counts and card items, as visitors see them.
     // See profile-folder-reads.service.ts.
     PROFILE_FOLDER_SUMMARIES: 'packed:caches:profile-folder-level-summaries',

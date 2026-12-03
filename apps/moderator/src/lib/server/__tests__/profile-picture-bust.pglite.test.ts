@@ -225,6 +225,19 @@ describe('moderator writes to an image that is a profile picture', () => {
     expect(bustedKeys()).toContain(`${REDIS_KEYS.USER.SESSION}:${AVATAR_OWNER}`);
   });
 
+  // 🔴 An app still on the previous key version reads it until it is released
+  // (REDIS_KEYS.CACHES.PROFILE_PICTURES_PREVIOUS).
+  it('🔴 a re-rate evicts the cached profile picture under both key versions', async () => {
+    await updateImageNsfwLevel({ csamReview: true, id: AVATAR_ID, nsfwLevel: 16, userId: 1 });
+
+    expect(bustedKeys()).toEqual(
+      expect.arrayContaining([
+        avatarKey,
+        `${REDIS_KEYS.CACHES.PROFILE_PICTURES_PREVIOUS}:${AVATAR_OWNER}`,
+      ])
+    );
+  });
+
   it('a re-rate of an image that is nobody’s picture evicts no session', async () => {
     await updateImageNsfwLevel({ csamReview: true, id: OTHER_IMAGE_ID, nsfwLevel: 16, userId: 1 });
 

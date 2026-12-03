@@ -112,18 +112,29 @@ describe('getModel3DById images held by a rule', () => {
   it.each([
     ['a stranger', { id: 6 }],
     ['a signed-out viewer', undefined],
-  ])('🔴 are withheld from %s, on the page and on a feed card', async (_who, user) => {
-    modelWith(heldImage);
-    dbMock.dbRead.model3DReview.findUnique.mockResolvedValue(null as never);
-    const model = await getModel3DById({ id: 9, user: user as never });
-    expect([model.thumbnailImage, model.sourceImage]).toEqual([null, null]);
+  ])(
+    '🔴 are withheld from %s under any hold, on the page and on a feed card',
+    async (_who, user) => {
+      // 'poi' is not owner-hidden: it fails if the rule narrows to the owner-hidden holds.
+      for (const needsReview of ['csam', 'poi']) {
+        const image = { ...heldImage, needsReview };
+        modelWith(image);
+        dbMock.dbRead.model3DReview.findUnique.mockResolvedValue(null as never);
+        const model = await getModel3DById({ id: 9, user: user as never });
+        expect([needsReview, model.thumbnailImage, model.sourceImage]).toEqual([
+          needsReview,
+          null,
+          null,
+        ]);
 
-    dbMock.dbRead.model3D.findMany.mockResolvedValue([
-      { id: 9, userId: UPLOADER, thumbnailImage: heldImage, tags: [] },
-    ] as never);
-    const [card] = await getModel3DFeedItemsByIds({ ids: [9], user: user as never });
-    expect(card.thumbnailImage).toBeNull();
-  });
+        dbMock.dbRead.model3D.findMany.mockResolvedValue([
+          { id: 9, userId: UPLOADER, thumbnailImage: image, tags: [] },
+        ] as never);
+        const [card] = await getModel3DFeedItemsByIds({ ids: [9], user: user as never });
+        expect([needsReview, card.thumbnailImage]).toEqual([needsReview, null]);
+      }
+    }
+  );
 
   it('are shown to a stranger once no review holds them (control)', async () => {
     modelWith({ ...heldImage, needsReview: null as never });
