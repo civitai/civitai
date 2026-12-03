@@ -117,10 +117,13 @@ describe('cosmetic.getById', () => {
     }
   );
 
-  it('still answers a tester on a scoped token as a tester', async () => {
+  it.each([
+    ['a scoped key', scopedKey],
+    ['an OAuth token', oauth],
+  ])('still answers a tester on %s as a tester', async (_credential, bearer) => {
     stored(hat);
-    expect(await callerFor({ id: TESTER }, scopedKey).getById({ id: hat.id })).toEqual(hat);
-    expect(await callerFor({ id: 99 }, scopedKey).getById({ id: hat.id })).toBeNull();
+    expect(await callerFor({ id: TESTER }, bearer).getById({ id: hat.id })).toEqual(hat);
+    expect(await callerFor({ id: 99 }, bearer).getById({ id: hat.id })).toBeNull();
   });
 
   it('returns it to everyone once the event is open', async () => {
