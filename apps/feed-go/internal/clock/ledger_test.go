@@ -26,6 +26,7 @@ var wantNowReads = map[string]int{
 	"feed/newcreators.go":              1, // the new-creators board's staleness
 	"feed/posts.go":                    1, // the gallery's publish filters
 	"feed/v1images.go":                 2, // /api/v1/images publish filter (both paths)
+	"homeblock/homeblock.go":           1, // a clone's system-metadata entry staleness (fetchThroughCache's ttl)
 	"hydrate/batch.go":                 1, // cache-entry staleness
 	"hydrate/official.go":              1, // the official-models entry's TTL
 	"hydrate/ordered.go":               1, // cache-entry staleness
