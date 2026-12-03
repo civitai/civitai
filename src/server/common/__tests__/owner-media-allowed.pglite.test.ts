@@ -4,7 +4,7 @@ import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL } from '@civitai/shared/held-media';
 import { ownerCsamMarkedSql } from '@civitai/shared/retracted-media-tier';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
-import { BlockedReason } from '~/server/common/enums';
+import { BlockedReason, NsfwLevel } from '~/server/common/enums';
 import { ownerMediaAllowed } from '~/server/common/image-block-marker';
 import {
   ownerCsamMarkedColumnSql,
@@ -195,7 +195,8 @@ beforeAll(async () => {
     CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int NOT NULL DEFAULT ${OWNER}, url text,
-      ingestion "ImageIngestionStatus" NOT NULL, "blockedFor" text, "needsReview" text, "pHash" bigint
+      ingestion "ImageIngestionStatus" NOT NULL, "blockedFor" text, "needsReview" text, "pHash" bigint,
+      "nsfwLevel" int NOT NULL DEFAULT ${NsfwLevel.PG}
     );
     CREATE TABLE "BlockedImage" (hash bigint, reason text);
     CREATE TABLE "ScanLabelItem" (id int PRIMARY KEY, "imageId" int, "voidReason" text);
@@ -344,6 +345,28 @@ describe('ownerMediaAllowed, reviewedBlocks on', () => {
       SELECT ${cell.id}::text IN (${PrismaNs.raw(CSAM_REPORT_LISTED_IMAGE_IDS_SQL)}) AS listed`;
     expect(listed).toBe(true);
     expect(csamMarked.get(cell.id)).toBe(false);
+  });
+});
+
+describe('ownerMediaAllowedWhere, the cover filter', () => {
+  it('refuses a Blocked level a rescan left behind, and keeps an exempt block', async () => {
+    // Another owner, so the twin-agreement cells above stay as they are.
+    const owner = 3;
+    const rows: [number, string, string | null, number][] = [
+      [9200, 'Rescan', null, NsfwLevel.Blocked],
+      [9201, 'Blocked', BlockedReason.AiNotVerified, NsfwLevel.Blocked],
+      [9202, 'Scanned', null, NsfwLevel.PG],
+    ];
+    for (const [id, ingestion, blockedFor, nsfwLevel] of rows)
+      await h.prisma
+        .$executeRaw`INSERT INTO "Image" (id, "userId", url, ingestion, "blockedFor", "nsfwLevel")
+        VALUES (${id}, ${owner}, ${`u-${id}`}, ${ingestion}::"ImageIngestionStatus", ${blockedFor}, ${nsfwLevel})`;
+    const allowed = await h.prisma.image.findMany({
+      where: { AND: [{ userId: owner }, ownerMediaAllowedWhere()] },
+      select: { id: true },
+      orderBy: { id: 'asc' },
+    });
+    expect(allowed.map((r) => r.id)).toEqual([9201, 9202]);
   });
 });
 
