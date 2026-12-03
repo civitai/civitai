@@ -40,6 +40,7 @@ import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { handleLogError } from '~/server/utils/errorHandling';
 import { TransactionType } from '~/shared/constants/buzz.constants';
 import { NewOrderRankType } from '~/shared/utils/prisma/enums';
+import { NEW_ORDER_ABUSE_DETECTION_DEFAULTS } from '@civitai/shared/new-order-config';
 import { createLogger } from '~/utils/logging';
 
 const log = createLogger('new-order-jobs');
@@ -590,11 +591,12 @@ export async function runAbuseDetectionScan() {
     const n = Number(v);
     return Number.isFinite(n) ? n : fallback;
   };
-  const minTotalRatings = asFinite(det.minTotalRatings, 10);
-  const havingDominantPct = asFinite(det.havingDominantPct, 10);
-  const havingAvgPerMinute = asFinite(det.havingAvgPerMinute, 10);
-  const smiteDominantPct = asFinite(det.smiteDominantPct, 100);
-  const smiteMaxUniqueRatings = asFinite(det.smiteMaxUniqueRatings, 1);
+  const fallback = NEW_ORDER_ABUSE_DETECTION_DEFAULTS;
+  const minTotalRatings = asFinite(det.minTotalRatings, fallback.minTotalRatings);
+  const havingDominantPct = asFinite(det.havingDominantPct, fallback.havingDominantPct);
+  const havingAvgPerMinute = asFinite(det.havingAvgPerMinute, fallback.havingAvgPerMinute);
+  const smiteDominantPct = asFinite(det.smiteDominantPct, fallback.smiteDominantPct);
+  const smiteMaxUniqueRatings = asFinite(det.smiteMaxUniqueRatings, fallback.smiteMaxUniqueRatings);
 
   // Two independent sources. v1 (ClickHouse) is the old game and stays through the payout tail;
   // v2 (Postgres votes) is report-only. A failing source is logged and skipped so the other's

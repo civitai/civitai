@@ -11,14 +11,16 @@ import {
   type KnightsGameSettings,
   type KnightsSourcesConfig,
 } from '@civitai/shared/new-order';
-import { dbRead, dbWrite } from '../db';
-import { recordModActivity, withModerators } from '../mod-activity';
+import { dbRead } from '../db';
+import { recordModActivity } from '../mod-activity';
 import { getSysRedis } from '../redis';
+import { configAuditActivity, getLastConfigChange, type ConfigChange } from './config-audit';
 import { countInquisitorQueue } from './inquisitor.service';
 
 /** One audit stream for the one key: `ModActivity` rows with this entity pair, newest first. */
 export const SOURCES_AUDIT_ENTITY = { type: 'KnightsSources', id: 1 } as const;
 export const SOURCES_AUDIT_ACTIVITY = 'knights.sources.update';
+const sourcesAudit = { ...SOURCES_AUDIT_ENTITY, activity: SOURCES_AUDIT_ACTIVITY };
 
 export type SourcesSettings = {
   config: KnightsSourcesConfig;
@@ -26,13 +28,7 @@ export type SourcesSettings = {
   stored: boolean;
 };
 
-export type SourcesChange = {
-  at: Date;
-  moderatorId: number | null;
-  moderatorUsername: string | null;
-  before: KnightsSourcesConfig | null;
-  after: KnightsSourcesConfig | null;
-};
+export type SourcesChange = ConfigChange<KnightsSourcesConfig>;
 
 export type SaveOutcome = { ok: true; changed: boolean } | { ok: false; error: string };
 
@@ -150,10 +146,7 @@ async function auditSave(
     userId: moderatorId,
     entityType: SOURCES_AUDIT_ENTITY.type,
     entityId: SOURCES_AUDIT_ENTITY.id,
-    activity: `${SOURCES_AUDIT_ACTIVITY} ${JSON.stringify({
-      before: before.stored ? before.config : null,
-      after: config,
-    })}`,
+    activity: configAuditActivity(sourcesAudit, before.stored ? before.config : null, config),
   });
 }
 
@@ -270,44 +263,12 @@ export async function saveGameSettings(
   });
 }
 
-function parseChange(activity: string): Pick<SourcesChange, 'before' | 'after'> | null {
-  if (!activity.startsWith(`${SOURCES_AUDIT_ACTIVITY} `)) return null;
-  try {
-    const parsed = JSON.parse(activity.slice(SOURCES_AUDIT_ACTIVITY.length + 1)) as {
-      before?: unknown;
-      after?: unknown;
-    };
-    const shape = (value: unknown) =>
-      value && typeof value === 'object'
-        ? readKnightsSourcesConfig(JSON.stringify(value)).config
-        : null;
-    return { before: shape(parsed.before), after: shape(parsed.after) };
-  } catch {
-    return null;
-  }
-}
-
 /** The latest change, read from the primary so a save shows on the reload that follows it. */
-export async function getLastSourcesChange(): Promise<SourcesChange | null> {
-  const rows = await dbWrite
-    .selectFrom('ModActivity')
-    .select(['activity', 'createdAt', 'userId'])
-    .where('entityType', '=', SOURCES_AUDIT_ENTITY.type)
-    .where('entityId', '=', SOURCES_AUDIT_ENTITY.id)
-    .orderBy('createdAt', 'desc')
-    .limit(1)
-    .execute();
-  const [row] = await withModerators(rows);
-  const change = row ? parseChange(row.activity) : null;
-  return row && change
-    ? {
-        at: row.createdAt,
-        moderatorId: row.moderatorId,
-        moderatorUsername: row.moderatorUsername,
-        ...change,
-      }
-    : null;
-}
+export const getLastSourcesChange = (): Promise<SourcesChange | null> =>
+  getLastConfigChange(
+    sourcesAudit,
+    (value) => readKnightsSourcesConfig(JSON.stringify(value)).config
+  );
 
 export type SourcesContext = {
   openKnightItems: number;

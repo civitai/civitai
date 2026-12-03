@@ -1,0 +1,103 @@
+import * as z from 'zod';
+import { NsfwLevel } from './browsing-levels';
+
+/**
+ * The `new-order:config` system-store value: vote limits shared by both Knights games, and the daily abuse scan's
+ * thresholds. Its two writers, the main-app moderator endpoint and the moderator Config page, validate and merge
+ * through this module, and its readers fall back to these defaults, so the page's "Default" is the value that runs.
+ */
+
+/** Used when the stored config has no usable limit. A stored config is always written with all three. */
+export const NEW_ORDER_VOTE_LIMIT_DEFAULTS = { perMinute: 40, perHour: 600, perDay: 3000 } as const;
+
+/** What the abuse scan uses for a threshold the stored config leaves out. */
+export const NEW_ORDER_ABUSE_DETECTION_DEFAULTS = {
+  minTotalRatings: 10,
+  havingDominantPct: 10,
+  havingAvgPerMinute: 10,
+  smiteDominantPct: 100,
+  smiteMaxUniqueRatings: 1,
+} as const;
+
+/** Auto-smite runs only when stored as `true`. */
+export const NEW_ORDER_AUTO_SMITE_DEFAULT = false;
+
+/** The old game rates one of these levels; a cap that reaches their count would match every player. */
+export const NEW_ORDER_SMITE_MAX_UNIQUE_RATINGS_LIMIT = Object.keys(NsfwLevel).length - 1;
+
+export type NewOrderVoteLimits = { perMinute: number; perHour: number; perDay: number };
+export type NewOrderAbuseDetection = {
+  -readonly [K in keyof typeof NEW_ORDER_ABUSE_DETECTION_DEFAULTS]: number;
+};
+export type NewOrderAbuseDetectionKey = keyof NewOrderAbuseDetection;
+
+// Per-pool weights; finite, so a stored value never produces NaN pool targets.
+const poolWeightsSchema = z
+  .array(z.number().refine(Number.isFinite, { message: 'weight must be finite' }).min(0))
+  .length(3);
+
+const limit = z.number().int().min(1);
+
+export const newOrderConfigPatchSchema = z.object({
+  perMinute: limit.optional(),
+  perHour: limit.optional(),
+  perDay: limit.optional(),
+  autoSmiteAbusers: z.boolean().optional(),
+  abuseDetection: z
+    .object({
+      minTotalRatings: z.number().int().min(1).optional(),
+      // Flags for the report only, so a low share is allowed; 0 would flag every active player.
+      havingDominantPct: z.number().min(1).max(100).optional(),
+      havingAvgPerMinute: z.number().positive().optional(),
+      // Decides smites: under half, a normal rater's most-used level would qualify.
+      smiteDominantPct: z.number().min(50).max(100).optional(),
+      smiteMaxUniqueRatings: z
+        .number()
+        .int()
+        .min(1)
+        .max(NEW_ORDER_SMITE_MAX_UNIQUE_RATINGS_LIMIT)
+        .optional(),
+    })
+    .optional(),
+  poolQuotas: z
+    .object({
+      Acolyte: poolWeightsSchema.optional(),
+      Knight: poolWeightsSchema.optional(),
+      Templar: poolWeightsSchema.optional(),
+    })
+    .optional(),
+});
+
+export type NewOrderConfigPatch = z.infer<typeof newOrderConfigPatchSchema>;
+
+const isLimit = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 1;
+
+const asObject = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? { ...(value as Record<string, unknown>) }
+    : {};
+
+/**
+ * The stored config with `patch` applied: top-level fields overwrite, `abuseDetection` and `poolQuotas` merge one
+ * level deep, and keys this module does not know are kept. Every result carries all three limits: the old game
+ * denies every vote when a stored config lacks one.
+ */
+export function mergeNewOrderConfig(
+  existing: unknown,
+  patch: NewOrderConfigPatch,
+  { clearAbuseDetection = [] }: { clearAbuseDetection?: NewOrderAbuseDetectionKey[] } = {}
+): Record<string, unknown> & NewOrderVoteLimits {
+  const stored = asObject(existing);
+  const merged: Record<string, unknown> = { ...stored, ...patch };
+  for (const key of ['abuseDetection', 'poolQuotas'] as const) {
+    if (patch[key] === undefined && !(key === 'abuseDetection' && clearAbuseDetection.length))
+      continue;
+    const next = { ...asObject(stored[key]), ...(patch[key] ?? {}) };
+    if (key === 'abuseDetection') for (const field of clearAbuseDetection) delete next[field];
+    merged[key] = next;
+  }
+  for (const key of ['perMinute', 'perHour', 'perDay'] as const)
+    if (!isLimit(merged[key])) merged[key] = NEW_ORDER_VOTE_LIMIT_DEFAULTS[key];
+  return merged as Record<string, unknown> & NewOrderVoteLimits;
+}
