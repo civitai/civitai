@@ -2842,6 +2842,24 @@ Tests: `internal/feed/infinite_nextcursor_withtags_test.go`, and the golden fixt
 `infinite/next-cursor-ignored` and `infinite/with-tags-signed-out` (rows of `goldenInfinitePorts`: on,
 Node's answer; off, the port's hand-back).
 
+### 14.2.9 `accept_types` and `deletedUser` (`FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS`, default off)
+
+One switch (`feed.InfinitePorts.ClientKeys`); off, either key is the `input-unknown-key` hand-back it
+always was. It changes nothing while `FEED_GO_SERVE_INFINITE` is off, except what the shadow computes.
+
+Neither is a `getInfiniteImagesSchema` key, and no source in this repository sends, names or reads
+either one (ahead of the schema or after it): a client outside the repository sends them, in bursts.
+zod strips both whatever their value, so Node answers the request as the same input without them. On
+2026-12-02, after the `nextCursor` port (§14.2.8), nearly every `input-unknown-key` hand-back on the
+public route named one of the two. Read as absent, matched case-sensitively; any other key outside the
+schema beside one is still the `input-unknown-key` hand-back (§5.1's deploy-gap guard), and
+`nextCursor` and the `_UNKNOWN_KEY` allowlist (§14.2.7) keep their own switches.
+`TestStrippedClientKeysAreStrippedByZod` fails when the schema gains either key.
+
+Tests: `internal/feed/infinite_client_keys_test.go`, and the golden fixture
+`infinite/client-keys-ignored` (a row of `goldenInfinitePorts`; its expected answer is the generator's
+page for the input without the two keys, byte-identical to `next-cursor-ignored`'s).
+
 ### 14.3 Flags
 
 | Flag | Node effect | Here |
