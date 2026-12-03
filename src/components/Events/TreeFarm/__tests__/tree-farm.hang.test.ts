@@ -13,8 +13,9 @@ describe('startHang', () => {
 
   it('targets the tree and drafts the ornament at the default spot for its fill', () => {
     startHang(tree(6), 4881);
-    const { targetImageId, drafts } = useStickerPlacementDraftStore.getState();
+    const { targetImageId, drafts, trayOpen } = useStickerPlacementDraftStore.getState();
     expect(targetImageId).toBe(77);
+    expect(trayOpen).toBe(false);
     expect(drafts).toHaveLength(1);
     expect(drafts[0]).toMatchObject({ imageId: 77, cosmeticId: 4881, ...defaultSpot(6) });
   });

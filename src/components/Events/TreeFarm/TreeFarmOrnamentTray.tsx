@@ -40,7 +40,18 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
         </UnstyledButton>
       </LoginRedirect>
     );
-  if (!canPlay || ordered.length === 0) return null;
+  if (!canPlay)
+    return (
+      <Text size="sm" c="gray.3">
+        Hanging isn't open to you yet.
+      </Text>
+    );
+  if (ordered.length === 0)
+    return (
+      <Text size="sm" c="gray.3">
+        Claim a starter ornament to hang one here.
+      </Text>
+    );
   if (available.length === 0)
     return (
       <Text size="sm" c="gray.3">
