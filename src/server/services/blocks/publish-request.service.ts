@@ -2448,10 +2448,21 @@ export async function withdrawRequest(opts: {
     typeof row.deployState === 'string' && row.deployState.startsWith('preview-');
 
   // Status-guarded write: only flip a STILL-`pending` row. This is the atomic
-  // step that closes the TOCTOU window against a concurrent approve.
-  const { count } = await dbWrite.appBlockPublishRequest.updateMany({
-    where: { id: publishRequestId, status: 'pending' },
-    data: { status: 'withdrawn' },
+  // step that closes the TOCTOU window against a concurrent approve. Under the app lock an
+  // approve's claim takes, and refused while one runs: the approve has already written outside
+  // its transaction (the listing, the block, the commit), and its final compare-and-set on
+  // `pending` would then leave the app half-approved.
+  const { lockAppAndReadApproveRunning } = await import('./publish-request-holds.service');
+  const { count } = await dbWrite.$transaction(async (tx) => {
+    if (await lockAppAndReadApproveRunning(tx, row.slug))
+      throw new WithdrawRequestError(
+        'NOT_PENDING',
+        'a moderator is approving this version right now, so it cannot be withdrawn; check it again once that finishes'
+      );
+    return tx.appBlockPublishRequest.updateMany({
+      where: { id: publishRequestId, status: 'pending' },
+      data: { status: 'withdrawn' },
+    });
   });
   if (count > 0) {
     // 🔴 Fix #1 (ONSITE coverage): if this withdrawn request was a MOD-MANDATED reset

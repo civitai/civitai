@@ -1597,6 +1597,32 @@ describe('withdrawRequest', () => {
     expect(mockDbWrite.appBlockPublishRequest.update).not.toHaveBeenCalled();
   });
 
+  // A withdraw while a moderator's approve holds the app's claim would leave the approve
+  // half-applied (it has written outside its transaction): refused, nothing written.
+  it('🔴 refused while a moderator is approving the version, writing nothing', async () => {
+    const { withdrawRequest } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+      id: 'pubreq_x',
+      status: 'pending',
+      submittedByUserId: 42,
+      slug: 'hello',
+    });
+    mockDbWrite.appBlockPublishRequest.updateMany.mockResolvedValue({ count: 1 });
+    (mockDbWrite.$transaction as ReturnType<typeof vi.fn>).mockImplementation(
+      async (cb: (tx: unknown) => Promise<unknown>) =>
+        cb({
+          ...mockDbWrite,
+          $queryRaw: async (strings: readonly string[]) =>
+            strings.join('?').includes('app_publish_request_approve_claims') ? [{ n: 1 }] : [],
+          $executeRaw: async () => 0,
+        })
+    );
+    await expect(withdrawRequest({ publishRequestId: 'pubreq_x', userId: 42 })).rejects.toThrow(
+      /a moderator is approving this version right now/
+    );
+    expect(mockDbWrite.appBlockPublishRequest.updateMany).not.toHaveBeenCalled();
+  });
+
   it('is idempotent on already-withdrawn (no write at all)', async () => {
     const { withdrawRequest } = await import('../publish-request.service');
     mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
@@ -4744,6 +4770,37 @@ describe('rejectRequest', () => {
     });
     expect(decisionWrites('rejected')).toHaveLength(1);
     expect(holdWrites()).toEqual([]);
+  });
+
+  // RESUBMIT REPLACES: its author replaced (or withdrew) the version after the moderator's page
+  // read it. The reject's write is a compare-and-set on `pending`: nothing follows it.
+  it('🔴 a version no longer pending (replaced meanwhile) is not rejected: refused, no notice, no teardown', async () => {
+    const { rejectRequest } = await import('../publish-request.service');
+    const { notifications } = await import('~/server/notifications/client');
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+      id: 'pubreq_x',
+      status: 'pending',
+      deployState: 'preview-live',
+      slug: 'hello',
+      version: '0.1.0',
+      manifest: { name: 'Hello' },
+      submittedByUserId: 42,
+      fileSummary: {},
+    });
+    mockDbWrite.appBlockPublishRequest.updateMany.mockResolvedValue({ count: 0 });
+    mockDeleteReviewResources.mockClear();
+    vi.mocked(notifications.createNotification).mockClear();
+    await expect(
+      rejectRequest({
+        publishRequestId: 'pubreq_x',
+        reviewerUserId: 999,
+        rejectionReason: 'manifest contentRating mismatch',
+      })
+    ).rejects.toThrow(/no longer waiting for review/);
+    expect(decisionWrites('rejected')[0]![0].where).toEqual({ id: 'pubreq_x', status: 'pending' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(vi.mocked(notifications.createNotification)).not.toHaveBeenCalled();
+    expect(mockDeleteReviewResources).not.toHaveBeenCalled();
   });
 
   it('happy path moves pending → rejected with reason', async () => {

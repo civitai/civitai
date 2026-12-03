@@ -459,6 +459,18 @@ export async function claimApprove(
 export type ApproveClaim = { slug: string; token: string };
 
 /**
+ * Whether a moderator's approve of this app is running (a live {@link claimApprove}), read under
+ * the app lock, which is then held until the caller's transaction ends. The author's own moves on
+ * a pending version (a replace, a withdraw) refuse while it is: the approve has written outside
+ * its transaction, and its final compare-and-set would otherwise leave that half-applied. Run
+ * inside a transaction.
+ */
+export async function lockAppAndReadApproveRunning(tx: RawClient, slug: string): Promise<boolean> {
+  await lockApp(tx, slug);
+  return liveClaimExists(tx, slug);
+}
+
+/**
  * Retire the submitter's own PENDING version because they are sending a newer one (`submitVersion`,
  * after every check the new one must pass). Run inside a transaction: the app lock it takes orders
  * it against an approve's {@link claimApprove}, so either the approve is running (a live claim, and
@@ -476,8 +488,8 @@ export async function replaceOwnPendingRequest(
   tx: RawClient,
   input: { slug: string; publishRequestId: string; submittedByUserId: number }
 ): Promise<boolean> {
-  await lockApp(tx, input.slug);
-  if (await liveClaimExists(tx, input.slug)) throw new ReplaceDuringApproveError(input.slug);
+  if (await lockAppAndReadApproveRunning(tx, input.slug))
+    throw new ReplaceDuringApproveError(input.slug);
   const replaced = await tx.$executeRaw`
     UPDATE app_block_publish_requests SET status = 'withdrawn', updated_at = now()
     WHERE id = ${input.publishRequestId} AND slug = ${input.slug} AND status = 'pending'

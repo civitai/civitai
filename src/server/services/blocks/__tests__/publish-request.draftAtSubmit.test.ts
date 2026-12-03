@@ -42,6 +42,9 @@ const { db } = vi.hoisted(() => {
     $transaction: vi.fn(async (fn: unknown) =>
       typeof fn === 'function' ? (fn as (tx: unknown) => unknown)(db.write) : undefined
     ),
+    // The withdraw's app lock and approve-claim read (none running).
+    $queryRaw: vi.fn(async (..._a: unknown[]): Promise<unknown> => []),
+    $executeRaw: vi.fn(async (..._a: unknown[]) => 0),
   });
   const db = { read: make(), write: make() };
   return { db };
