@@ -10,6 +10,7 @@
       "type": "Checkpoint"
     }
   ],
+  "bookmarks": null,
   "expect": {
     "search": {
       "q": "nothing",

@@ -225,6 +225,24 @@ const specs = [
     hits: [hit(401)],
   },
   {
+    // Signed in, the liked tab on the generator with a query: the bookmarked models (as
+    // getUserBookmarkedModels returns them) restrict the search.
+    name: 'signed-in-liked-query',
+    input: { tab: 'liked', selectSource: 'generation', query: 'cat', limit: 50, resources: [{ type: 'LORA' }], canGenerate: true },
+    viewerId: 1004,
+    official: [],
+    bookmarks: { collectionId: 77, modelIds: [501, 7, 502] },
+    hits: [hit(501, { type: 'LORA' })],
+  },
+  {
+    // Signed in, the recent tab on the generator: the history ids the client sends.
+    name: 'signed-in-recent-generation',
+    input: { tab: 'recent', selectSource: 'generation', limit: 50, resources: [{ type: 'Checkpoint', baseModels: ['Pony'] }], restrictToIds: [601, 602] },
+    viewerId: 1005,
+    official: [{ id: 10, type: 'Checkpoint' }],
+    hits: [hit(601)],
+  },
+  {
     // Nothing found.
     name: 'signed-out-all-empty',
     input: { tab: 'all', selectSource: 'generation', query: 'nothing', resources: [{ type: 'Checkpoint' }] },
@@ -260,7 +278,9 @@ for (const spec of specs) {
     const exclude = pin ? spec.official.filter((m) => input.resources.some((r) => r.type === m.type)).map((m) => m.id) : [];
     if (pin && !input.cursor && exclude.length) throw new Error(`${spec.name}: the pinned first page is handed back, not generated`);
     const offset = input.cursor ?? 0;
-    const filter = buildFilter({ input, user, tabIds: null, excludeIds: exclude, ...audience });
+    // resolveTabIds for the tabs these fixtures use.
+    const tabIds = input.tab === 'liked' ? (user ? spec.bookmarks.modelIds : []) : input.tab === 'recent' ? (user ? input.restrictToIds ?? [] : []) : null;
+    const filter = buildFilter({ input, user, tabIds, excludeIds: exclude, ...audience });
     request = { q: query, filter: filter ?? undefined, sort: meiliSortFor(input.sort), offset, limit: input.limit };
   }
   const meiliResponse = JSON.stringify({ hits: spec.hits, query: request.q, processingTimeMs: 3, limit: request.limit, offset: request.offset ?? 0, estimatedTotalHits: 1000 });
@@ -271,6 +291,7 @@ for (const spec of specs) {
     name: spec.name,
     request: { input: JSON.stringify({ json: spec.input }), viewerId: spec.viewerId },
     official: spec.official,
+    bookmarks: spec.bookmarks ?? null,
     expect: {
       // As JSON.stringify writes it: an undefined member is dropped.
       search: JSON.parse(JSON.stringify(request)),

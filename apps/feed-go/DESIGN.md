@@ -6432,7 +6432,8 @@ coverageNext, member }`.
 ### 23.2 What is served, and what is handed back
 
 Served (`internal/resourceselect`, `computeResourceSelect`): signed out and signed-in sessions (not an
-API key's user or a banned session), the `all`, `official` and `mine` tabs and lookups, with
+API key's user or a banned session), the `all`, `official`, `mine` and `liked` tabs, the `recent` tab
+on the generator (the history ids the client sends) and lookups, with
 generation-coverage-next and loading-open-to-all as production runs them (every viewer a member). The
 filter text and the search request are Node's; the hits are read as JSON.parse reads them (JS key order,
 numbers as doubles) and written as superjson, or devalue for a signed-in web client that reads it.
@@ -6444,7 +6445,8 @@ numbers as doubles) and written as superjson, or devalue for a signed-in web cli
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the shared gates |
 | `resource-select-api-key`, `resource-select-banned` | viewers not answered here |
 | `resource-select-coverage` | coverage-next on without loading open to all (membership by tier) |
-| `resource-select-tab` | `featured`, `recent`, `liked` |
+| `resource-select-tab` | `featured`; `recent` outside the generator (a database read per picker source) |
+| `resource-select-bookmarks-missing` | a liked tab whose viewer has no Model bookmark collection (Node creates one: a write) |
 | `resource-select-official-pin` | the default browse's first page while an official model of a requested type exists |
 | official-models cache reasons (`official-models-*`) | its read, only where Node reads it (§15.2.2) |
 | `resource-select-search` | the search failed or answered something that is not a search response |
@@ -6454,8 +6456,10 @@ numbers as doubles) and written as superjson, or devalue for a signed-in web cli
 
 `FEED_GO_RESOURCE_SELECT_SERVE` (default off). Every env name of this route starts
 `FEED_GO_RESOURCE_SELECT_`. The search backend is the one `GET /api/v1/models`' text search reads
-(SEARCH_HOST, SEARCH_API_KEY), called without that client's circuit or concurrency slot (`SearchRaw`),
-as Node's picker call has neither; the serve slots bound it. The coverage flags are the existing
+(SEARCH_HOST, SEARCH_API_KEY), called without the model search's circuit or concurrency slot
+(`SearchRaw`): Node runs the picker's call on a limiter of its own (MEILI_RESOURCE_SELECT_CONCURRENCY,
+500) with a 10 s timeout and no circuit. Here the serve slots bound the calls in flight and the
+client's timeout (at most 2.5 s) and the request budget bound each one. The coverage flags are the existing
 mirrors (`FEED_GO_GENERATION_COVERAGE_NEXT`, `FEED_GO_GENERATION_LOADING_OPEN_TO_ALL`).
 
 ### 23.4 Parity evidence and known divergences
@@ -6469,5 +6473,15 @@ real input schema, over the same responses and requires the same request and byt
 
 Known divergences: the pinned first page is handed back (porting it means building index records from
 Postgres, or reading them from the index, which differs when the index is stale); Node's own limiter
-(MEILI_RESOURCE_SELECT_CONCURRENCY) and timeout are not mirrored (a failed or slow search hands back);
+(MEILI_RESOURCE_SELECT_CONCURRENCY) and 10 s timeout are not mirrored: a search slower than this
+service's bound is handed back and Node runs it again, so under a slow index the picker's searches can
+double;
 the per-caller headers every Go-served tRPC route lacks (§9).
+
+### 23.5 Share of the calls served
+
+From 97 sampled traces of the route (Tempo, 2026-12-03, about 3 h): 25 liked or recent tabs, all from the
+generator (served), 1 featured (handed back), 20 default first pages (`all`, no query or filter), of which
+6 asked for Checkpoints (handed back while an official Checkpoint exists) and the rest for LoRA-family or
+other types, and every other call a query, filter or later page (served). About 7% of calls are handed
+back by shape; the fallback counter by reason measures it after the flip.

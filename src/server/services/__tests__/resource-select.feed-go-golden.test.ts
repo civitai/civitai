@@ -26,6 +26,7 @@ type Fixture = {
   name: string;
   request: { input: string; viewerId: number | null };
   official: { id: number; type: string }[];
+  bookmarks: { collectionId: number; modelIds: number[] } | null;
   expect: {
     search: Record<string, unknown>;
     meiliResponse: string;
@@ -69,7 +70,8 @@ vi.mock('~/server/services/model.service', () => ({
 }));
 
 vi.mock('~/server/services/user.service', () => ({
-  getUserBookmarkedModels: vi.fn(async () => []),
+  // The liked tab's ids, as the fixture's bookmark collection holds them.
+  getUserBookmarkedModels: vi.fn(async () => state.fixture.bookmarks?.modelIds ?? []),
 }));
 
 vi.mock('~/server/search-index/models.search-index', async (importOriginal) => ({
@@ -97,7 +99,7 @@ beforeEach(() => {
 
 describe('feed-go resource-select golden: the service over each fixture', () => {
   it('finds the fixtures', () => {
-    expect(fixtures.length).toBeGreaterThanOrEqual(5);
+    expect(fixtures.length).toBeGreaterThanOrEqual(7);
   });
 
   for (const fixture of fixtures) {

@@ -5,6 +5,7 @@
     "viewerId": 1002
   },
   "official": [],
+  "bookmarks": null,
   "expect": {
     "search": {
       "q": "",

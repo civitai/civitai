@@ -376,15 +376,18 @@ func (c *MeiliClient) call(ctx context.Context, target string, body []byte, max 
 	return raw, nil
 }
 
-// MaxRawSearchResponse caps the bytes SearchRaw reads: a resource picker page carries every hit's
-// full document (about 2.4 MB for 50 models, measured 2026-12-03), and its featured tab up to 1000.
-const MaxRawSearchResponse = 64 << 20
+// MaxRawSearchResponse caps the bytes SearchRaw reads: a resource picker page carries every hit's full
+// document (about 2.4 MB for 50 models, measured 2026-12-03), and the pages served are at most 100 hits
+// (about 5 MB); a larger answer is an error, which the caller hands back.
+const MaxRawSearchResponse = 16 << 20
 
 // SearchRaw POSTs body to index's search endpoint and returns the response body as the backend wrote
-// it (at most MaxRawSearchResponse bytes), for a caller that reads the whole documents. It takes no
-// circuit admission and no SearchConcurrency slot: it is the resource picker's call
-// (withMeiliResourceSelect), which Node runs on its own limiter with no circuit; the caller's serve
-// slot bounds it.
+// it (at most MaxRawSearchResponse bytes), for a caller that reads the whole documents: the resource
+// picker's call (withMeiliResourceSelect). That call is not the model search's, so it takes neither
+// this client's circuit nor a SearchConcurrency slot; Node puts it on a limiter of its own
+// (MEILI_RESOURCE_SELECT_CONCURRENCY, 500 by default) with a 10 s timeout and no circuit. Here the
+// caller's serve slot bounds the calls in flight, and the client's timeout (at most MaxSearchTimeout)
+// and the request budget bound each one: a slower search is handed back and Node runs it again.
 func (c *MeiliClient) SearchRaw(ctx context.Context, index string, body []byte) ([]byte, error) {
 	target := c.base.ResolveReference(&url.URL{Path: "indexes/" + index + "/search"}).String()
 	return c.call(ctx, target, body, MaxRawSearchResponse)

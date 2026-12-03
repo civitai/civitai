@@ -19,6 +19,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
+	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
 )
 
 // resourceSelectGoldenDir holds Node's answers to model.getResourceSelect and the search request it
@@ -36,6 +37,11 @@ type resourceSelectFixture struct {
 		ID   int    `json:"id"`
 		Type string `json:"type"`
 	} `json:"official"`
+	// Bookmarks is the liked tab's viewer's Model bookmark collection and its items (nil: none read).
+	Bookmarks *struct {
+		CollectionID int   `json:"collectionId"`
+		ModelIDs     []int `json:"modelIds"`
+	} `json:"bookmarks"`
 	Expect struct {
 		Search        map[string]any `json:"search"`
 		MeiliResponse string         `json:"meiliResponse"`
@@ -67,8 +73,8 @@ func loadResourceSelectFixtures(t *testing.T) []resourceSelectFixture {
 		out = append(out, fx)
 	}
 	// Positive control: the glob found the fixtures, a lookup among them.
-	if len(out) < 5 || lookups < 1 {
-		t.Fatalf("%d resource-select fixtures (%d lookups); want at least 5 and 1", len(out), lookups)
+	if len(out) < 7 || lookups < 1 {
+		t.Fatalf("%d resource-select fixtures (%d lookups); want at least 7 and 1", len(out), lookups)
 	}
 	return out
 }
@@ -99,6 +105,25 @@ func resourceSelectServer(reg *prometheus.Registry, fx resourceSelectFixture) (*
 		official = append(official, hydrate.OfficialModel{ID: m.ID, Type: m.Type})
 	}
 	search := &fakeSearch{response: fx.Expect.MeiliResponse}
+	// The bookmark reads (getUserBookmarkedModels' statements), answered from the fixture.
+	db := &testkit.DB{Routes: []testkit.Route{
+		{Match: `FROM "Collection"`, Rows: func([]any) (*testkit.Rows, error) {
+			r := testkit.NewRows([]string{"id", "type"})
+			if fx.Bookmarks != nil {
+				r.Data = append(r.Data, []any{fx.Bookmarks.CollectionID, "Model"})
+			}
+			return r, nil
+		}},
+		{Match: `FROM "CollectionItem"`, Rows: func(args []any) (*testkit.Rows, error) {
+			r := testkit.NewRows([]string{"modelId"})
+			if fx.Bookmarks != nil && args[0] == fx.Bookmarks.CollectionID {
+				for _, id := range fx.Bookmarks.ModelIDs {
+					r.Data = append(r.Data, []any{id})
+				}
+			}
+			return r, nil
+		}},
+	}}
 	up := &proxyRecorder{}
 	s := &Server{
 		Metrics:             NewMetrics(reg),
@@ -109,6 +134,7 @@ func resourceSelectServer(reg *prometheus.Registry, fx resourceSelectFixture) (*
 		ServeResourceSelect: true,
 		WriteDevalue:        true,
 		ResourceSelect: &resourceselect.Deps{
+			Replica:          db,
 			Search:           search,
 			Official:         func(context.Context) ([]hydrate.OfficialModel, error) { return official, nil },
 			CoverageNext:     true,

@@ -903,8 +903,8 @@ func run(log *slog.Logger) error {
 	// The list's text search reads the search index the Node app reads (SEARCH_HOST): answered in the
 	// shadow whenever it is configured, served only with FEED_GO_V1_MODELS_SERVE_QUERY.
 	var search v1models.ModelSearcher
-	// model.getResourceSelect reads the same backend's whole documents (SearchRaw: no circuit or
-	// concurrency slot, as Node's resource-picker call has none).
+	// model.getResourceSelect reads the same backend's whole documents (SearchRaw: not the model
+	// search's circuit or slot, as Node's picker call is on a limiter of its own; see SearchRaw).
 	var rawSearch resourceselect.Searcher
 	if mc.SearchHost != "" {
 		mcl, err := newModelSearchClient(mc, log)
@@ -1111,6 +1111,7 @@ func run(log *slog.Logger) error {
 		// model.getResourceSelect reads the search backend and the official-models cache (written only
 		// under FEED_GO_CACHE_WRITEBACK, as for model.getAll), nothing else.
 		ResourceSelect: &resourceselect.Deps{
+			Replica:          pool,
 			Search:           rawSearch,
 			Official:         sources.OfficialModels,
 			CoverageNext:     cfg.CoverageNext,

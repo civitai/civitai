@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
+	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
 )
 
 func raw(t *testing.T, s string) map[string]any {
@@ -31,6 +33,9 @@ func TestParse(t *testing.T) {
 		`{` + ok + `,"resources":[{"type":"LORA"}]}`:       "",
 		`{` + ok + `,"lookup":{"modelId":5}}`:              "",
 		`{` + ok + `,"excludedVersionIds":[1,2]}`:          "",
+		`{` + ok + `,"direction":"forward","authed":true}`: "",
+		`{` + ok + `,"restrictToIds":[3,4]}`:               "",
+		`{` + ok + `,"restrictToIds":[1.5]}`:               "input-invalid",
 		`{` + ok + `,"x":1}`:                               "input-unknown-key",
 		`{` + ok + `,"resources":[{"type":"LORA","x":1}]}`: "input-unknown-key",
 		`{` + ok + `,"lookup":{"modelId":5,"x":1}}`:        "input-unknown-key",
@@ -152,7 +157,7 @@ func TestServeHandsBack(t *testing.T) {
 	}{
 		{"coverage", Deps{Search: &stubSearch{}, Official: official, CoverageNext: true}, Input{Tab: "all"}, "resource-select-coverage", 0},
 		{"featured tab", Deps{Search: &stubSearch{}, Official: official}, Input{Tab: "featured"}, "resource-select-tab", 0},
-		{"recent tab", Deps{Search: &stubSearch{}, Official: official}, Input{Tab: "recent"}, "resource-select-tab", 0},
+		{"recent tab off the generator", Deps{Search: &stubSearch{}, Official: official}, Input{Tab: "recent", SelectSource: "addResource"}, "resource-select-tab", 0},
 		{"pinned first page", Deps{Search: &stubSearch{}, Official: official}, Input{Tab: "all", Resources: cp}, "resource-select-official-pin", 0},
 		{"pinned, cursor 0", Deps{Search: &stubSearch{}, Official: official}, Input{Tab: "all", Resources: cp, Cursor: &zero}, "resource-select-official-pin", 0},
 		{"official cache fails", Deps{Search: &stubSearch{}, Official: func(context.Context) ([]hydrate.OfficialModel, error) {
@@ -164,8 +169,11 @@ func TestServeHandsBack(t *testing.T) {
 		{"no search", Deps{}, Input{Tab: "official"}, "resource-select-unconfigured", 0},
 	}
 	for _, c := range cases {
-		c.in.SelectSource, c.in.Limit = "generation", 20
-		_, err := Serve(context.Background(), &c.deps, Request{Input: c.in})
+		if c.in.SelectSource == "" {
+			c.in.SelectSource = "generation"
+		}
+		c.in.Limit = 20
+		_, err := Serve(context.Background(), &c.deps, Request{Input: c.in, ViewerID: 7})
 		if got := fallback.Reason(err); got != c.reason {
 			t.Errorf("%s: reason %q (%v), want %q", c.name, got, err, c.reason)
 		}
@@ -181,5 +189,50 @@ func TestServeHandsBack(t *testing.T) {
 	}
 	if next, _ := get(v, "nextCursor"); next != (superjson.Undefined{}) {
 		t.Errorf("an empty page's nextCursor %v, want undefined", next)
+	}
+}
+
+// The liked tab reads the viewer's first Model bookmark collection and its items (nulls dropped) into
+// the filter's id list; signed out it restricts to nothing; with no collection (Node would create one)
+// it is handed back. The recent tab on the generator takes the history ids the client sent.
+func TestTabIDs(t *testing.T) {
+	db := &testkit.DB{Routes: []testkit.Route{
+		{Match: `FROM "Collection"`, Rows: func(args []any) (*testkit.Rows, error) {
+			r := testkit.NewRows([]string{"id", "type"})
+			if args[0] == 7 {
+				r.Data = [][]any{{50, "Article"}, {51, "Model"}, {52, "Model"}}
+			}
+			return r, nil
+		}},
+		{Match: `FROM "CollectionItem"`, Rows: func(args []any) (*testkit.Rows, error) {
+			if args[0] != 51 {
+				return nil, errors.New("read the wrong collection")
+			}
+			return testkit.NewRows([]string{"modelId"}, []any{3}, []any{nil}, []any{1}), nil
+		}},
+	}}
+	cases := []struct {
+		in     Input
+		viewer int
+		want   []int
+		reason string
+	}{
+		{Input{Tab: "liked", SelectSource: "generation"}, 7, []int{3, 1}, ""},
+		{Input{Tab: "liked", SelectSource: "generation"}, 0, []int{}, ""},
+		{Input{Tab: "liked", SelectSource: "generation"}, 8, nil, "resource-select-bookmarks-missing"},
+		{Input{Tab: "recent", SelectSource: "generation", RestrictToIDs: []int{9, 8}}, 7, []int{9, 8}, ""},
+		{Input{Tab: "recent", SelectSource: "generation"}, 7, []int{}, ""},
+		{Input{Tab: "recent", SelectSource: "training"}, 0, []int{}, ""},
+		{Input{Tab: "mine", SelectSource: "generation"}, 7, nil, ""},
+	}
+	for _, c := range cases {
+		got, err := resolveTabIDs(context.Background(), &Deps{Replica: db}, c.in, c.viewer)
+		if fallback.Reason(err) != c.reason || !slices.Equal(got, c.want) || (got == nil) != (c.want == nil) {
+			t.Errorf("%+v viewer %d: %v %v, want %v %q", c.in, c.viewer, got, err, c.want, c.reason)
+		}
+	}
+	f := buildFilter(filterInput{in: Input{Tab: "liked", SelectSource: "generation"}, tabIDs: []int{}})
+	if f == nil || !strings.Contains(*f, "id IN []") {
+		t.Errorf("an empty list must restrict to nothing: %v", f)
 	}
 }
