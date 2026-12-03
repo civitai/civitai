@@ -172,7 +172,9 @@ export function throwActiveLimited({
     STANDING_USAGE_LIMIT_RETRY_SECONDS,
     `You've reached your limit of ${limit} ${noun}${
       limit === 1 ? '' : 's'
-    } running at once for your membership tier (${describeActiveLimitsByTier(limitsByTier)}).`,
+    } running at once for your membership tier (${describeActiveLimitsByTier(
+      limitsByTier
+    )}). You can try again once one of them ends.`,
     { limit, used }
   );
 }

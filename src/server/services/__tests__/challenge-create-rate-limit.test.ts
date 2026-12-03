@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { withRetryText } from '~/utils/rate-limit';
 const mockDbRead = dbMock.dbRead;
 
 const { mockGetHighestTierSubscription } = vi.hoisted(() => ({
@@ -125,9 +126,12 @@ describe('assertUnderActiveChallengeLimit', () => {
     expect(error).toMatchObject({
       code: 'TOO_MANY_REQUESTS',
       message:
-        "You've reached your limit of 3 challenges running at once for your membership tier (Free 1, Founder and Bronze 2, Silver 3, Gold 5).",
+        "You've reached your limit of 3 challenges running at once for your membership tier (Free 1, Founder and Bronze 2, Silver 3, Gold 5). You can try again once one of them ends.",
     });
     expect(rateLimitMetaOf(error)).toMatchObject({ id: 'challenges.active', limit: 3, used: 3 });
+    // No clock time frees a slot, so the toast must not add "Try again at <time>".
+    const { message } = error as Error;
+    expect(withRetryText(message, rateLimitMetaOf(error))).toBe(message);
   });
 
   it('reads the tier limits from the usage-limits row, in the cap and in its wording', async () => {
@@ -149,7 +153,13 @@ describe('assertUnderActiveChallengeLimit', () => {
   });
 });
 
-// Crucibles share the challenge limits, counted on their own rows.
+// Crucibles share the challenge limits, counted on their own rows: the running count filters on
+// status, the daily count does not.
+const crucibleCounts = ({ daily, active }: { daily: number; active: number }) =>
+  mockDbRead.crucible.count.mockImplementation(async ({ where }: { where: object }) =>
+    'status' in where ? active : daily
+  );
+
 describe('assertCanCreateCrucible', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -157,9 +167,7 @@ describe('assertCanCreateCrucible', () => {
   });
 
   it('refuses at the daily limit with a 429 naming challenges.daily', async () => {
-    mockDbRead.crucible.count
-      .mockResolvedValueOnce(CHALLENGE_CREATE_DAILY_LIMIT)
-      .mockResolvedValue(0);
+    crucibleCounts({ daily: CHALLENGE_CREATE_DAILY_LIMIT, active: 0 });
     mockDbRead.crucible.findFirst.mockResolvedValue({ createdAt: new Date(Date.now() - 60_000) });
     const error = await assertCanCreateCrucible(USER_ID).catch((e: unknown) => e);
     expect(error).toMatchObject({
@@ -171,7 +179,7 @@ describe('assertCanCreateCrucible', () => {
 
   it('refuses at the running-at-once limit with a 429 naming challenges.active', async () => {
     mockGetHighestTierSubscription.mockResolvedValue({ tier: 'silver' });
-    mockDbRead.crucible.count.mockResolvedValueOnce(0).mockResolvedValue(3);
+    crucibleCounts({ daily: 0, active: 3 });
     const error = await assertCanCreateCrucible(USER_ID).catch((e: unknown) => e);
     expect(error).toMatchObject({
       code: 'TOO_MANY_REQUESTS',
@@ -181,7 +189,7 @@ describe('assertCanCreateCrucible', () => {
   });
 
   it('control: under both limits it passes', async () => {
-    mockDbRead.crucible.count.mockResolvedValue(0);
+    crucibleCounts({ daily: 0, active: 0 });
     await expect(assertCanCreateCrucible(USER_ID)).resolves.toBeUndefined();
   });
 });

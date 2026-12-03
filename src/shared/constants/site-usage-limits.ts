@@ -4,10 +4,10 @@ import type { UsageLimitDef, UsageLimitWindow } from '~/shared/constants/usage-l
 /**
  * The site's per-procedure limits, as entries of the usage-limit registry (`usage-limits.ts`,
  * which spreads this list into `usageLimitDefs`): tunable from the `usage-limits` KeyValue row,
- * and named by these ids on every 429 they answer. With no override each is exactly the fixed rule
- * its procedure had before it had an entry here.
+ * and named by these ids on every 429 they answer.
  *
- * Every entry is `abuse` (an override may raise or lower it, never disable it). Two shapes:
+ * Entries are `abuse` (an override may raise or lower one, never disable it) unless they say
+ * `product`. Two shapes:
  *   - LISTED: one procedure, or one `sharedKey`, counts it. It has a `bucketKey` (that procedure's
  *     tRPC path with `:`, or the shared key) and `reportsCounts`, so `/api/v1/me/limits` shows it
  *     as a row and its refusal reports its counts.
@@ -29,7 +29,6 @@ const listed = (bucketKey: string, display: 'shown' | 'more' = 'more') =>
   ({ bucketKey, reportsCounts: true, display } as const);
 
 export const siteUsageLimitDefs = [
-  // ── Account
   {
     id: 'account.email-changes',
     area: 'account',
@@ -98,7 +97,6 @@ export const siteUsageLimitDefs = [
     base: 1,
     ...listed('nowPayments:reconcileMyDeposits'),
   },
-  // ── Posts
   {
     id: 'posts.planner',
     area: 'posts',
@@ -146,7 +144,6 @@ export const siteUsageLimitDefs = [
     base: 300,
     ...listed('storyline:setText'),
   },
-  // ── Articles
   {
     // Each quote and each submit runs an orchestrator what-if.
     id: 'articles.reframes',
@@ -174,7 +171,6 @@ export const siteUsageLimitDefs = [
     base: 30,
     ...listed('article:share-token'),
   },
-  // ── Comments
   {
     // Generous: bounds enumeration, not muting. Shared by both mutes.
     id: 'comments.mutes-hourly',
@@ -194,7 +190,6 @@ export const siteUsageLimitDefs = [
     base: 300,
     ...listed('commentv3:mute'),
   },
-  // ── Images and models
   {
     // Each change purges shared caches.
     id: 'images.acceptable-minor-updates',
@@ -233,7 +228,6 @@ export const siteUsageLimitDefs = [
     base: 20,
     ...listed('model:draftSfwFace'),
   },
-  // ── Music
   {
     // Covers, plays, peaks, rising songs and lyrics: each procedure keeps its own count.
     id: 'music.reads',
@@ -252,7 +246,6 @@ export const siteUsageLimitDefs = [
     base: 60,
     ...listed('image:searchSongs'),
   },
-  // ── Search
   {
     // A signed-in caller is held to `search.semantic` alone.
     id: 'search.semantic-signed-out',
@@ -346,7 +339,6 @@ export const siteUsageLimitDefs = [
     base: 1000,
     message: SEARCH_UPLOAD_CAPACITY_MESSAGE,
   },
-  // ── Generation and training
   {
     id: 'generation.boost-cost-reads',
     area: 'generation',
@@ -410,7 +402,6 @@ export const siteUsageLimitDefs = [
     base: 300,
     ...listed('training:getRunState'),
   },
-  // ── Creator services
   {
     id: 'service-deals.review-edits',
     area: 'service-deals',
@@ -460,7 +451,6 @@ export const siteUsageLimitDefs = [
     base: 60,
     ...listed('orchestrator:expandServiceDealPrompt'),
   },
-  // ── Events, games and challenges
   {
     // Judging pairs and progress: each procedure keeps its own count.
     id: 'crucibles.judging-reads',
@@ -551,7 +541,6 @@ export const siteUsageLimitDefs = [
     window: rolling(60),
     base: 120,
   },
-  // ── Embeds
   {
     id: 'content.bandcamp-embeds',
     area: 'content',
@@ -570,7 +559,6 @@ export const siteUsageLimitDefs = [
     base: 300,
     ...listed('content:getEmbedAvailability'),
   },
-  // ── Is this AI?
   {
     id: 'is-this-ai.watermark-checks',
     area: 'is-this-ai',
@@ -589,7 +577,6 @@ export const siteUsageLimitDefs = [
     base: 120,
     ...listed('isThisAi:watermarkStatus'),
   },
-  // ── Feedback and reports
   {
     // `FEEDBACK_RATE_LIMIT` is shared with Knights, which reads the same numbers.
     id: 'feedback.hourly',
@@ -675,7 +662,7 @@ export const siteUsageLimitDefs = [
     base: 10,
     ...listed('takedownRequest:submit', 'shown'),
   },
-  // ── Challenges and crucibles: each create path counts its own rows in the database.
+  // Each challenge and crucible create path counts its own rows in the database.
   {
     // Counts current rows only: deleting one and creating another frees a slot, so this bounds the
     // creation rate, not deletion churn.
@@ -740,7 +727,6 @@ export const siteUsageLimitDefs = [
     countedBy: 'owner',
     reportsCounts: true,
   },
-  // ── Buzz grants
   {
     id: 'merch.claim-attempts',
     area: 'buzz',
@@ -751,7 +737,7 @@ export const siteUsageLimitDefs = [
     ...listed('merch:claimByKey'),
     message: 'Too many claim attempts. Please try again later.',
   },
-  // ── Moderator daily caps: counted by each endpoint in the database, per moderator, under an
+  // Moderator daily caps, counted by each endpoint in the database, per moderator, under an
   // advisory lock. They hand out value, so an override may raise them at most 3x; the moderator app
   // shows no copy of the numbers.
   {

@@ -15,11 +15,7 @@ import {
   resetUsageLimitConfigCache,
   resolveUsageLimitRules,
 } from '~/server/services/usage-limit-config.service';
-import {
-  getUsageLimitDef,
-  resolveUsageLimitValues,
-  type UsageLimitRef,
-} from '~/shared/constants/usage-limits';
+import { getUsageLimitDef, type UsageLimitRef } from '~/shared/constants/usage-limits';
 
 /**
  * The limits, 429 messages and unlock labels served before the usage-limit registry, pinned as
@@ -358,16 +354,5 @@ describe('site limits moved onto the registry', () => {
     const def = getUsageLimitDef(id);
     const window = def.window.type === 'rolling' ? def.window.seconds : def.window.type;
     expect(`${window}:${def.base}`).toBe(served);
-  });
-
-  it('challenges running at once, by tier, as before', () => {
-    const def = getUsageLimitDef('challenges.active');
-    const byTier = Object.fromEntries(
-      ['free', 'founder', 'bronze', 'silver', 'gold'].map((tier) => [
-        tier,
-        resolveUsageLimitValues(def, { tier }).limit,
-      ])
-    );
-    expect(byTier).toEqual({ free: 1, founder: 2, bronze: 2, silver: 3, gold: 5 });
   });
 });
