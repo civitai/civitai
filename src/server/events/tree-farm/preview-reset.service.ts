@@ -24,8 +24,8 @@ const MAX_PASSES = 3;
 
 /**
  * What a reset before launch would touch, read from the primary: trees shipped during the preview
- * that are still public, and the ornaments on them and on trees still on the line (all of them, so
- * every preview hang gives the tester their launch day back alike). Kept: the ready buffer
+ * that are still public, and the ornaments on them and on trees in `line` or `full` status (all of
+ * them, so every preview hang gives the tester their launch day back alike). Kept: the ready buffer
  * (drafts, never public) and the leaderboard/goal (they only count from START). Shipped trees are
  * found by `shippedAt`, not status: a published tree the repair later marked failed is still public.
  */
@@ -84,11 +84,9 @@ const leftovers = (p: Preview) =>
   }).filter(([, n]) => n > 0);
 
 /**
- * Takes ornaments off as the tree's owner, CivitaiOfficial: no "a moderator removed your sticker"
- * notice (that branch is moderator modes only) and no staff takedown in the tester's export. Not
- * `removeApprovedSticker`: its week-long owner lock (free rows included) refuses an ornament hung this
- * week. `removedBy = 'owner'` on
- * a pre-START ornament is also what lets `hungTodaySql` give the tester their day back.
+ * Takes ornaments off as the tree's owner, so testers get no moderator-removal notice. Not
+ * `removeApprovedSticker`: its owner lock refuses an ornament hung this week. `hungTodaySql` keys
+ * on `removedBy = 'owner'` to give the tester their day back.
  */
 async function takeDownOrnaments(placementIds: number[]) {
   if (!placementIds.length) return;
