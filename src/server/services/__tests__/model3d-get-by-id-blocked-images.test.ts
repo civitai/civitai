@@ -70,10 +70,7 @@ describe('getModel3DById images held by a rule', () => {
     metadata: { width: 1, ruleId: 'rule-csam-1', ruleReason: 'csam hold', blockPublishedAppId: 7 },
   };
 
-  it.each([
-    ['their uploader', { id: UPLOADER }],
-    ['a moderator', { id: 6, isModerator: true }],
-  ])('reach %s with only that they are held', async (_who, user) => {
+  const detail = () =>
     dbMock.dbRead.model3D.findUnique.mockResolvedValue({
       id: 9,
       userId: UPLOADER,
@@ -83,13 +80,26 @@ describe('getModel3DById images held by a rule', () => {
       sourceImage: heldImage,
       tags: [],
     } as never);
+
+  it('reach their uploader on a session or full key with only that they are held', async () => {
+    detail();
     dbMock.dbRead.model3DReview.findUnique.mockResolvedValue(null as never);
-    const model = await getModel3DById({ id: 9, user: user as never });
+    const model = await getModel3DById({ id: 9, user: { id: UPLOADER } as never, asOwner: true });
 
     expect(model.thumbnailImage).toMatchObject({ needsReview: 'review', metadata: { width: 1 } });
     expect(JSON.stringify([model.thumbnailImage, model.sourceImage])).not.toMatch(
       /csam|ruleId|ruleReason|blockPublishedAppId/i
     );
+  });
+
+  it.each([
+    ['their uploader on a scoped key or app token', { id: UPLOADER }],
+    ['a moderator, for a csam hold', { id: 6, isModerator: true }],
+  ])('are withheld from %s', async (_who, user) => {
+    detail();
+    dbMock.dbRead.model3DReview.findUnique.mockResolvedValue(null as never);
+    const model = await getModel3DById({ id: 9, user: user as never });
+    expect([model.thumbnailImage, model.sourceImage]).toEqual([null, null]);
   });
 
   const expectHeldOnly = (images: unknown) => {
@@ -101,7 +111,11 @@ describe('getModel3DById images held by a rule', () => {
     dbMock.dbRead.model3D.findMany.mockResolvedValue([
       { id: 9, userId: UPLOADER, thumbnailImage: heldImage, tags: [] },
     ] as never);
-    const [card] = await getModel3DFeedItemsByIds({ ids: [9], user: { id: UPLOADER } as never });
+    const [card] = await getModel3DFeedItemsByIds({
+      ids: [9],
+      user: { id: UPLOADER } as never,
+      asOwner: true,
+    });
     expect(card.thumbnailImage).toMatchObject({ id: 2, metadata: { width: 1 } });
     expectHeldOnly(card.thumbnailImage);
   });

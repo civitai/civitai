@@ -486,6 +486,30 @@ describe('the panel debug view, an update and a duplicate of a blocked panel', (
     expect(await debugUrl(othersImage)).toBe('panel-key');
   });
 
+  it.each(['csam', 'minor'])(
+    'debug info serves the uploader their own held image on a session, not on a scoped key (%s)',
+    async (hold) => {
+      dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue(
+        panelRow({ ...cleanImage, needsReview: hold }) as never
+      );
+      const url = async (scopedKey: boolean) =>
+        (await callerFor(UPLOADER, scopedKey).getPanelDebugInfo({ panelId: 7 })).panel.imageUrl;
+      expect(await url(false)).toBe('panel-key');
+      expect(await url(true)).toBeNull();
+    }
+  );
+
+  it("debug info keeps another uploader's minor hold for a moderator owner on a session, not on a scoped key", async () => {
+    dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue(
+      panelRow({ ...cleanImage, userId: 99, needsReview: 'minor' }) as never
+    );
+    const moderatorOwner = { id: OWNER, isModerator: true };
+    const url = async (scopedKey: boolean) =>
+      (await callerFor(moderatorOwner, scopedKey).getPanelDebugInfo({ panelId: 7 })).panel.imageUrl;
+    expect(await url(false)).toBe('panel-key');
+    expect(await url(true)).toBeNull();
+  });
+
   it('debug info gives no key of a locked candidate', async () => {
     dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue({
       ...panelRow(clean()),

@@ -93,11 +93,12 @@ type RawCreatorAnnouncement = {
 function servableCover<C extends NonNullable<RawCreatorAnnouncement['cover']>>(
   cover: C | null,
   viewerId: number | undefined,
-  servableLevels: number
+  servableLevels: number,
+  asOwner: boolean
 ) {
   if (!cover) return null;
   if (
-    !isImageShownAtLevels(cover, viewerId, servableLevels) ||
+    !isImageShownAtLevels(cover, viewerId, servableLevels, { ownerSeesHeld: asOwner }) ||
     !blockLeavesMedia(cover, isUploaderId(viewerId) ? viewerId : undefined)
   )
     return null;
@@ -116,9 +117,9 @@ function servableCover<C extends NonNullable<RawCreatorAnnouncement['cover']>>(
  * number and cannot forget the cover, which is the only thing that can be mature.
  */
 const toCreatorAnnouncementDTO =
-  (viewerId: number | undefined, servableLevels: number) =>
+  (viewerId: number | undefined, servableLevels: number, asOwner: boolean) =>
   <T extends RawCreatorAnnouncement>(announcement: T) => {
-    const cover = servableCover(announcement.cover, viewerId, servableLevels);
+    const cover = servableCover(announcement.cover, viewerId, servableLevels, asOwner);
     return {
       ...announcement,
       cover,
@@ -171,6 +172,7 @@ export async function getCreatorAnnouncements({
   domain,
   viewerId,
   servableLevels,
+  asOwner = false,
 }: {
   userId: number;
   limit?: number;
@@ -179,6 +181,8 @@ export async function getCreatorAnnouncements({
   viewerId?: number;
   /** `requestServableLevels(ctx)`: the cover ratings this request may be sent. */
   servableLevels: number;
+  /** `isSessionOrFullUserKey(ctx)`: the viewer's own held cover is served. */
+  asOwner?: boolean;
 }) {
   const now = new Date();
 
@@ -211,9 +215,12 @@ export async function getCreatorAnnouncements({
   // fan-outs and several KB per row, duplicated across rows that all share one author, for
   // fields nothing reads. The FIELDS are still present so both queries have one DTO shape.
   // If a byline is ever added to the profile, flip this — do not remove the argument.
-  return withAuthorIdentity(announcements.map(toCreatorAnnouncementDTO(viewerId, servableLevels)), {
-    hydrate: false,
-  });
+  return withAuthorIdentity(
+    announcements.map(toCreatorAnnouncementDTO(viewerId, servableLevels, asOwner)),
+    {
+      hydrate: false,
+    }
+  );
 }
 
 /*
@@ -412,6 +419,7 @@ export async function getFollowedAnnouncements({
   cursor,
   domain,
   servableLevels,
+  asOwner = false,
 }: {
   userId: number;
   limit?: number;
@@ -419,6 +427,8 @@ export async function getFollowedAnnouncements({
   domain?: DomainColor;
   /** `requestServableLevels(ctx)`: the cover ratings this request may be sent. */
   servableLevels: number;
+  /** `isSessionOrFullUserKey(ctx)`: the viewer's own held cover is served. */
+  asOwner?: boolean;
 }) {
   const now = new Date();
 
@@ -434,7 +444,7 @@ export async function getFollowedAnnouncements({
   });
 
   const items = await withAuthorIdentity(
-    announcements.slice(0, limit).map(toCreatorAnnouncementDTO(userId, servableLevels)),
+    announcements.slice(0, limit).map(toCreatorAnnouncementDTO(userId, servableLevels, asOwner)),
     { hydrate: true }
   );
 

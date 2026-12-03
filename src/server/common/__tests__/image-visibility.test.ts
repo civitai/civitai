@@ -248,29 +248,35 @@ describe('isImageServable', () => {
     ...over,
   });
   const B = 32;
-  // Who is served: [uploader, stranger, signed-out, moderator, moderator with minorHoldVisible]
+  // Who is served: [uploader on a session or full key, uploader on a scoped key or app token,
+  // stranger on a session, signed-out, moderator, moderator with minorHoldVisible]
   const cases: [string, ReturnType<typeof row>, boolean[]][] = [
-    ['clean', row(), [true, true, true, true, true]],
-    ['Blocked level', row({ nsfwLevel: B }), [true, false, false, false, false]],
-    ['csam review', row({ needsReview: 'csam' }), [true, false, false, false, false]],
-    ['appeal review, not a hold', row({ needsReview: 'appeal' }), [true, true, true, true, true]],
-    ['minor review', row({ needsReview: 'minor' }), [true, false, false, false, true]],
+    ['clean', row(), [true, true, true, true, true, true]],
+    ['Blocked level', row({ nsfwLevel: B }), [true, true, false, false, false, false]],
+    ['csam review', row({ needsReview: 'csam' }), [true, false, false, false, false, false]],
+    [
+      'appeal review, not a hold',
+      row({ needsReview: 'appeal' }),
+      [true, true, true, true, true, true],
+    ],
+    ['minor review', row({ needsReview: 'minor' }), [true, false, false, false, false, true]],
     [
       'Blocked level, minor review',
       row({ nsfwLevel: B, needsReview: 'minor' }),
-      [true, false, false, false, false],
+      [true, false, false, false, false, false],
     ],
     [
       'restricted mature, minor review',
       row({ nsfwLevel: 4, modelRestricted: true, needsReview: 'minor' }),
-      [true, false, false, false, false],
+      [true, false, false, false, false, false],
     ],
   ];
 
   it.each(cases)('%s', (_, image, expected) => {
     expect([
+      isImageServable(image, UPLOADER, { ownerSeesHeld: true }),
       isImageServable(image, UPLOADER),
-      isImageServable(image, 6),
+      isImageServable(image, 6, { ownerSeesHeld: true }),
       isImageServable(image, undefined),
       isImageServable(image, 7),
       isImageServable(image, 7, { minorHoldVisible: true }),

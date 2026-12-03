@@ -41,6 +41,7 @@ import { getByIdSchema } from '~/server/schema/base.schema';
 import { z } from 'zod';
 import { applyRequestDomainColor } from '~/server/middleware.trpc';
 import { requestServableLevels } from '~/server/utils/browsing-level';
+import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 export const announcementRouter = router({
@@ -92,6 +93,7 @@ export const announcementRouter = router({
         ...input,
         viewerId: ctx.user?.id,
         servableLevels: requestServableLevels(ctx),
+        asOwner: isSessionOrFullUserKey(ctx),
       })
     ),
   getFollowedAnnouncements: protectedProcedure
@@ -112,6 +114,7 @@ export const announcementRouter = router({
         ...input,
         userId: ctx.user.id,
         servableLevels: requestServableLevels(ctx),
+        asOwner: isSessionOrFullUserKey(ctx),
       })
     ),
   getMutedCreators: protectedProcedure

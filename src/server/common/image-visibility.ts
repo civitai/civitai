@@ -466,21 +466,28 @@ export const isImageNotRestricted = (
 export type ServableOptions = {
   /** A moderator on a comic workspace read: keeps a row whose only hold is a 'minor' review. */
   minorHoldVisible?: boolean;
+  /**
+   * The request carries the owner's view (`isSessionOrFullUserKey`): the uploader keeps their own
+   * held row, as `notHeldForReviewSql(ownerSeesHeld ? userId : undefined)` does. Off, a scoped key
+   * or app token gets no owner exception for a hold.
+   */
+  ownerSeesHeld?: boolean;
 };
 
 /**
- * Whether `viewerId` may see `image`: not restricted and, unless they uploaded it, neither rated
- * Blocked nor under an owner-hidden review hold (`notHeldForReviewWhere`'s TS twin).
+ * Whether `viewerId` may see `image`: not restricted, not rated Blocked unless they uploaded it, and
+ * not under an owner-hidden review hold unless they uploaded it and `ownerSeesHeld`
+ * (`notHeldForReviewWhere`'s TS twin).
  */
 export const isImageServable = (
   image: RestrictableImage,
   viewerId?: number | null,
-  { minorHoldVisible = false }: ServableOptions = {}
+  { minorHoldVisible = false, ownerSeesHeld = false }: ServableOptions = {}
 ) => {
   const isUploader = isUploaderId(viewerId) && image.userId === viewerId;
   if (!isImageNotRestricted(image, viewerId)) return false;
   if (image.nsfwLevel === NsfwLevel.Blocked && !isUploader) return false;
-  if (!isHeldForReview(image.needsReview) || isUploader) return true;
+  if (!isHeldForReview(image.needsReview) || (isUploader && ownerSeesHeld)) return true;
   return minorHoldVisible && image.needsReview === 'minor';
 };
 
@@ -498,9 +505,10 @@ export const isLevelShownOnDomain = (level: number | null | undefined, isGreen: 
 export const isImageShownAtLevels = (
   image: RestrictableImage,
   viewerId: number | null | undefined,
-  levels: number
+  levels: number,
+  options?: ServableOptions
 ) =>
-  isImageServable(image, viewerId) &&
+  isImageServable(image, viewerId, options) &&
   (isUploaderId(viewerId)
     ? isServableLevelOrOwnUnrated(image, levels, viewerId)
     : isServableLevel(image.nsfwLevel, levels));
@@ -509,8 +517,15 @@ export const isImageShownAtLevels = (
 export const isImageShownToViewer = (
   image: RestrictableImage,
   viewerId: number | null | undefined,
-  isGreen: boolean
-) => isImageShownAtLevels(image, viewerId, isGreen ? sfwBrowsingLevelsFlag : allBrowsingLevelsFlag);
+  isGreen: boolean,
+  options?: ServableOptions
+) =>
+  isImageShownAtLevels(
+    image,
+    viewerId,
+    isGreen ? sfwBrowsingLevelsFlag : allBrowsingLevelsFlag,
+    options
+  );
 
 /** `row` with its image at `key` set to null when `viewerId` may not see it. */
 export function withServableImage<

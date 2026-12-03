@@ -1933,10 +1933,13 @@ export const getCrucibleDetail = async ({
   id,
   userId,
   isModerator = false,
+  asOwner = false,
   blockedCreatorIds,
 }: GetCrucibleByIdSchema & {
   userId?: number;
   isModerator?: boolean;
+  /** The viewer reads on a session or full-access key, so their own held image is served. */
+  asOwner?: boolean;
   blockedCreatorIds?: number[];
 }): Promise<CrucibleDetail | null> => {
   const crucible = await dbRead.crucible.findUnique({
@@ -1983,7 +1986,12 @@ export const getCrucibleDetail = async ({
     isRestrictedImage(stored);
   const { image, heroImage } = isModerator
     ? crucible
-    : withServableImage(withServableImage(crucible, 'image', userId), 'heroImage', userId);
+    : withServableImage(
+        withServableImage(crucible, 'image', userId, { ownerSeesHeld: asOwner }),
+        'heroImage',
+        userId,
+        { ownerSeesHeld: asOwner }
+      );
 
   // dbWrite: the owner refetches right after a removal, and the replica may not have it yet.
   const ownerRemovalsLeft =
@@ -6507,9 +6515,12 @@ export const getUserActiveCrucibles = async ({
   userId,
   blockedCreatorIds,
   site,
+  asOwner = false,
 }: {
   userId: number;
   blockedCreatorIds?: number[];
+  /** The viewer reads on a session or full-access key, so their own held cover is served. */
+  asOwner?: boolean;
   /** Required so no caller can serve green without its ceiling. */
   site: { isGreen: boolean; isModerator: boolean };
 }): Promise<
@@ -6632,7 +6643,7 @@ export const getUserActiveCrucibles = async ({
         // On green the ceiling holds for the host too, as on the crucible's own cards.
         imageUrl:
           !entry.crucible.image ||
-          !isImageServable(entry.crucible.image, userId) ||
+          !isImageServable(entry.crucible.image, userId, { ownerSeesHeld: asOwner }) ||
           (site.isGreen && isImageHiddenFromGreenViewer(entry.crucible.image.nsfwLevel, userId))
             ? null
             : entry.crucible.image.url,

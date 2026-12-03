@@ -1,0 +1,106 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock, redisMock } from '~/__tests__/mocks';
+import { CrucibleStatus } from '~/shared/utils/prisma/enums';
+import { crucibleRouter } from '~/server/routers/crucible.router';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
+
+/**
+ * A held image is served to its owner and to moderators only on a session or a full-access key,
+ * as the SQL feeds decide it: an app token reads as anyone else, even at full scope.
+ */
+
+const CRUCIBLE_ID = 7;
+const HOST_ID = 555;
+const MODERATOR_ID = 1;
+
+const caller = (id: number, isModerator: boolean, appToken: boolean) =>
+  crucibleRouter.createCaller({
+    acceptableOrigin: true,
+    user: {
+      id,
+      isModerator,
+      tier: 'free',
+      muted: false,
+      bannedAt: null,
+      onboarding: 0x1f,
+      emailVerified: new Date('2026-01-01'),
+    },
+    // A full-scope OAuth token: past the scope check, yet not a full user credential.
+    ...(appToken ? { apiKeyId: 9, subject: { type: 'oauth', id: 'client' } } : { apiKeyId: null }),
+    tokenScope: TokenScope.Full,
+    req: { headers: {} } as never,
+    res: { setHeader: () => undefined } as never,
+    cache: { edgeTTL: 0 },
+    features: { crucible: true, trpcFlagGuardPerRequest: true } as never,
+    track: undefined,
+  } as never);
+
+const image = (id: number, needsReview: string | null) => ({
+  id,
+  url: `url-${id}`,
+  nsfwLevel: 1,
+  modelRestricted: false,
+  userId: HOST_ID,
+  ingestion: 'Scanned',
+  needsReview,
+  tosViolation: false,
+});
+
+const crucible = (heroReview: string | null) => ({
+  id: CRUCIBLE_ID,
+  userId: HOST_ID,
+  name: 'Crucible',
+  buzzType: 'yellow',
+  nsfwLevel: 1,
+  textNsfw: false,
+  ingestion: 'Scanned',
+  takenDownAt: null,
+  image: image(10, null),
+  heroImage: image(11, heroReview),
+  status: CrucibleStatus.Active,
+  endAt: new Date(Date.now() + 60_000),
+  startAt: new Date(Date.now() - 60_000),
+  createdAt: new Date(Date.now() - 120_000),
+  allowedResources: [],
+  allowedBaseModels: [],
+  minViewSeconds: null,
+});
+
+const heroFor = async (id: number, isModerator: boolean, appToken: boolean) =>
+  (await caller(id, isModerator, appToken).getById({ id: CRUCIBLE_ID }))?.heroImage?.id ?? null;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  dbMock.dbRead.crucibleEntry.groupBy.mockResolvedValue([]);
+  dbMock.dbRead.crucibleEntry.aggregate.mockResolvedValue({
+    _sum: { voteCount: 0 },
+    _count: { _all: 0 },
+  });
+  dbMock.dbWrite.crucibleEngagement.findUnique.mockResolvedValue(null);
+  dbMock.dbRead.$queryRaw.mockResolvedValue([]);
+  redisMock.sysRedis.hGetAll.mockResolvedValue({});
+  redisMock.sysRedis.sMembers.mockResolvedValue([]);
+  redisMock.sysRedis.sCard.mockResolvedValue(0);
+});
+
+describe("a crucible's held background image", () => {
+  it.each(['csam', 'minor'])(
+    'is served to its owner on a session, not on an app token (%s)',
+    async (hold) => {
+      dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible(hold));
+      expect(await heroFor(HOST_ID, false, false)).toBe(11);
+      expect(await heroFor(HOST_ID, false, true)).toBeNull();
+    }
+  );
+
+  it('is served to a moderator on a session, not on an app token (csam)', async () => {
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible('csam'));
+    expect(await heroFor(MODERATOR_ID, true, false)).toBe(11);
+    expect(await heroFor(MODERATOR_ID, true, true)).toBeNull();
+  });
+
+  it('is served to anyone once nothing holds it (control)', async () => {
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible(null));
+    expect(await heroFor(999, false, true)).toBe(11);
+  });
+});

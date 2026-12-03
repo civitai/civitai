@@ -236,7 +236,12 @@ export type Model3DGetById = NonNullable<Awaited<ReturnType<typeof getModel3DByI
 export const getModel3DById = async ({
   id,
   user,
-}: GetModel3DByIdInput & { user?: SessionUser | null }) => {
+  asOwner = false,
+}: GetModel3DByIdInput & {
+  user?: SessionUser | null;
+  /** `isSessionOrFullUserKey(ctx)`: the viewer's own held image is served. */
+  asOwner?: boolean;
+}) => {
   try {
     const isModerator = !!user?.isModerator;
     const model3d = await dbRead.model3D.findUnique({
@@ -267,9 +272,10 @@ export const getModel3DById = async ({
       : null;
 
     const servable = withServableImage(
-      withServableImage(model3d, 'thumbnailImage', user?.id),
+      withServableImage(model3d, 'thumbnailImage', user?.id, { ownerSeesHeld: asOwner }),
       'sourceImage',
-      user?.id
+      user?.id,
+      { ownerSeesHeld: asOwner }
     );
     return {
       ...servable,
@@ -465,7 +471,8 @@ export const ensureModel3DFromWorkflow = async ({
  */
 async function withUserReviews(
   rows: Prisma.Model3DGetPayload<{ select: typeof model3dListSelect }>[],
-  user?: SessionUser | null
+  user?: SessionUser | null,
+  asOwner = false
 ) {
   const rowIds = rows.map((r) => r.id);
   const userReviews =
@@ -478,7 +485,9 @@ async function withUserReviews(
   const reviewByModel = new Map(userReviews.map((r) => [r.model3dId, r]));
   return rows.map(({ tags, ...rest }) => {
     const review = reviewByModel.get(rest.id);
-    const servable = withServableImage(rest, 'thumbnailImage', user?.id);
+    const servable = withServableImage(rest, 'thumbnailImage', user?.id, {
+      ownerSeesHeld: asOwner,
+    });
     return {
       ...servable,
       thumbnailImage: forDisplay(servable.thumbnailImage),
@@ -495,16 +504,19 @@ async function withUserReviews(
 export async function getModel3DFeedItemsByIds({
   ids,
   user,
+  asOwner = false,
 }: {
   ids: number[];
   user?: SessionUser | null;
+  /** `isSessionOrFullUserKey(ctx)`: the viewer's own held thumbnail is served. */
+  asOwner?: boolean;
 }) {
   if (!ids.length) return [];
   const rows = await dbRead.model3D.findMany({
     where: { id: { in: ids } },
     select: model3dListSelect,
   });
-  return withUserReviews(rows, user);
+  return withUserReviews(rows, user, asOwner);
 }
 
 export type Model3DGetInfinite = AsyncReturnType<typeof getModel3DsInfinite>;
@@ -525,7 +537,12 @@ export const getModel3DsInfinite = async ({
   unrated,
   browsingLevel,
   user,
-}: GetModel3DsInfiniteInput & { user?: SessionUser | null }) => {
+  asOwner = false,
+}: GetModel3DsInfiniteInput & {
+  user?: SessionUser | null;
+  /** `isSessionOrFullUserKey(ctx)`: the viewer's own held thumbnail is served. */
+  asOwner?: boolean;
+}) => {
   try {
     const isModerator = !!user?.isModerator;
 
@@ -699,7 +716,7 @@ export const getModel3DsInfinite = async ({
       nextCursor = nextItem?.id;
     }
 
-    const items = await withUserReviews(rows, user);
+    const items = await withUserReviews(rows, user, asOwner);
     return { items, nextCursor };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
@@ -1353,7 +1370,8 @@ export const getModel3DByPostId = async ({
   postId,
   userId,
   isModerator = false,
-}: GetModel3DByPostIdInput & { userId?: number; isModerator?: boolean }) => {
+  asOwner = false,
+}: GetModel3DByPostIdInput & { userId?: number; isModerator?: boolean; asOwner?: boolean }) => {
   const post = await dbRead.post.findUnique({
     where: { id: postId },
     select: {
@@ -1393,7 +1411,9 @@ export const getModel3DByPostId = async ({
   )
     return null;
 
-  const { thumbnailImage: thumbnail } = withServableImage(model3d, 'thumbnailImage', userId);
+  const { thumbnailImage: thumbnail } = withServableImage(model3d, 'thumbnailImage', userId, {
+    ownerSeesHeld: asOwner,
+  });
   return {
     id: model3d.id,
     name: model3d.name,

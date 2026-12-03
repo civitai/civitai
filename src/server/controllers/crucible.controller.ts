@@ -38,6 +38,8 @@ import { toggleCrucibleFollow } from '~/server/services/crucible-engagement.serv
 import { setCrucibleStartingImages } from '~/server/services/crucible-starting-images.service';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import { logToAxiom } from '~/server/logging/client';
+import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 import { boundExcludedUserIds } from '~/server/utils/excluded-user-ids';
 import {
@@ -133,7 +135,8 @@ const crucibleForViewer = async ({
   const crucible = await getCrucibleDetail({
     id: input.id,
     userId: ctx.user?.id,
-    isModerator: !!ctx.user?.isModerator,
+    isModerator: actsAsModerator(ctx),
+    asOwner: isSessionOrFullUserKey(ctx),
     blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
   });
   const viewer = { viewerId: ctx.user?.id, isModerator: !!ctx.user?.isModerator };
@@ -476,6 +479,7 @@ export const getUserActiveCruciblesHandler = async ({ ctx }: { ctx: ProtectedCon
     userId: ctx.user.id,
     blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
     site: { isGreen: !!ctx.features?.isGreen, isModerator: !!ctx.user.isModerator },
+    asOwner: isSessionOrFullUserKey(ctx),
   });
 };
 

@@ -43,9 +43,11 @@ import {
 } from '~/shared/utils/prisma/enums';
 import { ownerMediaAllowed } from '~/server/common/image-block-marker';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
+import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
 import {
   blockLeavesMedia,
   coverBlockSelect,
+  isComicImageWithheld,
   panelImageVisibilitySelect,
   withholdRestrictedPanelImages,
   withServableCover,
@@ -915,8 +917,9 @@ function isRowShownToViewer(
   isGreen: boolean
 ) {
   return (
-    isImageShownToViewer(row, ctx.user?.id, isGreen) &&
-    blockLeavesMedia(row, ctx.user?.id, actsAsModerator(ctx))
+    isImageShownToViewer(row, ctx.user?.id, isGreen, {
+      ownerSeesHeld: isSessionOrFullUserKey(ctx),
+    }) && blockLeavesMedia(row, ctx.user?.id, actsAsModerator(ctx))
   );
 }
 
@@ -1526,10 +1529,17 @@ export const comicsRouter = router({
       const { chapters: _chapters, ...projectRest } = project;
       return {
         ...withServableCover(
-          withServableCover(projectRest, 'coverImage', ctx.user.id, actsAsModerator(ctx)),
+          withServableCover(
+            projectRest,
+            'coverImage',
+            ctx.user.id,
+            actsAsModerator(ctx),
+            isSessionOrFullUserKey(ctx)
+          ),
           'heroImage',
           ctx.user.id,
-          actsAsModerator(ctx)
+          actsAsModerator(ctx),
+          isSessionOrFullUserKey(ctx)
         ),
         chapters,
         references: references.map((ref) =>
@@ -1601,7 +1611,12 @@ export const comicsRouter = router({
 
       if (!chapter) throw throwNotFoundError();
       const storedImageUrls = new Map(chapter.panels.map((panel) => [panel.id, panel.imageUrl]));
-      withholdRestrictedPanelImages([chapter], ctx.user.id, actsAsModerator(ctx));
+      withholdRestrictedPanelImages(
+        [chapter],
+        ctx.user.id,
+        actsAsModerator(ctx),
+        isSessionOrFullUserKey(ctx)
+      );
       // A panel whose image was withheld gives no candidate its key: the selected one is that image.
       const withheld = (panel: { id: number; imageUrl: string | null }) =>
         !!storedImageUrls.get(panel.id) && panel.imageUrl === null;
@@ -1690,7 +1705,12 @@ export const comicsRouter = router({
       if (!project || (project.userId !== ctx.user.id && !actsAsModerator(ctx))) {
         throw throwAuthorizationError();
       }
-      withholdRestrictedPanelImages(project.chapters, ctx.user.id, actsAsModerator(ctx));
+      withholdRestrictedPanelImages(
+        project.chapters,
+        ctx.user.id,
+        actsAsModerator(ctx),
+        isSessionOrFullUserKey(ctx)
+      );
 
       // Server-side gate: on green, strip mature panels' `imageUrl` so the
       // raw CDN URL never reaches the client. Client-side blur on its own
@@ -3163,9 +3183,12 @@ export const comicsRouter = router({
               // The url `withholdRestrictedPanelImages` withholds on the chapter read.
               imageUrl:
                 panel.image &&
-                !isImageServable(panel.image, ctx.user!.id, {
-                  minorHoldVisible: actsAsModerator(ctx),
-                })
+                isComicImageWithheld(
+                  panel.image,
+                  ctx.user!.id,
+                  actsAsModerator(ctx),
+                  isSessionOrFullUserKey(ctx)
+                )
                   ? null
                   : panel.imageUrl,
               metadata: panel.metadata,

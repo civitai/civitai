@@ -13,9 +13,8 @@ vi.mock('~/server/services/user-preferences.service', () => ({
   BlockedUsers: listOf([23]),
 }));
 
-const { isComicProjectHidden, isPanelTainted, withholdRestrictedPanelImages } = await import(
-  '~/server/services/comics/chapter-visibility'
-);
+const { isComicProjectHidden, isPanelTainted, withholdRestrictedPanelImages, withServableCover } =
+  await import('~/server/services/comics/chapter-visibility');
 
 const OWNER = 5;
 const project = (over: Record<string, unknown> = {}) => ({
@@ -139,26 +138,49 @@ describe('a panel whose image is under a review hold', () => {
     blockedFor: null as string | null,
     needsReview: needsReview as string | null,
   });
-  const servedUrl = (img: ReturnType<typeof held>, viewerId?: number, asModerator = false) => {
+  const servedUrl = (
+    img: ReturnType<typeof held>,
+    viewerId?: number,
+    asModerator = false,
+    ownerSeesHeld = false
+  ) => {
     const chapter = {
       panels: [{ imageUrl: 'u' as string | null, image: img as typeof img | null }],
     };
-    withholdRestrictedPanelImages([chapter], viewerId, asModerator);
+    withholdRestrictedPanelImages([chapter], viewerId, asModerator, ownerSeesHeld);
     return chapter.panels[0].imageUrl;
   };
+  const servedCover = (
+    img: ReturnType<typeof held>,
+    viewerId?: number,
+    asModerator = false,
+    ownerSeesHeld = false
+  ) => withServableCover({ cover: img }, 'cover', viewerId, asModerator, ownerSeesHeld).cover;
 
   it.each(['csam', 'minor'])('is withheld from a stranger and a signed-out reader (%s)', (hold) => {
     for (const viewerId of [reader.id, undefined])
       expect(servedUrl(held(hold), viewerId)).toBeNull();
   });
 
-  it('is served to its uploader', () => {
-    expect(servedUrl(held('minor'), OWNER)).toBe('u');
-  });
+  it.each(['csam', 'minor'])(
+    'is served to its uploader on a session or full key, not on a scoped key (%s)',
+    (hold) => {
+      expect(servedUrl(held(hold), OWNER, false, true)).toBe('u');
+      expect(servedUrl(held(hold), OWNER)).toBeNull();
+      expect(servedCover(held(hold), OWNER, false, true)).not.toBeNull();
+      expect(servedCover(held(hold), OWNER)).toBeNull();
+    }
+  );
 
   it('keeps a minor hold, not a csam hold, for a moderator', () => {
     expect(servedUrl(held('minor'), moderator.id, true)).toBe('u');
     expect(servedUrl(held('csam'), moderator.id, true)).toBeNull();
+  });
+
+  it('keeps a minor hold as a cover for a moderator only', () => {
+    expect(servedCover(held('minor'), moderator.id, true)).not.toBeNull();
+    expect(servedCover(held('minor'), moderator.id)).toBeNull();
+    expect(servedCover(held('csam'), moderator.id, true)).toBeNull();
   });
 
   it('is served to anyone for a review that is not a hold (control)', () => {

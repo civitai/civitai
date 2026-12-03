@@ -47,12 +47,32 @@ export const coverBlockSelect = { ingestion: true, blockedFor: true } as const;
 
 export { blockLeavesMedia };
 
+/** The `isImageServable` options of a comics read: a moderator keeps a minor hold, an owner on a
+ *  session or full key (`ownerSeesHeld`) their own held image. */
+const comicsView = (actsAsModerator: boolean, ownerSeesHeld: boolean) => ({
+  minorHoldVisible: actsAsModerator,
+  ownerSeesHeld,
+});
+
+/** Whether a comics read withholds `image` from `viewerId` (`withholdRestrictedPanelImages`'s rule). */
+export const isComicImageWithheld = (
+  image: RestrictableImage,
+  viewerId?: number | null,
+  actsAsModerator = false,
+  ownerSeesHeld = false
+) => !isImageServable(image, viewerId, comicsView(actsAsModerator, ownerSeesHeld));
+
 /** `withServableImage` for a cover or hero image, also withheld where `blockLeavesMedia` is false. */
 export function withServableCover<
   K extends PropertyKey,
   T extends { [P in K]: PanelImage | null | undefined }
->(row: T, key: K, viewerId?: number | null, actsAsModerator = false) {
-  const servable = withServableImage(row, key, viewerId, { minorHoldVisible: actsAsModerator });
+>(row: T, key: K, viewerId?: number | null, actsAsModerator = false, ownerSeesHeld = false) {
+  const servable = withServableImage(
+    row,
+    key,
+    viewerId,
+    comicsView(actsAsModerator, ownerSeesHeld)
+  );
   const image = servable[key];
   return image && !blockLeavesMedia(image, viewerId, actsAsModerator)
     ? { ...servable, [key]: null }
@@ -69,12 +89,13 @@ export function withServableCover<
 export function withholdRestrictedPanelImages<I extends PanelImage & { hash?: string | null }>(
   chapters: { panels: { imageUrl: string | null; image: I | null }[] }[],
   viewerId?: number,
-  actsAsModerator = false
+  actsAsModerator = false,
+  ownerSeesHeld = false
 ) {
   for (const { panels } of chapters) {
     for (const panel of panels) {
       if (!panel.image) continue;
-      if (!isImageServable(panel.image, viewerId, { minorHoldVisible: actsAsModerator })) {
+      if (isComicImageWithheld(panel.image, viewerId, actsAsModerator, ownerSeesHeld)) {
         panel.imageUrl = null;
         panel.image = null;
       } else if (!blockLeavesMedia(panel.image, viewerId, actsAsModerator)) {
