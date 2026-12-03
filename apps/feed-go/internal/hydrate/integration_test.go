@@ -360,8 +360,8 @@ func TestIntegrationProfilePictures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ids := integKeys(got); !reflect.DeepEqual(ids, []int{1103001, 1103002, 1103008}) {
-		t.Fatalf("ids = %v, want [1103001 1103002 1103008] (blocked, unscanned, csam, minor and no-picture users absent; another review stays)", ids)
+	if ids := integKeys(got); !reflect.DeepEqual(ids, []int{1103001, 1103002}) {
+		t.Fatalf("ids = %v, want [1103001 1103002] (blocked, unscanned, held under any review and no-picture users absent)", ids)
 	}
 	if s, want := integPlain(t, got[1103001]), `{"id":1103101,"name":"integ-pp-hit","url":"integ-pp-hit-url","nsfwLevel":1,"hash":null,"userId":1103001,"ingestion":"Scanned","type":"image","width":50,"height":51,"metadata":{"hash":"integ-blur"}}`; s != want {
 		t.Fatalf("cache hit:\n got %s\nwant %s", s, want)

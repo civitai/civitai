@@ -210,20 +210,33 @@ describe('the profile shows event hats only to viewers the event is open to', ()
     expect(await profileHats({ sessionUserId: OWNER })).toHaveLength(2);
   });
 
-  it("treats a moderator's scoped token as the user alone", async () => {
-    const hatsFor = async (bearer: object) =>
-      hatsIn(
-        (
-          (await getUserProfileHandler({
-            input: { username: 'owner' },
-            ctx: { user: { id: 99, isModerator: true }, ...bearer },
-          } as never)) as { cosmetics: Row[] }
-        ).cosmetics
-      );
-    const key = { apiKeyId: 1, apiKeyType: 'User', subject: { type: 'apiKey', id: 1 } };
-    expect(await hatsFor({})).toHaveLength(2);
-    expect(await hatsFor({ ...key, tokenScope: TokenScope.Full })).toHaveLength(2);
-    expect(await hatsFor({ ...key, tokenScope: TokenScope.UserRead })).toHaveLength(0);
+  const handlerHats = async (user: { id: number; isModerator?: boolean }, bearer: object) =>
+    hatsIn(
+      (
+        (await getUserProfileHandler({
+          input: { username: 'owner' },
+          ctx: { user, ...bearer },
+        } as never)) as { cosmetics: Row[] }
+      ).cosmetics
+    );
+  const key = { apiKeyId: 1, apiKeyType: 'User', subject: { type: 'apiKey', id: 1 } };
+  const oauth = { ...key, subject: { type: 'oauth', id: 'client' }, tokenScope: TokenScope.Full };
+
+  it("treats a moderator's scoped or OAuth token as the user alone", async () => {
+    const moderator = { id: 99, isModerator: true };
+    expect(await handlerHats(moderator, {})).toHaveLength(2);
+    expect(await handlerHats(moderator, { ...key, tokenScope: TokenScope.Full })).toHaveLength(2);
+    expect(await handlerHats(moderator, { ...key, tokenScope: TokenScope.UserRead })).toHaveLength(
+      0
+    );
+    expect(await handlerHats(moderator, oauth)).toHaveLength(0);
+  });
+
+  it('still shows them to a tester on a scoped or OAuth token', async () => {
+    expect(
+      await handlerHats({ id: TESTER }, { ...key, tokenScope: TokenScope.UserRead })
+    ).toHaveLength(2);
+    expect(await handlerHats({ id: TESTER }, oauth)).toHaveLength(2);
   });
 
   it('hides them from everyone, testers and moderators too, once the launch is armed', async () => {

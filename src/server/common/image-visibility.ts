@@ -265,17 +265,17 @@ export const imageReviewedSql = (alias = 'i') => {
 
 /**
  * Not under an owner-hidden review hold, or uploaded by `ownerId` (the session user: never an id
- * from input), or held only for a 'minor' review when `minorHoldVisible`. `needsReview` is
- * nullable: `notIn` alone would drop every unflagged image.
+ * from input), or held for any review but `CSAM_REVIEW_FLAG` when `moderatorHoldsVisible`.
+ * `needsReview` is nullable: `notIn` alone would drop every unflagged image.
  */
 export const notHeldForReviewWhere = (
   ownerId?: number | null,
-  { minorHoldVisible = false }: Pick<ServableOptions, 'minorHoldVisible'> = {}
+  { moderatorHoldsVisible = false }: Pick<ServableOptions, 'moderatorHoldsVisible'> = {}
 ): Prisma.ImageWhereInput => ({
   OR: [
     { needsReview: null },
     { needsReview: { notIn: OWNER_HIDDEN_REVIEWS } },
-    ...(minorHoldVisible ? [{ needsReview: 'minor' }] : []),
+    ...(moderatorHoldsVisible ? [{ needsReview: { not: CSAM_REVIEW_FLAG } }] : []),
     ...(isUploaderId(ownerId) ? [{ userId: ownerId }] : []),
   ],
 });
@@ -479,8 +479,16 @@ export const isImageNotRestricted = (
 ) => !isRestrictedImage(image) || (isUploaderId(viewerId) && image.userId === viewerId);
 
 export type ServableOptions = {
-  /** The viewer acts as a moderator (`actsAsModerator`): keeps a row whose only hold is a 'minor' review. */
-  minorHoldVisible?: boolean;
+  /**
+   * The viewer acts as a moderator (`actsAsModerator`): keeps a row under any review hold but
+   * `CSAM_REVIEW_FLAG`, which only its uploader is shown.
+   */
+  moderatorHoldsVisible?: boolean;
+  /**
+   * Every review state holds the row, not only the owner-hidden ones (`isHeldForReview`): for a read
+   * that shows no image under review to anyone but its uploader and moderators.
+   */
+  everyReviewHolds?: boolean;
   /**
    * The request carries the owner's view (`isSessionOrFullUserKey`): the uploader keeps their own
    * held row, as `notHeldForReviewSql(ownerSeesHeld ? userId : undefined)` does. Off, a scoped key
@@ -489,7 +497,7 @@ export type ServableOptions = {
   ownerSeesHeld?: boolean;
 };
 
-/** The `ServableOptions` of a read: the owner view, and a moderator's minor holds. */
+/** The `ServableOptions` of a read: the owner view, and a moderator's holds. */
 export const servableView = ({
   asOwner,
   asModerator,
@@ -498,21 +506,26 @@ export const servableView = ({
   asModerator: boolean;
 }): ServableOptions => ({
   ownerSeesHeld: asOwner,
-  minorHoldVisible: asModerator,
+  moderatorHoldsVisible: asModerator,
 });
 
 /**
- * Whether `viewerId` may see `image` past its review hold: no owner-hidden hold, their own upload
- * with `ownerSeesHeld` (as `notHeldForReviewWhere` decides), or a 'minor' hold with `minorHoldVisible`.
+ * Whether `viewerId` may see `image` past its review hold: no hold (owner-hidden, or any with
+ * `everyReviewHolds`), their own upload with `ownerSeesHeld` (as `notHeldForReviewWhere` decides), or
+ * any hold but `CSAM_REVIEW_FLAG` with `moderatorHoldsVisible`.
  */
 export const isClearOfReviewHold = (
   image: Pick<RestrictableImage, 'userId' | 'needsReview'>,
   viewerId?: number | null,
-  { minorHoldVisible = false, ownerSeesHeld = false }: ServableOptions = {}
+  {
+    moderatorHoldsVisible = false,
+    ownerSeesHeld = false,
+    everyReviewHolds = false,
+  }: ServableOptions = {}
 ) =>
-  !isHeldForReview(image.needsReview) ||
+  !(everyReviewHolds ? image.needsReview != null : isHeldForReview(image.needsReview)) ||
   (ownerSeesHeld && isUploaderId(viewerId) && image.userId === viewerId) ||
-  (minorHoldVisible && image.needsReview === 'minor');
+  (moderatorHoldsVisible && image.needsReview !== CSAM_REVIEW_FLAG);
 
 /**
  * Whether `viewerId` may see `image`: not restricted, not rated Blocked unless they uploaded it, and
