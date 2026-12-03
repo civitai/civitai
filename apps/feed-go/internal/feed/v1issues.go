@@ -271,7 +271,9 @@ type v1Issues struct {
 	// parse's error when no issue was recorded.
 	unserved error
 	// routed is the first routing check's fallback the parse read past (route, with
-	// AnswerInputRouting): the parse's error, ahead of unserved, when no issue was recorded.
+	// AnswerInputRouting): the parse's error, ahead of unserved, when no issue was recorded. Once an
+	// answered issue is recorded, a parse that stops later returns that issue's fallback (fail), not
+	// this one.
 	routed error
 }
 
