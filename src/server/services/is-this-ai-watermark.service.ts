@@ -10,6 +10,7 @@ import { internalOrchestratorClient } from '~/server/services/orchestrator/clien
 import { blobAir } from '~/server/services/orchestrator/consumer-blob-scan';
 import { systemOrchestratorFetch } from '~/server/services/orchestrator/system-token';
 import { getWorkflow, submitWorkflowWithRetry } from '~/server/services/orchestrator/workflows';
+import { withDistributedLock } from '~/server/utils/distributed-lock';
 import { claimRateLimitAttempt } from '~/server/utils/rate-limit-bucket';
 import { id3TagLength, isMpegFrameSync } from '~/shared/utils/mp3-magic-bytes';
 import type { SessionUser } from '~/types/session';
@@ -75,8 +76,8 @@ const secondsLeft = (createdAt: number) =>
   Math.max(1, Math.ceil((createdAt + WATERMARK_CHECK_TTL_MS - Date.now()) / 1000));
 
 /**
- * One of the user's daily checks, counted before anything is submitted and never given back. The
- * scope is fail-closed, so an unreadable store refuses rather than admits.
+ * Counts one daily check before anything is submitted. Never refund it: a failed submit still
+ * costs the system account. The scope is fail-closed, so an unreadable store refuses.
  */
 async function claimDailyCheck(userId: number, req: NextApiRequest) {
   const record = await claimRateLimitAttempt({
@@ -189,33 +190,46 @@ async function scanGate(record: CheckRecord): Promise<Gate> {
   return Date.now() - record.createdAt > WATERMARK_CHECK_SCAN_TIMEOUT_MS ? 'refused' : 'pending';
 }
 
-/** Submitted as the site's system account, which pays; the user's own Buzz is never touched. */
+// The submit runs inside a status poll, so it is bounded like any real submit.
+const SUBMIT_BOUNDS = { perAttemptTimeoutMs: 15_000, deadlineMs: 20_000 };
+
+/**
+ * Submitted as the site's system account, which pays; the user's own Buzz is never touched.
+ * `retry` is a busy queue or a submit that timed out: the next poll submits again.
+ */
 async function submitCheck(record: CheckRecord, checkId: string) {
-  const { data } = await submitWorkflowWithRetry({
-    client: internalOrchestratorClient,
-    body: {
-      // The orchestrator dedupes on (user, externalId), so a retried submit is not run twice. It
-      // allows only [A-Za-z0-9_-].
-      externalId: `${WATERMARK_CHECK_TAG}-${checkId}`,
-      tags: [WATERMARK_CHECK_TAG],
-      metadata: { purpose: WATERMARK_CHECK_TAG, userId: record.userId },
-      currencies: [],
-      // The client's step union predates watermarkDetection.
-      steps: [
-        { $type: 'watermarkDetection', input: { mediaUrl: blobAir(record.blobId) } },
-      ] as unknown as WorkflowStepTemplate[],
+  const { data, response } = await submitWorkflowWithRetry(
+    {
+      client: internalOrchestratorClient,
+      body: {
+        // The orchestrator accepts only [A-Za-z0-9_-] here, and dedupes on (user, externalId) so a
+        // repeated submit is safe.
+        externalId: `${WATERMARK_CHECK_TAG}-${checkId}`,
+        tags: ['civitai', WATERMARK_CHECK_TAG],
+        metadata: { purpose: WATERMARK_CHECK_TAG, userId: record.userId },
+        currencies: [],
+        // The client's step union predates watermarkDetection.
+        steps: [
+          { $type: 'watermarkDetection', input: { mediaUrl: blobAir(record.blobId) } },
+        ] as unknown as WorkflowStepTemplate[],
+      },
     },
-  });
-  return data?.id ?? undefined;
+    SUBMIT_BOUNDS
+  );
+  if (data?.id) return data.id;
+  return !response || response.status === 429 ? 'retry' : undefined;
 }
 
 type DetectionOutput = { detected?: boolean };
 
 async function readResult(workflowId: string): Promise<Terminal | { status: 'pending' }> {
+  // A failed read is asked again on the next poll. Its error describes the system account, so it
+  // never reaches the caller.
   const workflow = await getWorkflow({
     client: internalOrchestratorClient,
     path: { workflowId },
-  });
+  }).catch(() => null);
+  if (!workflow) return { status: 'pending' };
   switch (workflow.status) {
     case 'succeeded': {
       const output = (workflow.steps?.[0] as { output?: DetectionOutput } | undefined)?.output;
@@ -259,6 +273,30 @@ async function finish(
   return toStatus(result);
 }
 
+/** Submits a check that has no workflow yet. Runs under the check's submit lock. */
+async function submitOnce(checkId: string): Promise<WatermarkCheckStatus> {
+  // Re-read under the lock: another poll may have submitted it meanwhile.
+  const record = await redis.packed.get<CheckRecord>(recordKey(checkId));
+  if (!record) return { status: 'pending' };
+  if (record.result) return toStatus(record.result);
+  if (record.workflowId) return { status: 'pending' };
+
+  let workflowId: string | undefined;
+  try {
+    workflowId = await submitCheck(record, checkId);
+  } catch {
+    return finish(checkId, record, { status: 'unavailable' });
+  }
+  if (workflowId === 'retry')
+    return Date.now() - record.createdAt > WATERMARK_CHECK_SCAN_TIMEOUT_MS
+      ? finish(checkId, record, { status: 'unavailable' })
+      : { status: 'pending' };
+  if (!workflowId) return finish(checkId, record, { status: 'unavailable' });
+  record.workflowId = workflowId;
+  await redis.packed.set(recordKey(checkId), record, { EX: secondsLeft(record.createdAt) });
+  return { status: 'pending' };
+}
+
 export async function getWatermarkCheckStatus({
   userId,
   checkId,
@@ -276,16 +314,13 @@ export async function getWatermarkCheckStatus({
     const gate = await scanGate(record);
     if (gate === 'pending') return { status: 'pending' };
     if (gate === 'refused') return finish(checkId, record, { status: 'refused' });
-    let workflowId: string | undefined;
-    try {
-      workflowId = await submitCheck(record, checkId);
-    } catch {
-      return finish(checkId, record, { status: 'unavailable' });
-    }
-    if (!workflowId) return finish(checkId, record, { status: 'unavailable' });
-    record.workflowId = workflowId;
-    await redis.packed.set(recordKey(checkId), record, { EX: secondsLeft(record.createdAt) });
-    return { status: 'pending' };
+    // One submit per check, whatever the number of polls in flight: each submit is paid. A poll
+    // that loses the lock, or cannot take it, waits for the next.
+    const submitted = await withDistributedLock(
+      { key: `is-this-ai-submit:${checkId}`, ttl: 30, maxRetries: 0 },
+      () => submitOnce(checkId)
+    );
+    return submitted ?? { status: 'pending' };
   }
 
   const result = await readResult(record.workflowId);
