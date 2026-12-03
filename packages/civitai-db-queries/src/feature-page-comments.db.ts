@@ -141,6 +141,30 @@ export function readFpMirrorFactsPage(
   );
 }
 
+/**
+ * The mirror rows `readFpMirrorFactsPage` would return whose author was banned or deleted, or whose
+ * comment gained a live csam hold, since `since`. Each source is read by its own index. `since` is
+ * bound as UTC wall time, as those timezone-less columns are written.
+ */
+export function readFpMirrorFactsTouchedSince(db: Kysely<DB>, since: Date) {
+  return rows<FpMirrorFactsRow>(
+    db,
+    `${FACTS}
+     WHERE m."commentId" IN (
+         SELECT tm."commentId" FROM "FeaturePageCommentMirror" tm
+         WHERE tm."userId" IN (
+           SELECT id FROM "User" WHERE "deletedAt" > $1::timestamp
+           UNION SELECT id FROM "User" WHERE "bannedAt" > $1::timestamp)
+         UNION
+         SELECT th."entityId" FROM "TextScanHold" th
+         WHERE th.status IN ('Pending', 'Confirmed') AND th."createdAt" > $1::timestamp
+           AND th."entityType" = 'CommentV3' AND th.label = 'csam')
+       AND m."pushedState" IS DISTINCT FROM 'erased' AND m."pushedState" IS DISTINCT FROM 'refused'
+     ORDER BY m."commentId"`,
+    [since.toISOString()]
+  );
+}
+
 export function readFpMirrorFacts(db: Kysely<DB>, commentIds: number[]) {
   if (!commentIds.length) return Promise.resolve([] as FpMirrorFactsRow[]);
   return rows<FpMirrorFactsRow>(
