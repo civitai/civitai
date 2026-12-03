@@ -42,7 +42,7 @@ test.describe('gate denies a logged-in non-tester', () => {
   });
 
   test('restricted user is refused on the API too', async ({ page }) => {
-    for (const path of ['/api/v1/me', '/api/trpc/user.getSettings']) {
+    for (const path of ['/api/v1/me', '/api/trpc/user.getSettings', '/api/page-data/images/1']) {
       const res = await page.request.get(path, { maxRedirects: 0 });
       expect(res.status(), `HTTP status for ${path}`).toBe(403);
     }
@@ -67,12 +67,25 @@ test.describe('gate denies anonymous', () => {
   });
 
   test('anonymous user is refused on the API, except the session endpoint', async ({ page }) => {
-    for (const path of ['/api/v1/models?limit=1', '/api/trpc/user.getSettings']) {
+    for (const path of [
+      '/api/v1/models?limit=1',
+      '/api/trpc/user.getSettings',
+      // A route on no endpoint wrapper.
+      '/api/page-data/images/1',
+    ]) {
       const res = await page.request.get(path, { maxRedirects: 0 });
       expect(res.status(), `HTTP status for ${path}`).toBe(403);
     }
     const session = await page.request.get('/api/auth/session', { maxRedirects: 0 });
     expect(session.status(), 'HTTP status for /api/auth/session').toBe(200);
+    // The client error reporter is exempt: the sign-in pages report through it while signed out.
+    // A valid same-origin report (the route refuses any other) is accepted.
+    const report = await page.request.post('/api/application-error', {
+      data: JSON.stringify({ name: 'preview-smoke-probe', message: 'preview smoke', stack: '' }),
+      headers: { origin: new URL(process.env.PREVIEW_URL ?? '').origin },
+      maxRedirects: 0,
+    });
+    expect(report.status(), 'HTTP status for /api/application-error').toBe(200);
   });
 
   test('anonymous user can still load /preview-restricted', async ({ page }) => {

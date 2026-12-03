@@ -1,4 +1,4 @@
-import type { NextApiRequest, NextApiResponse } from 'next';
+import type { NextApiHandler, NextApiRequest, NextApiResponse } from 'next';
 import { getServerAuthSession, isPreviewApiRefused } from '~/server/auth/get-server-auth-session';
 import { isDevDatabasePreview } from '~/server/auth/preview-access';
 
@@ -21,4 +21,17 @@ export async function refusePreviewApiRequest(
   res.setHeader('Cache-Control', 'private, no-store');
   res.end(JSON.stringify(PREVIEW_API_REFUSED_BODY));
   return true;
+}
+
+/**
+ * `refusePreviewApiRequest` around a route that uses none of the endpoint wrappers (which call it
+ * themselves). `preview-api-gate-coverage.test.ts` lists every API route and fails on one that has
+ * neither this, a gated wrapper, nor a recorded reason to be ungated.
+ */
+export function withPreviewApiGate<H extends NextApiHandler>(handler: H): H {
+  const gated = async (req: NextApiRequest, res: NextApiResponse) => {
+    if (await refusePreviewApiRequest(req, res)) return;
+    return handler(req, res);
+  };
+  return gated as H;
 }

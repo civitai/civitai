@@ -6,6 +6,7 @@ import { EncryptJWT } from 'jose';
 import type { NextApiHandler, NextApiRequest, NextApiResponse } from 'next';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import type * as FliptClient from '~/server/flipt/client';
 
 /**
  * The preview access gate on API requests, on a preview deploy with a non-production database
@@ -13,10 +14,10 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
  * `preview-site-access` flag enables get in; signed-out requests and everyone else get 403, except on
  * the gate's exempt paths. A preview that serves the production database is not gated on the API.
  *
- * Runs the real tRPC route over a socket, a real `/api/v1` route, the endpoint wrappers, the session
- * layer and the bearer-token resolver. Flipt is a real HTTP server on loopback. Users sign in with the
- * preview pipeline's session cookie (preview-session-cookie.ts) or an API key (the database and the
- * hub's by-id lookup are the faked boundary).
+ * Runs the real tRPC route over a socket, real `/api/v1` and `/api/page-data` routes, the endpoint
+ * wrappers, the session layer and the bearer-token resolver. Flipt's evaluation (`isFlipt`) is faked.
+ * Users sign in with the preview pipeline's session cookie (preview-session-cookie.ts) or an API key
+ * (the database and the hub's by-id lookup are the faked boundary).
  */
 
 vi.mock('@civitai/next-axiom', () => ({ withAxiom: (fn: unknown) => fn }));
@@ -24,26 +25,28 @@ vi.mock('@civitai/next-axiom', () => ({ withAxiom: (fn: unknown) => fn }));
 const MODERATOR = { id: 101, username: 'mod', isModerator: true };
 const TESTER = { id: 102, username: 'tester', isModerator: false }; // enabled in Flipt
 const OUTSIDER = { id: 103, username: 'outsider', isModerator: false }; // not enabled in Flipt
-// Enabled in Flipt, used by one test only: the access check caches Flipt's answer per user.
-const FRESH_TESTER = { id: 104, username: 'fresh-tester', isModerator: false };
+const FRESH_TESTER = { id: 104, username: 'fresh-tester', isModerator: false }; // enabled in Flipt
 const USERS = new Map([MODERATOR, TESTER, OUTSIDER, FRESH_TESTER].map((u) => [u.id, u]));
-const FLIPT_ENABLED = new Set([String(TESTER.id), String(FRESH_TESTER.id)]);
 type User = { id: number };
 
-const fliptCalls: string[] = [];
-const flipt = http.createServer((req, res) => {
-  let body = '';
-  req.on('data', (chunk) => (body += chunk));
-  req.on('end', () => {
-    const { entityId } = JSON.parse(body) as { entityId: string };
-    fliptCalls.push(entityId);
-    res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({ enabled: FLIPT_ENABLED.has(entityId) }));
-  });
+/** The `preview-site-access` evaluations asked of Flipt, as `flag:entityId`. */
+const { fliptCalls } = vi.hoisted(() => ({ fliptCalls: [] as string[] }));
+vi.mock('~/server/flipt/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof FliptClient>();
+  const enabled = new Set(['102', '104']); // TESTER, FRESH_TESTER
+  return {
+    ...actual,
+    isFlipt: async (flag: string, entityId?: string, context?: Record<string, string>) => {
+      if (flag !== 'preview-site-access') return actual.isFlipt(flag, entityId, context);
+      fliptCalls.push(`${flag}:${entityId}`);
+      // The testers segment matches on these two properties only.
+      return context?.userId === entityId && context?.isModerator === 'false'
+        ? enabled.has(entityId ?? '')
+        : false;
+    },
+  };
 });
-await new Promise<void>((r) => flipt.listen(0, '127.0.0.1', r));
-// Read once when the preview access module loads, so it is set before anything imports it.
-process.env.FLIPT_URL = `http://127.0.0.1:${(flipt.address() as AddressInfo).port}`;
+
 // API keys are hashed with it; @civitai/auth reads process.env once. The env mock's value.
 process.env.NEXTAUTH_SECRET ??= 'test-secret';
 
@@ -52,6 +55,8 @@ const { getSessionFromBearerToken } = await import('~/server/auth/bearer-token')
 const { sessionClient } = await import('~/server/auth/session-client');
 const { PublicEndpoint, MixedAuthEndpoint } = await import('~/server/utils/endpoint-helpers');
 const { default: meRoute } = await import('~/pages/api/v1/me');
+const { default: pageDataImageRoute } = await import('~/pages/api/page-data/images/[imageId]');
+const { default: model3dSeedRoute } = await import('~/pages/api/testing/model3d-seed');
 const trpcRoute = (await import('~/pages/api/trpc/[trpc]')).default as NextApiHandler;
 
 const getSessionUserById = vi.spyOn(sessionClient, 'getSessionUserById');
@@ -139,7 +144,6 @@ beforeAll(async () => {
 afterAll(async () => {
   vi.unstubAllEnvs();
   await new Promise<void>((r) => trpcServer?.close(() => r()));
-  await new Promise<void>((r) => flipt.close(() => r()));
 });
 
 beforeEach(() => {
@@ -163,7 +167,12 @@ async function callTrpc(cred: Credential) {
 }
 
 /** A pages API route called with a plain request/response pair. */
-async function callRoute(handler: unknown, url: string, cred: Credential) {
+async function callRoute(
+  handler: unknown,
+  url: string,
+  cred: Credential,
+  { method = 'GET', query = {} }: { method?: string; query?: Record<string, string> } = {}
+) {
   const { headers, cookies } = await credentialHeaders(cred);
   const result = { status: 200, body: undefined as unknown };
   const res = {
@@ -190,7 +199,15 @@ async function callRoute(handler: unknown, url: string, cred: Credential) {
     once: () => res,
     on: () => res,
   };
-  const req = { method: 'GET', headers, query: {}, url, cookies };
+  // Every real request carries a Host; page-data builds its session request from it.
+  const req = {
+    method,
+    headers: { host: 'localhost', ...headers },
+    query,
+    url,
+    cookies,
+    body: undefined,
+  };
   await (handler as (req: never, res: never) => Promise<void>)(req as never, res as never);
   return result;
 }
@@ -254,6 +271,53 @@ describe('on a dev-database preview', () => {
       });
       expect(ranAs).not.toHaveBeenCalled();
     });
+
+    it('on a bare route (page-data)', async () => {
+      expect(await callRoute(pageDataImageRoute, '/api/page-data/images/1', cred)).toEqual({
+        status: 403,
+        body: REFUSED,
+      });
+    });
+  });
+
+  describe('page-data decides on the cookie viewer, never on a ?token= in its URL', () => {
+    const get = (cookieUser: User, tokenUser: User) => {
+      const token = apiKeyFor(tokenUser);
+      return callRoute(
+        pageDataImageRoute,
+        `/api/page-data/images/1?token=${token}`,
+        {
+          cookie: cookieUser,
+        },
+        { query: { imageId: '1', token } }
+      );
+    };
+
+    it("a refused user's cookie is refused, whoever the token names", async () => {
+      expect(await get(OUTSIDER, TESTER)).toEqual({ status: 403, body: REFUSED });
+    });
+
+    it("an enabled user's cookie is not refused by a refused user's token", async () => {
+      expect((await get(TESTER, OUTSIDER)).status).not.toBe(403);
+    });
+  });
+
+  describe('a route taking a service token or a moderator session (testing/model3d-seed)', () => {
+    const post = (cred: Credential, query: Record<string, string> = {}) =>
+      callRoute(model3dSeedRoute, '/api/testing/model3d-seed', cred, { method: 'POST', query });
+
+    it('lets the service token through: it carries no user, so the gate does not apply', async () => {
+      // Past authentication: the empty body fails the route's own validation.
+      expect(await post(null, { token: 'test-webhook-token' })).toMatchObject({
+        status: 400,
+        body: { error: 'Invalid body' },
+      });
+    });
+
+    it('refuses the session path: signed out, or a wrong token', async () => {
+      expect(await post(null)).toEqual({ status: 403, body: REFUSED });
+      expect(await post(null, { token: 'not-the-token' })).toEqual({ status: 403, body: REFUSED });
+    });
   });
 
   it.each([
@@ -282,7 +346,7 @@ describe('on a dev-database preview', () => {
     reachedTrpc(await callTrpc({ cookie: MODERATOR }));
     expect(fliptCalls).toEqual([]);
     reachedTrpc(await callTrpc({ cookie: FRESH_TESTER }));
-    expect(fliptCalls).toEqual([String(FRESH_TESTER.id)]);
+    expect(fliptCalls).toEqual([`preview-site-access:${FRESH_TESTER.id}`]);
   });
 
   it('gives a refused user no session on any other API route, but keeps it for page renders', async () => {
@@ -307,8 +371,13 @@ describe('on a dev-database preview', () => {
     expect(getSessionUserById).toHaveBeenCalledTimes(1);
   });
 
-  describe('exempt paths (the auth routes signing in and out read the session through)', () => {
-    it.each(['/api/auth/session', '/api/auth/post-login'])(
+  describe('exempt paths (the auth routes signing in and out, and the two signed-out beacons)', () => {
+    it.each([
+      '/api/auth/session',
+      '/api/auth/post-login',
+      '/api/application-error',
+      '/api/internal/ping',
+    ])(
       '%s keeps the session of a refused user, and is not refused when signed out',
       async (url) => {
         expect(await sessionAt(url, { cookie: OUTSIDER })).toMatchObject({
