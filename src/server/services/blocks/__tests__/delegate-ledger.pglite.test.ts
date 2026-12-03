@@ -8,6 +8,7 @@ import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { delegateGrantReads } from '@civitai/db-queries/block-delegate';
 import { SYSTEM_CLIENT_OWNER_ID } from '~/server/services/blocks/runner-mint.service';
 import {
+  releaseSupersededDelegateAttempts,
   reserveDelegateAttempt,
   transitionDelegateAttempt,
 } from '~/server/services/blocks/delegate-ledger.service';
@@ -118,6 +119,31 @@ describe('reserveDelegateAttempt', () => {
     ).toBe(true);
     // 0 (refunded) + 20 (unknown) + 5 (failed, charged) + 20 (reserved)
     expect(await used()).toBe(45);
+  });
+
+  it('a retry submitted under the same external id releases the ambiguous attempt, once', async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const r = await reserve(20);
+      if (!r.ok) throw new Error('reserve');
+      ids.push(r.attemptId);
+    }
+    const [ambiguous, other, retry] = ids;
+    await transitionDelegateAttempt(db, ambiguous, 'reserved', 'unknown', { externalId: 'ext_k1' });
+    await transitionDelegateAttempt(db, other, 'reserved', 'unknown', { externalId: 'ext_k2' });
+    await transitionDelegateAttempt(db, retry, 'reserved', 'submitted', {
+      workflowId: 'wf_k1',
+      externalId: 'ext_k1',
+    });
+    expect(await used()).toBe(60);
+
+    const release = { attemptId: retry, externalId: 'ext_k1', workflowId: 'wf_k1' };
+    expect(await releaseSupersededDelegateAttempts(db, release)).toBe(1);
+    expect((await rowOf(ambiguous)).state).toBe('refunded');
+    // Another key's ambiguous attempt is a different workflow: it keeps counting.
+    expect((await rowOf(other)).state).toBe('unknown');
+    expect(await used()).toBe(40);
+    expect(await releaseSupersededDelegateAttempts(db, release)).toBe(0);
   });
 
   it('a row moves once: the second writer of the same move is told it lost', async () => {

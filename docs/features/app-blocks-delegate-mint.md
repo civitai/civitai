@@ -25,6 +25,9 @@ reconcile job settles `submitted` rows to the workflow's actual charge.
 
 A `reserved` row whose submit never moved it becomes `unknown` after 30 minutes: the submit may
 have reached the orchestrator, so it is never refunded automatically. An `unknown` row keeps
-counting its full reservation against the cap (over-counting, never under-counting), alarms once
-it is an hour old and every six hours after, and is resolved by hand to `submitted` (the reconciler
-then settles it) or `refunded`. The runner ledger treats `unknown` the same way.
+counting its full reservation against the cap (over-counting, never under-counting). An ambiguous
+submit failure also leaves the attempt `unknown`, with its external id. The submit requires an
+idempotency key and the orchestrator dedupes on it, so the agent retries with the same key: when the
+retry is submitted, the earlier `unknown` attempts under that external id are refunded and the one
+workflow is counted once. An `unknown` attempt nothing retries alarms once it is an hour old and
+every six hours after, and is resolved by hand.

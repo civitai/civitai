@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DelegateGrantReads } from '@civitai/db-queries/block-delegate';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import {
@@ -39,6 +39,9 @@ const deps = (
 });
 
 describe('checkDelegateGrantLive', () => {
+  // Per test, so a row sharing its reason with an earlier one cannot pass off that row's log.
+  beforeEach(() => vi.mocked(loggingMock.logToAxiom).mockClear());
+
   it('admits a live grant (the control every refusal below is measured against)', async () => {
     expect(await checkDelegateGrantLive(claims, deps())).toBeNull();
   });
@@ -169,6 +172,19 @@ describe('decideDelegateMint', () => {
       },
       DELEGATE_TOKEN_SCOPE,
       'client',
+    ],
+    [
+      'an app block that is not approved',
+      {
+        appBlock: async () => ({
+          id: APP_BLOCK,
+          appId: 'app_1',
+          blockId: 'blk_1',
+          status: 'suspended',
+        }),
+      },
+      DELEGATE_TOKEN_SCOPE,
+      'app_block',
     ],
     [
       'no cap set',

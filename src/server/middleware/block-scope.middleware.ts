@@ -228,7 +228,7 @@ export interface BlockTokenClaims {
    *
    * `'delegate'` on a token minted for an agent client acting on a user's delegated grant for
    * one app. Refused unless the caller opts in with `admitDelegate`; each admitting seam then
-   * re-checks the grant per request (`assertDelegateGrantLive`).
+   * re-checks the grant per request (`checkDelegateGrantLive`).
    */
   mintOrigin?: 'runner' | 'delegate';
   /** The OAuth client a delegate token was minted for; present exactly when `mintOrigin` is `'delegate'`. */

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'crypto';
 import {
-  SIMPLE_BUZZ_LIMIT_PERIODS,
   budgetsToSimpleBuzzLimit,
+  isSimpleBuzzLimitPeriod,
   simpleBuzzLimitToBudgets,
   type SimpleBuzzLimit,
 } from '@civitai/auth/buzz-limit';
@@ -111,8 +111,8 @@ export function parseOfflineBuzzCap(
   if (!Number.isSafeInteger(value) || value <= 0 || value > OFFLINE_BUZZ_LIMIT_MAX)
     return 'invalid';
   const p = period === undefined || period === '' ? 'day' : period;
-  if (!(SIMPLE_BUZZ_LIMIT_PERIODS as readonly unknown[]).includes(p)) return 'invalid';
-  return { limit: value, period: p as SimpleBuzzLimit['period'] };
+  if (!isSimpleBuzzLimitPeriod(p)) return 'invalid';
+  return { limit: value, period: p };
 }
 
 /**
@@ -185,11 +185,10 @@ export async function readConsentForOffline(
   ]);
   if (!row) return undefined;
   const runnerCap =
-    row.offlineBuzzLimit != null &&
-    (SIMPLE_BUZZ_LIMIT_PERIODS as readonly unknown[]).includes(row.offlineBuzzPeriod)
+    row.offlineBuzzLimit != null && isSimpleBuzzLimitPeriod(row.offlineBuzzPeriod)
       ? simpleBuzzLimitToBudgets({
           limit: row.offlineBuzzLimit,
-          period: row.offlineBuzzPeriod as SimpleBuzzLimit['period'],
+          period: row.offlineBuzzPeriod,
         })
       : null;
   return {

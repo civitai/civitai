@@ -34,7 +34,8 @@ export const DELEGATE_LEDGER: AttemptLedger<DelegateAttemptState> = {
   name: 'block-delegate',
   transitions: {
     reserved: ['submitted', 'refunded', 'unknown'],
-    // Resolved by hand only; the sweep alarms while it stays (docs/features/app-blocks-delegate-mint.md).
+    // Refunded when a retry under the same external id is submitted
+    // (`releaseSupersededDelegateAttempts`); otherwise by hand, alarmed while it stays.
     unknown: ['submitted', 'refunded'],
     submitted: ['settled', 'failed', 'refunded'],
   },
@@ -108,6 +109,38 @@ export async function transitionDelegateAttempt(
     chargedAmount: patch.chargedAmount,
     externalId: patch.externalId,
   });
+}
+
+/**
+ * After `attemptId` was submitted as `workflowId` under `externalId`: refund every `unknown`
+ * attempt of the same user and client under that external id. An ambiguous submit left those, and
+ * the orchestrator dedupes `(user, externalId)`, so the retry reached the same workflow: it is now
+ * counted once, by `attemptId`, and settled to its actual charge. Returns how many were released.
+ */
+export async function releaseSupersededDelegateAttempts(
+  db: Kysely<DB>,
+  input: { attemptId: string; externalId: string; workflowId: string }
+): Promise<number> {
+  const { rows } = await sql<{ attemptId: string }>`
+    SELECT a.attempt_id AS "attemptId"
+    FROM block_delegate_attempts a
+    JOIN block_delegate_attempts self ON self.attempt_id = ${input.attemptId}
+    WHERE a.state = 'unknown'
+      AND a.external_id = ${input.externalId}
+      AND a.user_id = self.user_id
+      AND a.delegate_client_id = self.delegate_client_id
+      AND a.attempt_id <> self.attempt_id`.execute(db);
+  let released = 0;
+  for (const row of rows) {
+    if (
+      await transitionDelegateAttempt(db, row.attemptId, 'unknown', 'refunded', {
+        workflowId: input.workflowId,
+      })
+    ) {
+      released++;
+    }
+  }
+  return released;
 }
 
 /** Push an attempt still in `state` out of the next passes for `delaySeconds`. */

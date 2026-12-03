@@ -1169,6 +1169,28 @@ describe('delegate block tokens (mintOrigin: delegate)', () => {
     ]);
   });
 
+  it('a retry with the same key after an ambiguous failure counts the workflow once', async () => {
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    happyVersionLookup();
+    happyUser();
+    whatIfThen(async () => {
+      throw new Error('socket hang up');
+    });
+    await expect(submit()).rejects.toBeDefined();
+    whatIfThen(async () => ({
+      id: 'wf_agent',
+      status: 'unassigned',
+      cost: { total: 25 },
+      steps: [],
+    }));
+    await submit();
+    const rows = await attemptRows();
+    expect(rows.map((r) => [r.state, r.workflow_id]).sort()).toEqual([
+      ['refunded', 'wf_agent'],
+      ['submitted', 'wf_agent'],
+    ]);
+  });
+
   it('refuses a submit past the offline cap before the orchestrator is asked to run it', async () => {
     mockVerifyBlockToken.mockResolvedValue(delegateClaims());
     happyVersionLookup();

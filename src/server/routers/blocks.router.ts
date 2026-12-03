@@ -524,6 +524,7 @@ import {
 } from '~/server/services/blocks/runner-submit.service';
 import {
   reserveDelegateAttempt,
+  releaseSupersededDelegateAttempts,
   transitionDelegateAttempt,
 } from '~/server/services/blocks/delegate-ledger.service';
 import {
@@ -1980,8 +1981,25 @@ async function markDelegateSubmitted(
   externalId: string
 ): Promise<void> {
   // No id: the attempt stays `reserved`, still counted, and the reconciler alarms on it.
-  if (reservation.delegate && workflowId) {
-    await moveDelegateLeg(reservation.delegate, 'submitted', { workflowId, externalId });
+  if (!reservation.delegate || !workflowId) return;
+  const { attemptId } = reservation.delegate;
+  if (!(await moveDelegateLeg(reservation.delegate, 'submitted', { workflowId, externalId })))
+    return;
+  try {
+    // A retry after an ambiguous failure: the earlier `unknown` attempt is this same workflow.
+    await releaseSupersededDelegateAttempts(await ledgerDb(), {
+      attemptId,
+      externalId,
+      workflowId,
+    });
+  } catch (error) {
+    // Left `unknown`: over-counted against the cap, never under; the sweep alarms on it.
+    logToAxiom({
+      name: 'block-delegate-ledger',
+      type: 'error',
+      payload: { step: 'release_superseded', attemptId },
+      error: safeError(error),
+    });
   }
 }
 

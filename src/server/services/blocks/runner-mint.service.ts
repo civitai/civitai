@@ -31,6 +31,53 @@ export function standingRunId(authorizationId: string, triggerId: string): strin
     .slice(0, 32)}`;
 }
 
+/** The refusals every offline-grant mint shares (runner and delegate). */
+export type OfflineGrantRefusal = 'scope' | 'client' | 'binding' | 'app_block' | 'consent' | 'cap';
+
+type OfflineGrantReads = Pick<RunnerMintReads, 'client' | 'binding' | 'appBlock' | 'consent'>;
+
+/**
+ * The checks both offline-grant mints make, in order: the exact token scope, a runner-shaped
+ * client, an active binding, an approved app block, an offline grant and a cap. `afterBinding`
+ * runs between the binding and the app block, for a mint's own binding rule. One copy, so a rule
+ * change reaches both mints.
+ */
+export async function decideOfflineGrant<R extends string = never>(
+  input: { userId: number; clientId: string; tokenScope: bigint; expectedScope: bigint },
+  reads: OfflineGrantReads,
+  afterBinding?: () => Promise<R | null>
+): Promise<
+  | {
+      ok: true;
+      appBlock: RunnerAppBlockRow;
+      cap: number;
+      capPeriod: RunnerPeriod;
+      offlineGrantedAt: Date;
+    }
+  | { ok: false; refusal: OfflineGrantRefusal | R }
+> {
+  const refuse = (refusal: OfflineGrantRefusal | R) => ({ ok: false as const, refusal });
+  const { userId, clientId } = input;
+
+  if (input.tokenScope !== input.expectedScope) return refuse('scope');
+  if (!isRunnerClient(await reads.client(clientId), SYSTEM_CLIENT_OWNER_ID))
+    return refuse('client');
+
+  const binding = await reads.binding(clientId);
+  if (!binding || binding.status !== 'active') return refuse('binding');
+  const bindingRefusal = afterBinding ? await afterBinding() : null;
+  if (bindingRefusal) return refuse(bindingRefusal);
+  const appBlock = await reads.appBlock(binding.appBlockId);
+  if (!appBlock || appBlock.status !== 'approved') return refuse('app_block');
+
+  const consent = await reads.consent(userId, clientId);
+  if (!consent || consent.offlineGrantedAt == null) return refuse('consent');
+  const cap = consent.offlineBuzzLimit;
+  const capPeriod = consent.offlineBuzzPeriod;
+  if (typeof cap !== 'number' || !(cap > 0) || !isPeriod(capPeriod)) return refuse('cap');
+  return { ok: true, appBlock, cap, capPeriod, offlineGrantedAt: consent.offlineGrantedAt };
+}
+
 export type RunnerMintRefusal =
   | 'scope'
   | 'client'
@@ -81,20 +128,12 @@ export async function decideRunnerMint(
   const refuse = (refusal: RunnerMintRefusal): RunnerMintDecision => ({ ok: false, refusal });
   const { userId, clientId, request, now } = input;
 
-  if (input.tokenScope !== RUNNER_TOKEN_SCOPE) return refuse('scope');
-  if (!isRunnerClient(await reads.client(clientId), SYSTEM_CLIENT_OWNER_ID))
-    return refuse('client');
-
-  const binding = await reads.binding(clientId);
-  if (!binding || binding.status !== 'active') return refuse('binding');
-  const appBlock = await reads.appBlock(binding.appBlockId);
-  if (!appBlock || appBlock.status !== 'approved') return refuse('app_block');
-
-  const consent = await reads.consent(userId, clientId);
-  if (!consent || consent.offlineGrantedAt == null) return refuse('consent');
-  const cap = consent.offlineBuzzLimit;
-  const capPeriod = consent.offlineBuzzPeriod;
-  if (typeof cap !== 'number' || !(cap > 0) || !isPeriod(capPeriod)) return refuse('cap');
+  const base = await decideOfflineGrant(
+    { userId, clientId, tokenScope: input.tokenScope, expectedScope: RUNNER_TOKEN_SCOPE },
+    reads
+  );
+  if (!base.ok) return refuse(base.refusal);
+  const { appBlock, cap, capPeriod, offlineGrantedAt } = base;
 
   const auth = await reads.authorization(request.authorizationId);
   if (
@@ -103,7 +142,7 @@ export async function decideRunnerMint(
     auth.runnerClientId !== clientId ||
     auth.revokedAt != null ||
     // Made under an earlier offline grant: a withdrawn and re-given grant starts clean.
-    auth.createdAt.getTime() < consent.offlineGrantedAt.getTime() ||
+    auth.createdAt.getTime() < offlineGrantedAt.getTime() ||
     !(auth.expiresAt.getTime() > now.getTime())
   ) {
     return refuse('authorization');

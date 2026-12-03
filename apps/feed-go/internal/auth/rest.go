@@ -308,7 +308,7 @@ func (r *Resolver) ListCredentialKey(ctx context.Context, req *http.Request, opt
 			return ListKey{Class: class}, nil
 		}
 		k := ListKey{Class: class, Scope: apiKey.scope, ScopedRead: true}
-		if apiKey.scope&(ScopeClientCredentialsOnly|ScopeRunnerOnly) != 0 {
+		if apiKey.scope&scopeMintOnly != 0 {
 			return k, nil
 		}
 		u, err := r.keyUser(ctx, apiKey)

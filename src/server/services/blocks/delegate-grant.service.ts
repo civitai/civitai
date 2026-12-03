@@ -1,10 +1,10 @@
-import { isRunnerClient, type RunnerAppBlockRow } from '@civitai/db-queries/recipe-runner';
+import type { RunnerAppBlockRow } from '@civitai/db-queries/recipe-runner';
 import { type DelegateGrantReads, delegateGrantReads } from '@civitai/db-queries/block-delegate';
 import { FLIPT_FEATURE_FLAGS, readFliptBoolean } from '~/server/flipt/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { subjectUserIdOrNull } from '~/server/services/block-token-subject';
-import { periodStart, SYSTEM_CLIENT_OWNER_ID } from '~/server/services/blocks/runner-mint.service';
-import { isSimpleBuzzLimitPeriod, type SimpleBuzzLimit } from '@civitai/auth/buzz-limit';
+import { decideOfflineGrant, periodStart } from '~/server/services/blocks/runner-mint.service';
+import type { SimpleBuzzLimit } from '@civitai/auth/buzz-limit';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 // Delegated agent access to one App Block: an agent client, Civitai-owned and bound to one app by a
@@ -61,22 +61,14 @@ export async function decideDelegateMint(
   });
   const { userId, clientId, now } = input;
 
-  if (input.tokenScope !== DELEGATE_TOKEN_SCOPE) return refuse('scope');
-  if (!isRunnerClient(await reads.client(clientId), SYSTEM_CLIENT_OWNER_ID))
-    return refuse('client');
-
-  const binding = await reads.binding(clientId);
-  if (!binding || binding.status !== 'active') return refuse('binding');
-  if (await reads.hasRunnerBinding(clientId)) return refuse('runner_bound');
-  const appBlock = await reads.appBlock(binding.appBlockId);
-  if (!appBlock || appBlock.status !== 'approved') return refuse('app_block');
-
-  const consent = await reads.consent(userId, clientId);
-  if (!consent || consent.offlineGrantedAt == null) return refuse('consent');
-  const cap = consent.offlineBuzzLimit;
-  const capPeriod = consent.offlineBuzzPeriod;
-  if (typeof cap !== 'number' || !(cap > 0) || !isSimpleBuzzLimitPeriod(capPeriod))
-    return refuse('cap');
+  const base = await decideOfflineGrant(
+    { userId, clientId, tokenScope: input.tokenScope, expectedScope: DELEGATE_TOKEN_SCOPE },
+    reads,
+    // One consent's offline cap is never metered by two ledgers.
+    async () => ((await reads.hasRunnerBinding(clientId)) ? ('runner_bound' as const) : null)
+  );
+  if (!base.ok) return refuse(base.refusal);
+  const { appBlock, cap, capPeriod } = base;
 
   const headroom = cap - (await reads.capUsed(userId, clientId, periodStart(capPeriod, now)));
   if (!(headroom > 0)) return refuse('cap');
