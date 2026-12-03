@@ -79,14 +79,17 @@ const userinfo: RequestHandler = async ({ request }) => {
     );
   }
 
-  // Role-related claims. `roles` are the generic UserRole grants (e.g. "tester"); moderator/tier come from the
-  // cached session user. Released under the same UserRead scope as the rest of the profile.
+  // Role-related claims. `roles` are the generic UserRole grants (e.g. "tester"), plus "moderator" when the
+  // cached session user is a moderator, so a client that gates on `roles` stays in sync with isModerator
+  // without a separate UserRole grant. moderator/tier also come from the cached session user. Released under
+  // the same UserRead scope as the rest of the profile.
   const roleRows = await db
     .selectFrom('UserRole')
     .select('role')
     .where('userId', '=', user.id)
     .execute();
   const roles = roleRows.map((r) => r.role);
+  if (user.isModerator && !roles.includes('moderator')) roles.push('moderator');
 
   // `name`/`preferred_username` intentionally mirror the username rather than the display name — the
   // display name is provider-ingested PII we don't hand to third-party apps. email/email_verified are

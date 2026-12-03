@@ -3,7 +3,10 @@ import { TokenScope } from '@civitai/auth/token-scope';
 
 /** UserInfo identifies the user behind an ordinary access token, never a client-credentials one. */
 
-const h = vi.hoisted(() => ({ tables: {} as Record<string, Record<string, unknown>[]> }));
+const h = vi.hoisted(() => ({
+  tables: {} as Record<string, Record<string, unknown>[]>,
+  isModerator: true,
+}));
 
 vi.mock('$lib/server/db/db', async () => {
   const { createKyselyFake } = await import('../../../../../../test/kysely-fake');
@@ -11,7 +14,11 @@ vi.mock('$lib/server/db/db', async () => {
 });
 vi.mock('@civitai/auth/secret-hash', () => ({ generateSecretHash: (s: string) => `hash:${s}` }));
 vi.mock('$lib/server/auth/session-producer', () => ({
-  getOrProduceSessionUser: async (id: number) => ({ id, username: 'owner', isModerator: true }),
+  getOrProduceSessionUser: async (id: number) => ({
+    id,
+    username: 'owner',
+    isModerator: h.isModerator,
+  }),
 }));
 
 import { GET, POST } from '../+server';
@@ -44,6 +51,7 @@ function token(
 
 beforeEach(() => {
   for (const k of Object.keys(h.tables)) delete h.tables[k];
+  h.isModerator = true;
 });
 
 describe('oauth/userinfo', () => {
@@ -94,5 +102,41 @@ describe('oauth/userinfo', () => {
     } as never);
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ sub: '1' });
+  });
+
+  // `roles` carries "moderator" whenever isModerator is true, so clients that gate on `roles` stay in step
+  // with the moderator flag. The UserRole rows include another user's grant, which must not leak in.
+  describe('roles', () => {
+    async function rolesFor(isModerator: boolean, grants: string[]) {
+      h.isModerator = isModerator;
+      token(TokenScope.UserRead);
+      h.tables.UserRole = [
+        ...grants.map((role) => ({ userId: 1, role })),
+        { userId: 2, role: 'other-user-grant' },
+      ];
+      const res = await userinfo();
+      expect(res.status).toBe(200);
+      return (await res.json()) as { roles: string[]; isModerator: boolean };
+    }
+
+    it('adds "moderator" for a moderator, after their UserRole grants', async () => {
+      const body = await rolesFor(true, ['tester']);
+      expect(body.roles).toEqual(['tester', 'moderator']);
+      expect(body.isModerator).toBe(true);
+    });
+
+    it('adds "moderator" for a moderator with no UserRole grants', async () => {
+      expect((await rolesFor(true, [])).roles).toEqual(['moderator']);
+    });
+
+    it('does not add "moderator" for a non-moderator', async () => {
+      const body = await rolesFor(false, ['tester']);
+      expect(body.roles).toEqual(['tester']);
+      expect(body.isModerator).toBe(false);
+    });
+
+    it('does not duplicate a "moderator" UserRole grant', async () => {
+      expect((await rolesFor(true, ['moderator', 'tester'])).roles).toEqual(['moderator', 'tester']);
+    });
   });
 });
