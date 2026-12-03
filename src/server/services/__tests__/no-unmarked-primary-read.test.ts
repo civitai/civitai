@@ -170,7 +170,7 @@ const BASELINE: Counts = {
   'src/server/services/collection.service.ts': 9,
   'src/server/services/contest-collection-items.cache.ts': 1,
   'src/server/services/cosmetic-pack.service.ts': 1,
-  'src/server/services/cosmetic-shop.service.ts': 17,
+  'src/server/services/cosmetic-shop.service.ts': 16,
   'src/server/services/cosmetic.service.ts': 12,
   'src/server/services/cover-image.service.ts': 1,
   'src/server/services/creator-gallery-hidden-users.service.ts': 1,

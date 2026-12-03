@@ -80,9 +80,10 @@ describe('auto-feature candidates and the shared image gate', () => {
       (await db.query<{ imageId: number }>(sql.text, sql.values as unknown[])).rows;
     const rows = (await db.query<{ imageId: number; type: string }>(q.text, q.values as unknown[]))
       .rows;
-    const kept = await withoutUnservable(rows, run);
+    const { kept, gate } = await withoutUnservable(rows, run);
     expect(rows.map((r) => r.imageId)).toEqual(expect.arrayContaining([VIDEO, AUDIO]));
     expect(kept.map((r) => r.imageId)).toEqual([CONTROL]);
+    expect(gate).toEqual({ rowsIn: 6, unservable: 4, twins: 1 });
   });
 
   it('reads every batch, not only the first', async () => {
@@ -93,8 +94,9 @@ describe('auto-feature candidates and the shared image gate', () => {
     );
     const run = async (sql: Prisma.Sql) =>
       (await db.query<{ imageId: number }>(sql.text, sql.values as unknown[])).rows;
-    const kept = await withoutUnservable(rows, run);
+    const { kept, gate } = await withoutUnservable(rows, run);
     expect(kept.map((r) => r.imageId)).toEqual([CONTROL, LATER_BATCH]);
+    expect(gate).toEqual({ rowsIn: 252, unservable: 250, twins: 0 });
   });
 
   // Ruled for civitai/civitai#11125: the candidate query itself refuses a block marker, so a change to

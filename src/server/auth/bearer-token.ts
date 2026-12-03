@@ -137,7 +137,6 @@ export async function getSessionFromBearerToken(key: string, options: BearerToke
   }
   if (!options.allowRunnerMint && (tokenScope & RUNNER_ONLY_SCOPES) !== 0n) return null;
   if (!options.allowDelegateMint && (tokenScope & DELEGATE_ONLY_SCOPES) !== 0n) return null;
-  // Only an exchanged JWT carries these, and only the moderator endpoint that opts in reads it.
   if ((tokenScope & SESSION_EXCHANGE_ONLY_SCOPES) !== 0n) return null;
 
   // Update lastUsedAt (debounced — at most once per hour per key, fire-and-forget)

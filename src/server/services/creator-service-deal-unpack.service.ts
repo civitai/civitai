@@ -28,13 +28,13 @@ import {
 } from '~/server/services/creator-service-deal-file.service';
 import { probeVideoDimensions } from '~/server/services/video-dimensions';
 import { readVideoLengths } from '~/server/utils/video-lengths';
+import { id3TagLength } from '~/shared/utils/mp3-magic-bytes';
 import { buildEntryScanCopy, PreviewRejectedError } from '~/server/utils/service-deal-preview';
 import {
   openZip,
   readEntry,
   openEntryStream,
   s3ZipSource,
-  id3TagLength,
   listZipPaths,
   MAX_ID3_TAGS,
   everyEntryHead,

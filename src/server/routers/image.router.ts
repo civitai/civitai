@@ -69,6 +69,7 @@ import {
   getImageHandler,
   getImagePublishedWithAppHandler,
   getImageResourcesHandler,
+  getImageStatsHandler,
   getImagesAsPostsInfiniteHandler,
   getInfiniteImagesHandler,
 } from './../controllers/image.controller';
@@ -187,6 +188,12 @@ export const imageRouter = router({
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getImageSchema)
     .query(getImageHandler),
+  // `image.get`'s `stats` alone, which the image page fetches when its own came back unknown.
+  getStats: publicProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(getByIdSchema)
+    .use(edgeCacheIt({ ttl: CacheTTL.xs }))
+    .query(getImageStatsHandler),
   // The image page's "Published with <app>" credit. Per viewer (store-scope gated), so
   // deliberately NO `edgeCacheIt` — see `getImagePublishedWithAppHandler`.
   getPublishedWithApp: publicProcedure

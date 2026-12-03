@@ -13,16 +13,19 @@
   import * as Dialog from '@civitai/ui/components/ui/dialog/index.js';
   import * as Select from '@civitai/ui/components/ui/select/index.js';
   import { portalProps } from '$lib/host';
-  import { mediaCount, type Media } from '$lib/data/trainingModels';
-  import { datasetBatches, imagesInScope, splitTags, type Img } from './trainingFlow';
+  import { mediaCount, type LabelType, type Media } from '$lib/data/trainingModels';
+  import { datasetBatches, imagesInScope, splitTags, withTrigger, type Img } from './trainingFlow';
   import { groupTags, planReplace, prependTags, removeTag, renameTag, type TagGroup } from './tagReplace';
 
   // Edits over the whole dataset or one batch: add/rename/remove one tag, and find-and-replace inside tags.
+  // A caption dataset gets only the add, as text at the start of each caption — so one upload per outfit
+  // or variant can carry its own word in a single dataset.
   // `images` is the flow's own state proxy, so mutating a tile's tags here applies live to the grid (the label
   // editor's contract). A per-tag row is every casing of that tag, so its rename and remove apply to all of
   // them. Every change is undoable once: a dataset-wide edit that lands wrong has no other way back.
   let {
     open = $bindable(false),
+    labelMode = 'tag',
     tagGroups,
     images,
     media,
@@ -30,6 +33,7 @@
     onShowTag,
   }: {
     open: boolean;
+    labelMode?: LabelType;
     tagGroups: TagGroup[];
     images: Img[];
     media: Media;
@@ -53,15 +57,21 @@
   const batchId = $derived(batches.some((b) => b.id === scope) ? scope : null);
   const scoped = $derived(imagesInScope(images, batchId));
   const scopedTagGroups = $derived(batchId === null ? tagGroups : groupTags(scoped));
+  const captions = $derived(labelMode === 'caption');
 
   // Keyed by image id, never index, so an image removed from the dataset in between simply drops
   // out of the restore.
-  let lastChange = $state<{ summary: string; before: Map<number, string[]> } | null>(null);
+  let lastChange = $state<{
+    summary: string;
+    before: Map<number, Pick<Img, 'tags' | 'caption'>>;
+  } | null>(null);
 
-  const trainableWithTags = $derived(scoped.filter((i) => i.tags.length > 0).length);
+  const labeledInScope = $derived(
+    scoped.filter((i) => (captions ? i.caption.trim().length > 0 : i.tags.length > 0)).length
+  );
 
   const plan = $derived(
-    findReplace
+    findReplace && !captions
       ? planReplace(scoped, { find: findDraft, replace: replaceDraft, regex: useRegex, matchCase })
       : null
   );
@@ -69,13 +79,16 @@
   const emptied = $derived(plan && !plan.error ? plan.emptied : 0);
 
   function record(summary: string, touched: Img[]) {
-    lastChange = { summary, before: new Map(touched.map((img) => [img.id, [...img.tags]])) };
+    lastChange = {
+      summary,
+      before: new Map(touched.map((img) => [img.id, { tags: [...img.tags], caption: img.caption }])),
+    };
   }
   function undo() {
     if (!lastChange) return;
     for (const img of images) {
-      const tags = lastChange.before.get(img.id);
-      if (tags) img.tags = tags;
+      const before = lastChange.before.get(img.id);
+      if (before) Object.assign(img, before);
     }
     lastChange = null;
   }
@@ -133,6 +146,7 @@
   // Prepended — where a trigger-like tag belongs. Unlabeled images are skipped: a tag alone is not a
   // label, and auto-label would overwrite it.
   function addTagEverywhere() {
+    if (captions) return addCaptionTextEverywhere();
     const tags = splitTags(addDraft);
     addDraft = '';
     if (tags.length === 0) return;
@@ -142,6 +156,18 @@
     if (touched.length === 0) return;
     record(`Added "${tags.join(', ')}" to ${mediaCount(touched.length, media)}`, touched);
     for (const img of touched) img.tags = prependTags(img.tags, tags);
+  }
+  // Skipped where the caption already says it, by the trigger word's rule.
+  function addCaptionTextEverywhere() {
+    const text = addDraft.trim();
+    addDraft = '';
+    if (!text) return;
+    const touched = scoped.filter(
+      (img) => img.caption.trim().length > 0 && withTrigger(text, img.caption) !== img.caption
+    );
+    if (touched.length === 0) return;
+    record(`Added "${text}" to ${mediaCount(touched.length, media)}`, touched);
+    for (const img of touched) img.caption = withTrigger(text, img.caption);
   }
 </script>
 
@@ -158,10 +184,12 @@
        push the header and close ✕ off a portrait screen. dvh: mobile browser chrome makes vh too tall. -->
   <Dialog.Content class="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-md" portalProps={portalProps()}>
     <Dialog.Header>
-      <Dialog.Title>Manage tags</Dialog.Title>
+      <Dialog.Title>{captions ? 'Manage captions' : 'Manage tags'}</Dialog.Title>
       <Dialog.Description>
-        Add, rename or remove a tag across {batchId === null ? 'the whole dataset' : 'one batch'}.
-        Changes apply immediately and the last one can be undone.
+        {captions ? 'Add text to the start of every caption' : 'Add, rename or remove a tag'} across
+        {batchId === null ? 'the whole dataset' : 'one batch'}. Changes apply immediately and the last
+        one can be undone. Several outfits or variants of one subject? Upload each separately (a zip
+        counts as one upload), then add a word naming it to that upload's {captions ? 'captions' : 'images'}.
       </Dialog.Description>
     </Dialog.Header>
     {#if batches.length > 1}
@@ -172,7 +200,7 @@
           (v) => (scope = v === 'all' ? null : Number(v))
         }
       >
-        <Select.Trigger class="h-8 w-full min-w-0 font-mono text-xs" aria-label="Apply tag edits to">
+        <Select.Trigger class="h-8 w-full min-w-0 font-mono text-xs" aria-label="Apply edits to">
           <span class="min-w-0 truncate">
             {batches.find((b) => b.id === batchId)?.label ?? 'Whole dataset'}
           </span>
@@ -194,15 +222,15 @@
     >
       <Input
         bind:value={addDraft}
-        placeholder="Add a tag to every labeled image…"
-        aria-label="Tag to add to every labeled image"
+        placeholder={captions ? 'Add to the start of every caption…' : 'Add a tag to every labeled image…'}
+        aria-label={captions ? 'Text to add to the start of every caption' : 'Tag to add to every labeled image'}
         class="h-8 flex-1 font-mono text-xs"
       />
-      <Button type="submit" size="sm" variant="outline" disabled={!addDraft.trim() || trainableWithTags === 0}>
+      <Button type="submit" size="sm" variant="outline" disabled={!addDraft.trim() || labeledInScope === 0}>
         <IconPlus size={13} stroke={2} class="mr-1 inline" />Add to all
       </Button>
     </form>
-    {#if findReplace}
+    {#if findReplace && !captions}
       <form
         class="flex flex-col gap-2 rounded-md border border-dark-4 bg-dark-7 p-2.5"
         aria-label="Find and replace in tags"
@@ -253,7 +281,13 @@
         {/if}
       </form>
     {/if}
-    {#if scopedTagGroups.length === 0}
+    {#if captions}
+      <p class="m-0 font-mono text-xs text-dark-2" role="status">
+        {labeledInScope === 0
+          ? `No captions in ${batchId === null ? 'this dataset' : 'this batch'} yet.`
+          : `${mediaCount(labeledInScope, media)} captioned. Captions that already include the text are left as they are.`}
+      </p>
+    {:else if scopedTagGroups.length === 0}
       <p class="font-mono text-xs text-dark-2">
         No tags in {batchId === null ? 'this dataset' : 'this batch'}.
       </p>
@@ -290,7 +324,7 @@
                 {/if}
               </span>
               <span class="shrink-0 font-mono text-xs text-dark-2">
-                {count} / {trainableWithTags}
+                {count} / {labeledInScope}
               </span>
               <button
                 type="button"

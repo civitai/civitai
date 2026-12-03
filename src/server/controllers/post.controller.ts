@@ -826,6 +826,7 @@ export const reorderPostImagesHandler = async ({
       user: ctx.user,
       servableLevels: requestServableLevels(ctx),
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
+      asModerator: actsAsModerator(ctx),
     });
   } catch (error) {
     if (error instanceof TRPCError) throw error;

@@ -39,7 +39,7 @@ export const DELEGATE_LEDGER: AttemptLedger<DelegateAttemptState> = {
     submitted: ['settled', 'failed', 'refunded'],
   },
   settledFrom: ['submitted', 'unknown'],
-  extraSelect: '',
+  extraSelect: sql``,
 };
 
 export type DelegateReserveRefusal = DelegateGrantRefusal | 'app_mismatch';
@@ -106,7 +106,7 @@ export async function transitionDelegateAttempt(
   return moveAttempt(DELEGATE_LEDGER, db, attemptId, from, to, {
     workflowId: patch.workflowId,
     chargedAmount: patch.chargedAmount,
-    columns: [['external_id', patch.externalId ?? null, 'text']],
+    externalId: patch.externalId,
   });
 }
 

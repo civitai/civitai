@@ -3,7 +3,6 @@ import type { Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import {
   alarmStaleUnknownAttempts,
-  getWorkflowOrNull,
   ledgerAlarm,
   reconcileSubmittedAttempts,
   UNKNOWN_ALARM_MS,
@@ -31,7 +30,14 @@ export interface DelegateReconcileDeps {
   getWorkflow(workflowId: string): Promise<Workflow | null>;
 }
 
-const liveDeps: DelegateReconcileDeps = { getWorkflow: getWorkflowOrNull };
+const liveDeps: DelegateReconcileDeps = {
+  getWorkflow: async (workflowId) => {
+    const { readWorkflowOrNull } = await import(
+      '~/server/services/blocks/recipe-runner-loop.service'
+    );
+    return readWorkflowOrNull(workflowId);
+  },
+};
 
 /** Settle `submitted` attempts whose workflow has ended. */
 export async function reconcileDelegateAttempts(

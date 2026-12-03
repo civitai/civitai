@@ -756,10 +756,11 @@ var computeFallbackReasons = []string{"deadline", "canceled", "panic"}
 // the request alone does not decide (so not RequestFallbackReasons, nor the request-determined class an
 // external consumer subtracts): an API key's scope, which is key state, decides them. On
 // image.getInfinite, a malformed envelope on the refused-Origin path with a scoped key
-// (originKeyEnvelope, FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS): seeded so the switch's first such
-// hand-back is an increase from 0.
+// (originKeyEnvelope, FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS), and the same shape on model.getAll
+// (FEED_GO_GETALL_SERVE_CREDENTIAL): seeded so the switch's first such hand-back is an increase from 0.
 var keyStateFallbackReasons = map[string][]string{
-	EndpointInfinite: {"infinite-key-scope-envelope"},
+	EndpointInfinite:    {"infinite-key-scope-envelope"},
+	EndpointModelGetAll: {"getall-key-scope-envelope"},
 }
 
 // RequestFallbackReasons is, per public route, every fallback reason the request alone decides (its
@@ -799,6 +800,9 @@ func RequestFallbackReasons() map[string][]string {
 		"verified-bot", "input-envelope", "input-invalid", "input-unknown-key", "input-ids",
 		"model-cursor", "model-sort-recently-added", "model-collection-id", "model-ids", "input-hidePaid",
 		"input-published-range",
+		// The price port's leftovers (FEED_GO_GETALL_SERVE_PRICE on): a value the schema refuses, and a
+		// string JS Number may read otherwise (modelfeed.priceBound).
+		"input-price-invalid", "input-price-unread",
 	}, prefixed("input-", modelfeed.UnsupportedInputKeys()))
 	v1Models := sortedUnion(policy, v1, []string{
 		"v1-models-session-cookie", "v1-models-etag", "v1-models-query-encoding", "v1-models-authed-only",

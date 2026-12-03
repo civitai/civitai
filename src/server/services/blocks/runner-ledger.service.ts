@@ -40,7 +40,7 @@ export const RUNNER_LEDGER: AttemptLedger<RunnerAttemptState> = {
     submitted: ['settled', 'failed', 'refunded'],
   },
   settledFrom: ['submitted'],
-  extraSelect: ', a.run_id AS "runId", a.reservation',
+  extraSelect: sql`, a.run_id AS "runId", a.reservation, a.pd_run_urn AS "pdRunUrn"`,
 };
 
 /**
@@ -142,9 +142,7 @@ export async function transitionRunnerAttempt(
   return moveAttempt(RUNNER_LEDGER, db, attemptId, from, to, {
     workflowId: patch.workflowId,
     chargedAmount: patch.chargedAmount,
-    columns: [
-      ['reservation', patch.reservation ? JSON.stringify(patch.reservation) : null, 'jsonb'],
-    ],
+    reservation: patch.reservation ? JSON.stringify(patch.reservation) : undefined,
   });
 }
 
@@ -183,6 +181,8 @@ export interface RunnerAttemptRow {
   workflowId: string | null;
   reservation: RunnerReservation | null;
   updatedAt: Date;
+  /** The recipe-run the attempt mirrors; null for an attempt that serves none. */
+  pdRunUrn: string | null;
 }
 
 /** Attempts in `state` last moved before `updatedBefore`, oldest first. */

@@ -9,6 +9,13 @@ export interface MintServiceTokenInput {
   signal?: AbortSignal;
 }
 
+/** The HTTP Basic credentials a confidential client authenticates with at the hub (RFC 6749 §2.3.1). */
+export function clientBasicAuth(clientId: string, clientSecret: string): string {
+  return `Basic ${Buffer.from(
+    `${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`
+  ).toString('base64')}`;
+}
+
 export class ServiceTokenError extends Error {
   constructor(public readonly status: number) {
     super(`hub service token refused: ${status}`);
@@ -31,14 +38,11 @@ export async function mintServiceToken({
   resource,
   signal,
 }: MintServiceTokenInput): Promise<{ accessToken: string; expiresIn: number }> {
-  const basic = Buffer.from(
-    `${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`
-  ).toString('base64');
   const res = await hubFetch('/api/auth/oauth/token', {
     signal,
     method: 'POST',
     headers: {
-      authorization: `Basic ${basic}`,
+      authorization: clientBasicAuth(clientId, clientSecret),
       'content-type': 'application/x-www-form-urlencoded',
     },
     body: new URLSearchParams({ grant_type: 'client_credentials', resource }),

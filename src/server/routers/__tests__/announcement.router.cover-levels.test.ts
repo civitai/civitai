@@ -27,6 +27,7 @@ const row = (id: number, nsfwLevel: number) => ({
     modelRestricted: false,
     ingestion: 'Scanned',
     blockedFor: null,
+    needsReview: null as string | null,
   },
   user: { id: AUTHOR, username: 'author', image: null, deletedAt: null },
 });
@@ -34,12 +35,17 @@ const row = (id: number, nsfwLevel: number) => ({
 const GREEN = { isGreen: true, canViewNsfw: false };
 const RED = { isGreen: false, canViewNsfw: true };
 
-function callerFor(site: typeof GREEN, userId?: number) {
+function callerFor(
+  site: typeof GREEN,
+  userId?: number,
+  { isModerator = false, appToken = false } = {}
+) {
   return announcementRouter.createCaller({
-    user: userId ? { id: userId, isModerator: false, tier: 'free', username: 'viewer' } : undefined,
+    user: userId ? { id: userId, isModerator, tier: 'free', username: 'viewer' } : undefined,
     acceptableOrigin: true,
     tokenScope: TokenScope.Full,
-    apiKeyId: null,
+    // A full-scope OAuth token: past the scope check, yet not a full user credential.
+    ...(appToken ? { apiKeyId: 9, subject: { type: 'oauth', id: 'client' } } : { apiKeyId: null }),
     req: { headers: { host: site.isGreen ? 'civitai.com' : 'civitai.red' } },
     res: { setHeader: () => undefined },
     cache: { edgeTTL: 0 },
@@ -98,6 +104,65 @@ describe('announcement covers follow the site’s browsing levels', () => {
     expect(await seen(AUTHOR)).toBe('cover-key-3');
     expect(await seen(VIEWER)).toBeNull();
     expect(await seen()).toBeNull();
+  });
+
+  it('sends a cover under a review hold to its own author only, and the cover without one to all', async () => {
+    const held = {
+      ...row(4, NsfwLevel.PG),
+      cover: { ...row(4, NsfwLevel.PG).cover, needsReview: 'minor' },
+    };
+    dbMock.dbRead.announcement.findMany.mockResolvedValue([
+      held,
+      row(PG_COVER, NsfwLevel.PG),
+    ] as never);
+
+    const seen = async (viewer?: number) =>
+      covers(await callerFor(RED, viewer).getCreatorAnnouncements({ userId: AUTHOR })).map(
+        (r) => r.cover
+      );
+
+    expect(await seen(AUTHOR)).toEqual(['cover-key-4', 'cover-key-2']);
+    expect(await seen(VIEWER)).toEqual([null, 'cover-key-2']);
+    expect(await seen()).toEqual([null, 'cover-key-2']);
+  });
+
+  // civitai/civitai#11411.
+  it.each(['csam', 'minor'])(
+    'sends its author a held cover on a session, not on an app token (%s)',
+    async (hold) => {
+      const held = {
+        ...row(4, NsfwLevel.PG),
+        cover: { ...row(4, NsfwLevel.PG).cover, needsReview: hold },
+      };
+      dbMock.dbRead.announcement.findMany.mockResolvedValue([held] as never);
+      const seen = async (appToken: boolean) =>
+        covers(
+          await callerFor(RED, AUTHOR, { appToken }).getCreatorAnnouncements({ userId: AUTHOR })
+        )[0].cover;
+
+      expect(await seen(false)).toBe('cover-key-4');
+      expect(await seen(true)).toBeNull();
+    }
+  );
+
+  it('sends a moderator a minor-held cover on a session, never a csam-held one', async () => {
+    const held = (id: number, needsReview: string) => ({
+      ...row(id, NsfwLevel.PG),
+      cover: { ...row(id, NsfwLevel.PG).cover, needsReview },
+    });
+    dbMock.dbRead.announcement.findMany.mockResolvedValue([
+      held(4, 'minor'),
+      held(5, 'csam'),
+    ] as never);
+    const seen = async (appToken: boolean) =>
+      covers(
+        await callerFor(RED, VIEWER, { isModerator: true, appToken }).getCreatorAnnouncements({
+          userId: AUTHOR,
+        })
+      ).map((r) => r.cover);
+
+    expect(await seen(false)).toEqual(['cover-key-4', null]);
+    expect(await seen(true)).toEqual([null, null]);
   });
 
   it('civitai.red keeps the R cover on the profile and in the feed', async () => {

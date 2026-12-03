@@ -23,7 +23,7 @@ export const semanticImageCsamFlaggedText = (image: string) =>
 export const semanticCoverImageCleanText = (column: string) =>
   `(${column} IS NULL OR EXISTS (SELECT 1 FROM "Image" ci WHERE ci.id = ${column}
     AND ci.ingestion = 'Scanned' AND ci."needsReview" IS NULL AND ci."tosViolation" = false
-    AND ci."blockedFor" IS NULL AND ci.minor = false AND ci.poi = false
+    AND ci."blockedFor" IS NULL AND ci.minor = false AND ci."acceptableMinor" = false AND ci.poi = false
     AND ci."nsfwLevel" NOT IN (0, 32) AND NOT ${semanticImageCsamFlaggedText('ci')}))`;
 
 /**

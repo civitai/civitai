@@ -1,6 +1,5 @@
 import type { Workflow } from '@civitai/orchestration-client';
-import { TRPCError } from '@trpc/server';
-import { sql, type Kysely, type Transaction } from 'kysely';
+import { sql, type Kysely, type RawBuilder, type Transaction } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { env } from '~/env/server';
 import { logToAxiom, safeError } from '~/server/logging/client';
@@ -28,15 +27,21 @@ export type AttemptState =
 
 const FINAL_STATES: readonly AttemptState[] = ['settled', 'failed', 'refunded'];
 
+/** Each ledger's table, named by a literal so the recipe-runner scan can read it. */
+const TABLES = {
+  runner_run_attempts: sql.table('runner_run_attempts'),
+  block_delegate_attempts: sql.table('block_delegate_attempts'),
+} as const;
+
 export interface AttemptLedger<S extends AttemptState> {
-  table: 'runner_run_attempts' | 'block_delegate_attempts';
+  table: keyof typeof TABLES;
   /** Names the ledger in errors and in its alarm and log names (`<name>-reconcile-held`). */
   name: 'runner' | 'block-delegate';
   transitions: Readonly<Partial<Record<S, readonly S[]>>>;
   /** Leaving one of these for a final state stamps `settled_at`. */
   settledFrom: readonly S[];
-  /** Columns beyond the shared ones that `listAttempts` returns, as `a.<col> AS "<key>"` SQL. */
-  extraSelect: string;
+  /** Columns beyond the shared ones that `listAttempts` returns (`, a.<col> AS "<key>"`). */
+  extraSelect: RawBuilder<unknown>;
 }
 
 /** The columns both tables share, as `listAttempts` returns them. */
@@ -73,16 +78,11 @@ export async function withConsentLock<T>(
   });
 }
 
-/** A column a move may also set, kept when the value is null. */
-type MoveColumn = readonly [
-  column: string,
-  value: string | number | null,
-  cast: 'text' | 'int' | 'jsonb'
-];
-
 /**
  * Move an attempt from `from` to `to`, only if it is still in `from`. False: another writer moved
  * it first, and the caller must not act as if it had. Throws on a move the ledger does not allow.
+ * A column whose value is null or absent keeps what it holds. `reservation` exists on the runner
+ * table only, `externalId` is set by the delegate ledger only.
  */
 export async function moveAttempt<S extends AttemptState>(
   ledger: AttemptLedger<S>,
@@ -90,23 +90,29 @@ export async function moveAttempt<S extends AttemptState>(
   attemptId: string,
   from: S,
   to: S,
-  patch: { workflowId?: string; chargedAmount?: number; columns?: readonly MoveColumn[] } = {}
+  patch: {
+    workflowId?: string;
+    chargedAmount?: number;
+    externalId?: string;
+    reservation?: string;
+  } = {}
 ): Promise<boolean> {
   if (!ledger.transitions[from]?.includes(to)) {
     throw new Error(`${ledger.name} attempt: no transition ${from} -> ${to}`);
   }
-  const columns: MoveColumn[] = [
-    ['workflow_id', patch.workflowId ?? null, 'text'],
-    ['charged_amount', patch.chargedAmount ?? null, 'int'],
-    ...(patch.columns ?? []),
+  const sets = [
+    sql`workflow_id = COALESCE(${patch.workflowId ?? null}::text, workflow_id)`,
+    sql`charged_amount = COALESCE(${patch.chargedAmount ?? null}::int, charged_amount)`,
   ];
-  const sets = columns.map(
-    ([column, value, cast]) =>
-      sql`${sql.ref(column)} = COALESCE(${value}::${sql.raw(cast)}, ${sql.ref(column)})`
-  );
+  if (patch.externalId !== undefined) {
+    sets.push(sql`external_id = COALESCE(${patch.externalId}::text, external_id)`);
+  }
+  if (patch.reservation !== undefined) {
+    sets.push(sql`reservation = COALESCE(${patch.reservation}::jsonb, reservation)`);
+  }
   const settles = ledger.settledFrom.includes(from) && FINAL_STATES.includes(to);
   const result = await sql`
-    UPDATE ${sql.table(ledger.table)}
+    UPDATE ${TABLES[ledger.table]}
     SET state = ${to}, updated_at = now(), ${sql.join(sets)},
         settled_at = CASE WHEN ${settles} THEN now() ELSE settled_at END
     WHERE attempt_id = ${attemptId} AND state = ${from}`.execute(db);
@@ -125,7 +131,7 @@ export async function touchAttempt<S extends AttemptState>(
   delaySeconds: number
 ): Promise<void> {
   await sql`
-    UPDATE ${sql.table(ledger.table)}
+    UPDATE ${TABLES[ledger.table]}
     SET updated_at = now() + ${delaySeconds}::int * interval '1 second'
     WHERE attempt_id = ${attemptId} AND state = ${state}`.execute(db);
 }
@@ -139,8 +145,8 @@ export async function listAttempts<S extends AttemptState, Row extends AttemptRo
   const { rows } = await sql<Row>`
     SELECT a.attempt_id AS "attemptId", a.user_id AS "userId", a.app_block_id AS "appBlockId",
            b.app_id AS "appId", a.state, a.reserved_amount AS "reservedAmount",
-           a.workflow_id AS "workflowId", a.updated_at AS "updatedAt"${sql.raw(ledger.extraSelect)}
-    FROM ${sql.table(ledger.table)} a
+           a.workflow_id AS "workflowId", a.updated_at AS "updatedAt"${ledger.extraSelect}
+    FROM ${TABLES[ledger.table]} a
     LEFT JOIN app_blocks b ON b.id = a.app_block_id
     WHERE a.state = ${input.state} AND a.updated_at < ${input.updatedBefore}
     ORDER BY a.updated_at
@@ -155,21 +161,6 @@ export function ledgerAlarm(name: string, payload: Record<string, unknown>, erro
     payload,
     error: error === undefined ? undefined : safeError(error),
   });
-}
-
-/** The workflow, or null when the orchestrator has none by that id. */
-export async function getWorkflowOrNull(workflowId: string): Promise<Workflow | null> {
-  // Loaded on use: the orchestrator client is not part of the ledger's import graph.
-  const [{ internalOrchestratorClient }, { getWorkflow }] = await Promise.all([
-    import('~/server/services/orchestrator/client'),
-    import('~/server/services/orchestrator/workflows'),
-  ]);
-  try {
-    return await getWorkflow({ client: internalOrchestratorClient, path: { workflowId } });
-  } catch (error) {
-    if (error instanceof TRPCError && error.code === 'NOT_FOUND') return null;
-    throw error;
-  }
 }
 
 const RECONCILE_BATCH = 200;

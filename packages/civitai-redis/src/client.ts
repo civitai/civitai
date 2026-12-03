@@ -3429,6 +3429,11 @@ const REDIS_KEYS_UNPREFIXED = {
     // `<prefix>:<userId>` — held while one of the viewer's upload searches runs, so the daily count is
     // never read and written by two at once.
     SEARCH_UPLOAD_SEARCHING: 'packed:caches:search-upload-searching',
+    // `<prefix>:<checkId>` — see is-this-ai-watermark.service.ts (CheckRecord, TTL).
+    IS_THIS_AI_CHECK: 'packed:caches:is-this-ai-check',
+    // `<prefix>:<userId>:<blobId>` — the viewer's latest check of that blob, reused by a repeat
+    // unless it could not answer.
+    IS_THIS_AI_CHECK_REF: 'packed:caches:is-this-ai-check-ref',
     FILES_FOR_MODEL_VERSION: 'packed:caches:files-for-model-version-2',
     MULTIPLIERS_FOR_USER: 'packed:caches:multipliers-for-user',
     TAG_IDS_FOR_IMAGES: 'packed:caches:tag-ids-for-images',
@@ -3445,7 +3450,12 @@ const REDIS_KEYS_UNPREFIXED = {
     USER_OWNED_STICKER: 'packed:caches:user-owned-sticker',
     COSMETICS_OLD: 'packed:caches:cosmetics',
     COSMETICS: 'packed:caches:cosmetics2',
-    PROFILE_PICTURES: 'packed:caches:profile-pictures:v4',
+    PROFILE_PICTURES: 'packed:caches:profile-pictures:v5',
+    // The version before PROFILE_PICTURES: the main and moderator apps clear it beside the new one
+    // until every app that reads it (main, moderator, feed-go) runs the new key. Feed-go may release
+    // in any order; moderator must release no later than main, as an older moderator build clears
+    // only this one. Remove a release after all three run the new key.
+    PROFILE_PICTURES_PREVIOUS: 'packed:caches:profile-pictures:v4',
     // `<prefix>:<folderId>` — a profile folder's item counts and card items, as visitors see them.
     // See profile-folder-reads.service.ts.
     PROFILE_FOLDER_SUMMARIES: 'packed:caches:profile-folder-level-summaries',

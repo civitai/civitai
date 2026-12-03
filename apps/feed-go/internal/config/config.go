@@ -194,6 +194,10 @@ type Config struct {
 	// model.getAll request with `poiOnly` or `minorOnly` (a moderator's POI / minor filter; nothing for
 	// anyone else). Off, a truthy one is the `input-poiOnly` / `input-minorOnly` fallback.
 	GetAllServeInputPoiMinorOnly bool
+	// GetAllServePrice is FEED_GO_GETALL_SERVE_PRICE (default off): compute a model.getAll request with
+	// `priceMin` / `priceMax` (the price range). Off, a bound getModelsRaw filters on is the
+	// `input-priceMin` / `input-priceMax` fallback.
+	GetAllServePrice bool
 	// GetAllServeLevelAbsent is FEED_GO_GETALL_SERVE_LEVEL_ABSENT (default off): compute a signed-in
 	// model.getAll request with no `browsingLevel` at the viewer's saved level (getRequestBrowsingLevel),
 	// as resolveRequestBrowsingLevels fills it. Off, it is the `model-level-absent` fallback.
@@ -493,6 +497,13 @@ type Config struct {
 	// sort answers. Inert without FEED_GO_INFINITE_SERVE_CREDENTIAL. Off, the refused-Origin path's
 	// `bearer-scoped-key` hand-back carries the safe detail `origin`.
 	InfiniteServeCredentialPaths bool
+	// GetAllServeCredential is FEED_GO_GETALL_SERVE_CREDENTIAL (default off): on model.getAll, an API
+	// key that is not a full-scope personal key is decided as createContext and enforceTokenScope decide
+	// it (server.Server.GetAllServeCredential) instead of the `bearer-scoped-key` hand-back, on every path
+	// that reads the key (the compute, the refused-Origin path, the no-input, `page` and null answers):
+	// a key holding ModelsRead is answered as its user without the owner's or the moderator's view, a
+	// key without it gets the app's 403 FORBIDDEN. Inert without FEED_GO_BEARER_AUTH (no key is read).
+	GetAllServeCredential bool
 	// InfiniteServeIncludeMetaSelect is FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT (default off): an
 	// image.getInfinite `include` holding 'metaSelect' is answered with each image's imageMetaCache
 	// value as its `meta` (feed.InfinitePorts.MetaSelect). Off, it is the `input-include` fallback.
@@ -906,6 +917,7 @@ func Load() (*Config, error) {
 		InfiniteAnswerInputSort:             boolEnv("FEED_GO_INFINITE_ANSWER_INPUT_SORT", false),
 		InfiniteServeCredential:             boolEnv("FEED_GO_INFINITE_SERVE_CREDENTIAL", false),
 		InfiniteServeCredentialPaths:        boolEnv("FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS", false),
+		GetAllServeCredential:               boolEnv("FEED_GO_GETALL_SERVE_CREDENTIAL", false),
 		InfiniteServeIncludeMetaSelect:      boolEnv("FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", false),
 		V1ImagesIgnoreUnknownKeys:           boolEnv("FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", false),
 
@@ -951,6 +963,7 @@ func Load() (*Config, error) {
 		GetAllServePersonalLeadHiddenMiss:     boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS", false),
 		GetAllServePersonalLeadFailed:         boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED", false),
 		GetAllServeInputPoiMinorOnly:          boolEnv("FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", false),
+		GetAllServePrice:                      boolEnv("FEED_GO_GETALL_SERVE_PRICE", false),
 		GetAllServeLevelAbsent:                boolEnv("FEED_GO_GETALL_SERVE_LEVEL_ABSENT", false),
 		GetAllNullParity:                      boolEnv("FEED_GO_GETALL_NULL_PARITY", false),
 		GetAllServeSortRecentlyAdded:          boolEnv("FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", false),

@@ -49,7 +49,7 @@ describe('fallbackUserImageColumn', () => {
       null,
       null,
       'legacy',
-      'key-poi',
+      null, // any hold: the column is shown to viewers other than the owner
       'key-ok',
       'key-csam',
       null,
@@ -72,7 +72,7 @@ describe('fallbackUserImageColumnOf', () => {
       null,
       null,
       'legacy',
-      'key-poi',
+      null,
       'key-ok',
       'key-csam',
       null,
@@ -166,6 +166,21 @@ describe('fallbackUserImageColumn and the clear', () => {
     const cleared = (await clearHeldUserImages(db, [40, 41, 42, 43])).sort((a, b) => a - b);
     expect(nulledByFallback).toEqual([40, 42]);
     expect(cleared).toEqual(nulledByFallback);
+  });
+
+  // Decision (civitai/civitai#11442): the read hides a picture under any hold, while the clear,
+  // a write nothing undoes, still clears only for the owner-hidden holds. To whoever aligns the two:
+  // a hold that lifts must leave the avatar link in place.
+  it('🔴 hides a picture under another hold without clearing its User.image', async () => {
+    const fallback = await pg.query<{ image: string | null }>(
+      `SELECT ${fallbackUserImageColumn} AS image FROM "User" u WHERE u.id = 4`
+    );
+    expect(fallback.rows[0].image).toBeNull();
+    expect(await clearHeldUserImages(db, [4])).toEqual([]);
+    const stored = await pg.query<{ image: string | null }>(
+      `SELECT image FROM "User" WHERE id = 4`
+    );
+    expect(stored.rows[0].image).toBe('key-poi');
   });
 });
 

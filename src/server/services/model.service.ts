@@ -1060,15 +1060,26 @@ export const getModelsRaw = async ({
 
   // Filter by model permissions
   if (allowCommercialUse && allowCommercialUse.length > 0) {
-    // getEffectiveCommercialUse: a model whose latest published version is on a non-commercial base
-    // allows [None] whatever it stores. Keep in sync with feed-go modelfeed/query.go and v1models/raw.go.
+    // getEffectiveCommercialUse: a model whose card version is on a non-commercial base allows [None]
+    // whatever it stores. The card shows the first published version the version filters below keep
+    // (Public only, baseModels, modelVersionIds). Keep in sync with feed-go modelfeed/query.go and
+    // v1models/raw.go.
     const stored = Prisma.sql`m."allowCommercialUse" && ARRAY[${Prisma.join(
       allowCommercialUse,
       ','
     )}]::"CommercialUse"[]`;
+    const shownVersion = [
+      Prisma.sql`lv."modelId" = m.id AND lv.status = 'Published'::"ModelStatus"`,
+    ];
+    if (hidePrivateModels || publicVersionsOnly)
+      shownVersion.push(Prisma.sql`lv.availability = 'Public'::"Availability"`);
+    if (baseModels?.length)
+      shownVersion.push(Prisma.sql`lv."baseModel" IN (${Prisma.join(baseModels, ',')})`);
+    if (modelVersionIds?.length)
+      shownVersion.push(Prisma.sql`lv.id IN (${Prisma.join(modelVersionIds, ',')})`);
     const nonCommercialBase = Prisma.sql`COALESCE((
         SELECT lv."baseModel" FROM "ModelVersion" lv
-        WHERE lv."modelId" = m.id AND lv.status = 'Published'::"ModelStatus"
+        WHERE ${Prisma.join(shownVersion, ' AND ')}
         ORDER BY lv.index LIMIT 1
       ) = ANY(ARRAY[${Prisma.join(nonCommercialBaseModels, ',')}]::text[]), false)`;
     AND.push(
@@ -2120,6 +2131,9 @@ export const getModelsWithImagesAndModelVersions = async ({
         modelVersionIds,
         imagesPerVersion: 20,
         pending: input.pending,
+        // Mirrors `actsAsModerator(ctx)`: heldViewer is `isSessionOrFullUserKey(ctx)`.
+        ownerSeesHeld: !!heldViewer,
+        asModerator: !!heldViewer && !!user?.isModerator,
         browsingLevel: input.browsingLevel,
         user,
         include: excludedTagIds ? ['tags'] : undefined,

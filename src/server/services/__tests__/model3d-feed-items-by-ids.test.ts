@@ -56,6 +56,7 @@ describe('getModel3DFeedItemsByIds thumbnails restricted by their base model', (
     userId: 5,
     nsfwLevel,
     modelRestricted: true,
+    needsReview: null,
   });
   const thumbnailFor = async (nsfwLevel: number, user?: { id: number }) => {
     r.model3D.findMany.mockResolvedValue([

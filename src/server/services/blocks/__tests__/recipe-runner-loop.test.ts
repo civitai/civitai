@@ -8,6 +8,8 @@ import {
   pipeAuthorizationsFromEnv,
   runKeyFor,
   runRecipeRunnerLoop,
+  STUCK_SUBMITTING_MS,
+  stillShadow,
   verdictFromOutput,
   type RecipeRunnerLoopDeps,
   type SubmitResult,
@@ -96,7 +98,7 @@ function deps(store: Store, over: Partial<RecipeRunnerLoopDeps> = {}, opts: Fake
     linkAttempt: vi.fn(async () => {
       order.push('link');
     }),
-    finalAttempt: vi.fn(async () => null),
+    latestAttempt: vi.fn(async () => null),
     mirrorFinal: vi.fn(async () => {
       order.push('mirror-final');
     }),
@@ -145,6 +147,32 @@ describe('runRecipeRunnerLoop: requesting runs', () => {
     const { d, calls } = deps(store);
     await runRecipeRunnerLoop(d);
     expect(calls.map((c) => (c.fn === 'run-request' ? c.input.report : c.fn))).toEqual([`${R}old`]);
+  });
+
+  it('reads the reports and their bodies once per tick, however many pipes it serves', async () => {
+    const store: Store = {
+      [`${P}spam`]: pipe(),
+      [`${P}scam`]: pipe({ reportType: 'Scam' }),
+      [`${R}r1`]: report(),
+      [`${R}r2`]: report('Scam'),
+    };
+    const { d, calls } = deps(store, { pipeAuthorizations: { spam: 'auth_1', scam: 'auth_2' } });
+    const listIndex = vi.spyOn(d.reader, 'listIndex');
+    const getRecords = vi.spyOn(d.reader, 'getRecords');
+    await runRecipeRunnerLoop(d);
+    expect(calls.map((c) => c.fn === 'run-request' && c.input.ref)).toEqual(['spam:r1', 'scam:r2']);
+    expect(listIndex.mock.calls.filter(([index]) => index === 'reports')).toHaveLength(1);
+    expect(getRecords.mock.calls.filter(([schema]) => schema.includes('recipe-report@'))).toEqual([
+      [expect.any(String), [`${R}r2`, `${R}r1`]],
+    ]);
+  });
+
+  it('reads no run bodies when the runs index fails', async () => {
+    const store: Store = { [`${P}spam`]: pipe(), [`${R}r1`]: report() };
+    const { d } = deps(store, {}, { incompleteRunIndex: true });
+    const getRecords = vi.spyOn(d.reader, 'getRecords');
+    await runRecipeRunnerLoop(d);
+    expect(getRecords.mock.calls.filter(([schema]) => schema.includes('recipe-run@'))).toEqual([]);
   });
 
   it.each([
@@ -282,7 +310,7 @@ describe('runRecipeRunnerLoop: picking up', () => {
       pipeAuthorizations: { spam: 'auth_1', scam: 'auth_2' },
       submit: vi.fn(async (): Promise<SubmitResult> => ({ kind: 'ambiguous' })),
     });
-    await runRecipeRunnerLoop(failing.d);
+    expect(await runRecipeRunnerLoop(failing.d)).toMatchObject({ submitted: 0, skipped: 10 });
     expect(failing.d.submit).toHaveBeenCalledTimes(10);
   });
 
@@ -442,20 +470,20 @@ describe('runRecipeRunnerLoop: runs in flight', () => {
     const { d } = deps(s);
     await runRecipeRunnerLoop(d);
     expect(d.linkAttempt).not.toHaveBeenCalled();
-    expect(d.finalAttempt).not.toHaveBeenCalled();
+    expect(d.latestAttempt).not.toHaveBeenCalled();
   });
 
   it('mirrors an attempt the ledger already holds final, which the reconciler missed', async () => {
     const s: Store = { [`${P}spam`]: pipe(), [`${RUN}u`]: run('spam', 'r0', 'submitted') };
     const { d, order } = deps(s, {
-      finalAttempt: vi.fn(async () => ({
+      latestAttempt: vi.fn(async () => ({
         attemptId: 'rat_1',
         state: 'settled' as const,
         workflowId: 'wf-1',
       })),
     });
     await runRecipeRunnerLoop(d);
-    expect(d.finalAttempt).toHaveBeenCalledWith(ledgerId);
+    expect(d.latestAttempt).toHaveBeenCalledWith(ledgerId);
     expect(d.mirrorFinal).toHaveBeenCalledWith('rat_1', 'settled', 'wf-1');
     expect(order.indexOf('link')).toBeLessThan(order.indexOf('mirror-final'));
   });
@@ -482,13 +510,124 @@ describe('runRecipeRunnerLoop: runs in flight', () => {
     const { d } = deps(s);
     await runRecipeRunnerLoop(d);
     const failing = deps(s, {
-      finalAttempt: vi.fn(async () => {
+      latestAttempt: vi.fn(async () => {
         throw new Error('db down');
       }),
     });
     await expect(runRecipeRunnerLoop(failing.d)).resolves.toBeDefined();
     expect(d.mirrorFinal).not.toHaveBeenCalled();
     expect(failing.d.mirrorFinal).not.toHaveBeenCalled();
+  });
+});
+
+describe('runRecipeRunnerLoop: a run stuck in submitting', () => {
+  const T0 = Date.parse('2026-12-03T00:00:00Z');
+  const at = (ms: number) => new Date(ms).toISOString();
+  const ledgerId = standingRunId('auth_1', runKeyFor(`${RUN}a`));
+
+  /** The platform's side of run-update: it moves the stored run and stamps updatedAt, as run-update@1 does. */
+  const applying = (s: Store, clock: { now: number }) => async (c: RecipeRunsCall) => {
+    if (c.fn === 'run-update') {
+      const prev = s[c.input.run];
+      if (['settled', 'failed', 'refunded'].includes(String(prev.status)))
+        return { kind: 'conflict', status: 409, code: 'run_final' } as RecipeRunsResult;
+      s[c.input.run] = { ...prev, ...c.input, updatedAt: at(clock.now) };
+    }
+    return written;
+  };
+
+  it('fails a run whose tick died between the claim and the submit, once the claim times out', async () => {
+    const s: Store = { [`${P}spam`]: pipe(), [`${R}r0`]: report(), [`${RUN}a`]: run('spam', 'r0') };
+    const clock = { now: T0 };
+    const crashing = deps(s, {
+      call: applying(s, clock),
+      submit: vi.fn(async (): Promise<SubmitResult> => {
+        throw new Error('pod killed');
+      }),
+    });
+    await expect(runRecipeRunnerLoop(crashing.d)).rejects.toThrow('pod killed');
+    expect(s[`${RUN}a`].status).toBe('submitting');
+
+    // The ledger holds no attempt: the submit never reached it.
+    const tick = (now: number) => {
+      clock.now = now;
+      return deps(s, { call: applying(s, clock), now: () => now });
+    };
+    const early = tick(T0 + STUCK_SUBMITTING_MS - 60_000);
+    await runRecipeRunnerLoop(early.d);
+    expect(early.d.latestAttempt).toHaveBeenCalledWith(ledgerId);
+    expect(s[`${RUN}a`].status).toBe('submitting');
+
+    const late = tick(T0 + STUCK_SUBMITTING_MS + 60_000);
+    await runRecipeRunnerLoop(late.d);
+    expect(s[`${RUN}a`]).toMatchObject({ status: 'failed', error: 'submit_not_reached' });
+    // Never resubmitted: the run cannot go back to requested.
+    expect(late.d.submit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['submitted', 'wf-9', { status: 'submitted', workflowId: 'wf-9' }],
+    ['reserved', null, { status: 'unknown' }],
+    ['submitting', null, { status: 'unknown' }],
+    ['unknown', null, { status: 'unknown' }],
+  ] as const)(
+    'gives it the state of a %s attempt, however recent the claim',
+    async (state, workflowId, want) => {
+      const s: Store = {
+        [`${P}spam`]: pipe(),
+        [`${RUN}a`]: run('spam', 'r0', 'submitting', { updatedAt: at(T0) }),
+      };
+      const { d, calls } = deps(s, {
+        now: () => T0,
+        latestAttempt: vi.fn(async () => ({ attemptId: 'rat_1', state, workflowId })),
+      });
+      await runRecipeRunnerLoop(d);
+      expect(calls).toContainEqual({ fn: 'run-update', input: { run: `${RUN}a`, ...want } });
+      expect(d.mirrorFinal).not.toHaveBeenCalled();
+    }
+  );
+
+  it('mirrors a final attempt through the final mirror, not a bare state', async () => {
+    const s: Store = {
+      [`${P}spam`]: pipe(),
+      [`${RUN}a`]: run('spam', 'r0', 'submitting', { updatedAt: at(T0) }),
+    };
+    const { d, calls } = deps(s, {
+      now: () => T0 + 2 * STUCK_SUBMITTING_MS,
+      latestAttempt: vi.fn(async () => ({
+        attemptId: 'rat_1',
+        state: 'refunded' as const,
+        workflowId: null,
+      })),
+    });
+    await runRecipeRunnerLoop(d);
+    expect(d.mirrorFinal).toHaveBeenCalledWith('rat_1', 'refunded', null);
+    expect(calls.filter((c) => c.fn === 'run-update')).toEqual([]);
+  });
+
+  it.each([
+    ['an unknown run with no attempt', run('spam', 'r0', 'unknown', { updatedAt: 't' })],
+    ['a submitting run with no claim time', run('spam', 'r0', 'submitting')],
+  ])('leaves %s alone', async (_name, body) => {
+    const s: Store = { [`${P}spam`]: pipe(), [`${RUN}a`]: body };
+    const { d, calls } = deps(s, { now: () => T0 + 10 * STUCK_SUBMITTING_MS });
+    await runRecipeRunnerLoop(d);
+    expect(calls.filter((c) => c.fn === 'run-update')).toEqual([]);
+  });
+
+  it('fails nothing when the ledger cannot be read', async () => {
+    const s: Store = {
+      [`${P}spam`]: pipe(),
+      [`${RUN}a`]: run('spam', 'r0', 'submitting', { updatedAt: at(T0) }),
+    };
+    const { d, calls } = deps(s, {
+      now: () => T0 + 10 * STUCK_SUBMITTING_MS,
+      latestAttempt: vi.fn(async () => {
+        throw new Error('db down');
+      }),
+    });
+    await runRecipeRunnerLoop(d);
+    expect(calls.filter((c) => c.fn === 'run-update')).toEqual([]);
   });
 });
 
@@ -655,6 +794,14 @@ describe('mirrorFinalAttempt', () => {
     expect(calls.map((c) => c.fn)).toEqual(['run-update', 'verdict-post']);
   });
 
+  it('mirrors a settled attempt whose workflow is gone, without output, instead of retrying it forever', async () => {
+    const { calls, deps } = setup({ urn, charged: 12 });
+    const fetchWorkflow = vi.fn(async (): Promise<Workflow | null> => null);
+    await mirrorFinalFromLedger('att', 'settled', 'wf-1', { fetchWorkflow, mirror: deps });
+    expect(calls.map((c) => c.fn)).toEqual(['run-update']);
+    expect(calls[0].input).toMatchObject({ run: urn, status: 'settled', workflowId: 'wf-1' });
+  });
+
   it.each(['failed', 'refunded'] as const)(
     'still mirrors a %s attempt whose workflow cannot be read: it has no verdict to lose',
     async (state) => {
@@ -678,5 +825,30 @@ describe('mirrorFinalAttempt', () => {
         on: async () => true,
       })
     ).resolves.toBeUndefined();
+  });
+});
+
+describe('stillShadow', () => {
+  const runUrn = `${RUN}a`;
+  const auths = { spam: 'auth_1' };
+
+  it.each([
+    ['in shadow', {}, auths, true],
+    ['live', { mode: 'live' }, auths, false],
+    ['disabled', { enabled: false }, auths, false],
+    ['unlisted', {}, { scam: 'auth_2' }, false],
+  ] as const)('is %s', async (_name, over, authorizations, expected) => {
+    const store: Store = { [`${P}spam`]: pipe(over), [runUrn]: run('spam', 'r0', 'settled') };
+    expect(await stillShadow(runUrn, fakeReader(store), authorizations)).toBe(expected);
+  });
+
+  it('is a no when the read does not return the pipe', async () => {
+    const store: Store = { [runUrn]: run('spam', 'r0', 'settled') };
+    expect(await stillShadow(runUrn, fakeReader(store), auths)).toBe(false);
+  });
+
+  it('is a no when the read does not return the run', async () => {
+    const store: Store = { [`${P}spam`]: pipe() };
+    expect(await stillShadow(runUrn, fakeReader(store), auths)).toBe(false);
   });
 });

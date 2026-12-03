@@ -155,10 +155,11 @@ export const getUserWithProfile = async ({
   const readRow = (db: typeof dbRead | typeof dbWrite) =>
     viaKysely
       ? readUserWithProfileAndPictureGateViaKysely(kyselyMatching(db), { id, username })
-      : // No blockedFor on the Prisma read: the servable-profile-picture extension already gated it.
+      : // No gate fields on the Prisma read: the servable-profile-picture extension already gated it.
         readUserWithProfileViaPrisma(db, { id, username }).then((user) => ({
           user,
           pictureBlockedFor: null,
+          pictureNeedsReview: null,
         }));
 
   const ownView =
@@ -183,7 +184,11 @@ export const getUserWithProfile = async ({
     return row;
   };
 
-  const getUser = async ({ user, pictureBlockedFor }: Awaited<ReturnType<typeof readRow>>) => {
+  const getUser = async ({
+    user,
+    pictureBlockedFor,
+    pictureNeedsReview,
+  }: Awaited<ReturnType<typeof readRow>>) => {
     // Becuase this is a view, it might be slow and we prefer to get the stats in a separate query
     // Ideally, using dbRead.
     const stats = await dbRead.userStat.findFirst({
@@ -260,10 +265,9 @@ export const getUserWithProfile = async ({
           user.profilePicture ??
             (viaKysely ? null : await getProfilePictureOfUser(dbWrite, user.id))
         )
-      : // A held picture is already dropped upstream for every viewer.
-        servableProfilePicture(
+      : servableProfilePicture(
           user.profilePicture,
-          null,
+          pictureNeedsReview,
           await isPictureModelRestricted(user.profilePicture),
           pictureBlockedFor
         );

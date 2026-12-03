@@ -98,6 +98,8 @@ export const RATE_LIMIT_FALLBACK_SCOPES: readonly string[] = [
   'appStorage',
   'article',
   'blockImageUpload',
+  // Free tier only: nothing here charges Buzz.
+  'isThisAi',
   'blocks',
   'commentv3',
   'content',

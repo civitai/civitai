@@ -117,6 +117,7 @@ export const getServerProxySSGHelpers = async (
       req: ctx.req as any,
       domain,
       signal: new AbortController().signal,
+      ssr: true,
       ...getRequestCredential(ctx.req),
     },
     // Phase 2 of the superjson → devalue migration: SSR runs server-side, so its

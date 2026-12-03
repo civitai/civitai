@@ -1090,11 +1090,16 @@ const tagModel = (w) =>
     w
   );
 }
-// `allowCommercialUse`: the stored array, overridden by a non-commercial base on the latest
-// published version ([None] adds those models; any other value drops them).
+// `allowCommercialUse`: the stored array, overridden by a non-commercial base on the version the
+// card shows ([None] adds those models; any other value drops them).
 for (const [name, query] of [
   ['list-filter-commercial-use', 'allowCommercialUse=Image&allowCommercialUse=Sell&limit=5'],
   ['list-filter-commercial-use-none', 'allowCommercialUse=None&limit=5'],
+  // The version filters narrow which version's base counts.
+  [
+    'list-filter-commercial-use-versions',
+    'allowCommercialUse=Sell&baseModels=SDXL%201.0&baseModels=Pony&modelVersionIds=6402,6403&limit=5',
+  ],
 ]) {
   const w = baseWorld();
   tagModel(w);
@@ -1142,7 +1147,7 @@ function redisEntries(w) {
   }
   for (const [id, v] of Object.entries(w.users)) record('packed:caches:basic-users', id, v);
   for (const [id, v] of Object.entries(w.profilePictures))
-    record('packed:caches:profile-pictures:v4', id, v);
+    record('packed:caches:profile-pictures:v5', id, v);
   for (const [id, v] of Object.entries(w.paidAccess))
     record('packed:caches:paid-access:ModelVersion', id, v);
   for (const [id, v] of Object.entries(w.images))

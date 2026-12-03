@@ -6,7 +6,6 @@ import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { RUNNER_TOKEN_LIFETIME_SECONDS } from '~/server/services/block-token.service';
 import {
   alarmStaleUnknownAttempts,
-  getWorkflowOrNull,
   ledgerAlarm as alarm,
   reconcileSubmittedAttempts,
   UNKNOWN_ALARM_MS,
@@ -45,7 +44,12 @@ export interface RunnerReconcileDeps {
 }
 
 const liveDeps: RunnerReconcileDeps = {
-  getWorkflow: getWorkflowOrNull,
+  getWorkflow: async (workflowId) => {
+    const { readWorkflowOrNull } = await import(
+      '~/server/services/blocks/recipe-runner-loop.service'
+    );
+    return readWorkflowOrNull(workflowId);
+  },
   cancelWorkflow: async (workflowId) =>
     cancelWorkflow({ workflowId, client: internalOrchestratorClient, throwOnError: true }),
   markWorkflowStatus: async (workflowId, status) => {
@@ -104,10 +108,14 @@ export async function reconcileRunnerAttempts(
         } else {
           alarm('runner-reconcile-no-reservation', { attemptId: row.attemptId });
         }
-        // A failed mirror must not fail the batch (the loop retries it).
-        await deps
-          .mirrorFinal?.(row.attemptId, to, workflow)
-          .catch((error) => alarm('runner-reconcile-mirror', { attemptId: row.attemptId }, error));
+        // A failed mirror must not fail the batch (the loop retries it). An attempt with no
+        // recipe-run has nothing to mirror, so it costs no read.
+        if (row.pdRunUrn)
+          await deps
+            .mirrorFinal?.(row.attemptId, to, workflow)
+            .catch((error) =>
+              alarm('runner-reconcile-mirror', { attemptId: row.attemptId }, error)
+            );
       },
     },
     now,

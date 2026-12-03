@@ -243,6 +243,10 @@ export function versionOptions(
   ];
 }
 
+/** Custom appears for this card only under Kohya: AI Toolkit trains it on the official base alone. */
+export const customOnlyOnKohya = (card: ModelCard): boolean =>
+  !allowsCustomBase(card) && cardSupportsKohya(card);
+
 /** A run on the card's first version the viewer can see (`enabledFlags` omitted → `versions[0]`),
  *  skipping a version that is down when `status` is given and another one is up. */
 export function newRun(
@@ -354,13 +358,27 @@ export function setVerdicts(images: Img[], verdicts: Record<string, boolean> | u
   return changed;
 }
 
-/** Apply a v2 rating answer: set its verdicts on `images` in place, and return Review's count unless
- *  the answer says Review should keep its own (null). */
+/** Set each upload rating the server read (X-NSFW-Level) on the image it names, in place like
+ *  `setVerdicts`, so the Data step counts the images the server's mature count did. */
+export function setLevels(images: Img[], levels: Record<string, string> | undefined) {
+  for (const img of images) {
+    const level = img.blobId !== undefined ? levels?.[img.blobId] : undefined;
+    if (typeof level === 'string') img.nsfwLevel = level;
+  }
+}
+
+/** Apply a v2 rating answer: set its verdicts and upload ratings on `images` in place, and return
+ *  Review's count unless the answer says Review should keep its own (null). */
 export function applyRatingAnswer(
   images: Img[],
-  answer: { matureCount: number | null; verdicts?: Record<string, boolean> }
+  answer: {
+    matureCount: number | null;
+    verdicts?: Record<string, boolean>;
+    levels?: Record<string, string>;
+  }
 ): number | undefined {
   setVerdicts(images, answer.verdicts);
+  setLevels(images, answer.levels);
   return answer.matureCount ?? undefined;
 }
 
@@ -793,8 +811,10 @@ function cardBaseQuote(prices: Record<string, number>, cardType: string): number
 export function cardFromPrice(
   prices: Record<string, number>,
   cardType: string,
-  enabledFlags?: ReadonlySet<string>
+  enabledFlags?: ReadonlySet<string>,
+  engine?: string
 ): number | null {
+  if (engine === 'kohya') return prices[`kohya:${cardType}`] ?? null;
   const card = cardByType(cardType);
   const first = card && visibleVersions(card, enabledFlags)[0];
   if (card && first && first !== card.versions[0])
@@ -804,7 +824,7 @@ export function cardFromPrice(
 
 /** One run's "from" quote: its own version's, where the sweep quoted it, else the card's. */
 export function runFromPrice(prices: Record<string, number>, run: Run): number | null {
-  if (runEngine(run) === 'kohya') return prices[`kohya:${run.cardType}`] ?? null;
+  if (runEngine(run) === 'kohya') return cardFromPrice(prices, run.cardType, undefined, 'kohya');
   const card = cardByType(run.cardType);
   const own =
     card && run.versionKey !== card.versions[0]?.key
