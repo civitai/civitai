@@ -14,7 +14,7 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { getUserBannedAtByUsername } from '~/server/services/user-banned-at.service';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { formatDate } from '~/utils/date-helpers';
-import { sortDomainLinks } from '~/utils/domain-link';
+import { getDomainLinkHost, sortDomainLinks } from '~/utils/domain-link';
 import { trpc } from '~/utils/trpc';
 
 export const getServerSideProps = createServerSideProps({
@@ -34,14 +34,6 @@ export const getServerSideProps = createServerSideProps({
     if (profile?.id) await ssg?.userProfile.about.prefetch({ userId: profile.id });
   },
 });
-
-function hostLabel(url: string) {
-  try {
-    return new URL(url).host.replace(/^www\./, '');
-  } catch {
-    return url;
-  }
-}
 
 function UserAboutPage() {
   const router = useRouter();
@@ -107,7 +99,7 @@ function UserAboutPage() {
             <Group key={index} gap="sm" wrap="nowrap">
               <DomainIcon domain={link.domain} size={20} />
               <Anchor href={link.url} target="_blank" rel="nofollow noreferrer" size="sm" truncate>
-                {hostLabel(link.url)}
+                {getDomainLinkHost(link.url) ?? link.url}
               </Anchor>
             </Group>
           ))}

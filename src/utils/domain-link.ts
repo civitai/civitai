@@ -61,15 +61,21 @@ const domainDisplayNames: Record<DomainLink, string> = {
   linkedin: 'LinkedIn',
 };
 
+/** A link's hostname without `www.`, e.g. "example.com"; null when the URL doesn't parse. */
+export function getDomainLinkHost(url: string): string | null {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return null;
+  }
+}
+
 /** Accessible label for an external creator link icon, e.g. "Discord profile" or "example.com profile". */
 export function getDomainLinkLabel(link: { url: string; domain?: DomainLink }): string {
   const domain = link.domain ?? getDomainLinkType(link.url);
   if (domain) return `${domainDisplayNames[domain]} profile`;
-  try {
-    return `${new URL(link.url).hostname.replace(/^www\./, '')} profile`;
-  } catch {
-    return 'External profile link';
-  }
+  const host = getDomainLinkHost(link.url);
+  return host ? `${host} profile` : 'External profile link';
 }
 
 export function sortDomainLinks<T extends { url: string }>(links: T[]) {
