@@ -98,7 +98,7 @@ export const RATE_LIMIT_FALLBACK_SCOPES: readonly string[] = [
   'appStorage',
   'article',
   'blockImageUpload',
-  // checkWatermark / watermarkStatus: free-tier watermark checks of a consumer blob the viewer names.
+  // checkWatermark / watermarkStatus: free tier only, so nothing here charges Buzz.
   'isThisAi',
   'blocks',
   'commentv3',

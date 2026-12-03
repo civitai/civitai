@@ -194,7 +194,9 @@ export default function IsThisAiPage() {
               result={markResult}
               timedOut={timedOut}
               credentials={c2pa?.status === 'done' ? c2pa.result.credentials : undefined}
-              c2paSettled={c2pa?.status === 'done' || c2pa?.status === 'skipped'}
+              c2paSettled={
+                c2pa?.status === 'done' || c2pa?.status === 'skipped' || c2pa?.status === 'error'
+              }
             />
           )}
           <Text size="sm" c="dimmed">

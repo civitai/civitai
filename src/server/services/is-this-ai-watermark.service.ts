@@ -115,6 +115,8 @@ async function readBlobBytes(blobId: string, start: number, length: number) {
       chunks.push(value);
       received += value.length;
     }
+  } catch {
+    return null;
   } finally {
     await reader.cancel().catch(() => undefined);
   }
@@ -143,9 +145,12 @@ type Gate = 'clear' | 'pending' | 'refused';
 async function scanGate(record: CheckRecord): Promise<Gate> {
   if (MP3_KEY.test(record.blobId)) return (await isMp3Audio(record.blobId)) ? 'clear' : 'refused';
   const blob = await readBlobState(record.blobId);
-  if (blob.verdict === 'pending')
-    return Date.now() - record.createdAt > WATERMARK_CHECK_SCAN_TIMEOUT_MS ? 'refused' : 'pending';
-  return blob.blockedReason ? 'refused' : 'clear';
+  if (blob.blockedReason) return 'refused';
+  // `na` (or no level) means the scan never rated the blob: not a verdict, so it waits like one
+  // still being scanned.
+  const level = blob.verdict === 'rated' ? blob.nsfwLevel?.trim().toLowerCase() : undefined;
+  if (level && level !== 'na') return 'clear';
+  return Date.now() - record.createdAt > WATERMARK_CHECK_SCAN_TIMEOUT_MS ? 'refused' : 'pending';
 }
 
 function submitFailure(error: unknown): Terminal {
@@ -160,8 +165,7 @@ async function submitCheck(record: CheckRecord, checkId: string, token: string) 
     body: {
       // The orchestrator documents free-tier steps as costing no Buzz, against a per-user quota.
       tier: 'free',
-      // The orchestrator dedupes on (user, externalId), so a retried submit should find the same
-      // workflow and a new check after a failure starts a new one. It allows only [A-Za-z0-9_-].
+      // The orchestrator dedupes on (user, externalId) and allows only [A-Za-z0-9_-].
       externalId: `${WATERMARK_CHECK_TAG}-${checkId}`,
       tags: [WATERMARK_CHECK_TAG],
       currencies: [],
@@ -210,9 +214,9 @@ async function finish(
   const writes: Promise<unknown>[] = [
     redis.packed.set(recordKey(checkId), record, { EX: secondsLeft(record.createdAt) }),
   ];
-  // A check that could not answer is not reused, so trying again starts a new one.
-  if (result.status !== 'done' && result.status !== 'refused')
-    writes.push(redis.del(refKey(record.userId, record.blobId)));
+  // Only an answer is reused. Every other end drops the ref alike, so a retry's check id never
+  // says whether the scan refused the file.
+  if (result.status !== 'done') writes.push(redis.del(refKey(record.userId, record.blobId)));
   await Promise.all(writes);
   await afterWatermarkCheck(record);
   logToAxiom({

@@ -37,6 +37,8 @@ const workflow = { status: 'processing', output: undefined as unknown };
 
 const verdictHeaders = {
   clean: { 'X-NSFW-Level': 'PG', 'X-Blocked-Reason': 'none', Location: `${ORCH}/content/x` },
+  // The scan never rated it.
+  unrated: { 'X-NSFW-Level': 'NA', 'X-Blocked-Reason': 'none', Location: `${ORCH}/content/x` },
   blocked: {
     'X-NSFW-Level': 'X',
     'X-Blocked-Reason': 'SomeReason',
@@ -174,6 +176,20 @@ describe('the scan gate', () => {
     expect(submitted).toHaveLength(0);
   });
 
+  it('never submits a blob the scan did not rate, and refuses it once the scan times out', async () => {
+    routes.head = headWith(verdictHeaders.unrated);
+    const check = await poll('jpg');
+    expect(await check.status()).toEqual({ status: 'pending' });
+
+    vi.useFakeTimers({ now: Date.now() + WATERMARK_CHECK_SCAN_TIMEOUT_MS + 1000 });
+    try {
+      expect(await check.status()).toEqual({ status: 'cannot_check' });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(submitted).toHaveLength(0);
+  });
+
   it('refuses a file the check does not offer before reading anything', async () => {
     await expect(
       startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('wav') })
@@ -191,6 +207,19 @@ describe('MP3, which is never scanned', () => {
 
   it('refuses an ID3 tag followed by something that is not audio', async () => {
     routes.bytes = rangeResponse(audioBytes(JPEG));
+    const check = await poll('mp3');
+    expect(await check.status()).toEqual({ status: 'cannot_check' });
+    expect(submitted).toHaveLength(0);
+  });
+
+  it('refuses, rather than failing, when the bytes stop mid-read', async () => {
+    routes.bytes = () =>
+      new Response(
+        new ReadableStream({
+          pull: (controller) => controller.error(new Error('connection reset')),
+        }),
+        { status: 206 }
+      );
     const check = await poll('mp3');
     expect(await check.status()).toEqual({ status: 'cannot_check' });
     expect(submitted).toHaveLength(0);
@@ -277,6 +306,14 @@ describe('a check that could not answer', () => {
     expect(await check.status()).toEqual({ status: 'cannot_check' });
     const retry = await startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('jpg') });
     expect(retry.checkId).not.toBe(check.checkId);
+  });
+
+  it('gives a retry a new check whether the scan refused the file or the check failed', async () => {
+    routes.head = headWith(verdictHeaders.blocked);
+    const refused = await poll('png');
+    expect(await refused.status()).toEqual({ status: 'cannot_check' });
+    const retry = await startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('png') });
+    expect(retry.checkId).not.toBe(refused.checkId);
   });
 });
 
