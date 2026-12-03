@@ -3,6 +3,7 @@ import * as OrchestrationClient from '@civitai/orchestration-client';
 import type { NextApiRequest } from 'next';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { envMock } from '~/__tests__/mocks/env.mock';
+import { logToAxiom } from '~/server/logging/client';
 import { isThisAiRouter } from '~/server/routers/is-this-ai.router';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -385,6 +386,28 @@ describe('the submit', () => {
     expect(new Set(submitted.map((body) => body.externalId)).size).toBe(1);
   });
 
+  it('ends a check whose submit is still busy at the scan timeout', async () => {
+    routes.submitStatus = 429;
+    const check = await poll('jpg');
+    expect(await check.status()).toEqual({ status: 'pending' });
+    vi.useFakeTimers({ now: Date.now() + WATERMARK_CHECK_SCAN_TIMEOUT_MS + 1000 });
+    try {
+      expect(await check.status()).toEqual({ status: 'cannot_check' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('submits again, with the same externalId, when the workflow exists but was not returned', async () => {
+    routes.submitStatus = 409;
+    const check = await poll('jpg');
+    expect(await check.status()).toEqual({ status: 'pending' });
+    routes.submitStatus = undefined;
+    expect(await check.status()).toEqual({ status: 'pending' });
+    expect(submitted).toHaveLength(2);
+    expect(submitted[1].externalId).toBe(submitted[0].externalId);
+  });
+
   it('submits again on the next poll when the queue is busy', async () => {
     routes.submitStatus = 429;
     const check = await poll('jpg');
@@ -417,10 +440,21 @@ describe('the daily cap', () => {
       Array.from({ length: n }, () => Date.now() - 60_000) as never
     );
 
-  it('answers quota past the cap and submits nothing', async () => {
-    usedToday(WATERMARK_CHECK_DAILY_LIMIT);
+  it("answers quota past the user's cap, submits nothing and leaves the site's checks alone", async () => {
+    const recent = (n: number) => Array.from({ length: n }, () => Date.now() - 60_000);
+    redisMock.redis.packed.hGet.mockImplementation((async (key: string) =>
+      key.includes('isThisAi:global') ? recent(0) : recent(WATERMARK_CHECK_DAILY_LIMIT)) as never);
+    const siteClaims = () =>
+      redisMock.redis.eval.mock.calls.filter(([, opts]) =>
+        String((opts as { keys?: string[] })?.keys?.[0]).includes('isThisAi:global')
+      ).length;
+    const before = siteClaims();
     expect(await (await poll('jpg')).status()).toEqual({ status: 'quota' });
     expect(submitted).toHaveLength(0);
+    expect(siteClaims()).toBe(before);
+    expect(vi.mocked(logToAxiom)).toHaveBeenLastCalledWith(
+      expect.objectContaining({ payload: { outcome: 'quota:user' } })
+    );
   });
 
   it("answers quota once the site's cap is reached, though the user is under theirs", async () => {
@@ -436,6 +470,10 @@ describe('the daily cap', () => {
     const before = userClaims();
     expect(await (await poll('jpg')).status()).toEqual({ status: 'quota' });
     expect(submitted).toHaveLength(0);
+    // A day the site's ceiling ran out is its own outcome, not the user's cap.
+    expect(vi.mocked(logToAxiom)).toHaveBeenLastCalledWith(
+      expect.objectContaining({ payload: { outcome: 'quota:site' } })
+    );
     // The user's slot is claimed, then given back: the site's refusal costs the user nothing.
     expect(userClaims()).toBe(before + 2);
   });

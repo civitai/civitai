@@ -29,7 +29,7 @@ export const WATERMARK_CHECK_TAG = 'is-this-ai';
 export const WATERMARK_CHECK_DAILY_LIMIT = 100;
 /** New checks across the site per 24 hours: the system account's ceiling. */
 export const WATERMARK_CHECK_GLOBAL_DAILY_LIMIT = 5000;
-// Every user draws from one bucket: the rate-limit engine keys a bucket by user id.
+// The rate-limit engine keys a bucket by user id, so one shared id makes one site-wide bucket.
 const GLOBAL_BUCKET_USER = { id: 0 } as SessionUser;
 
 /** The blob key ends in an extension the orchestrator takes from the declared type. */
@@ -54,12 +54,14 @@ type Terminal =
   | { status: 'done'; found: boolean }
   | { status: 'refused' }
   | { status: 'unavailable' }
-  | { status: 'quota' };
+  // Which cap refused, for the outcome log only.
+  | { status: 'quota'; cap: 'user' | 'site' };
 
 function toStatus(result: Terminal): WatermarkCheckStatus {
-  return result.status === 'refused' || result.status === 'unavailable'
-    ? { status: 'cannot_check' }
-    : result;
+  if (result.status === 'refused' || result.status === 'unavailable')
+    return { status: 'cannot_check' };
+  if (result.status === 'quota') return { status: 'quota' };
+  return result;
 }
 
 /** Ids only, never the blob's URL or anything the scan said. */
@@ -90,18 +92,29 @@ const claimDailyBucket = (keyName: string, limit: number, user: SessionUser, req
 
 /**
  * Counts one daily check, against the user's cap and the site's, before anything is submitted.
- * Never refunded once both admit: a failed submit still costs the system account. The scope is
- * fail-closed, so an unreadable store refuses.
+ * Never refunded once both admit: a failed submit still costs the system account. An unreadable
+ * store refuses.
  */
-async function claimDailyCheck(userId: number, req: NextApiRequest) {
+async function claimDailyCheck(
+  userId: number,
+  req: NextApiRequest
+): Promise<'user' | 'site' | undefined> {
+  const atCap = (error: unknown) =>
+    error instanceof TRPCError && error.code === 'TOO_MANY_REQUESTS';
   // The user's own cap first, so a user at it cannot use up the site's. Only the id, so
   // moderators are counted too.
-  const user = await claimDailyBucket(
-    'isThisAi:daily-check',
-    WATERMARK_CHECK_DAILY_LIMIT,
-    { id: userId } as SessionUser,
-    req
-  );
+  let user;
+  try {
+    user = await claimDailyBucket(
+      'isThisAi:daily-check',
+      WATERMARK_CHECK_DAILY_LIMIT,
+      { id: userId } as SessionUser,
+      req
+    );
+  } catch (error) {
+    if (atCap(error)) return 'user';
+    throw error;
+  }
   try {
     const site = await claimDailyBucket(
       'isThisAi:global',
@@ -113,6 +126,7 @@ async function claimDailyCheck(userId: number, req: NextApiRequest) {
   } catch (error) {
     // Nothing ran, so the site's refusal does not cost the user a check.
     await user.refund();
+    if (atCap(error)) return 'site';
     throw error;
   }
   await user();
@@ -136,13 +150,8 @@ export async function startWatermarkCheck({
   if (existing && (await redis.packed.get<CheckRecord>(recordKey(existing))))
     return { checkId: existing };
 
-  let result: Terminal | undefined;
-  try {
-    await claimDailyCheck(userId, req);
-  } catch (error) {
-    if (!(error instanceof TRPCError && error.code === 'TOO_MANY_REQUESTS')) throw error;
-    result = { status: 'quota' };
-  }
+  const cap = await claimDailyCheck(userId, req);
+  const result: Terminal | undefined = cap ? { status: 'quota', cap } : undefined;
 
   const checkId = randomUUID();
   const record: CheckRecord = { userId, blobId, createdAt: Date.now() };
@@ -217,12 +226,12 @@ async function scanGate(record: CheckRecord): Promise<Gate> {
   return Date.now() - record.createdAt > WATERMARK_CHECK_SCAN_TIMEOUT_MS ? 'refused' : 'pending';
 }
 
-// The submit runs inside a status poll, so it is bounded like any real submit.
+// The submit runs inside a status poll, which must not hang on a slow orchestrator.
 const SUBMIT_BOUNDS = { perAttemptTimeoutMs: 15_000, deadlineMs: 20_000 };
 
 /**
  * Submitted as the site's system account, which pays; the user's own Buzz is never touched.
- * `retry` is a busy queue or a submit that timed out: the next poll submits again.
+ * `retry` is a busy queue (429), a workflow that exists but was not returned (409), or no response.
  */
 async function submitCheck(record: CheckRecord, checkId: string) {
   const { data, response } = await submitWorkflowWithRetry(
@@ -244,7 +253,8 @@ async function submitCheck(record: CheckRecord, checkId: string) {
     SUBMIT_BOUNDS
   );
   if (data?.id) return data.id;
-  return !response || response.status === 429 ? 'retry' : undefined;
+  // 409: the orchestrator holds a workflow for this externalId but could not return it.
+  return !response || response.status === 429 || response.status === 409 ? 'retry' : undefined;
 }
 
 type DetectionOutput = { detected?: boolean };
@@ -286,6 +296,13 @@ async function readResult(workflowId: string): Promise<Terminal | { status: 'pen
 /** Deletion hook, a no-op for now. Blobs are keyed by content hash, so one blob can be another user's file too. */
 const afterWatermarkCheck: (record: CheckRecord) => Promise<void> = async () => undefined;
 
+/** The Axiom outcome: `quota:site` is a day the site-wide ceiling ran out. */
+function outcomeOf(result: Terminal) {
+  if (result.status === 'done') return `found:${result.found}`;
+  if (result.status === 'quota') return `quota:${result.cap}`;
+  return result.status;
+}
+
 async function finish(
   checkId: string,
   record: CheckRecord,
@@ -305,7 +322,7 @@ async function finish(
     name: 'is-this-ai-watermark-check',
     userId: record.userId,
     workflowId: record.workflowId,
-    payload: { outcome: result.status === 'done' ? `found:${result.found}` : result.status },
+    payload: { outcome: outcomeOf(result) },
   });
   return toStatus(result);
 }
