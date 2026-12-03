@@ -1079,6 +1079,14 @@ export async function assertCatalogMayEdit(id: number, fields: string[]) {
     );
 }
 
+/** `data` with the `unset` keys dropped and `set` merged in key by key, so keys a caller never sent survive. */
+export const mergedCosmeticDataSql = (
+  data: Prisma.Sql,
+  set: Record<string, unknown>,
+  unset: string[]
+) => Prisma.sql`(CASE WHEN jsonb_typeof(${data}) = 'object' THEN ${data} ELSE '{}'::jsonb END
+  - ${unset}::text[]) || ${JSON.stringify(set)}::jsonb`;
+
 /**
  * The update behind the REST `cosmetic.update` and `upsertCosmetic`. A `data` it is given merges into
  * the stored one key by key, and `unsetData` drops keys, so keys the caller never sent survive.
@@ -1116,8 +1124,7 @@ export async function updateCosmetic({
     if (touchesData)
       await tx.$queryRaw`
         UPDATE "Cosmetic"
-        SET data = (CASE WHEN jsonb_typeof(data) = 'object' THEN data ELSE '{}'::jsonb END
-          - ${unsetData}::text[]) || ${JSON.stringify(set)}::jsonb
+        SET data = ${mergedCosmeticDataSql(Prisma.raw('data'), set, unsetData)}
         WHERE id = ${id}
         RETURNING id
       `;

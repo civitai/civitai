@@ -1,5 +1,6 @@
 import { CosmeticType, CosmeticEntity } from '~/shared/utils/prisma/enums';
 import * as z from 'zod';
+import { HEX_COLOR } from '~/components/CreatorCard/card-glow';
 import { paginationSchema } from '~/server/schema/base.schema';
 import { STICKER_TOPUP_MAX_QUANTITY } from '~/shared/utils/sticker-token';
 import { stickerPlacementRatings } from '~/shared/constants/cosmetic-flags.constants';
@@ -122,10 +123,7 @@ export const getSearchEventDecorationsSchema = getViewerEventDecorationsSchema.e
 });
 
 const imageKeySchema = z.string().trim().min(1).max(200);
-const hexColorSchema = z
-  .string()
-  .trim()
-  .regex(/^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i, 'A hex colour, such as #22b8cf');
+const hexColorSchema = z.string().trim().regex(HEX_COLOR, 'A hex colour, such as #22b8cf');
 
 // A CSS frame's gradient is set as a custom property that a stylesheet paints as the background, so
 // it may name gradients, colours, angles, positions and sizes, and nothing that fetches (`url()`,

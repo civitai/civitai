@@ -1,4 +1,4 @@
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { isEqual } from 'lodash-es';
 import type { Tracker } from '~/server/clickhouse/client';
 import { dbWrite } from '~/server/db/client';
@@ -11,6 +11,7 @@ import {
 import {
   asObject,
   assertCatalogMayEdit,
+  mergedCosmeticDataSql,
   validateStickerCosmetic,
 } from '~/server/services/cosmetic.service';
 import { assertCosmeticArtworkUpload } from '~/server/services/creator-shop.service';
@@ -99,8 +100,7 @@ export async function patchCosmetic(
   const [updated] = await dbWrite.$queryRaw<Row[]>`
     UPDATE "Cosmetic" c
     SET data = CASE WHEN ${touchesData}
-          THEN (CASE WHEN jsonb_typeof(c.data) = 'object' THEN c.data ELSE '{}'::jsonb END
-            - ${unset}::text[]) || ${JSON.stringify(set)}::jsonb
+          THEN ${mergedCosmeticDataSql(Prisma.raw('c.data'), set, unset)}
           ELSE c.data END,
         name = COALESCE(${fields.name ?? null}, c.name),
         description = CASE WHEN ${fields.description !== undefined}

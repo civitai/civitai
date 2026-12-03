@@ -126,7 +126,7 @@ describe('merging an edit into stored data', () => {
     expect((await row(1)).data).toEqual({ url: 'k', animated: false });
   });
 
-  // The schema already refuses a ContentDecoration key; this is the statement's own check.
+  // The schema refuses `fit`, which no type edits here; this is the statement's own check.
   it("an event hat's data is not written, even past the schema", async () => {
     const hat = { type: 'hat', event: 'birthday2026', url: 'hat.png', fit: { tilt: 3 } };
     await seed({ id: 1, type: 'ContentDecoration', data: hat });
