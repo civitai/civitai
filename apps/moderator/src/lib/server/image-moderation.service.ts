@@ -21,6 +21,7 @@ import {
   recordLikenessRequest,
   recordModActivity,
 } from './mod-activity';
+import { MINOR_CLEARED_ACTIVITY, MINOR_KEPT_ACTIVITY } from '@civitai/shared/minor-review-activity';
 import { syncSearchIndex } from './search-index';
 import { upsertTagsOnImageNew } from './tags-on-image.service';
 import {
@@ -550,7 +551,7 @@ async function acceptImageUnder(
       userId,
       entityType: 'image',
       entityId: imageId,
-      activity: updated.wasMinor && !updated.minor ? 'clearMinor' : 'minorQueueAccept',
+      activity: updated.wasMinor && !updated.minor ? MINOR_CLEARED_ACTIVITY : MINOR_KEPT_ACTIVITY,
     });
 
   await applyAcceptSideEffects(img, imageId, userId);

@@ -15,6 +15,10 @@ import {
 } from './csam-queue-set-aside';
 import { outOfCsamQueuePending as outOfPending } from '@civitai/db-queries/csam-queue';
 import { pendingDeleteQueued } from '@civitai/db-queries/pending-deletes';
+import {
+  MINOR_RULED_ACTIVITIES,
+  OWNER_MINOR_REVIEW_ACTIVITY,
+} from '@civitai/shared/minor-review-activity';
 import type { MediaType } from '$lib/media/edge-url';
 import { FLAG_KEPT_THROUGH_BLOCK, type ImageReviewType } from '$lib/image-review';
 import { DEFAULT_REPORT_REASONS } from '$lib/reports';
@@ -141,17 +145,17 @@ export async function getImageReviewQueue({
       sql<string | null>`i.metadata ->> 'ruleReason'`.as('ruleReason'),
       sql<number | null>`(i.metadata ->> 'ruleId')::int`.as('ruleId'),
       sql<boolean | null>`(i.metadata ->> 'profilePicture')::boolean`.as('profilePicture'),
-      // A minor-queue accept always logs minorQueueAccept or clearMinor, so a request newer than
-      // both is one no moderator has ruled on yet. Only the minor queue takes these requests.
+      // A minor-queue accept always logs a ruling, so a request newer than every ruling is one no
+      // moderator has ruled on yet. Only the minor queue takes these requests.
       (needsReview === 'minor'
         ? sql<boolean>`EXISTS (
         SELECT 1 FROM "ModActivity" req
         WHERE req."entityType" = 'image' AND req."entityId" = i.id
-          AND req.activity = 'requestMinorReview'
+          AND req.activity = ${OWNER_MINOR_REVIEW_ACTIVITY}
           AND NOT EXISTS (
             SELECT 1 FROM "ModActivity" ruled
             WHERE ruled."entityType" = 'image' AND ruled."entityId" = i.id
-              AND ruled.activity IN ('minorQueueAccept', 'clearMinor')
+              AND ruled.activity = ANY(${[...MINOR_RULED_ACTIVITIES]}::text[])
               AND ruled."createdAt" >= req."createdAt"
           )
       )`

@@ -7,8 +7,8 @@ import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 
 // Policy: an owner may flag their own image as showing a minor and ask a moderator to review the
-// flag; only a moderator clears it. A flag on an image
-// rated above PG-13 also sends it to the minor review queue (the minor = S0 rule).
+// flag; only a moderator clears it. A flag on an image rated above PG-13 also sends it to the minor
+// review queue (the minor = S0 rule).
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -67,6 +67,20 @@ const log = async () =>
       `SELECT "userId", activity, details FROM "ModActivity" WHERE "entityId" = ${IMAGE} ORDER BY id`
     )
   ).rows;
+/** Rows the owner logged in the last hour on other images: `queued` of them sent an image to the queue. */
+const ownerLogged = (queued: { activity: string; queued: boolean }[]) =>
+  holder.db.exec(
+    queued
+      .map(
+        (r, i) => `INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details,
+          "createdAt") VALUES (${OWNER}, 'image', '${r.activity}', ${1000 + i},
+          '{"by":"owner","queued":${r.queued}}', now() - interval '1 hour')`
+      )
+      .join(';')
+  );
+const queuedRows = (activity: string, n: number) =>
+  Array.from({ length: n }, () => ({ activity, queued: true }));
+
 const code = (p: Promise<unknown>) =>
   p.then(
     () => 'ok',
@@ -81,7 +95,7 @@ describe('owner flags their image as minor', () => {
     });
     expect(await image()).toEqual({ minor: true, needsReview: null });
     expect(await log()).toEqual([
-      { userId: OWNER, activity: 'minor:true', details: { by: 'owner' } },
+      { userId: OWNER, activity: 'minor:true', details: { by: 'owner', queued: false } },
     ]);
   });
 
@@ -174,7 +188,7 @@ describe('owner requests a review of the minor flag', () => {
     await requestImageMinorReview({ imageId: IMAGE, userId: OWNER });
     expect(await image()).toEqual({ minor: true, needsReview: 'minor' });
     expect(await log()).toEqual([
-      { userId: OWNER, activity: 'requestMinorReview', details: { by: 'owner' } },
+      { userId: OWNER, activity: 'requestMinorReview', details: { by: 'owner', queued: true } },
     ]);
   });
 
@@ -242,6 +256,98 @@ describe('owner requests a review of the minor flag', () => {
     await kept(8);
     await expect(requestImageMinorReview({ imageId: IMAGE, userId: OWNER })).resolves.toEqual({
       requested: true,
+    });
+  });
+});
+
+// Policy: a moderator's clear also blocks a re-request for 7 days, and every refusal reads the same,
+// so an owner cannot tell a withheld image from one in its cooldown.
+describe('owner review request after a moderator ruling', () => {
+  it('refuses flag-then-request within 7 days of a moderator clearing the flag', async () => {
+    await seed({ nsfwLevel: 8 });
+    await holder.db.exec(`INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId",
+      "createdAt") VALUES (5, 'image', 'clearMinor', ${IMAGE}, now() - interval '2 days')`);
+    await expect(ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER })).resolves.toEqual({
+      flagged: true,
+      queued: false,
+    });
+    expect(await code(requestImageMinorReview({ imageId: IMAGE, userId: OWNER }))).toBe(
+      'BAD_REQUEST'
+    );
+    expect(await image()).toEqual({ minor: true, needsReview: null });
+  });
+
+  it('answers a withheld image exactly as it answers one in its cooldown', async () => {
+    const answer = async () => ({
+      state: await getOwnerMinorReviewState({ imageId: IMAGE, userId: OWNER }),
+      refusal: await requestImageMinorReview({ imageId: IMAGE, userId: OWNER }).catch(
+        (e: TRPCError) => ({ code: e.code, message: e.message })
+      ),
+    });
+    await seed({ minor: true });
+    await holder.db.exec(withholdImageSql(IMAGE));
+    const withheld = await answer();
+
+    await seed({ minor: true });
+    await holder.db.exec(`INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId")
+      VALUES (5, 'image', 'minorQueueAccept', ${IMAGE})`);
+    const coolingDown = await answer();
+
+    expect(withheld.state).toEqual({ canRequest: false });
+    expect(withheld.refusal).toEqual({ code: 'BAD_REQUEST', message: expect.any(String) });
+    expect(withheld).toEqual(coolingDown);
+  });
+});
+
+// Policy: flags that queue and review requests share one daily queue budget (the review-request
+// cap). Once it is spent a flag still sets, but nothing more from this owner enters the queue.
+describe("an owner's daily minor-queue budget", () => {
+  const LIMIT = 5;
+  const spent = [...queuedRows('requestMinorReview', 3), ...queuedRows('minor:true', 2)];
+
+  it('logs whether a flag queued the image, so the budget can count it', async () => {
+    await seed({ nsfwLevel: 8 });
+    await ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER });
+    expect(await log()).toEqual([
+      { userId: OWNER, activity: 'minor:true', details: { by: 'owner', queued: true } },
+    ]);
+  });
+
+  it('still sets a flag once spent, without queueing the image', async () => {
+    await seed({ nsfwLevel: 8 });
+    await ownerLogged(spent);
+    expect(spent).toHaveLength(LIMIT);
+    await expect(ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER })).resolves.toEqual({
+      flagged: true,
+      queued: false,
+    });
+    expect(await image()).toEqual({ minor: true, needsReview: null });
+  });
+
+  it('refuses a review request once spent, flags that queued included', async () => {
+    await seed({ minor: true });
+    await ownerLogged(spent);
+    expect(await getOwnerMinorReviewState({ imageId: IMAGE, userId: OWNER })).toEqual({
+      canRequest: false,
+    });
+    expect(await code(requestImageMinorReview({ imageId: IMAGE, userId: OWNER }))).toBe(
+      'BAD_REQUEST'
+    );
+  });
+
+  it('counts only what queued, and only the last day', async () => {
+    await seed({ nsfwLevel: 8 });
+    await ownerLogged([
+      ...queuedRows('requestMinorReview', LIMIT - 1),
+      { activity: 'minor:true', queued: false },
+      { activity: 'minor:true', queued: false },
+    ]);
+    await holder.db.exec(`INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId",
+      details, "createdAt") VALUES (${OWNER}, 'image', 'requestMinorReview', 2000,
+      '{"by":"owner","queued":true}', now() - interval '25 hours')`);
+    await expect(ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER })).resolves.toEqual({
+      flagged: true,
+      queued: true,
     });
   });
 });

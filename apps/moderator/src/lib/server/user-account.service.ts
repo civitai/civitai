@@ -980,7 +980,13 @@ function activitySources({ userId, bucket, activity, entityType, before }: ModAc
   const family = !!activity && isFamilyGroup(activity);
   return sources.map((qb) =>
     qb
-      .$if(bucket === 'enforcement', (q) => q.where('ma.activity', 'not in', RATING_ACTIVITIES))
+      .$if(bucket === 'enforcement', (q) =>
+        q
+          .where('ma.activity', 'not in', RATING_ACTIVITIES)
+          // An owner's own minor flag or review request is not enforcement: unfiltered, an owner
+          // could push every moderator action off the capped history the next strike is decided on.
+          .where(sql<boolean>`ma.details->>'by' IS DISTINCT FROM 'owner'`)
+      )
       .$if(bucket === 'rating', (q) => q.where('ma.activity', 'in', RATING_ACTIVITIES))
       .$if(!!activity, (q) =>
         q.where((eb) =>

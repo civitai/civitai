@@ -1,8 +1,9 @@
 import { SERVED_ACTIVITY as HELD_SERVED_ACTIVITY } from '@civitai/shared/held-media';
+import { MINOR_RULED_ACTIVITIES } from '@civitai/shared/minor-review-activity';
 import { RETRACTED_SERVED_ACTIVITY } from '@civitai/shared/retracted-media';
 
 /** Written beside a `review` row, never alone, so a count of actions taken skips them. */
-export const COMPANION_ACTIVITIES = ['clearMinor', 'minorQueueAccept'];
+export const COMPANION_ACTIVITIES: string[] = [...MINOR_RULED_ACTIVITIES];
 
 // Filtered out of the default view, not dropped — one toggle brings them back.
 //
