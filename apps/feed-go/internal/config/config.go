@@ -976,6 +976,8 @@ func Load() (*Config, error) {
 		GetAllServePersonalLeadFailed:         boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED", false),
 		GetAllServeInputPoiMinorOnly:          boolEnv("FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", false),
 		GetAllServePrice:                      boolEnv("FEED_GO_GETALL_SERVE_PRICE", false),
+		GetAllServePendingHeld:                boolEnv("FEED_GO_GETALL_SERVE_PENDING_HELD", false),
+		GetAllHandBackPendingHeld:             boolEnv("FEED_GO_GETALL_HANDBACK_PENDING_HELD", false),
 		GetAllServeLevelAbsent:                boolEnv("FEED_GO_GETALL_SERVE_LEVEL_ABSENT", false),
 		GetAllNullParity:                      boolEnv("FEED_GO_GETALL_NULL_PARITY", false),
 		GetAllServeSortRecentlyAdded:          boolEnv("FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", false),

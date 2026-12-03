@@ -3819,7 +3819,8 @@ still falls back.
   (`modelfeed.pendingImageQuery`): `publishedAt` set, no ToS violation, `imageBlockedForConditions`,
   then for a moderator at a level `((nsfwLevel & level) != 0 OR nsfwLevel = 0)`, for a signed-in
   viewer at a level `pendingOthersImageConditions` (another uploader's image must not await review,
-  not be `acceptableMinor`, be reviewed if rated, and not be under an owner-hidden hold) and
+  not be `acceptableMinor`, be reviewed if rated, and not be under an owner-hidden hold, the viewer's
+  own image included unless §15.2.24's switch is on) and
   `pendingLevelImageSql` (rated within the level, or unrated and the viewer's own), otherwise
   `reviewedGalleryImageConditions(level || all)`; then `minorMatureImageVisibleSql` and
   `imageNotRestrictedSql`, 20 per version, in (post, index, id) order. Each row becomes the record a
@@ -3901,6 +3902,32 @@ expectations of #11385's pglite test over the same rows); the binds and arms are
 `gen-models.mjs`'s transcription of the clause by the `price-*` golden fixtures, and
 `TestPriceNodeSourcePinned` fails if the schema's bounds, the clause's condition or
 `paidAccessPriceSql`'s text change in the app.
+
+### 15.2.24 The `pending` read's review-hold rule (behind two switches, default off)
+
+civitai#11443 gave `getImagesForModelVersion`'s `pending` read the review-hold rule, and
+getModelsWithImagesAndModelVersions passes it `ownerSeesHeld: !!heldViewer` and `asModerator:
+!!heldViewer && !!user?.isModerator` (`heldViewer` is `isSessionOrFullUserKey`, so not a key user,
+`modelfeed.Viewer.KeyUser`). Two things change. A signed-in viewer's read ends in
+`notHeldForReviewSql(ownerSeesHeld ? userId : undefined)`, so with the owner's view the viewer's own
+images under an owner-hidden hold (`csam`, `minor`) show. A moderator's read gains
+`notHeldForReviewSql(ownerSeesHeld ? userId : undefined, { moderatorHoldsVisible: asModerator })`
+after its level clause: images not under an owner-hidden hold, plus every hold but `csam` with the
+owner's view, plus the moderator's own images. The binds follow Node's order: `csam`, `minor`, then
+`csam` for a moderator, then the owner, a positive id only (`isUploaderId`).
+
+- `FEED_GO_GETALL_SERVE_PENDING_HELD` (`Config.ServePendingHeld`, `pendingImageQuery.Held`) computes
+  the read with the rule.
+- `FEED_GO_GETALL_HANDBACK_PENDING_HELD` (`Config.HandBackPendingHeld`) applies while the first switch
+  is off. A page whose read the rule changes is handed back as `model-getall-pending-held`, before the
+  read (`pendingImageQuery.heldDiffers`: a moderator at a selectable level, or a signed-in viewer
+  with the owner's view at a selectable level). A key user's read, a signed-out read and a read at no
+  selectable level are the same statement either way, so they are still answered. The reason is
+  seeded at 0 for mode serve on model-getall. It is in the viewer-state class
+  (`viewerStateFallbackReasons`), not the request-determined one.
+
+With both off, the read is the one §15.2.19 describes, and it answers otherwise than the app for those
+viewers. The rule runs against Postgres in `TestIntegrationPendingHeldImages`.
 
 ### 15.3 Flags
 

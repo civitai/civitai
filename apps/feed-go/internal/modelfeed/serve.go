@@ -1038,8 +1038,15 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 	if len(versionIDs) > 0 {
 		if in.Pending {
 			// `if (input.pending)`: the uncached getImagesForModelVersion read, its tags only beside
-			// excluded tags (`include: excludedTagIds ? ['tags'] : undefined`).
-			images, err = pendingImages(ctx, d, pendingImageQuery{VersionIDs: versionIDs, ViewerID: viewerID, IsModerator: isMod, Level: level}, raw.excluded != nil)
+			// excluded tags (`include: excludedTagIds ? ['tags'] : undefined`), with `ownerSeesHeld:
+			// !!heldViewer` (a key user's read has no owner view).
+			q := pendingImageQuery{VersionIDs: versionIDs, ViewerID: viewerID, IsModerator: isMod, Level: level,
+				Held: d.Config.ServePendingHeld, OwnerSeesHeld: viewer != nil && !viewer.KeyUser}
+			if !q.Held && d.Config.HandBackPendingHeld && q.heldDiffers() {
+				// Without the rule this read would answer otherwise than the app: hand it back.
+				return nil, fallback.New(ReasonPendingHeld)
+			}
+			images, err = pendingImages(ctx, d, q, raw.excluded != nil)
 		} else {
 			images, err = d.Sources.VersionImages(ctx, versionIDs)
 		}

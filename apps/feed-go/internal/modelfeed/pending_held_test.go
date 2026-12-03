@@ -1,6 +1,7 @@
 package modelfeed
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -171,20 +172,14 @@ func TestServePendingHeldSwitches(t *testing.T) {
 			t.Errorf("%s: moderator hold clause %v, want %v in\n%s", c.name, has, c.wantModeratorClause, got)
 		}
 		imgs, _ := items(t, ans)[0].Get("images")
-		if list, _ := imgs.([]any); len(list) != 1 || recID(list[0]) != 801 {
+		if list, _ := imgs.([]any); len(list) != 1 || recID(list[0]) != "801" {
 			t.Errorf("%s: images %v, want [801]", c.name, imgs)
 		}
 	}
 }
 
-func recID(v any) int {
+func recID(v any) string {
 	o, _ := v.(superjson.Object)
 	id, _ := o.Get("id")
-	switch n := id.(type) {
-	case int64:
-		return int(n)
-	case float64:
-		return int(n)
-	}
-	return -1
+	return fmt.Sprint(id)
 }
