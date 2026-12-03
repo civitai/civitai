@@ -1,6 +1,7 @@
 package modelfeed
 
 import (
+	"errors"
 	"os"
 	"reflect"
 	"regexp"
@@ -250,14 +251,13 @@ func TestServePriceReachesQuery(t *testing.T) {
 // them fails here, so the port is re-read rather than silently answering with an old bound.
 func TestPriceNodeSourcePinned(t *testing.T) {
 	const root = "../../../../"
-	read := func(path string) string {
-		b, err := os.ReadFile(root + path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(b)
+	schemaB, err1 := os.ReadFile(root + "src/server/schema/model.schema.ts")
+	svcB, err2 := os.ReadFile(root + "src/server/services/model.service.ts")
+	sqlB, err3 := os.ReadFile(root + "src/server/services/paid-access-sql.ts")
+	if err := errors.Join(err1, err2, err3); err != nil {
+		t.Fatal(err)
 	}
-	schema := read("src/server/schema/model.schema.ts")
+	schema := string(schemaB)
 	for _, line := range []string{
 		"const MAX_PRICE_FILTER = 10_000_000;",
 		"  priceMin: numericString(z.number().int().min(0).max(MAX_PRICE_FILTER)).optional(),",
@@ -270,10 +270,10 @@ func TestPriceNodeSourcePinned(t *testing.T) {
 	if maxPriceFilter != 10_000_000 {
 		t.Errorf("maxPriceFilter %d, want MAX_PRICE_FILTER 10_000_000", maxPriceFilter)
 	}
-	if svc := read("src/server/services/model.service.ts"); strings.Count(svc, "\n  if (priceMin || priceMax != null) {\n") != 1 {
+	if svc := string(svcB); strings.Count(svc, "\n  if (priceMin || priceMax != null) {\n") != 1 {
 		t.Error("getModelsRaw no longer has the line `if (priceMin || priceMax != null) {` once")
 	}
-	sqlSrc := read("src/server/services/paid-access-sql.ts")
+	sqlSrc := string(sqlB)
 	const head = "export const paidAccessPriceSql = Prisma.sql`"
 	i := strings.Index(sqlSrc, head)
 	if i < 0 {
