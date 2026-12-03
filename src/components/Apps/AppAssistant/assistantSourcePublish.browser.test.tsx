@@ -86,7 +86,7 @@ describe('publish_app_source card', () => {
     expect(button(el)).not.toBeNull();
   });
 
-  test('an offer shown again from a saved chat has no button', () => {
+  test('an offer shown again from a saved chat has no button', async () => {
     const setPublic = vi.fn();
     const cards = createSourcePublishCards({ setPublic });
     const el = mount(cards.render((await offerCall(false)).call));
