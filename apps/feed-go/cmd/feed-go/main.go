@@ -1161,6 +1161,9 @@ func run(log *slog.Logger) error {
 		InfiniteServeInputEnvelope:  cfg.InfiniteServeInputEnvelope,
 		InfiniteServeBatch:          cfg.InfiniteServeBatch,
 
+		// FEED_GO_V1_MODELS_ID_SERVE_ORIGIN_PREFLIGHT: a preflight whose Origin the block-app allow-list does not accept.
+		V1ModelsIDServeOriginPreflight: mc.IDServeOriginPreflight,
+
 		// The Go-first probes get as many slots as the comparisons, in their own queue.
 		ProbeQueue:     make(chan struct{}, max(cfg.ShadowWorkers, 1)),
 		AllowedOrigins: cfg.AllowedOriginHosts,
@@ -1425,6 +1428,7 @@ func run(log *slog.Logger) error {
 	log.Info("public /api/v1/models", "FEED_GO_SERVE_V1_MODELS", mc.Serve, "mounted", srv.V1Fallback != nil,
 		"FEED_GO_V1_BEARER_AUTH", mc.BearerAuth, "FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", mc.AnswerNotFound,
 		"FEED_GO_V1_MODELS_SERVE_ORIGIN", mc.ServeOrigin, "FEED_GO_V1_MODELS_SERVE_CREDENTIAL", mc.ServeCredential,
+		"FEED_GO_V1_MODELS_ID_SERVE_OTHER_METHODS", mc.IDServeOtherMethods, "FEED_GO_V1_MODELS_ID_SERVE_ORIGIN_PREFLIGHT", mc.IDServeOriginPreflight,
 		"FEED_GO_V1_MODELS_SERVE_SESSION_ANON", mc.ServeSessionAnon,
 		"FEED_GO_V1_MODELS_SERVE_SIGNED_IN", mc.ServeSignedIn, "FEED_GO_V1_MODELS_SERVE_OWN_USERNAME", mc.ServeOwnUsername, "FEED_GO_V1_MODELS_SERVE_OAUTH_KEY", mc.ServeOAuthKey,
 		"FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER", mc.ServeKeyProvider, "FEED_GO_V1_MODELS_SERVE_KEY_NONE", mc.ServeKeyNone,

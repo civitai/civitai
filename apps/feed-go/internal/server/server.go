@@ -237,6 +237,12 @@ type Server struct {
 	// GET, as PublicEndpoint (no method gate) answers it (civitai.com 2026-12-01: each the GET's 200).
 	// Off, each is the `method` fallback.
 	V1ModelsIDServeOtherMethods bool
+	// V1ModelsIDServeOriginPreflight is FEED_GO_V1_MODELS_ID_SERVE_ORIGIN_PREFLIGHT (default off; with
+	// V1ModelsIDServeMethods and V1ModelsServeOrigin): `/api/v1/models/{id}` to a preflight (OPTIONS, no
+	// Authorization) whose Origin the block-app allow-list does not accept (BlockOrigins) is answered
+	// with the preflight's 200, as withBlockScope passes it to PublicEndpoint (v1ModelsIDPreflightOrigin).
+	// Off, any preflight with an Origin is the `method` fallback.
+	V1ModelsIDServeOriginPreflight bool
 	// V1ImagesServeMethods is FEED_GO_V1_IMAGES_SERVE_METHODS: the same on `/api/v1/images` (no
 	// block-scope middleware, so every OPTIONS is the preflight's 200).
 	V1ImagesServeMethods bool

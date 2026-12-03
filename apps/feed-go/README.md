@@ -283,7 +283,9 @@ search the breaker or the 4-call cap rejects is handed back as `v1-models-query`
 outcome `not_found`; DESIGN.md §16.8). A `GET /api/v1/models/{id}` request with an `Origin` is
 answered here, with the app's block-app CORS decision (`BLOCK_ALLOWED_ORIGINS`, the OauthClient
 allowed origins, `APPS_DOMAIN`, `APP_ASSISTANT_PREVIEW_DOMAIN`), only with
-`FEED_GO_V1_MODELS_SERVE_ORIGIN` on (default off: `v1-models-origin`; DESIGN.md §16.8). Credentialed
+`FEED_GO_V1_MODELS_SERVE_ORIGIN` on (default off: `v1-models-origin`; DESIGN.md §16.8); a CORS
+preflight (`OPTIONS`) with an `Origin` that decision does not accept gets the preflight's 200 only with
+`FEED_GO_V1_MODELS_ID_SERVE_ORIGIN_PREFLIGHT` on too (default off: `method`). Credentialed
 requests reach this service only once the deployment's routing sends them here: the bypass that
 sends them to the Node app is narrowed to the list path (not removed) when `[id]` serves them. The
 REST endpoint's shadow also needs

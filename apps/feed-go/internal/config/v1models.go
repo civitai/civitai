@@ -307,6 +307,12 @@ type V1Models struct {
 	// bodyless PUT, PATCH or DELETE as a GET (PublicEndpoint has no method gate) instead of handing it
 	// back (`method`). Inert without FEED_GO_V1_MODELS_ID_SERVE_METHODS, which decides every method.
 	IDServeOtherMethods bool
+	// IDServeOriginPreflight is FEED_GO_V1_MODELS_ID_SERVE_ORIGIN_PREFLIGHT (default off): `[id]` answers
+	// a preflight (OPTIONS, no Authorization) whose Origin the block-app allow-list does not accept with
+	// the preflight's 200 (withBlockScope passes it to PublicEndpoint) instead of handing it back
+	// (`method`). Needs FEED_GO_V1_MODELS_SERVE_ORIGIN, whose decision it reads (Validate); inert without
+	// FEED_GO_V1_MODELS_ID_SERVE_METHODS, which decides every method.
+	IDServeOriginPreflight bool
 	// ServeTagUnicode is FEED_GO_V1_MODELS_SERVE_TAG_UNICODE (default off): the list's `tag`
 	// blocked-name test is made with JS's lowercasing, so a non-ASCII tag or blocked name is answered
 	// instead of handed back (`v1-models-tag`). It reads nothing new.
@@ -414,6 +420,7 @@ func LoadV1Models() V1Models {
 		ServeUsernameMiss:       boolEnv("FEED_GO_V1_MODELS_SERVE_USERNAME_MISS", false),
 		OriginHosts:             boolEnv("FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS", false),
 		IDServeOtherMethods:     boolEnv("FEED_GO_V1_MODELS_ID_SERVE_OTHER_METHODS", false),
+		IDServeOriginPreflight:  boolEnv("FEED_GO_V1_MODELS_ID_SERVE_ORIGIN_PREFLIGHT", false),
 		ServeTagUnicode:         boolEnv("FEED_GO_V1_MODELS_SERVE_TAG_UNICODE", false),
 		// The list's answers to a query or cursor the app certainly refuses, with the app's own body.
 		AnswerMalformed: boolEnv("FEED_GO_V1_MODELS_ANSWER_MALFORMED", false),
@@ -471,6 +478,9 @@ func LoadV1Models() V1Models {
 func (c V1Models) Validate(bearerAuth bool) error {
 	if c.OriginHosts && !c.ServeOrigin {
 		return errors.New("FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS is on without FEED_GO_V1_MODELS_SERVE_ORIGIN: GET /api/v1/models/[id] decides an Origin only with that switch, so it would decide no origin host")
+	}
+	if c.IDServeOriginPreflight && !c.ServeOrigin {
+		return errors.New("FEED_GO_V1_MODELS_ID_SERVE_ORIGIN_PREFLIGHT is on without FEED_GO_V1_MODELS_SERVE_ORIGIN: an OPTIONS /api/v1/models/[id] Origin is decided only with that switch's block-app allow-list, so it would answer nothing")
 	}
 	if c.ServeQueryUTF8 && !c.ServeQueryEncoding {
 		return errors.New("FEED_GO_V1_MODELS_SERVE_QUERY_UTF8 is on without FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING: GET /api/v1/models reads invalid UTF-8 as the app does only on the lenient decoding that switch turns on, so it would decide nothing")
