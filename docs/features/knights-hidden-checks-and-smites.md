@@ -15,13 +15,11 @@ penalty has been applied and cost you a heart.", so anything matching these smit
 Known-answer images (`KnightsReferenceImage`, pool `hiddenCheck`) served in a Knight's feed beside queue items. A check is an
 ordinary vote in every way a player can see.
 
-- Where checks come from: the ruling harvest (`trials/harvest.service.ts`) sends new rulings to `trials` unless
-  `KNIGHTS_HARVEST_HIDDEN_CHECK_SHARE` sends a share to `hiddenCheck`, and skips rulings from the moderator image queue.
-  `KNIGHTS_HARVEST` set to anything but unset, `on`, `true` or `1` (or "Paused" saved on the Config page, which wins over
-  the variable, as a saved share wins over `KNIGHTS_HARVEST_HIDDEN_CHECK_SHARE`; see
-  [game settings](knights-sources.md#game-settings)) pauses intake (the cursor holds) while references
-  whose ruling no longer stands are still retired. Rulings that aged past the window during a pause are skipped, logged and
-  counted (`knights_harvest_skipped_rulings_total`). A retired reference keeps its image, so that image is never harvested again; an `agreement` reference that never graded anyone is the exception, since a moderator ruling replaces it.
+- Where checks come from: probation agreement checks and mod-confirmed checks (both below). The harvest job
+  (`POST /api/jobs/harvest`, `trials/harvest.service.ts`) takes in no moderator rulings: each run retires references whose
+  image no longer stands at their answer (and fresh ones past `freshMaxAgeDays`), reviews probation, and takes in agreement
+  verdicts while the probation share is above 0. Existing `harvested` references (source of the retired rulings intake)
+  stay until they retire. A retired reference keeps its image, so that image never comes back as a reference.
 - `pnpm run rebuild:hidden-checks` (`trials/hidden-rebuild.service.ts`) retires every live harvested check that fewer than
   `KEEP_MIN_PLAYERS` players answered or that most of its players answered differently, plus any `--exclude` image ids.
   It changes only `status`, never deletes, and is a dry run without `--apply` (local database only). For a run
@@ -32,7 +30,7 @@ ordinary vote in every way a player can see.
 - Probation (`trials/agreement-intake.service.ts`, `trials/probation.service.ts`, both run by the harvest job): while the
   probation share is above 0, agreed Knight-stage verdicts are taken in as `probation` checks (source `agreement`), a
   bounded number per level bucket. A probation check grades nobody. Once enough independent players have answered it, the
-  review promotes it to `active` or retires it; the review runs even while the harvest is paused. Active checks are not
+  review promotes it to `active` or retires it; the review runs on every harvest run. Active checks are not
   reviewed this way. The rules live in those two services.
 - Mod-confirmed checks (`skill-check/pool.ts`, pool `skillCheck`, source `inquisitor`): an image two moderators gave the same
   level in the [in-game inquisitor queue](knights-inquisitor.md) becomes a check at that level, served to Acolytes and Knights
@@ -66,7 +64,7 @@ ordinary vote in every way a player can see.
   `settleHiddenChecks` (run by the tick) is now only the sweep for checks still pending after `settleDelayMinutes`, such as ones
   answered before inline grading shipped. Grading on the spot shows which images were checks; that is accepted because a player is
   never served a check on an image they already voted on (unless `skillCheckServeJudged` is on, for mod-confirmed checks
-  only; the same check is never served twice), and the harvest and the inquisitor queue keep renewing the pool. The draw reads
+  only; the same check is never served twice), and probation and the inquisitor queue keep renewing the pool. The draw reads
   the `hiddenCheck` and `skillCheck` pools together.
 - An exact match is correct. A rating one level from the known answer, on either side (`isCloseAnswer`, `levelDistance` = 1;
   Blocked is not a level, so Blocked against the top level is a miss) is **close**: graded `inconclusive` for the player (no
@@ -77,7 +75,7 @@ ordinary vote in every way a player can see.
   borderline reference still retires. A harvested check failed by more than
   `KNIGHTS_HIDDEN_CHECK_RETIRE_FAILURE_RATE` (default 0.5) of at least `KNIGHTS_HIDDEN_CHECK_RETIRE_MIN_ANSWERS` (default 20)
   answers is retired in the same transaction: its known answer is more likely wrong or unclear than its players in bad faith.
-  The harvest never re-adds a retired image (`imageId` is unique).
+  A retired image is never taken in again (`imageId` is unique).
   A mod-confirmed check skips that shared-counter rule, since Acolytes' exact-match misses land on the same counters; it
   retires when Knights' graded answers in the ledger (correct or failed; close answers are inconclusive) pass the same two
   thresholds, counting only answers since the check entered the pool (`knights_skill_checks_retired_total{reason="failures"}`).

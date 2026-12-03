@@ -78,12 +78,6 @@
     },
     { id: 'yes-no', title: 'Yes/no questions', numbers: ['yesNoStretch', 'yesNoMaxAgeDays', 'yesNoReportThreshold'], toggles: ['yesNoPlayerDefault'] },
     { id: 'acolytes', title: 'Acolytes', numbers: [], toggles: ['apprenticeSmites'] },
-    {
-      id: 'harvest',
-      title: 'Harvest',
-      numbers: ['harvestHiddenCheckShare'],
-      toggles: ['harvest'],
-    },
   ];
   const DANGER: ToggleKey[] = ['shopDisabled', 'conversionDisabled', 'signalsDisabled'];
 

@@ -98,8 +98,6 @@ describe('readKnightsSourcesConfig game settings', () => {
       apprenticeSmites: false,
       shopDisabled: true,
       conversionDisabled: false,
-      harvest: false,
-      harvestHiddenCheckShare: 0.25,
     };
     expect(readKnightsSourcesConfig(JSON.stringify({ enabled: true, game })).config).toEqual({
       enabled: true,
@@ -125,14 +123,18 @@ describe('readKnightsSourcesConfig game settings', () => {
     ['apprenticeSmites', 'off'],
     ['shopDisabled', 1],
     ['conversionDisabled', null],
-    ['harvest', 'on'],
-    ['harvestHiddenCheckShare', 1.5],
-    ['harvestHiddenCheckShare', -0.1],
   ])('leaves out %s = %j, so the Knights default applies', (key, value) => {
     // A valid neighbour shows that only the bad field is dropped.
     const other = key === 'yesNoMaxAgeDays' ? 'yesNoStretch' : 'yesNoMaxAgeDays';
     const raw = JSON.stringify({ enabled: true, game: { [other]: 3, [key]: value } });
     expect(readKnightsSourcesConfig(raw).config.game).toEqual({ [other]: 3 });
+  });
+
+  it('drops the retired harvest settings a page saved before they were removed', () => {
+    const game = { harvest: false, harvestHiddenCheckShare: 0.5, hiddenCheckRate: 0.1 };
+    expect(readKnightsSourcesConfig(JSON.stringify({ enabled: true, game })).config.game).toEqual({
+      hiddenCheckRate: 0.1,
+    });
   });
 
   it('leaves game out when nothing in it is usable, so the main app reads its three fields unchanged', () => {

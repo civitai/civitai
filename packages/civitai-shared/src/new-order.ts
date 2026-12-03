@@ -98,7 +98,7 @@ const isFiniteNumber = (value: unknown): value is number =>
  * Each Knights game setting the moderator Config page can store, with the environment variable it overrides and the
  * built-in `default` Knights falls back to when neither is set. Knights reads its defaults from here, so the page's
  * "Default (…)" labels show the value that runs. Number ranges match the Knights
- * environment readers (`hidden/config.ts`, `yesno/config.ts`, `trials/config.ts`, `skill-check/config.ts`), so a stored value is never one the environment would refuse.
+ * environment readers (`hidden/config.ts`, `yesno/config.ts`, `skill-check/config.ts`), so a stored value is never one the environment would refuse.
  */
 export const KNIGHTS_GAME_SETTINGS = {
   hiddenCheckRate: {
@@ -205,15 +205,6 @@ export const KNIGHTS_GAME_SETTINGS = {
     env: 'KNIGHTS_SIGNALS_DISABLED',
     default: false,
     label: 'Live updates',
-  },
-  harvest: { kind: 'toggle', env: 'KNIGHTS_HARVEST', default: true, label: 'Harvest' },
-  harvestHiddenCheckShare: {
-    kind: 'number',
-    env: 'KNIGHTS_HARVEST_HIDDEN_CHECK_SHARE',
-    default: 0,
-    label: 'Rulings used as skill checks',
-    range: 'from 0 to 1',
-    valid: (n: number) => n >= 0 && n <= 1,
   },
   skillCheckPoolCap: {
     kind: 'number',

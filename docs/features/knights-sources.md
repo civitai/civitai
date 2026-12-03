@@ -99,9 +99,9 @@ The game-tuning variables Knights read from its environment can also be saved un
 (`KNIGHTS_YESNO_REPORT_THRESHOLD`, whole number `>0`, default 5: distinct reporters that pull a yes/no question, [reports](knights-yesno-questions.md#reports)), and the booleans
 `yesNoPlayerDefault` (`KNIGHTS_YESNO_PLAYER_DEFAULT`, `on` turns it on; off without either: whether a player who never set the
 questions switch in Knights settings gets yes/no questions), `apprenticeSmites` (`KNIGHTS_APPRENTICE_SMITES`), `shopDisabled` (`KNIGHTS_SHOP_DISABLED`), `conversionDisabled`
-(`KNIGHTS_CONVERSION_DISABLED`) and `signalsDisabled` (`KNIGHTS_SIGNALS_DISABLED`, [live updates](knights-live-updates.md)), plus the harvest's `harvest` (boolean, true runs it; overrides `KNIGHTS_HARVEST`, which without a
-saved value runs the harvest when unset, `on`, `true` or `1`) and `harvestHiddenCheckShare` (`KNIGHTS_HARVEST_HIDDEN_CHECK_SHARE`, 0-1).
-The harvest job reads both per run. The [in-game inquisitor](knights-inquisitor.md) pool adds `skillCheckPoolCap`
+(`KNIGHTS_CONVERSION_DISABLED`) and `signalsDisabled` (`KNIGHTS_SIGNALS_DISABLED`, [live updates](knights-live-updates.md)).
+A stored field that is not on this list (such as the retired `harvest` and `harvestHiddenCheckShare`) is dropped on read and
+pruned by the next save. The [in-game inquisitor](knights-inquisitor.md) pool adds `skillCheckPoolCap`
 (`KNIGHTS_SKILL_CHECK_POOL_CAP`, whole number `>0`, default 500: mod-confirmed checks kept, oldest retired first) and the boolean
 `skillCheckServeJudged` (`KNIGHTS_SKILL_CHECK_SERVE_JUDGED`, default off: a player may be served a mod-confirmed check on an image
 they already judged or answered as an Acolyte). The switch for the whole feature is the boolean `inquisitorQueue` (`KNIGHTS_INQUISITOR_QUEUE`, default off). `inquisitorMaxOpen` (`KNIGHTS_INQUISITOR_MAX_OPEN`, whole number `>0`, default 5000) caps the open reviews. The list, its ranges (the same as the Knights environment readers) and the reader are
@@ -119,11 +119,11 @@ Knights reads them, with `yesNoShare`, through one cached source (`apps/knights/
 The two kill switches follow the same rule, so a store outage never flips the shop or conversion away from the last known state.
 
 The moderator Config page (`/knights-of-new-order/config`) is one column: the queue counts, then cards for Queue sources (switch,
-both rates, the yes/no questions switch), Skill checks, Yes/no questions, Acolytes, Harvest, and a "Shop and conversion" danger-zone card. Each
+both rates, the yes/no questions switch), Skill checks, Yes/no questions, Acolytes, and a "Shop and conversion" danger-zone card. Each
 setting with a Knights default carries a "Default" or "Custom" badge (its tooltip names the variable behind the default), and a
 custom number has a "Reset" button that removes the saved value. Toggles are segmented with the default first and positive labels:
-Shop Default / Open / Closed, Gold to Buzz conversion Default / On / Off, Acolyte wrong-answer smites Default / On / Off, Harvest
-Default / Running / Paused (no confirmation), stored as the same booleans. A sticky bar counts unsaved changes and saves them through the page's two
+Shop Default / Open / Closed, Gold to Buzz conversion Default / On / Off, Acolyte wrong-answer smites Default / On / Off,
+stored as the same booleans. A sticky bar counts unsaved changes and saves them through the page's two
 actions (`?/save` for the sources, `?/game` for the game settings, each only when its fields changed); Discard restores what is
 stored. The game form posts only the changed fields; `saveGameSettings`
 (`apps/moderator/src/lib/server/knights/sources-config.service.ts`) applies them over what is stored, carries every other field over

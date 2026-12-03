@@ -72,11 +72,6 @@ export const NUMBER_ROWS: Record<NumberKey, { unit: string; percent?: true; desc
       description:
         'Players who must report a question before it stops being served to anyone and waits for a moderator in Trials, Questions, Reported.',
     },
-    harvestHiddenCheckShare: {
-      unit: '%',
-      percent: true,
-      description: 'Share of new moderator rulings used as skill checks instead of trials.',
-    },
     inquisitorMaxOpen: {
       unit: 'reviews',
       description:
@@ -108,14 +103,6 @@ export const TOGGLE_ROWS: Record<ToggleKey, { description: string; options: Togg
       { value: 'default', label: 'Default' },
       { value: 'on', label: 'On' },
       { value: 'off', label: 'Off' },
-    ],
-  },
-  harvest: {
-    description: 'Turns moderator rulings into trials and skill checks. Paused keeps its place.',
-    options: [
-      { value: 'default', label: 'Default' },
-      { value: 'on', label: 'Running' },
-      { value: 'off', label: 'Paused' },
     ],
   },
   shopDisabled: {

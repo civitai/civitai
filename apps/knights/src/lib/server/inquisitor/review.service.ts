@@ -11,6 +11,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { KNIGHTS_NSFW_LEVEL_QUESTION } from '@civitai/shared/new-order';
 import { logToAxiom } from '../axiom';
 import { metrics, type ReviewOutcome } from '../metrics';
+import { MODERATOR_RULING_ACTIVITY } from '../moderation/activity';
 import { readImageState } from '../queue/image-state';
 import { hasBlockMarker, moderatorRuling, type ImageState } from '../queue/resolution';
 import { failClosed, skillCheckEligible, skillCheckLasting } from '../skill-check/eligible';
@@ -103,7 +104,6 @@ type PermanentExclusion = 'missing' | 'blocked' | 'moderator-ruled' | 'level-mov
  */
 type Exclusion = { permanent: PermanentExclusion } | 'held' | 'unreadable' | null;
 
-const MODERATOR_RULING_ACTIVITY = 'setNsfwLevel';
 const CLOCK_SKEW_MS = 30_000;
 
 /**
