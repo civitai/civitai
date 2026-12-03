@@ -19,7 +19,6 @@ import { firstOpenTree } from './tree-farm.utils';
 import type { TreeFarmStarter, TreeFarmTree } from './tree-farm.types';
 import { TREE_FARM_ART } from './tree-farm.types';
 
-/** Swatch fill per starter color; a color not listed falls back to its own name. */
 const SWATCH: Record<string, string> = {
   red: '#e03131',
   green: '#2f9e44',
