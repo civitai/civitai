@@ -28,11 +28,12 @@ vi.mock('~/server/clickhouse/client', async (importOriginal) => ({
 // make_interval kind) are invisible here; the no-bound-make-interval guard covers those.
 type Raw = ReturnType<typeof pgliteRaw>;
 
-/** The V3 leg against this database, which lacks its migration, so the leg does nothing. */
+/** The V3 leg against this database, whose store holds no V3 predictions, so the leg deletes nothing. */
 const v3Deps = (): V3SweepDeps => ({
   db: pgliteKysely(() => holder.db),
   deleteClickHouse: async () => undefined,
   lastSuccess: async () => null,
+  firstRun: async (now) => now,
   recordSuccess: async () => undefined,
   now: () => new Date(),
 });
@@ -735,6 +736,16 @@ describe('sweepLabelStore', () => {
 
     expect(await sweepLabelStore()).toBe(1);
     expect(await sweepLabelStore()).toBe(0);
+  });
+
+  it('pages through every subject, one per page', async () => {
+    await image(121, { needsReview: 'csam' });
+    await image(122);
+    await image(123, { blockedFor: 'CSAM' });
+    for (const id of [121, 122, 123]) await judged(id);
+
+    expect(await sweepLabelStore(1)).toBe(2);
+    expect(await excludedIds()).toEqual([121, 123]);
   });
 });
 

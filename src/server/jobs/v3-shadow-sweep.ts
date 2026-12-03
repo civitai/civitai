@@ -9,12 +9,14 @@ import {
 } from '@civitai/db-queries/v3-shadow';
 
 /** How long V3 predictions live in label_store; the ClickHouse table's TTL matches. */
-export const V3_RETENTION_DAYS = 180;
+const V3_RETENTION_DAYS = 180;
 /** Erasures read back this far each run; a ClickHouse delete is idempotent, so the overlap is harmless. */
-export const V3_ERASURE_WINDOW_DAYS = 7;
+const V3_ERASURE_WINDOW_DAYS = 7;
 /** A gap between successful runs longer than this fails the job. */
-export const V3_MAX_GAP_HOURS = 48;
+const V3_MAX_GAP_HOURS = 48;
 const DAY_MS = 24 * 60 * 60 * 1000;
+// Each subject on a page runs the full allow-list in one statement, so pages stay small.
+const ALLOW_PAGE = 500;
 
 export type V3Subject = { subjectType: string; subjectId: string };
 
@@ -23,8 +25,12 @@ export type V3SweepDeps = {
   /** Deletes these subjects' rows from the V3 ClickHouse table. */
   deleteClickHouse: (subjects: V3Subject[]) => Promise<void>;
   lastSuccess: () => Promise<Date | null>;
+  /** When the sweep first ran against an applied store: stored on the first call, then returned as stored. */
+  firstRun: (now: Date) => Promise<Date>;
   recordSuccess: (at: Date) => Promise<void>;
   now: () => Date;
+  /** Subjects per page; tests set it small to cross pages. */
+  pageSize?: number;
 };
 
 /**
@@ -34,15 +40,17 @@ export type V3SweepDeps = {
  * to have covered the gap.
  */
 export async function sweepV3Shadow(deps: V3SweepDeps) {
-  const { db } = deps;
+  const { db, pageSize = ALLOW_PAGE } = deps;
   // Applied but not granted to this role fails loudly on the first call, as it should.
   if (!(await v3StoreApplied(db))) return { disallowed: 0, expired: 0, erased: 0 };
   const now = deps.now();
-  const last = await deps.lastSuccess();
+  // With no success yet, the gap runs from the first attempt: a sweep that failed from the start still
+  // reaches back over every erasure since producers could write.
+  const last = (await deps.lastSuccess()) ?? (await deps.firstRun(now));
 
   let disallowed = 0;
   for (let after = '0'; ; ) {
-    const page = await v3SubjectPage(db, after);
+    const page = await v3SubjectPage(db, after, pageSize);
     if (!page.length) break;
     after = page[page.length - 1].id;
     const refused = page
@@ -69,10 +77,10 @@ export async function sweepV3Shadow(deps: V3SweepDeps) {
 
   // Reaches back over any gap, so nothing is missed; the gap still fails the run below.
   const windowStart = new Date(now.getTime() - V3_ERASURE_WINDOW_DAYS * DAY_MS);
-  const since = last && last < windowStart ? new Date(last.getTime() - DAY_MS) : windowStart;
+  const since = last < windowStart ? new Date(last.getTime() - DAY_MS) : windowStart;
   let erased = 0;
   for (let after: V3Subject = { subjectType: '', subjectId: '' }; ; ) {
-    const page = await erasedV3SubjectPage(db, since, after);
+    const page = await erasedV3SubjectPage(db, since, after, pageSize);
     if (!page.length) break;
     after = page[page.length - 1];
     await deps.deleteClickHouse(page);
@@ -80,16 +88,19 @@ export async function sweepV3Shadow(deps: V3SweepDeps) {
   }
 
   await deps.recordSuccess(now);
-  if (last && now.getTime() - last.getTime() > V3_MAX_GAP_HOURS * 60 * 60 * 1000)
+  if (now.getTime() - last.getTime() > V3_MAX_GAP_HOURS * 60 * 60 * 1000)
     throw new Error(
-      `V3 shadow sweep: last success ${last.toISOString()} is over ${V3_MAX_GAP_HOURS}h ago; erasures were swept from ${since.toISOString()}`
+      `V3 shadow sweep: last success (or first attempt) ${last.toISOString()} is over ${V3_MAX_GAP_HOURS}h ago; erasures were swept from ${since.toISOString()}`
     );
   return { disallowed, expired, erased };
 }
 
 function groupIds(subjects: V3Subject[]) {
   const byType = new Map<string, string[]>();
-  for (const s of subjects)
-    byType.set(s.subjectType, [...(byType.get(s.subjectType) ?? []), s.subjectId]);
+  for (const s of subjects) {
+    const ids = byType.get(s.subjectType);
+    if (ids) ids.push(s.subjectId);
+    else byType.set(s.subjectType, [s.subjectId]);
+  }
   return byType;
 }

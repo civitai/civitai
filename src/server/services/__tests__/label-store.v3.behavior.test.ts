@@ -2,6 +2,8 @@ import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'fs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BAN_REASONS_ALWAYS_REMOVING_MEDIA } from '@civitai/shared/held-url';
+import { submitV3Prediction } from '@civitai/db-queries/v3-shadow';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { bootLabelStore, V3_SHADOW_MIGRATION } from './label-store.fixture';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
@@ -40,8 +42,8 @@ beforeEach(async () => {
   await db.pg.exec(`
     TRUNCATE label_store.subject, label_store.change, label_store.record_failure,
       label_store.erased_subject, label_store.erased_owner RESTART IDENTITY CASCADE;
-    TRUNCATE "Image", "CsamReport", "User", "Model", "ModelVersion", "ModelFile", "Article", "Challenge"
-      RESTART IDENTITY CASCADE;
+    TRUNCATE "Image", "CsamReport", "User", "Model", "ModelVersion", "ModelFile", "Article", "Challenge",
+      "Bounty", "Crucible", "Collection", "Storyline", "ComicProject", "Model3D" RESTART IDENTITY CASCADE;
   `);
   await db.pg.query(`INSERT INTO "User" ("id") VALUES ($1), (12)`, [OWNER]);
   await db.pg.query(`INSERT INTO "Image" ("id", "userId", "url") VALUES ($1, $2, 'u-501')`, [
@@ -206,11 +208,13 @@ describe('v3_subject_allowed', () => {
 });
 
 describe('subject_owner and the ownerHash submit_prediction stores', () => {
-  const submit = (subjectType: string, subjectId: string, ref = `${subjectType}:${subjectId}`) =>
-    db.pg.query(
-      `SELECT label_store.submit_prediction($1, $2, 'h', 'v3.test.head', 'x', 'head@abc', $3)`,
-      [subjectType, subjectId, ref]
-    );
+  const submit = (subjectType: string, subjectId: string, question = 'v3.test.head') =>
+    db.pg.query(`SELECT label_store.submit_prediction($1, $2, 'h', $3, 'x', 'head@abc', $4)`, [
+      subjectType,
+      subjectId,
+      question,
+      `${subjectType}:${subjectId}:${question}`,
+    ]);
   const ownerHashOf = async (subjectType: string, subjectId: string) =>
     (
       await db.pg.query<{ owner: string | null; expected: string }>(
@@ -224,6 +228,12 @@ describe('subject_owner and the ownerHash submit_prediction stores', () => {
     ['article_text', `INSERT INTO "Article" VALUES (5, ${OWNER})`, '5'],
     ['model_text', `INSERT INTO "Model" ("id", "userId") VALUES (5, ${OWNER})`, '5'],
     ['challenge_text', `INSERT INTO "Challenge" VALUES (5, ${OWNER})`, '5'],
+    ['bounty_text', `INSERT INTO "Bounty" VALUES (5, ${OWNER})`, '5'],
+    ['crucible_text', `INSERT INTO "Crucible" VALUES (5, ${OWNER})`, '5'],
+    ['collection_text', `INSERT INTO "Collection" VALUES (5, ${OWNER})`, '5'],
+    ['storyline_text', `INSERT INTO "Storyline" VALUES (5, ${OWNER})`, '5'],
+    ['comic_text', `INSERT INTO "ComicProject" VALUES (5, ${OWNER})`, '5'],
+    ['model3d_text', `INSERT INTO "Model3D" VALUES (5, ${OWNER})`, '5'],
     [
       'training_entry',
       `INSERT INTO "Model" ("id", "userId") VALUES (7, ${OWNER});
@@ -231,12 +241,25 @@ describe('subject_owner and the ownerHash submit_prediction stores', () => {
        INSERT INTO "ModelFile" VALUES (9, 8);`,
       '9:0123456789abcdef',
     ],
-  ])('hashes the owner of a %s', async (subjectType, setup, subjectId) => {
-    await run(setup);
-    await submit(subjectType, subjectId);
-    const row = await ownerHashOf(subjectType, subjectId);
-    expect(row.owner).toBe(row.expected);
-  });
+  ])(
+    'hashes the owner of a %s, and judges it by that owner',
+    async (subjectType, setup, subjectId) => {
+      await run(setup);
+      await submit(subjectType, subjectId);
+      const row = await ownerHashOf(subjectType, subjectId);
+      expect(row.owner).toBe(row.expected);
+      const allowedNow = async () =>
+        (
+          await db.pg.query<{ ok: boolean }>(
+            `SELECT label_store.v3_subject_allowed($1, $2) AS ok`,
+            [subjectType, subjectId]
+          )
+        ).rows[0].ok;
+      expect(await allowedNow()).toBe(true);
+      await run(`INSERT INTO "CsamReport" ("userId") VALUES (${OWNER})`);
+      expect(await allowedNow()).toBe(false);
+    }
+  );
 
   it('erases a text subject with its owner', async () => {
     await run(`INSERT INTO "Article" VALUES (5, ${OWNER})`);
@@ -247,10 +270,21 @@ describe('subject_owner and the ownerHash submit_prediction stores', () => {
 
   it('stores no owner for a system challenge or a missing row', async () => {
     await run(`INSERT INTO "Challenge" VALUES (6, NULL)`);
-    await submit('challenge_text', '6');
-    await submit('article_text', '404');
+    await submit('challenge_text', '6', 'text.test');
+    await submit('article_text', '404', 'text.test');
     const { rows } = await db.pg.query(`SELECT "ownerHash" FROM label_store.subject`);
     expect(rows).toEqual([{ ownerHash: null }, { ownerHash: null }]);
+  });
+
+  it('refuses a V3 question on a subject the allow-list refuses, whoever calls it', async () => {
+    await run(`INSERT INTO "Challenge" VALUES (6, NULL)`);
+    await expect(submit('challenge_text', '6')).rejects.toThrow(/V3 subject not allowed/);
+    await run(`UPDATE "Image" SET "poi" = true`);
+    await expect(submit('image', String(IMAGE))).rejects.toThrow(/V3 subject not allowed/);
+    // The control: a non-V3 question on the same subject is still taken.
+    await submit('image', String(IMAGE), 'image.sexual_prompt');
+    const { rows } = await db.pg.query(`SELECT "question" FROM label_store.prediction`);
+    expect(rows).toEqual([{ question: 'image.sexual_prompt' }]);
   });
 });
 
@@ -352,9 +386,50 @@ describe('the V3 deletes and feeds', () => {
       `SELECT "question" FROM label_store.predictions_feed`
     );
     expect(feed.rows.map((r) => r.question)).toEqual(['image.sexual_prompt']);
+    // A subject change has no question; the filter must keep those.
+    await run(`INSERT INTO label_store.change ("kind", "subjectId")
+               SELECT 'subject', "id" FROM label_store.subject LIMIT 1`);
     const changes = await db.pg.query<{ question: string | null }>(
-      `SELECT DISTINCT "question" FROM label_store.changes_feed WHERE "question" IS NOT NULL`
+      `SELECT DISTINCT "question" FROM label_store.changes_feed ORDER BY "question" NULLS FIRST`
     );
-    expect(changes.rows.map((r) => r.question)).toEqual(['image.sexual_prompt']);
+    expect(changes.rows.map((r) => r.question)).toEqual([null, 'image.sexual_prompt']);
+  });
+});
+
+describe('submitV3Prediction', () => {
+  const write = (subjectId: string) =>
+    submitV3Prediction(
+      pgliteKysely(() => db.pg),
+      {
+        subjectType: 'image',
+        subjectId,
+        contentHash: 'h',
+        question: 'v3.s1.head',
+        value: 'pg13',
+        modelRef: 'head',
+        sourceRef: 'head@abcdef012345',
+        predictedAt: new Date('2027-06-01T12:00:00Z'),
+        confidence: 0.9,
+        scores: { pg13: 0.9 },
+      }
+    );
+  const stored = async () =>
+    (
+      await db.pg.query<{ sourceRef: string; question: string; value: string }>(
+        `SELECT "sourceRef", "question", "value" FROM label_store.prediction`
+      )
+    ).rows;
+
+  it('records a prediction on an allowed subject (the control)', async () => {
+    expect(await write(String(IMAGE))).toEqual({ status: 'recorded', error: null });
+    expect(await stored()).toEqual([
+      { sourceRef: 'pipeline:head@abcdef012345', question: 'v3.s1.head', value: 'pg13' },
+    ]);
+  });
+
+  it('writes nothing and says refused once the allow-list says no', async () => {
+    await run(`UPDATE "Image" SET "poi" = true`);
+    expect(await write(String(IMAGE))).toEqual({ status: 'refused', error: null });
+    expect(await stored()).toEqual([]);
   });
 });

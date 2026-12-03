@@ -10,8 +10,8 @@ export const V3_CLICKHOUSE_TABLE = 'v3ShadowPredictions';
 /** At most this many rows per delete call, as the routines enforce. */
 export const V3_DELETE_BATCH = 5000;
 
-/** The subject types V3 writes, and so the ones the sweep reads erasures of. */
-export const V3_SUBJECT_TYPES = [
+/** The subject types V3 writes. */
+const V3_SUBJECT_TYPES = [
   'image',
   'training_entry',
   'model_text',
@@ -116,7 +116,7 @@ export async function deleteV3SubjectBatch(
 }
 
 /** One page of subjects holding V3 predictions, after `afterId`, with whether each is still allowed. */
-export async function v3SubjectPage(db: Kysely<DB>, afterId: string, limit = V3_DELETE_BATCH) {
+export async function v3SubjectPage(db: Kysely<DB>, afterId: string, limit: number) {
   const { rows } = await sql<{
     id: string;
     subjectType: string;
@@ -141,12 +141,13 @@ export async function deleteExpiredV3Batch(db: Kysely<DB>, before: Date) {
 export async function erasedV3SubjectPage(
   db: Kysely<DB>,
   since: Date,
-  after: { subjectType: string; subjectId: string }
+  after: { subjectType: string; subjectId: string },
+  limit: number
 ) {
   const { rows } = await sql<{ subjectType: string; subjectId: string }>`
     SELECT e."subjectType", e."subjectId"
     FROM label_store.v3_erased_page(
-      ${since}::timestamptz, ${after.subjectType}, ${after.subjectId}, ${V3_DELETE_BATCH}::int
+      ${since}::timestamptz, ${after.subjectType}, ${after.subjectId}, ${limit}::int
     ) e
   `.execute(db);
   return rows;

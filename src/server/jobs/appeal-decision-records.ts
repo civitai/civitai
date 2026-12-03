@@ -162,7 +162,7 @@ export async function sweepExcludedRecords(store?: AppealTrainingStore | null) {
  * and drops the stored text of models deleted since they were judged. Inert until the label store
  * migration is applied.
  */
-export async function sweepLabelStore() {
+export async function sweepLabelStore(pageSize = BATCH) {
   const [{ present }] = await dbWrite.$queryRaw<{ present: boolean }[]>`
     SELECT to_regclass('label_store.subject') IS NOT NULL AS present
   `;
@@ -170,7 +170,7 @@ export async function sweepLabelStore() {
   let excluded = 0;
   let after: string | null = '0';
   while (after !== null) {
-    const page = await excludeImageSubjectsPage(after);
+    const page = await excludeImageSubjectsPage(after, pageSize);
     excluded += page.excluded;
     after = page.last;
   }
@@ -182,7 +182,7 @@ export async function sweepLabelStore() {
  * the report sets read once per page, since per subject it scans CsamReport more than once. `last` is null once
  * there are no more subjects.
  */
-async function excludeImageSubjectsPage(after: string) {
+async function excludeImageSubjectsPage(after: string, pageSize: number) {
   const [page] = await dbWrite.$queryRaw<{ excluded: number; last: string | null }[]>`
     WITH reported_images AS (
       SELECT DISTINCT ri.id FROM (${Prisma.raw(CSAM_REPORT_LISTED_IMAGE_IDS_SQL)}) ri
@@ -197,7 +197,7 @@ async function excludeImageSubjectsPage(after: string) {
       FROM label_store.subject s
       WHERE s."subjectType" = 'image' AND s."excludedAt" IS NULL AND s."id" > ${after}::bigint
       ORDER BY s."id"
-      LIMIT ${BATCH}
+      LIMIT ${pageSize}
     ),
     hit AS (
       SELECT DISTINCT s."subjectId"
@@ -763,12 +763,14 @@ export async function runAppealDecisionRecords(
 }
 
 const V3_SWEEP_JOB_KEY = 'v3-shadow-sweep';
+const V3_SWEEP_FIRST_RUN_KEY = 'v3-shadow-sweep-first-run';
 
 function v3SweepDeps(): V3SweepDeps {
   return {
     db: kyselyWrite,
     deleteClickHouse: async (subjects) => {
-      if (!clickhouse) return;
+      // A skipped ClickHouse delete followed by the label_store delete would strand the rows: fail instead.
+      if (!clickhouse) throw new Error('V3 shadow sweep: ClickHouse is not configured');
       await clickhouse.command({
         query: `DELETE FROM ${V3_CLICKHOUSE_TABLE} WHERE (subjectType, subjectId) IN {subjects:Array(Tuple(String, String))}`,
         query_params: {
@@ -781,6 +783,12 @@ function v3SweepDeps(): V3SweepDeps {
       return stored ? new Date(stored) : null;
     },
     recordSuccess: (at) => dbKV.set(V3_SWEEP_JOB_KEY, at.getTime()),
+    firstRun: async (now) => {
+      const stored = await dbKV.get<number>(V3_SWEEP_FIRST_RUN_KEY);
+      if (stored) return new Date(stored);
+      await dbKV.set(V3_SWEEP_FIRST_RUN_KEY, now.getTime());
+      return now;
+    },
     now: () => new Date(),
   };
 }

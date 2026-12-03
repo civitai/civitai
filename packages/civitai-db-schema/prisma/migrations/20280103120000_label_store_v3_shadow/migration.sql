@@ -78,7 +78,7 @@ $$;
 
 -- The owner legs: a CSAM report naming the user (as its subject or as details.secondaryUserId), and a ban whose
 -- reason code is missing or one of BAN_REASONS_ALWAYS_REMOVING_MEDIA (packages/civitai-shared/src/held-url.ts;
--- v3-allowed.pglite.test.ts pins this list to it). An unknown or deleted user is not allowed.
+-- label-store.v3.behavior.test.ts pins this list to it). An unknown or deleted user is not allowed.
 CREATE OR REPLACE FUNCTION label_store.v3_allowed_owner(p_user_id INTEGER)
 RETURNS BOOLEAN
 LANGUAGE sql
@@ -92,11 +92,10 @@ AS $$
         u."meta" #>> '{banDetails,reasonCode}' IN ('SexualMinor', 'SexualMinorGenerator', 'SexualMinorTraining'),
         true
       ))
+      -- Two EXISTS, each matching one CsamReport index; secondaryUserId compares as text, the form indexed.
+      AND NOT EXISTS (SELECT 1 FROM public."CsamReport" c WHERE c."userId" = p_user_id)
       AND NOT EXISTS (
-        SELECT 1 FROM public."CsamReport" c
-        WHERE c."userId" = p_user_id
-          OR CASE WHEN (c."details" ->> 'secondaryUserId') ~ '^[0-9]{1,18}$'
-               THEN (c."details" ->> 'secondaryUserId')::bigint END = p_user_id
+        SELECT 1 FROM public."CsamReport" c WHERE c."details" ->> 'secondaryUserId' = p_user_id::text
       )
     FROM public."User" u
     WHERE u."id" = p_user_id
@@ -272,7 +271,8 @@ AS $$
   LIMIT least(greatest(p_limit, 0), 5000)
 $$;
 
--- Same as 20261103120000, with the owner taken from subject_owner for every type V3 writes (it was images only).
+-- Same as 20261103120000, with the owner taken from subject_owner for every type V3 writes (it was images only), and
+-- a V3 question refused on a subject the allow-list refuses, whoever the caller.
 CREATE OR REPLACE FUNCTION label_store.submit_prediction(
   p_subject_type     TEXT,
   p_subject_id       TEXT,
@@ -300,6 +300,9 @@ BEGIN
   IF p_subject_type IS NULL OR p_subject_id IS NULL OR p_content_hash IS NULL OR p_question IS NULL
      OR p_value IS NULL OR p_model_ref IS NULL OR p_source_ref IS NULL THEN
     RAISE EXCEPTION 'submit_prediction: subject type, subject id, content hash, question, value, model ref and source ref are required';
+  END IF;
+  IF p_question LIKE 'v3.%' AND NOT label_store.v3_subject_allowed(p_subject_type, p_subject_id) THEN
+    RAISE EXCEPTION 'submit_prediction: V3 subject not allowed';
   END IF;
   v_id := label_store.put_prediction(
     label_store.upsert_subject(

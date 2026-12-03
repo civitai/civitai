@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { FLIPT_FEATURE_FLAGS } from '~/server/flipt/client';
-import { defineV3Producer, inV3Sample, parseV3Config, type V3ProducerDeps } from '../producer';
+import { createLuaRedis } from '~/server/utils/__tests__/redis-lua-harness';
+import {
+  budgetKeys,
+  defineV3Producer,
+  inV3Sample,
+  parseV3Config,
+  RELEASE_SCRIPT,
+  RESERVE_SCRIPT,
+  type V3ProducerDeps,
+} from '../producer';
 
 /**
  * The producer contract's gates, with the stores replaced at the process boundary: nothing is reserved or written
@@ -18,7 +27,7 @@ const CONFIG = { samplePercent: 100, dailyRowCap: 10, dailySpendCap: 100 };
 const SUBJECT = { subjectType: 'image' as const, subjectId: '501', spend: 5 };
 
 function fakes(over: Partial<V3ProducerDeps> = {}) {
-  const calls = { eval: [] as string[][], submit: 0, insert: [] as unknown[] };
+  const calls = { eval: [] as string[][], submit: [] as unknown[], insert: [] as unknown[] };
   const deps: V3ProducerDeps = {
     storeReady: async () => true,
     brakeReleased: async () => true,
@@ -28,8 +37,8 @@ function fakes(over: Partial<V3ProducerDeps> = {}) {
       calls.eval.push([...keys, ...args]);
       return 0;
     },
-    submit: async () => {
-      calls.submit++;
+    submit: async (p) => {
+      calls.submit.push(p);
       return { status: 'recorded', error: null };
     },
     insertRow: async (row) => {
@@ -46,10 +55,16 @@ describe('admit', () => {
     const { deps, calls } = fakes();
     const result = await defineV3Producer(DEF, deps).admit(SUBJECT);
     expect(result).toEqual({ ok: true, reservation: { day: '2027-06-01', spend: 5 } });
-    expect(calls.eval).toHaveLength(1);
-    expect(calls.eval[0].slice(0, 2)).toEqual([
-      expect.stringContaining('v3-shadow:budget:{test_producer:2027-06-01}:rows'),
-      expect.stringContaining('v3-shadow:budget:{test_producer:2027-06-01}:spend'),
+    // keys, then [rowCap, spendCap, spend, ttl seconds]
+    expect(calls.eval).toEqual([
+      [
+        'v3-shadow:budget:{test_producer:2027-06-01}:rows',
+        'v3-shadow:budget:{test_producer:2027-06-01}:spend',
+        '10',
+        '100',
+        '5',
+        '172800',
+      ],
     ]);
   });
 
@@ -60,6 +75,22 @@ describe('admit', () => {
     ['cap_unset', { readConfig: async () => ({ ...CONFIG, dailySpendCap: undefined }) }],
     ['sampled_out', { readConfig: async () => ({ ...CONFIG, samplePercent: 0 }) }],
     ['not_allowed', { subjectAllowed: async () => false }],
+    [
+      'store_not_ready',
+      {
+        storeReady: async () => {
+          throw new Error('db down');
+        },
+      },
+    ],
+    [
+      'not_allowed',
+      {
+        subjectAllowed: async () => {
+          throw new Error('db down');
+        },
+      },
+    ],
   ] as const)('refuses %s before reserving anything', async (reason, over) => {
     const { deps, calls } = fakes(over);
     expect(await defineV3Producer(DEF, deps).admit(SUBJECT)).toEqual({ ok: false, reason });
@@ -97,19 +128,62 @@ describe('write', () => {
   it('writes label_store, then ClickHouse under the producer question and sourceRef', async () => {
     const { deps, calls } = fakes();
     expect(await defineV3Producer(DEF, deps).write(ROW)).toBe('recorded');
-    expect(calls.insert).toEqual([
-      expect.objectContaining({
-        sourceRef: 'rating@abcdef012345',
+    // The question must start 'v3.': every V3 delete, the sweep and the feed filters key on it.
+    expect(calls.submit).toEqual([
+      {
+        subjectType: 'image',
+        subjectId: '501',
+        contentHash: 'h',
         question: 'v3.test_surface.rating',
+        value: 'pg13',
+        modelRef: 'rating@abcdef012345',
+        sourceRef: 'rating@abcdef012345',
+        predictedAt: ROW.predictedAt,
+        confidence: 0.9,
+        scores: { pg13: 0.9, r: 0.1 },
+        detail: { workflowId: 'wf-1' },
+      },
+    ]);
+    expect(calls.insert).toEqual([
+      {
+        sourceRef: 'rating@abcdef012345',
+        subjectType: 'image',
+        subjectId: '501',
+        question: 'v3.test_surface.rating',
+        surface: 'test_surface',
+        value: 'pg13',
+        confidence: 0.9,
+        scores: { pg13: 0.9, r: 0.1 },
+        v1Value: 'r',
+        workflowId: 'wf-1',
         createdAt: '2027-06-01 12:00:00.123',
-      }),
+      },
     ]);
   });
+
+  it('keeps the label_store row and its status when ClickHouse fails', async () => {
+    const { deps, calls } = fakes({
+      insertRow: async () => {
+        throw new Error('ch down');
+      },
+    });
+    expect(await defineV3Producer(DEF, deps).write(ROW)).toBe('recorded');
+    expect(calls.submit).toHaveLength(1);
+  });
+
+  it.each(['duplicate', 'rejected'] as const)(
+    'writes no ClickHouse row for a %s prediction',
+    async (status) => {
+      const { deps, calls } = fakes({ submit: async () => ({ status, error: null }) });
+      expect(await defineV3Producer(DEF, deps).write(ROW)).toBe(status);
+      expect(calls.insert).toEqual([]);
+    }
+  );
 
   it('writes nothing once the brake is on', async () => {
     const { deps, calls } = fakes({ brakeReleased: async () => false });
     expect(await defineV3Producer(DEF, deps).write(ROW)).toBe('brake');
-    expect(calls.submit).toBe(0);
+    expect(calls.submit).toEqual([]);
     expect(calls.insert).toEqual([]);
   });
 
@@ -117,6 +191,54 @@ describe('write', () => {
     const { deps, calls } = fakes({ submit: async () => ({ status: 'refused', error: null }) });
     expect(await defineV3Producer(DEF, deps).write(ROW)).toBe('refused');
     expect(calls.insert).toEqual([]);
+  });
+});
+
+describe('callbackOpen', () => {
+  it('drops a result once the brake is on', async () => {
+    expect(await defineV3Producer(DEF, fakes().deps).callbackOpen()).toBe(true);
+    const braked = fakes({ brakeReleased: async () => false }).deps;
+    expect(await defineV3Producer(DEF, braked).callbackOpen()).toBe(false);
+  });
+});
+
+describe('the budget scripts, run as Lua', () => {
+  const [ROWS, SPEND] = budgetKeys('p', '2027-06-01');
+  const reserve = (lua: ReturnType<typeof createLuaRedis>, spend: number) =>
+    lua.eval(RESERVE_SCRIPT, {
+      keys: [ROWS, SPEND],
+      arguments: ['2', '10', String(spend), '172800'],
+    });
+
+  it('reserves up to the row cap, then refuses with 1, counting nothing more', async () => {
+    const lua = createLuaRedis(0);
+    expect(await reserve(lua, 1)).toBe(0);
+    expect(await reserve(lua, 1)).toBe(0);
+    expect(await reserve(lua, 1)).toBe(1);
+    expect([lua.string(ROWS), lua.string(SPEND)]).toEqual(['2', '2']);
+    expect(lua.pttl(ROWS)).toBe(172_800_000);
+    expect(lua.pttl(SPEND)).toBe(172_800_000);
+    expect(lua.errors).toEqual([]);
+  });
+
+  it('refuses with 2 when the spend would pass its cap, an exact fit passing', async () => {
+    const lua = createLuaRedis(0);
+    expect(await reserve(lua, 11)).toBe(2);
+    expect(await reserve(lua, 10)).toBe(0);
+    expect(await reserve(lua, 0)).toBe(0);
+    expect(await reserve(lua, 1)).toBe(1);
+    expect([lua.string(ROWS), lua.string(SPEND)]).toEqual(['2', '10']);
+  });
+
+  it('release gives back one row and its spend, and creates nothing once the day expired', async () => {
+    const lua = createLuaRedis(0);
+    await reserve(lua, 4);
+    await lua.eval(RELEASE_SCRIPT, { keys: [ROWS, SPEND], arguments: ['4'] });
+    expect([lua.string(ROWS), lua.string(SPEND)]).toEqual(['0', '0']);
+    lua.nowMs += 172_800_001;
+    await lua.eval(RELEASE_SCRIPT, { keys: [ROWS, SPEND], arguments: ['4'] });
+    expect([lua.string(ROWS), lua.string(SPEND)]).toEqual([undefined, undefined]);
+    expect(lua.errors).toEqual([]);
   });
 });
 

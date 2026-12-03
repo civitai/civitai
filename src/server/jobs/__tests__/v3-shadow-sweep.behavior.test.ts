@@ -19,6 +19,7 @@ const DAY = 24 * 60 * 60 * 1000;
 beforeAll(async () => {
   db.pg = await PGlite.create();
   await bootLabelStore(db.pg);
+  await db.pg.exec(`CREATE TABLE "Article" ("id" integer PRIMARY KEY, "userId" integer NOT NULL)`);
 });
 
 afterAll(async () => {
@@ -27,26 +28,38 @@ afterAll(async () => {
 
 let clickhouseDeletes: V3Subject[][];
 let successes: Date[];
-const deps = (last: Date | null = null): V3SweepDeps => ({
+const deps = (last: Date | null = null, over: Partial<V3SweepDeps> = {}): V3SweepDeps => ({
   db: pgliteKysely(() => db.pg),
   deleteClickHouse: async (subjects) => {
     clickhouseDeletes.push(subjects);
   },
   lastSuccess: async () => last,
+  firstRun: async (now) => now,
   recordSuccess: async (at) => {
     successes.push(at);
   },
   now: () => NOW,
+  ...over,
 });
 
 const run = (sql: string) => db.pg.exec(sql);
-const submit = (imageId: number, question: string, predictedAt = NOW) =>
-  db.pg.query(
-    `SELECT label_store.submit_prediction('image', $1, 'h', $2, 'x', 'head@abc', $3, $4)`,
-    [String(imageId), question, `run:${imageId}:${question}`, predictedAt]
-  );
+const submit = (imageId: number, question: string, predictedAt = NOW, subjectType = 'image') =>
+  db.pg.query(`SELECT label_store.submit_prediction($5, $1, 'h', $2, 'x', 'head@abc', $3, $4)`, [
+    String(imageId),
+    question,
+    `run:${subjectType}:${imageId}:${question}:${+predictedAt}`,
+    predictedAt,
+    subjectType,
+  ]);
 const eraseAt = (at: Date) =>
   db.pg.query(`UPDATE label_store.erased_subject SET "erasedAt" = $1`, [at]);
+const allQuestions = async () =>
+  (
+    await db.pg.query<{ k: string }>(
+      `SELECT s."subjectType" || ':' || s."subjectId" || ':' || p."question" AS k
+       FROM label_store.prediction p JOIN label_store.subject s ON s."id" = p."subjectId" ORDER BY 1`
+    )
+  ).rows.map((r) => r.k);
 const questionsOn = async (imageId: number) =>
   (
     await db.pg.query<{ question: string }>(
@@ -63,7 +76,7 @@ beforeEach(async () => {
   await run(`
     TRUNCATE label_store.subject, label_store.change, label_store.erased_subject, label_store.erased_owner
       RESTART IDENTITY CASCADE;
-    TRUNCATE "Image", "CsamReport", "User" RESTART IDENTITY CASCADE;
+    TRUNCATE "Image", "CsamReport", "User", "Article" RESTART IDENTITY CASCADE;
     INSERT INTO "User" ("id") VALUES (${OWNER}), (12);
     INSERT INTO "Image" ("id", "userId", "url") VALUES (501, ${OWNER}, 'u-501'), (502, 12, 'u-502');
   `);
@@ -89,16 +102,80 @@ describe('sweepV3Shadow', () => {
     expect(await questionsOn(502)).toEqual(['image.sexual_prompt', 'v3.s2.head']);
   });
 
-  it('deletes label_store rows past retention', async () => {
+  it('deletes V3 rows past retention, and neither a younger V3 row nor an old non-V3 row', async () => {
     await submit(501, 'v3.s1.head', new Date(NOW.getTime() - 181 * DAY));
+    await submit(501, 'v3.s3.head', new Date(NOW.getTime() - 179 * DAY));
+    await submit(501, 'image.old_question', new Date(NOW.getTime() - 400 * DAY));
     expect(await sweepV3Shadow(deps())).toMatchObject({ expired: 1 });
+    expect(await questionsOn(501)).toEqual([
+      'image.old_question',
+      'image.sexual_prompt',
+      'v3.s2.head',
+      'v3.s3.head',
+    ]);
+  });
+
+  it('crosses pages, and deletes a refused subject only under its own type', async () => {
+    await run(`INSERT INTO "Image" ("id", "userId", "url") VALUES (503, 12, 'u-503')`);
+    await run(`INSERT INTO "Article" VALUES (501, 12)`);
+    await submit(503, 'v3.s2.head');
+    // Same id as image 501, another type and owner: still allowed when the image is not.
+    await submit(501, 'v3.s2.head', NOW, 'article_text');
+    await run(`UPDATE "Image" SET "poi" = true WHERE "id" IN (501, 503)`);
+    expect(await sweepV3Shadow(deps(null, { pageSize: 1 }))).toMatchObject({ disallowed: 2 });
+    expect(clickhouseDeletes).toEqual([
+      [{ subjectType: 'image', subjectId: '501' }],
+      [{ subjectType: 'image', subjectId: '503' }],
+    ]);
+    expect(await allQuestions()).toEqual([
+      'article_text:501:v3.s2.head',
+      'image:501:image.sexual_prompt',
+      'image:502:image.sexual_prompt',
+      'image:502:v3.s2.head',
+    ]);
+  });
+
+  it('keeps the label_store rows when the ClickHouse delete fails, so the next run retries', async () => {
+    await run(`UPDATE "Image" SET "poi" = true WHERE "id" = 501`);
+    const failing = deps(null, {
+      deleteClickHouse: async () => {
+        throw new Error('ch down');
+      },
+    });
+    await expect(sweepV3Shadow(failing)).rejects.toThrow(/ch down/);
     expect(await questionsOn(501)).toEqual(['image.sexual_prompt', 'v3.s2.head']);
+    expect(successes).toEqual([]);
   });
 
   it('deletes the ClickHouse rows of subjects erased with their owner', async () => {
     await db.pg.query(`SELECT label_store.erase_owner($1)`, [OWNER]);
     await eraseAt(new Date(NOW.getTime() - DAY));
     expect(await sweepV3Shadow(deps())).toMatchObject({ erased: 1 });
+    expect(clickhouseDeletes).toEqual([[{ subjectType: 'image', subjectId: '501' }]]);
+  });
+
+  it('sends erasures of V3 types inside the window, and no older one or other type', async () => {
+    await run(`INSERT INTO "Article" VALUES (7, ${OWNER})`);
+    await submit(7, 'v3.s2.head', NOW, 'article_text');
+    await db.pg.query(`SELECT label_store.erase_owner($1)`, [OWNER]);
+    await eraseAt(new Date(NOW.getTime() - DAY));
+    await run(`INSERT INTO label_store.erased_subject VALUES
+      ('model', '9', '${new Date(NOW.getTime() - DAY).toISOString()}'),
+      ('image', '777', '${new Date(NOW.getTime() - 8 * DAY).toISOString()}')`);
+    expect(await sweepV3Shadow(deps(null, { pageSize: 1 }))).toMatchObject({ erased: 2 });
+    expect(clickhouseDeletes).toEqual([
+      [{ subjectType: 'article_text', subjectId: '7' }],
+      [{ subjectType: 'image', subjectId: '501' }],
+    ]);
+  });
+
+  it('with no success yet, reaches back to the first attempt and fails once that is over 48h old', async () => {
+    const first = new Date(NOW.getTime() - 10 * DAY);
+    await db.pg.query(`SELECT label_store.erase_owner($1)`, [OWNER]);
+    await eraseAt(new Date(first.getTime() + DAY));
+    await expect(sweepV3Shadow(deps(null, { firstRun: async () => first }))).rejects.toThrow(
+      /over 48h ago/
+    );
     expect(clickhouseDeletes).toEqual([[{ subjectType: 'image', subjectId: '501' }]]);
   });
 

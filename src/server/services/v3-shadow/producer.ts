@@ -74,24 +74,24 @@ export function inV3Sample(producer: string, subjectKey: string, samplePercent: 
 }
 
 // Both keys share a hash tag, so the script runs on one cluster slot. 0 = reserved, 1 = row cap, 2 = spend cap.
-const RESERVE_SCRIPT = `
+export const RESERVE_SCRIPT = `
 local rows = tonumber(redis.call('GET', KEYS[1]) or '0')
 local spent = tonumber(redis.call('GET', KEYS[2]) or '0')
 if rows + 1 > tonumber(ARGV[1]) then return 1 end
 if spent + tonumber(ARGV[3]) > tonumber(ARGV[2]) then return 2 end
-redis.call('INCRBY', KEYS[1], 1)
+redis.call('INCRBY', KEYS[1], '1')
 redis.call('EXPIRE', KEYS[1], ARGV[4])
 redis.call('INCRBY', KEYS[2], ARGV[3])
 redis.call('EXPIRE', KEYS[2], ARGV[4])
 return 0
 `;
-const RELEASE_SCRIPT = `
-if redis.call('EXISTS', KEYS[1]) == 1 then redis.call('DECRBY', KEYS[1], 1) end
+export const RELEASE_SCRIPT = `
+if redis.call('EXISTS', KEYS[1]) == 1 then redis.call('DECRBY', KEYS[1], '1') end
 if redis.call('EXISTS', KEYS[2]) == 1 then redis.call('DECRBY', KEYS[2], ARGV[1]) end
 return 0
 `;
 
-const budgetKeys = (producer: string, day: string) =>
+export const budgetKeys = (producer: string, day: string) =>
   [
     `${REDIS_KEYS.V3_SHADOW.BUDGET}:{${producer}:${day}}:rows`,
     `${REDIS_KEYS.V3_SHADOW.BUDGET}:{${producer}:${day}}:spend`,
@@ -169,7 +169,6 @@ export type V3Write = {
   v1Value: string;
   workflowId: string;
   predictedAt: Date;
-  detail?: Record<string, unknown>;
 };
 
 export function defineV3Producer(def: V3ProducerDef, deps: V3ProducerDeps = defaultDeps) {
@@ -193,7 +192,8 @@ export function defineV3Producer(def: V3ProducerDef, deps: V3ProducerDeps = defa
   );
 
   async function gate(): Promise<V3Refusal | null> {
-    if (!(await deps.storeReady())) return 'store_not_ready';
+    // A store that cannot answer is not ready: refuse rather than throw into the V1 path.
+    if (!(await deps.storeReady().catch(() => false))) return 'store_not_ready';
     if (!(await deps.brakeReleased(def.brake))) return 'brake';
     return null;
   }
@@ -215,11 +215,11 @@ export function defineV3Producer(def: V3ProducerDef, deps: V3ProducerDeps = defa
       throw new Error(`V3 spend must be a whole non-negative number, got ${args.spend}`);
     const closed = await gate();
     if (closed) return refuse(closed);
-    const cfg = await config();
+    const cfg = await config().catch(() => null);
     if (!cfg) return refuse('cap_unset');
     if (!inV3Sample(def.name, `${args.subjectType}:${args.subjectId}`, cfg.samplePercent))
       return refuse('sampled_out');
-    if (!(await deps.subjectAllowed(args.subjectType, args.subjectId)))
+    if (!(await deps.subjectAllowed(args.subjectType, args.subjectId).catch(() => false)))
       return refuse('not_allowed');
 
     const day = deps.now().toISOString().slice(0, 10);
@@ -295,7 +295,7 @@ export function defineV3Producer(def: V3ProducerDef, deps: V3ProducerDeps = defa
       predictedAt: row.predictedAt,
       confidence: row.confidence,
       scores: row.scores,
-      detail: { ...row.detail, workflowId: row.workflowId },
+      detail: { workflowId: row.workflowId },
     });
     if (status !== 'recorded') {
       count('write', status === 'refused' ? 'not_allowed' : status);

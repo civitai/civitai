@@ -3773,8 +3773,9 @@ const REDIS_KEYS_UNPREFIXED = {
   V3_SHADOW: {
     /*
       Use: a V3 shadow producer's daily budget, reserved before each submit, so in-flight work counts
-        (`reserveV3Budget`). Lost on eviction, a producer may spend up to one more day's cap that day.
-      Structure: integer (INCRBY), TTL 2d, key = `v3-shadow:budget:${producer}:${yyyy-mm-dd}:${rows|spend}`.
+        (`admit` in src/server/services/v3-shadow/producer.ts). Lost on eviction, a producer may spend up to
+        one more day's cap that day.
+      Structure: integer (INCRBY), TTL 2d, key = `v3-shadow:budget:{${producer}:${yyyy-mm-dd}}:${rows|spend}`.
      */
     BUDGET: 'v3-shadow:budget',
   },
