@@ -11,7 +11,7 @@ import { TreeFarmMeter } from './TreeFarmMeter';
 import { TreeFarmOrnamentTray } from './TreeFarmOrnamentTray';
 import { TreeFarmTreeImage } from './TreeFarmTreeImage';
 import { useNow } from './tree-farm.data';
-import { treeElementId } from './tree-farm.hang';
+import { treeElementId, useRefreshAfterHang } from './tree-farm.hang';
 import { useTreeFarmImagesStore } from './tree-farm.store';
 import type { TreeFarmTree } from './tree-farm.types';
 import { TREE_CAPACITY } from './tree-farm.types';
@@ -19,6 +19,7 @@ import { formatCountdown, secondsUntil, treeFill } from './tree-farm.utils';
 
 export function TreeFarmLineSection({ trees }: { trees: TreeFarmTree[] }) {
   const now = useNow(trees.some((t) => t.status === 'full'));
+  useRefreshAfterHang(trees);
   const mark = useTreeFarmImagesStore((s) => s.mark);
   // Trees are unpublished drafts, so the placement space only accepts them once the client says so.
   useEffect(() => trees.forEach((t) => mark(t.imageId)), [trees, mark]);
