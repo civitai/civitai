@@ -31,3 +31,15 @@ export const TREE_FARM_2026_NEW_ACCOUNTS_ALLOWED = true;
 
 /** Ornaments with a note one player may hang per hour. Notes themselves are the `treeFarm2026Notes` flag. */
 export const ORNAMENT_NOTES_PER_HOUR = 10;
+
+/**
+ * Why a rung's Claim is or is not available to this user: not reached yet, already theirs, claims
+ * closed, reached but they have not hung an ornament since the start (or are not in good standing),
+ * or claimable now.
+ */
+export type TreeFarmMilestoneReason =
+  | 'locked'
+  | 'claimed'
+  | 'closed'
+  | 'not-eligible'
+  | 'claimable';
