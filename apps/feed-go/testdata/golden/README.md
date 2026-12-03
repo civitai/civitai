@@ -294,3 +294,17 @@ spread, the cache key and `edgeCacheIt`'s assignments are transcribed (each name
 ```bash
 TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-home-block.mjs   # from the repo root
 ```
+
+## remix-gallery
+
+`remix-gallery/` holds `placement.getRemixGalleryCardSummaries` (DESIGN.md §22): per fixture the
+request, the hosts-cache entries and hidden-preferences fields (msgpackr bytes), the statements Node
+sends with their arguments and the rows the replica answers, and Node's answer as superjson and
+devalue bodies. `gen-remix-gallery.mjs` writes it; its statement text and row assembly are
+transcriptions, checked in CI against the real service by
+`src/server/services/__tests__/remix-gallery-card-summaries.feed-go-golden.test.ts`.
+`internal/server/remixgallery_golden_test.go` holds feed-go to the same bytes and statements.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-remix-gallery.mjs
+```

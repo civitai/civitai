@@ -83,6 +83,7 @@ func regionServer(t *testing.T, reg *prometheus.Registry, answer bool) (*Server,
 		ServeV1Models:       true,
 		ServeV1Images:       true,
 		ServeHomeBlock:      true,
+		ServeRemixCards:     true,
 		RegionBlockRules:    rules,
 		AnswerRegionBlocked: answer,
 		computeFn:           compute,
@@ -91,6 +92,7 @@ func regionServer(t *testing.T, reg *prometheus.Registry, answer bool) (*Server,
 		computeV1ModelsFn:   compute,
 		computeV1Fn:         compute,
 		computeHomeBlockFn:  compute,
+		computeRemixCardsFn: compute,
 	}
 	return s, computes, up
 }

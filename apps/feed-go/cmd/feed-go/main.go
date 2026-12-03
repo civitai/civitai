@@ -37,6 +37,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
+	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
 	"github.com/civitai/civitai/apps/feed-go/internal/server"
 	"github.com/civitai/civitai/apps/feed-go/internal/sysredis"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
@@ -1094,6 +1095,10 @@ func run(log *slog.Logger) error {
 		log.Warn("hand-back off: these public routes answer a request they do not compute with a 503, never the Node app",
 			"FEED_GO_HANDBACK_OFF", cfg.HandBackOff)
 	}
+	remixStorylines, err := remixgallery.ParseAudience(cfg.RemixGalleryStorylines)
+	if err != nil {
+		return err
+	}
 	srv := &server.Server{
 		Version:          version,
 		Resolver:         resolver,
@@ -1101,8 +1106,17 @@ func run(log *slog.Logger) error {
 		Models:           models,
 		ServeModelGetAll: cfg.ServeModelGetAll,
 		// homeBlock.getHomeBlock reads the replica and the cache cluster, never writes either.
-		HomeBlock:       &homeblock.Deps{Replica: pool, Cache: cache, Prefix: cfg.CacheKeyPrefix},
-		ServeHomeBlock:  cfg.ServeHomeBlock,
+		HomeBlock:      &homeblock.Deps{Replica: pool, Cache: cache, Prefix: cfg.CacheKeyPrefix},
+		ServeHomeBlock: cfg.ServeHomeBlock,
+		// placement.getRemixGalleryCardSummaries reads the replica and the cache cluster, never writes
+		// either (the hosts negative cache and the viewer's hidden-preferences hash, read only).
+		RemixGallery: &remixgallery.Deps{
+			Replica:    pool,
+			Hosts:      packed,
+			Hidden:     &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+			Storylines: remixStorylines,
+		},
+		ServeRemixCards: cfg.RemixGalleryServeCards,
 		PersonalHotLead: personalHotLead,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR: a flagged viewer's later Hot pages, lead excluded.
 		ServePersonalLeadCursor: cfg.GetAllServePersonalLeadCursor,
@@ -1362,6 +1376,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GALLERY_SERVE_FILTER_KEYS", cfg.GalleryServeFilterKeys,
 		"FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS", cfg.GalleryAnswerUnmappedSorts)
 	log.Info("public homeBlock.getHomeBlock", "FEED_GO_SERVE_HOME_BLOCK", cfg.ServeHomeBlock)
+	log.Info("public placement.getRemixGalleryCardSummaries", "FEED_GO_REMIX_GALLERY_SERVE_CARDS", cfg.RemixGalleryServeCards,
+		"FEED_GO_REMIX_GALLERY_STORYLINES", cfg.RemixGalleryStorylines)
 	log.Info("public model.getAll", "FEED_GO_SERVE_MODEL_GETALL", cfg.ServeModelGetAll,
 		"FEED_GO_GETALL_SERVE_INPUT_IDS", cfg.GetAllServeInputIDs, "FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", cfg.GetAllServeInputFollowed,
 		"FEED_GO_GETALL_SERVE_HIDE_PAID", cfg.GetAllServeHidePaid,

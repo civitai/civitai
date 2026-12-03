@@ -38,6 +38,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
+	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
@@ -394,6 +395,14 @@ type Server struct {
 	// public route. Off, every request there is the `home-block-off` fallback (proxied to the Node app)
 	// before anything is computed or a serve slot taken.
 	ServeHomeBlock bool
+	// RemixGallery serves the public `placement.getRemixGalleryCardSummaries` route with ServeRemixCards
+	// (remixgallery.go); nil = every request there is the `remix-gallery-unconfigured` fallback.
+	RemixGallery *remixgallery.Deps
+	// ServeRemixCards is FEED_GO_REMIX_GALLERY_SERVE_CARDS (default off): compute
+	// `placement.getRemixGalleryCardSummaries` on the public route. Off, every request there is the
+	// `remix-gallery-cards-off` fallback (proxied to the Node app) before anything is computed or a
+	// serve slot taken.
+	ServeRemixCards bool
 	// PersonalHotLead reads the `personal-hot-lead` flag per viewer (personal_lead.go); nil = every
 	// request that flag could lead is the model-getall-personal-hot-lead-unknown fallback.
 	PersonalHotLead UserFlagReader
@@ -732,6 +741,8 @@ type Server struct {
 	computeAssociatedFn func(context.Context, *http.Request) (*computed, error)
 	// computeHomeBlockFn replaces computeHomeBlock (tests only).
 	computeHomeBlockFn func(context.Context, *http.Request) (*computed, error)
+	// computeRemixCardsFn replaces computeRemixCards (tests only).
+	computeRemixCardsFn func(context.Context, *http.Request) (*computed, error)
 }
 
 // phaseClock is the start of one shadow phase.

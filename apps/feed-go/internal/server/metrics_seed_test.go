@@ -41,16 +41,17 @@ func TestRequestOutcomesAreSeeded(t *testing.T) {
 	// on the 7 public routes that answer it (serve only; site-search hands it back); + feed_unavailable
 	// on infinite (serve only); + not_found on v1-models-id (serve only); + fixed_answer on the 8 public
 	// routes (serve only; site-search's is the profanity refusal).
-	if n := testutil.CollectAndCount(m.Requests); n != 8*4+1-4+8*4+1-2+7+1+1+8 {
-		t.Fatalf("feed_go_requests_total has %d series at construction, want 77", n)
+	if n := testutil.CollectAndCount(m.Requests); n != 9*4+1-5+8*4+1-2+8+1+1+9 {
+		t.Fatalf("feed_go_requests_total has %d series at construction, want 82", n)
 	}
-	served := []string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block"}
-	// The shadow's endpoints: model-associated (shadow only) and every public route but home-block.
-	all := append([]string{"model-associated"}, served[:len(served)-1]...)
+	served := []string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "remix-gallery-cards"}
+	// The shadow's endpoints: model-associated (shadow only) and every public route but home-block and
+	// remix-gallery-cards.
+	all := append([]string{"model-associated"}, served[:len(served)-2]...)
 	for mode, endpoints := range map[string][]string{"serve": served, "shadow": all} {
 		for _, e := range endpoints {
 			outcomes := []string{"served", "fallback", "error"}
-			if e != "as-posts" && e != "site-search" && e != "home-block" && (e != "v1-models-id" || mode == "shadow") {
+			if e != "as-posts" && e != "site-search" && e != "home-block" && e != "remix-gallery-cards" && (e != "v1-models-id" || mode == "shadow") {
 				outcomes = append(outcomes, "served_empty")
 			}
 			for _, o := range outcomes {
@@ -78,6 +79,9 @@ func TestRequestOutcomesAreSeeded(t *testing.T) {
 		{"feed_endpoint": "home-block", "mode": "serve", "outcome": "served_empty"},
 		{"feed_endpoint": "home-block", "mode": "shadow", "outcome": "served"},
 		{"feed_endpoint": "home-block", "mode": "shadow", "outcome": "fallback"},
+		{"feed_endpoint": "remix-gallery-cards", "mode": "serve", "outcome": "served_empty"},
+		{"feed_endpoint": "remix-gallery-cards", "mode": "shadow", "outcome": "served"},
+		{"feed_endpoint": "remix-gallery-cards", "mode": "shadow", "outcome": "fallback"},
 	} {
 		if _, found := metricValue(t, reg, "feed_go_requests_total", l); found {
 			t.Errorf("requests%v exists, but its path cannot count it", l)
@@ -204,14 +208,14 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	// request-determined serve series (TestRequestFallbackReasonsAreSeeded); the key-state serve
 	// series (TestKeyStateFallbackReasonsAreSeeded); and the viewer-state serve series
 	// (TestViewerStateFallbackReasonsAreSeeded).
-	const want = 8*5 + 8*3 + 4*3 + 248 + 2 + 1
+	const want = 9*5 + 8*3 + 4*3 + 259 + 2 + 1
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
 	cases := map[string]struct {
 		endpoints, reasons []string
 	}{
-		"serve":  {[]string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block"}, []string{"bulkhead", "error", "deadline", "canceled", "panic"}},
+		"serve":  {[]string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "remix-gallery-cards"}, []string{"bulkhead", "error", "deadline", "canceled", "panic"}},
 		"shadow": {[]string{"as-posts", "v1-images", "infinite", "model-getall", "v1-models", "v1-models-id", "model-associated", "site-search"}, []string{"deadline", "canceled", "panic"}},
 		"probe":  {[]string{"as-posts", "infinite", "model-getall", "v1-images"}, []string{"deadline", "canceled", "panic"}},
 	}
@@ -336,6 +340,11 @@ var wantRequestFallbackReasons = map[string][]string{
 		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
 		"input-envelope", "input-invalid", "input-unknown-key",
 	},
+	EndpointRemixCards: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
 }
 
 // The request-determined fallback reasons exist at 0 on a fresh registry, for mode serve on their
@@ -354,8 +363,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		}
 		total += len(want)
 	}
-	if total != 248 {
-		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 248", total)
+	if total != 259 {
+		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 259", total)
 	}
 
 	reg := prometheus.NewRegistry()
@@ -391,6 +400,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		{EndpointV1Images, "v1-images-session"},   // a resolved session: not the request alone
 		{EndpointHomeBlock, "bearer-token"},       // the tRPC routes: API keys not configured
 		{EndpointHomeBlock, "input-ids"},          // model.getAll's input, not this one's
+		{EndpointRemixCards, "bearer-token"},      // the tRPC routes: API keys not configured
+		{EndpointRemixCards, "input-ids"},         // model.getAll's input, not this one's
 	} {
 		l := map[string]string{"feed_endpoint": c[0], "mode": "serve", "reason": c[1]}
 		if _, found := metricValue(t, reg, "feed_go_fallback_total", l); found {

@@ -54,6 +54,19 @@
       "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
     },
     {
+      "endpoint": "remix-gallery-cards",
+      "path": "/api/trpc/placement.getRemixGalleryCardSummaries?input=%7B%22json%22%3A%7B%22imageIds%22%3A%5B1%5D%7D%7D",
+      "requestHeaders": {
+        "cf-ipcountry": "GB"
+      },
+      "status": 451,
+      "headers": {
+        "content-type": "application/json",
+        "x-frame-options": "DENY"
+      },
+      "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
+    },
+    {
       "endpoint": "v1-models",
       "path": "/api/v1/models?limit=2",
       "requestHeaders": {

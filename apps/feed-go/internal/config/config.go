@@ -108,6 +108,14 @@ type Config struct {
 	// public route (`/api/trpc/homeBlock.getHomeBlock`; DESIGN.md §21). Off, every request there is the
 	// `home-block-off` fallback, proxied to the Node app unchanged.
 	ServeHomeBlock bool
+	// RemixGalleryServeCards is FEED_GO_REMIX_GALLERY_SERVE_CARDS (default off): compute
+	// `placement.getRemixGalleryCardSummaries` on the public route (DESIGN.md §22). Off, every request
+	// there is the `remix-gallery-cards-off` fallback, proxied to the Node app unchanged.
+	RemixGalleryServeCards bool
+	// RemixGalleryStorylines is FEED_GO_REMIX_GALLERY_STORYLINES, read by remixgallery.ParseAudience in
+	// main: `everyone` / `none` mirrors the `storylines` and `remix-gallery` Flipt flags; unset (the
+	// default) hands every card-summaries request back (DESIGN.md §22).
+	RemixGalleryStorylines string
 	// GetAllServeInputIDs / GetAllServeInputFollowed are FEED_GO_GETALL_SERVE_INPUT_IDS and
 	// FEED_GO_GETALL_SERVE_INPUT_FOLLOWED (each default off): compute a model.getAll request with
 	// `ids` / `followed` (DESIGN.md §15.2.4). Off, it is the `input-ids` / `input-followed` fallback, as
@@ -873,6 +881,8 @@ func Load() (*Config, error) {
 		HeapDump:                         boolEnv("FEED_GO_HEAP_DUMP", false),
 		ServeModelGetAll:                 boolEnv("FEED_GO_SERVE_MODEL_GETALL", false),
 		ServeHomeBlock:                   boolEnv("FEED_GO_SERVE_HOME_BLOCK", false),
+		RemixGalleryServeCards:           boolEnv("FEED_GO_REMIX_GALLERY_SERVE_CARDS", false),
+		RemixGalleryStorylines:           os.Getenv("FEED_GO_REMIX_GALLERY_STORYLINES"),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),
 		HandBackOff:                      setEnv("FEED_GO_HANDBACK_OFF"),
 		InfiniteServeSortRandom:          boolEnv("FEED_GO_INFINITE_SERVE_SORT_RANDOM", false),
