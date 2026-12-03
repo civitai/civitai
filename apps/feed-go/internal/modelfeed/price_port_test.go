@@ -174,11 +174,15 @@ func TestBuildPriceRange(t *testing.T) {
 		}
 		// The clause's own placeholders, in order: each binds the listed value; the rest of the
 		// arguments are the plain query's.
-		start := strings.Index(anon(gotText), inserted)
-		raw := gotText[start:]
+		clauseRe := regexp.MustCompile(strings.ReplaceAll(regexp.QuoteMeta(inserted), `\$\?`, `\$(\d+)`))
+		found := clauseRe.FindStringSubmatch(gotText)
+		if len(found) != len(c.args)+1 {
+			t.Errorf("%s: the clause's placeholders not found in\n%s", c.name, gotText)
+			continue
+		}
 		var idx []int
-		for _, m := range placeholderRe.FindAllStringSubmatch(raw, len(c.args)) {
-			n, _ := strconv.Atoi(m[1])
+		for _, s := range found[1:] {
+			n, _ := strconv.Atoi(s)
 			idx = append(idx, n-1)
 		}
 		var bound, rest []any

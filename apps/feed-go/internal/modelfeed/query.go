@@ -48,7 +48,7 @@ type PageQuery struct {
 	PaidAccess            bool
 	HidePaid              bool
 	// HidePrivate is getModelsRaw's hidePrivateModels (Serve): under HidePaid, the free version that
-	// keeps a gated model must then also be Public.
+	// keeps a gated model must then also be Public, and so must the versions a price range reads.
 	HidePrivate     bool
 	OnSale          bool
 	ExcludedUserIDs []int
@@ -98,7 +98,9 @@ type PageQuery struct {
 	// marked POI / minor; without it they add nothing.
 	PoiOnly   bool
 	MinorOnly bool
-	// PriceMin / PriceMax are the price range. STUB: not built yet.
+	// PriceMin / PriceMax are the price range (Input.PriceMin / PriceMax): a model with a live gate on a
+	// Published version priced in range, or without a minimum a free Published version; both held to
+	// Public versions under HidePrivate. PriceMin 0 is no lower bound, a nil PriceMax no upper one.
 	PriceMin int
 	PriceMax *int
 }
@@ -152,6 +154,45 @@ func freePublishedVersionExistsSQL(publicOnly bool) string {
             AND mv.id = fv.id
         )
     )`
+}
+
+// paidAccessPriceSQL is paidAccessPriceSql (paid-access-sql.ts): accessPrice in SQL, the download price,
+// else the generation price unless the grant is a free one, each read only where it is a JSON number.
+const paidAccessPriceSQL = `COALESCE(
+      CASE WHEN jsonb_typeof(pa.terms->'download'->'price') = 'number'
+        THEN (pa.terms->'download'->>'price')::numeric END,
+      CASE WHEN pa.terms->'generation'->'free' IS NULL
+        AND jsonb_typeof(pa.terms->'generation'->'price') = 'number'
+        THEN (pa.terms->'generation'->>'price')::numeric END)`
+
+// priceRangeSQL is getModelsRaw's price range clause (civitai#11385): a live gate on a Published
+// version of the model whose list price is within the bounds set (both inclusive; a minimum of 0 is
+// none), ORed after a free Published version when there is no minimum; publicOnly holds both arms to
+// Public versions. It binds the bounds, minimum first.
+func (b *builder) priceRangeSQL(min int, max *int, publicOnly bool) string {
+	public := ""
+	if publicOnly {
+		public = `
+          AND mv.availability = 'Public'::"Availability"`
+	}
+	var bounds []string
+	if min != 0 {
+		bounds = append(bounds, paidAccessPriceSQL+` >= `+b.arg(min))
+	}
+	if max != nil {
+		bounds = append(bounds, paidAccessPriceSQL+` <= `+b.arg(*max))
+	}
+	gated := `EXISTS (
+        SELECT 1 FROM "PaidAccess" pa
+        JOIN "ModelVersion" mv ON mv.id = pa."entityId"
+        WHERE ` + paidAccessLiveSQL + `
+          AND mv."modelId" = m.id` + public + `
+          AND ` + strings.Join(bounds, " AND ") + `
+      )`
+	if min != 0 {
+		return gated
+	}
+	return `(` + freePublishedVersionExistsSQL(publicOnly) + ` OR ` + gated + `)`
 }
 
 // orderBy is getModelsRaw's ORDER BY for a sort, over the alias that carries the per-base-model
@@ -600,6 +641,11 @@ func (q *PageQuery) Build() (SQL, error) {
           AND s."startsAt" <= NOW() AND s."endsAt" > NOW()
           AND (s."canceledAt" IS NULL OR s."canceledAt" > NOW())
       )`)
+	}
+	// `if (priceMin || priceMax != null)`: publicOnly is hidePrivateModels (model.getAll never sets
+	// publicVersionsOnly).
+	if q.PriceMin != 0 || q.PriceMax != nil {
+		and = append(and, b.priceRangeSQL(q.PriceMin, q.PriceMax, q.HidePrivate))
 	}
 	// `if (availability) … = ${availability}::"Availability"` (the Private refusal is Serve's), else a
 	// non-moderator's feed never holds Private models.
