@@ -134,8 +134,8 @@ async function handler(
     // Auth is still re-checked per request above via getFileForModelVersion.
     //
     // Two stores, by access pattern:
-    //  - FULL: the whole `analysis` incl. the ~335 KB `tensors[]` array, in redis,
-    //    brotli-compressed at rest (~65x). Only touched on accordion expand (!summaryOnly),
+    //  - FULL: the whole `analysis` incl. the large `tensors[]` array, in redis,
+    //    brotli-compressed at rest. Only touched on accordion expand (!summaryOnly),
     //    or when a file's summary has not been stored yet.
     //  - SUMMARY: the small summary fields with `tensors` dropped, on `ModelFile.tensorSummary`,
     //    written by the fill-model-file-tensor-summary job. Fired on EVERY model-version view (the

@@ -3,10 +3,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import {
   fillTensorSummaries,
+  readTensorSummary,
+  resolveFailure,
   tensorSummaryFillCounter,
   type TensorSummaryReader,
 } from '~/server/jobs/fill-model-file-tensor-summary';
-import { ModelFileFetchError, type ModelTensorSummary } from '~/utils/model-tensor-metadata';
+import { StorageResolverError } from '~/utils/delivery-worker';
+import {
+  isTransientTensorReadError,
+  ModelFileFetchError,
+  type ModelTensorSummary,
+} from '~/utils/model-tensor-metadata';
 
 type QueuedFile = Parameters<TensorSummaryReader>[0];
 
@@ -38,8 +45,9 @@ describe('fillTensorSummaries', () => {
   });
 
   it('stores a summary, an unreadable header, and a lone host failure as retryable', async () => {
+    const badHeader = 'SafeTensor header is missing or too large to parse safely';
     const read: TensorSummaryReader = async ({ id }) => {
-      if (id === 2) throw new Error('SafeTensor header is missing or too large to parse safely');
+      if (id === 2) throw new Error(badHeader);
       if (id === 3) throw hostDown();
       return SUMMARY;
     };
@@ -50,8 +58,8 @@ describe('fillTensorSummaries', () => {
     expect(writes()).toEqual(
       expect.arrayContaining([
         { id: 1, tensorSummary: { ...SUMMARY, version: 1 } },
-        { id: 2, tensorSummary: expect.not.objectContaining({ retryable: true }) },
-        { id: 3, tensorSummary: expect.objectContaining({ retryable: true, version: 1 }) },
+        { id: 2, tensorSummary: { error: badHeader, version: 1 } },
+        { id: 3, tensorSummary: { error: hostDown().message, retryable: true, version: 1 } },
       ])
     );
     expect(tensorSummaryFillCounter.inc).toHaveBeenCalledWith({ result: 'stored' }, 1);
@@ -70,7 +78,7 @@ describe('fillTensorSummaries', () => {
     await fillTensorSummaries([file(1)], read);
 
     expect(writes()).toEqual([
-      { id: 1, tensorSummary: expect.not.objectContaining({ retryable: true }) },
+      { id: 1, tensorSummary: { error: 'Failed to fetch model metadata range: 404', version: 1 } },
     ]);
   });
 
@@ -89,5 +97,31 @@ describe('fillTensorSummaries', () => {
     expect(reads).toBeLessThan(files.length);
     // The run finishes without an error, so this count is what shows the outage.
     expect(tensorSummaryFillCounter.inc).toHaveBeenCalledWith({ result: 'deferred' }, reads);
+  });
+});
+
+describe('readTensorSummary', () => {
+  it.each([
+    [
+      'an unsupported format',
+      { name: '1.zip', metadata: { format: 'Other' } },
+      'unsupported format',
+    ],
+    ['purged bytes', { dataPurged: true }, 'file no longer stored'],
+    ['a replaced file', { replacedAt: new Date() }, 'file no longer stored'],
+  ])('marks %s as unreadable without reading it', async (_case, overrides, message) => {
+    const failure = await readTensorSummary({ ...file(1), ...overrides }).catch((e) => e);
+    expect(failure).toEqual(new Error(message));
+    expect(isTransientTensorReadError(failure)).toBe(false);
+  });
+});
+
+describe('resolveFailure', () => {
+  it.each([
+    ['a resolver 404', new StorageResolverError(404, 'not found'), false],
+    ['a resolver 503', new StorageResolverError(503, 'unavailable'), true],
+    ['a resolver that cannot be reached', new TypeError('fetch failed'), true],
+  ])('%s is retryable: %s', (_case, error, retryable) => {
+    expect(isTransientTensorReadError(resolveFailure(error))).toBe(retryable);
   });
 });

@@ -664,6 +664,10 @@ describe('a file type change to or from training data on a trained version', () 
     expect(dbMock.dbWrite.modelFile.updateMany.mock.calls[0][0].data.rawScanResult).toBe(
       Prisma.JsonNull
     );
+    // SQL NULL, not JSON null: the tensor-summary fill job queues only SQL NULL rows.
+    expect(dbMock.dbWrite.modelFile.updateMany.mock.calls[0][0].data.tensorSummary).toBe(
+      Prisma.DbNull
+    );
   });
 
   it('leaves a Danger that landed after the relabel read it as clean', async () => {

@@ -78,7 +78,7 @@ function getQueuedFiles() {
     .execute();
 }
 
-async function readTensorSummary(file: QueuedFile): Promise<ModelTensorSummary> {
+export async function readTensorSummary(file: QueuedFile): Promise<ModelTensorSummary> {
   const format = inferTensorMetadataFormat({
     name: file.name,
     metadata: file.metadata as BasicFileMetadata | null,
@@ -93,9 +93,7 @@ async function readTensorSummary(file: QueuedFile): Promise<ModelTensorSummary> 
       actor: 'internal',
     }));
   } catch (error) {
-    // Only a resolver that says the bytes are gone is final; anything else may answer next time.
-    const message = error instanceof Error ? error.message : String(error);
-    throw new ModelFileFetchError(message, isDefiniteNotFound(error) ? 404 : undefined);
+    throw resolveFailure(error);
   }
 
   const { tensors, ...summary } = await parseModelTensorMetadata({
@@ -106,6 +104,12 @@ async function readTensorSummary(file: QueuedFile): Promise<ModelTensorSummary> 
     signal: fetchTimeoutSignal(READ_TIMEOUT_MS),
   });
   return summary;
+}
+
+/** Only a resolver that says the bytes are gone is final; anything else may answer next time. */
+export function resolveFailure(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  return new ModelFileFetchError(message, isDefiniteNotFound(error) ? 404 : undefined);
 }
 
 export async function fillTensorSummaries(

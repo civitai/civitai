@@ -143,6 +143,9 @@ const PRECISION_BY_DTYPE: Record<string, string> = {
  * checkpoint by its diffusion model alone. Null when that dtype states none, as with 4-bit formats
  * packed into U8. Generation pricing reads the same rule in the orchestrator's
  * `SafetensorsPrecision`, so the two must change together.
+ *
+ * Deliberately not `inferSafetensorsPrecision` in file-helpers: that one suggests the editable
+ * `metadata.fp` at upload, skips dtypes it can't name rather than answering null, and reports MXFP8.
  */
 export function getWeightPrecision(tensors: ModelTensorInfo[]): string | null {
   const diffusionModel = tensors.filter((tensor) => tensor.name.startsWith(DIFFUSION_MODEL_PREFIX));

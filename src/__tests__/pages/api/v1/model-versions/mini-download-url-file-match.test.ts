@@ -477,6 +477,17 @@ describe('GET /api/v1/model-versions/mini/[id] — precision', () => {
       expect(body.precision).toBe(expected);
     }
   );
+
+  it('reports none for an epoch download, whose bytes the summary does not describe', async () => {
+    const { status, body } = await run(
+      [{ ...TRAINING_FILE, tensorSummaryVersion: 1, tensorPrecision: 'bf16' }],
+      {},
+      { availability: 'Private' }
+    );
+    expect(status).toBe(200);
+    expect(body.downloadUrls[0]).toContain('/jobs/');
+    expect(body.precision).toBeNull();
+  });
 });
 
 describe('GET /api/v1/model-versions/mini/[id] — non-public files', () => {

@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as TrainingDataRestricted from '~/server/services/training-data-restricted.service';
@@ -219,6 +220,8 @@ describe('restoreReplacedFile', () => {
     expect(arg.data.replacedAt).toBeNull();
     expect(arg.data.visibility).toBe(ModelFileVisibility.Private);
     expect(arg.data.metadata).toEqual({ format: 'SafeTensor' });
+    // SQL NULL, so the tensor-summary fill job reads the restored file again.
+    expect(arg.data.tensorSummary).toBe(Prisma.DbNull);
   });
 
   it('rejects when the file is not replaced', async () => {
