@@ -212,23 +212,29 @@ export const getPaginatedCosmeticShopItems = async (input: GetPaginatedCosmeticS
   return getPagingData({ items: withSold, count: (count as number) ?? 0 }, limit, page);
 };
 
-export const upsertCosmetic = async (input: UpsertCosmeticInput) => {
+export const upsertCosmetic = async (
+  input: UpsertCosmeticInput,
+  deps?: Parameters<typeof updateCosmetic>[1]
+) => {
   const { id, videoUrl, name, description, type, source, permanentUnlock, data, unsetData } = input;
 
   if (id)
-    return updateCosmetic({
-      id,
-      data: {
-        videoUrl,
-        name,
-        description,
-        type,
-        source,
-        permanentUnlock,
-        data: data as Prisma.InputJsonValue | undefined,
+    return updateCosmetic(
+      {
+        id,
+        data: {
+          videoUrl,
+          name,
+          description,
+          type,
+          source,
+          permanentUnlock,
+          data: data as Prisma.InputJsonValue | undefined,
+        },
+        unsetData,
       },
-      unsetData,
-    });
+      deps
+    );
 
   // Create — schema-level refinement guarantees these are present.
   if (!name || !type || !source) {

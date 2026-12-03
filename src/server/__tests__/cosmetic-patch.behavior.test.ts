@@ -216,6 +216,25 @@ describe('the other catalog routes merge data too', () => {
     await updateCosmetic({ id: 1, data: { name: 'Renamed' } });
     expect(caches.cosmeticCache.refresh).toHaveBeenCalledExactlyOnceWith([1]);
   });
+
+  it('re-hashes a changed artwork url, through the REST update and upsertCosmetic', async () => {
+    await seed({ id: 1, type: 'Badge', data: BADGE });
+    db.cosmetic.findUnique.mockResolvedValue({ type: 'Badge', data: BADGE } as never);
+    db.cosmetic.update.mockResolvedValue({ id: 1, data: { ...BADGE, url: 'new-key' } } as never);
+    await updateCosmetic({ id: 1, data: { data: { url: 'new-key' } } }, { queueHash });
+    await upsertCosmetic({ id: 1, data: { url: 'new-key' } }, { queueHash });
+    expect(queueHash.mock.calls).toEqual([
+      [{ id: 1, url: 'new-key' }],
+      [{ id: 1, url: 'new-key' }],
+    ]);
+  });
+
+  it('does not re-hash when the url is unchanged', async () => {
+    await seed({ id: 1, type: 'Badge', data: BADGE });
+    db.cosmetic.findUnique.mockResolvedValue({ type: 'Badge', data: BADGE } as never);
+    await updateCosmetic({ id: 1, data: { data: { animated: false } } }, { queueHash });
+    expect(queueHash).not.toHaveBeenCalled();
+  });
 });
 
 // A creator's shop cosmetic changes through its shop item, on every catalog route.
@@ -252,15 +271,35 @@ describe("a creator's shop cosmetic", () => {
 
   it('the REST update still changes its window', async () => {
     db.cosmetic.update.mockResolvedValueOnce({ id: 1, data: BADGE } as never);
-    await updateCosmetic({ id: 1, data: { availableEnd: new Date('2027-01-01T00:00:00Z') } });
-    expect(db.cosmetic.update).toHaveBeenCalledOnce();
+    const availableEnd = new Date('2027-01-01T00:00:00Z');
+    await updateCosmetic({ id: 1, data: { availableEnd } });
+    expect(db.cosmetic.update).toHaveBeenCalledExactlyOnceWith({
+      where: { id: 1 },
+      data: { availableEnd },
+    });
   });
 
   it("an official cosmetic's name still changes through the REST update", async () => {
     await seed({ id: 2, type: 'Badge', data: BADGE });
     db.cosmetic.update.mockResolvedValueOnce({ id: 2, data: BADGE } as never);
     await updateCosmetic({ id: 2, data: { name: 'Renamed' } });
-    expect(db.cosmetic.update).toHaveBeenCalledOnce();
+    expect(db.cosmetic.update).toHaveBeenCalledExactlyOnceWith({
+      where: { id: 2 },
+      data: { name: 'Renamed' },
+    });
+  });
+
+  it('a shop item created while a REST update runs still refuses it', async () => {
+    await seed({ id: 2, type: 'Badge', data: BADGE, createdById: CREATOR });
+    // The item lands after the update has started, before it writes.
+    db.cosmetic.findUnique.mockImplementationOnce((async () => {
+      await holder.db.exec(
+        `INSERT INTO "CosmeticShopItem" ("cosmeticId", status) VALUES (2, 'Pending')`
+      );
+      return { type: 'Badge', data: BADGE };
+    }) as never);
+    await expect(updateCosmetic({ id: 2, data: { name: 'Renamed' } })).rejects.toThrow(/shop item/);
+    expect(db.cosmetic.update).not.toHaveBeenCalled();
   });
 });
 

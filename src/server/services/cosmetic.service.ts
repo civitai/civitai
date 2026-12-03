@@ -1063,10 +1063,14 @@ const CREATOR_SHOP_COSMETIC_CATALOG_FIELDS = ['availableStart', 'availableEnd'];
  * writes the item's history. The catalog routes (the cosmetic editor, the REST `cosmetic.update` and
  * `upsertCosmetic`) may change only its availability window.
  */
-export async function assertCatalogMayEdit(id: number, fields: string[]) {
+export async function assertCatalogMayEdit(
+  id: number,
+  fields: string[],
+  client: Prisma.TransactionClient = dbWrite
+) {
   const locked = fields.filter((field) => !CREATOR_SHOP_COSMETIC_CATALOG_FIELDS.includes(field));
   if (!locked.length) return;
-  const [creatorItem] = await dbWrite.$queryRaw<{ id: number }[]>`
+  const [creatorItem] = await client.$queryRaw<{ id: number }[]>`
     SELECT c.id FROM "Cosmetic" c
     WHERE c.id = ${id} AND c."createdById" IS NOT NULL
       AND EXISTS (SELECT 1 FROM "CosmeticShopItem" s WHERE s."cosmeticId" = c.id)
@@ -1091,20 +1095,25 @@ export const mergedCosmeticDataSql = (
  * The update behind the REST `cosmetic.update` and `upsertCosmetic`. A `data` it is given merges into
  * the stored one key by key, and `unsetData` drops keys, so keys the caller never sent survive.
  */
-export async function updateCosmetic({
-  id,
-  data: { data: dataSet, ...columns },
-  unsetData = [],
-}: {
-  id: number;
-  data: Prisma.CosmeticUncheckedUpdateInput;
-  unsetData?: string[];
-}) {
+export async function updateCosmetic(
+  {
+    id,
+    data: { data: dataSet, ...columns },
+    unsetData = [],
+  }: {
+    id: number;
+    data: Prisma.CosmeticUncheckedUpdateInput;
+    unsetData?: string[];
+  },
+  {
+    queueHash = queueCosmeticPerceptualHash,
+  }: { queueHash?: typeof queueCosmeticPerceptualHash } = {}
+) {
   const touchesData = dataSet !== undefined || unsetData.length > 0;
-  await assertCatalogMayEdit(id, [
+  const fields = [
     ...Object.keys(columns).filter((key) => columns[key as keyof typeof columns] !== undefined),
     ...(touchesData ? ['data'] : []),
-  ]);
+  ];
   const existing = await dbWrite.cosmetic.findUnique({
     where: { id },
     select: { type: true, data: true },
@@ -1119,8 +1128,11 @@ export async function updateCosmetic({
     data: merged,
   });
 
-  const previous = touchesData ? await getCosmeticDetail({ id }) : undefined;
   const cosmetic = await dbWrite.$transaction(async (tx) => {
+    // Locking the row makes a shop item created now wait for this edit (its foreign key shares the
+    // lock), so the check below cannot miss it.
+    await tx.$queryRaw`SELECT id FROM "Cosmetic" WHERE id = ${id} FOR UPDATE`;
+    await assertCatalogMayEdit(id, fields, tx);
     if (touchesData)
       await tx.$queryRaw`
         UPDATE "Cosmetic"
@@ -1133,8 +1145,8 @@ export async function updateCosmetic({
   await cosmeticCache.refresh([id]);
 
   const url = getCosmeticArtworkUrl(cosmetic.data);
-  if (previous && url && url !== getCosmeticArtworkUrl(previous.data)) {
-    queueCosmeticPerceptualHash({ id: cosmetic.id, url });
+  if (touchesData && url && url !== getCosmeticArtworkUrl(existing?.data)) {
+    queueHash({ id: cosmetic.id, url });
   }
 
   return cosmetic;

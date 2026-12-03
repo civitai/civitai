@@ -268,7 +268,6 @@ function CosmeticImageField({
   removable?: boolean;
 }) {
   const { uploadToCF, files, resetFiles } = useCFImageUpload();
-  // A fresh upload shows from its local object url; a stored one from its key.
   const [preview, setPreview] = useState<{ url: string; src: string } | null>(null);
   const uploading = files[0] && files[0].progress < 100;
 
