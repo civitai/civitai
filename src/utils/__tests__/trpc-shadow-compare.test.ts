@@ -62,6 +62,8 @@ let fetchMock: ReturnType<typeof vi.fn>;
 
 const INFINITE = 'image.getInfinite';
 const INFINITE_INPUT = { limit: 50, browsingLevel: 1, period: 'Week' };
+// model.getAll is not shadowed: its Node implementation is deleted (the control leg would forward to
+// the Go service too). Kept to show it is ruled out, with every other gate open.
 const MODELS = 'model.getAll';
 const MODELS_INPUT = { sort: 'Newest', limit: 20, browsingLevel: 1 };
 
@@ -201,7 +203,7 @@ const nodeRequests = () => sent.filter((s) => s.leg === 'node');
 
 type Push = [
   { type: string; values: Record<string, number> },
-  { skipDedupe: boolean; context: Record<string, string> },
+  { skipDedupe: boolean; context: Record<string, string> }
 ];
 const shadowPushes = () =>
   (h.pushMeasurement.mock.calls as unknown as Push[]).filter(
@@ -216,12 +218,27 @@ const settleAll = async () => {
 };
 
 describe('the allowlist', () => {
-  it('is exactly these three procedures', () => {
+  it('is exactly these two procedures', () => {
     expect([...SHADOW_COMPARE_PROCEDURES].sort()).toEqual([
       'image.getImagesAsPostsInfinite',
       'image.getInfinite',
-      'model.getAll',
     ]);
+  });
+
+  it('model.getAll is not shadowed, with every flag on: one request, to the Go path', async () => {
+    shadowOn();
+    await callQuery(MODELS, MODELS_INPUT);
+    await settleAll();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(goRequests()).toHaveLength(1);
+    expect(goRequests()[0].url).toContain(`/api/trpc-go/${MODELS}?`);
+    expect(nodeRequests()).toHaveLength(0);
+    expect(shadowPushes()).toHaveLength(0);
+    // Control: the same setup shadows image.getInfinite.
+    await callQuery(INFINITE, INFINITE_INPUT);
+    await settleAll();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
   });
 
   it('every shadowed procedure is never batched, so the control leg is the request the app sends', () => {
@@ -298,7 +315,6 @@ describe('gating: no candidate request at all', () => {
   // user. Literal per-procedure cases, so a gate keyed on the wrong flag turns one of them red.
   const transportCases: Array<[string, Record<string, unknown>, (on: boolean) => void]> = [
     ['image.getImagesAsPostsInfinite', { modelId: 3, limit: 50 }, setFeedGoTransportEnabled],
-    ['model.getAll', MODELS_INPUT, setFeedGoTransportModelGetAllEnabled],
     ['image.getInfinite', INFINITE_INPUT, setFeedGoTransportInfiniteEnabled],
   ];
   for (const [procedure, input, setOwnTransport] of transportCases) {
@@ -430,7 +446,7 @@ describe('verdicts', () => {
   it('mismatch: the first differing path and kind, and each side its own byte length', async () => {
     shadowOn();
     replies.go.body = CANDIDATE_BODY;
-    await callQuery(MODELS, MODELS_INPUT);
+    await callQuery(INFINITE, INFINITE_INPUT);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
     const [payload, options] = shadowPushes()[0];
     expect(payload.values).toEqual({
@@ -440,7 +456,7 @@ describe('verdicts', () => {
       candidate_bytes: 123,
     });
     expect(options.context).toEqual({
-      procedure: 'model.getAll',
+      procedure: 'image.getInfinite',
       candidate: 'go-transport',
       verdict: 'mismatch',
       control_status: '200',
@@ -1077,7 +1093,7 @@ describe('a pluggable candidate', () => {
  * own path.
  */
 describe('edge-cache verdicts', () => {
-  it('beacons both legs\' cache verdicts', async () => {
+  it("beacons both legs' cache verdicts", async () => {
     shadowOn();
     replies.node = { status: 200, body: CONTROL_BODY, cache: 'HIT' };
     replies.go = { status: 200, body: CONTROL_BODY, cache: 'MISS' };
@@ -1100,7 +1116,7 @@ describe('edge-cache verdicts', () => {
   it('an unknown cache verdict is beaconed as other, an absent one not at all', async () => {
     shadowOn();
     replies.node = { status: 200, body: CONTROL_BODY, cache: 'SOMETHING-NEW' };
-    await callQuery(MODELS, MODELS_INPUT);
+    await callQuery(INFINITE, INFINITE_INPUT);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
     const { context } = shadowPushes()[0][1];
     expect(context.control_cache).toBe('other');
@@ -1133,7 +1149,7 @@ describe('feed-go version', () => {
     shadowOn();
     replies.node = { status: 200, body: CONTROL_BODY, cache: 'HIT', version: '0.0.50' };
     replies.go = { status: 200, body: CANDIDATE_BODY, cache: 'MISS', version: '0.0.52-dev' };
-    await callQuery(MODELS, MODELS_INPUT);
+    await callQuery(INFINITE, INFINITE_INPUT);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
     const { context } = shadowPushes()[0][1];
     expect(context.verdict).toBe('mismatch');

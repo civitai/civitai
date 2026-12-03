@@ -55,7 +55,7 @@ func TestNewServeParity(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w.Code
 	}
-	c1 := send(p.Upstream, http.MethodGet, "/api/trpc/model.getAll?input=%7B%7D")
+	c1 := send(p.Upstream, http.MethodGet, "/api/trpc/image.getInfinite?input=%7B%7D")
 	c2 := send(p.V1Upstream, http.MethodGet, "/api/v1/models?limit=2")
 	c3 := send(p.SearchUpstream, http.MethodPost, "/api/search/multi-search")
 	if c1 != http.StatusTeapot || c2 != http.StatusTeapot || c3 != http.StatusTeapot {
@@ -64,7 +64,7 @@ func TestNewServeParity(t *testing.T) {
 	mu.Lock()
 	got := append([]hit(nil), hits...)
 	mu.Unlock()
-	want := []hit{{"trpc", "/api/trpc/model.getAll?input=%7B%7D", "civitai.example"}, {"v1", "/api/v1/models?limit=2", "civitai.example"},
+	want := []hit{{"trpc", "/api/trpc/image.getInfinite?input=%7B%7D", "civitai.example"}, {"v1", "/api/v1/models?limit=2", "civitai.example"},
 		{"search", "/api/search/multi-search", "civitai.example"}}
 	if len(got) != 3 || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
 		t.Fatalf("replays reached %+v, want %+v", got, want)

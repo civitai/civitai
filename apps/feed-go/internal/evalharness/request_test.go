@@ -76,6 +76,9 @@ func TestPrepareNotReplayable(t *testing.T) {
 		want string
 	}{
 		{Case{Endpoint: "v1-images"}, "endpoint"},
+		// model.getAll: Node's implementation is deleted, so whatever the case holds.
+		{Case{Endpoint: evalcorpus.EndpointModelGetAll, Request: evalcapture.StoredRequest{Input: `{"json":{"limit":20}}`}}, "node-deleted"},
+		{Case{Endpoint: evalcorpus.EndpointModelGetAll, SigText: `{"input":{"$envelope":"invalid"}}`}, "node-deleted"},
 		{Case{Endpoint: evalcorpus.EndpointAsPosts, SigText: `{"input":{"$envelope":"invalid"}}`}, "input-not-stored"},
 		{Case{Endpoint: evalcorpus.EndpointAsPosts, Request: evalcapture.StoredRequest{Input: `{"json":{"userId":"$self"}}`}}, "placeholder-unfilled"},
 		{Case{Endpoint: evalcorpus.EndpointAsPosts, Request: evalcapture.StoredRequest{Input: `{"json":"$self`}}, "input-invalid"},

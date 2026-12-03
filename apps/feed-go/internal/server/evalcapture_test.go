@@ -839,13 +839,13 @@ func TestEvalCaptureCorpusOnlyDiscarded(t *testing.T) {
 }
 
 // feed_go_eval_capture_total is seeded: every outcome per source for the endpoints it captures (shadow
-// and serve: the four first-wave endpoints; serve-parity: the three tRPC ones, the only replays
-// captured), and nothing else.
+// and serve: the four first-wave endpoints; serve-parity: the two replayed tRPC ones, the only replays
+// captured: not model-getall, whose Node implementation is deleted), and nothing else.
 func TestEvalCaptureSeeded(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewMetrics(reg)
-	if n := testutil.CollectAndCount(m.EvalCapture); n != 67 {
-		t.Fatalf("feed_go_eval_capture_total has %d series, want 67 (4*5 + 3*5 + 4*5 + 2*6)", n)
+	if n := testutil.CollectAndCount(m.EvalCapture); n != 62 {
+		t.Fatalf("feed_go_eval_capture_total has %d series, want 62 (4*5 + 2*5 + 4*5 + 2*6)", n)
 	}
 	for _, e := range []string{"v1-models-id", "infinite"} {
 		for _, o := range []string{"written", "deduped", "unresolved", "invalid", "dropped", "refused"} {
@@ -862,7 +862,7 @@ func TestEvalCaptureSeeded(t *testing.T) {
 	for source, endpoints := range map[string][]string{
 		"shadow":       {"as-posts", "infinite", "model-getall", "v1-models-id"},
 		"serve":        {"as-posts", "infinite", "model-getall", "v1-models-id"},
-		"serve-parity": {"as-posts", "infinite", "model-getall"},
+		"serve-parity": {"as-posts", "infinite"},
 	} {
 		for _, e := range endpoints {
 			for _, o := range []string{"written", "deduped", "unresolved", "invalid", "dropped"} {
@@ -877,8 +877,12 @@ func TestEvalCaptureSeeded(t *testing.T) {
 			}
 		}
 	}
-	if n := testutil.CollectAndCount(m.EvalCaptureUnresolved); n != 57 {
-		t.Errorf("feed_go_eval_capture_unresolved_total has %d series, want 57 ((4 + 3 + 4) * 5 + 2; corpus-only: bearer-token only)", n)
+	if n := testutil.CollectAndCount(m.EvalCaptureUnresolved); n != 52 {
+		t.Errorf("feed_go_eval_capture_unresolved_total has %d series, want 52 ((4 + 2 + 4) * 5 + 2; corpus-only: bearer-token only)", n)
+	}
+	// model.getAll's serve-parity series are gone with its replay.
+	if _, found := metricValue(t, reg, "feed_go_eval_capture_total", map[string]string{"feed_endpoint": "model-getall", "source": "serve-parity", "outcome": "written"}); found {
+		t.Error("a model-getall serve-parity capture series is seeded, but model-getall is not replayed")
 	}
 	for _, e := range []string{"v1-models-id", "infinite"} {
 		if v, found := metricValue(t, reg, "feed_go_eval_capture_unresolved_total", map[string]string{"feed_endpoint": e, "source": "corpus-only", "reason": "bearer-token"}); !found || v != 0 {

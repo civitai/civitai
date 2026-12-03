@@ -108,16 +108,12 @@ import {
   refreshHasReceivedReviews,
   userBasicCache,
   userModelCountCache,
-  getUserFollows,
 } from '~/server/redis/caches';
 import { syncReviewsOfMovedPosts } from '~/server/services/resourceReview.visibility';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { clusterCacheGuard } from '~/server/redis/cluster-cache-guard';
-import { listModelStake, listRecentlyVersionedModels } from '@civitai/db-queries/model';
-import {
-  getAllHiddenForUser,
-  getUsersBlockingViewer,
-} from '~/server/services/user-preferences.service';
+import { listRecentlyVersionedModels } from '@civitai/db-queries/model';
+import { getUsersBlockingViewer } from '~/server/services/user-preferences.service';
 import {
   bustModelGallerySettings,
   getCreatorGalleryHiddenUserIds,
@@ -755,15 +751,15 @@ export const getModelsRaw = async ({
     } catch (err) {
       // Widened from `instanceof MeiliCallTimeoutError` to isTransientMeiliError
       // (same fix as /api/v1/models' resolveModelSearchIds + #2972's user
-      // search). getModelsRaw is the search path behind model.getAll (the tRPC
-      // getModelsInfiniteHandler); its timeout-wrapper only caught civitai's own
+      // search). getModelsRaw is the search path behind the models feed read
+      // (getModelsFeed); its timeout-wrapper only caught civitai's own
       // MeiliCallTimeoutError. A Meilisearch brownout ALSO throws the SDK's own
       // transient types (MeiliSearchCommunicationError 408/429/5xx,
       // MeiliSearchApiError gateway 502/503/504, network ECONNRESET, …), which
-      // fell through `throw err` → getModelsInfiniteHandler's throwDbError
+      // fell through `throw err` → getModelsFeed's throwDbError
       // wrapped them as TRPCError INTERNAL_SERVER_ERROR → a 500 (invisible in
       // Axiom). Converting them to SERVICE_UNAVAILABLE here surfaces a transient
-      // brownout as a retryable 503 through getModelsInfiniteHandler's
+      // brownout as a retryable 503 through getModelsFeed's
       // `if (error instanceof TRPCError) throw error` (which re-throws it
       // unchanged). Non-transient errors (malformed filter / auth / real app
       // bug) are NOT matched and still surface as their real status.
@@ -9256,19 +9252,17 @@ export async function transferModelOwnership({
   };
 }
 
-// ── Personalised Hot lead ────────────────────────────────────────────────────────────────────
-// Page 1 of a signed-in viewer's default Hot feed leads with up to PERSONAL_LEAD_K models they have a
-// stake in that have something new. The controller feeds these ids through the official-pin path, so
-// every feed filter still applies to them.
+// ── Personalised Hot lead: the candidate list ───────────────────────────────────────────────
+// Page 1 of a signed-in viewer's default Hot feed leads with models they have a stake in that have
+// something new. model.getAll's Node implementation, which computed that lead, is deleted: the Go feed
+// service computes it (apps/feed-go DESIGN.md §15.2.3; page 1 behind its
+// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1 switch) from the global candidate list below, which it only
+// reads. Node's lead compute used to refresh the list in the background as a side effect; with it
+// gone, the list's writer is the `model-feed-cache-writers` job (src/server/jobs/model-feed-cache-writers.ts),
+// which calls `refreshPersonalLeadCandidates` every 3 minutes.
 
-const PERSONAL_LEAD_K = 6;
 const PERSONAL_LEAD_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 const PERSONAL_LEAD_CANDIDATES_LIMIT = 5000;
-const PERSONAL_LEAD_STAKE_LIMIT = 500;
-const PERSONAL_LEAD_BUDGET_MS = 150;
-const PERSONAL_LEAD_TTL_S = 60 * 60;
-const PERSONAL_LEAD_TIMEOUT_TTL_S = 60;
-const PERSONAL_LEAD_CANDIDATES_FRESH_MS = 5 * 60 * 1000;
 const PERSONAL_LEAD_CANDIDATES_TTL_S = 60 * 60;
 
 export type PersonalLeadCandidate = {
@@ -9278,99 +9272,17 @@ export type PersonalLeadCandidate = {
   versionPublishedAt: Date | string | null;
   versionNsfwLevel: number;
 };
-export type PersonalLeadStake = {
-  modelId: number;
-  userId: number;
-  touchedAt: Date | string | null;
-  muted?: boolean;
-};
-
-const toMs = (d: Date | string | null) => (d ? new Date(d).getTime() : 0);
-
-/**
- * The lead, from the global candidate list. Stake arm: a model the viewer liked, favourited or set
- * Notify on whose new version came out after their latest touch. Creator arm: a model by a creator
- * they follow or whose model they hold a stake in, one per creator. Muted, hidden and blocked models
- * and users, the viewer's own models, and versions outside their browsing level are dropped. Stake
- * arm first, Hot order within each arm.
- */
-export function pickPersonalLead({
-  viewerId,
-  browsingLevel,
-  stake,
-  follows,
-  hiddenModelIds,
-  hiddenUserIds,
-  candidates,
-  k = PERSONAL_LEAD_K,
-}: {
-  viewerId: number;
-  browsingLevel: number;
-  stake: PersonalLeadStake[];
-  follows: number[];
-  hiddenModelIds: Set<number>;
-  hiddenUserIds: Set<number>;
-  candidates: PersonalLeadCandidate[];
-  k?: number;
-}) {
-  const touchedAt = new Map<number, number>();
-  const muted = new Set<number>();
-  const creators = new Set<number>(follows);
-  for (const s of stake) {
-    if (s.muted) {
-      muted.add(s.modelId);
-      continue;
-    }
-    touchedAt.set(s.modelId, Math.max(touchedAt.get(s.modelId) ?? 0, toMs(s.touchedAt)));
-    creators.add(s.userId);
-  }
-  creators.delete(viewerId);
-
-  const visible = (c: PersonalLeadCandidate) =>
-    c.userId !== viewerId &&
-    !muted.has(c.modelId) &&
-    !hiddenModelIds.has(c.modelId) &&
-    !hiddenUserIds.has(c.userId) &&
-    Flags.intersects(c.versionNsfwLevel, browsingLevel);
-  const byHot = (a: PersonalLeadCandidate, b: PersonalLeadCandidate) =>
-    (b.hotScore ?? 0) - (a.hotScore ?? 0);
-
-  const stakeArm = candidates
-    .filter((c) => {
-      const touched = touchedAt.get(c.modelId);
-      return touched !== undefined && toMs(c.versionPublishedAt) > touched && visible(c);
-    })
-    .sort(byHot);
-  const creatorArm: PersonalLeadCandidate[] = [];
-  const creatorsUsed = new Set<number>();
-  for (const c of candidates
-    .filter((c) => !touchedAt.has(c.modelId) && creators.has(c.userId) && visible(c))
-    .sort(byHot)) {
-    if (creatorsUsed.has(c.userId)) continue;
-    creatorsUsed.add(c.userId);
-    creatorArm.push(c);
-  }
-  const ids = [...stakeArm, ...creatorArm].slice(0, k).map((c) => c.modelId);
-  return {
-    ids,
-    stakeArm: Math.min(stakeArm.length, k),
-    creatorArm: ids.length - Math.min(stakeArm.length, k),
-  };
-}
 
 type CandidatesEntry = { data: PersonalLeadCandidate[]; cachedAt: number };
-let candidatesRefreshing = false;
-// Per-pod copy of the global list, so a per-viewer compute does not fetch and decode it from Redis.
-const PERSONAL_LEAD_CANDIDATES_L1_MS = 60 * 1000;
-let candidatesL1: { data: PersonalLeadCandidate[]; at: number } | undefined;
 
 /**
  * Rebuild the global candidate list (`packed:caches:personal-hot-lead-candidates`, `{ data, cachedAt }`
- * for an hour) under its 60 s refresh lock. Two callers write it the same way: the background refresh a
- * stale read starts (`getPersonalLeadCandidates`), and the `model-feed-cache-writers` job, which keeps
- * it fresh for the Go feed service without a Node read. A lock held elsewhere is `lock_held` and writes
- * nothing; a lock command that failed is `lock_failed` and writes nothing; a write the cluster refused
- * is `write_failed`. The background refresh ignores the outcome.
+ * for an hour) under its 60 s refresh lock: every model with a version new in the last 14 days,
+ * hottest first, at most 5000. Its one writer is the `model-feed-cache-writers` job: the background
+ * refresh a stale Node read used to start was deleted with model.getAll's Node implementation. A lock
+ * held elsewhere is `lock_held` and writes nothing; a lock command that failed is `lock_failed` and
+ * writes nothing; a write the cluster refused is `write_failed`. The Go feed service treats an entry
+ * older than 5 minutes as stale and hands that page back.
  */
 export async function refreshPersonalLeadCandidates(): Promise<
   'wrote' | 'lock_held' | 'lock_failed' | 'write_failed'
@@ -9401,143 +9313,4 @@ export async function refreshPersonalLeadCandidates(): Promise<
     })
   );
   return wrote ? 'wrote' : 'write_failed';
-}
-
-/**
- * The global candidate list. A stale or missing entry starts one background refresh and is served
- * as it is (missing: null), so no viewer waits on the global query.
- */
-async function getPersonalLeadCandidates() {
-  if (candidatesL1 && Date.now() - candidatesL1.at < PERSONAL_LEAD_CANDIDATES_L1_MS)
-    return candidatesL1.data;
-  const entry = await clusterCacheGuard.readOr(
-    'personal hot lead candidates get',
-    () => redis.packed.get<CandidatesEntry>(REDIS_KEYS.CACHES.PERSONAL_HOT_LEAD_CANDIDATES),
-    'unavailable' as const
-  );
-  if (entry === 'unavailable') return null;
-  if (!entry || Date.now() - entry.cachedAt > PERSONAL_LEAD_CANDIDATES_FRESH_MS) {
-    if (!candidatesRefreshing) {
-      candidatesRefreshing = true;
-      void refreshPersonalLeadCandidates()
-        .catch((error) =>
-          logToAxiom({
-            type: 'error',
-            name: 'personal-hot-lead-candidates',
-            error: safeError(error),
-          })
-        )
-        .finally(() => {
-          candidatesRefreshing = false;
-        });
-    }
-  }
-  if (entry) candidatesL1 = { data: entry.data, at: Date.now() };
-  return entry?.data ?? null;
-}
-
-const personalLeadSources = {
-  getCandidates: getPersonalLeadCandidates,
-  listStake: async (userId: number) =>
-    listModelStake((await loadKyselyDb()).kyselyRead, { userId, limit: PERSONAL_LEAD_STAKE_LIMIT }),
-  getFollows: (userId: number) => getUserFollows(userId),
-  getHidden: (userId: number) => getAllHiddenForUser({ userId }),
-};
-
-export async function computePersonalLead(
-  userId: number,
-  browsingLevel: number,
-  sources: Pick<typeof personalLeadSources, 'getCandidates' | 'listStake' | 'getFollows'> & {
-    getHidden: (userId: number) => Promise<{
-      hiddenModels: { id: number }[];
-      hiddenUsers: { id: number }[];
-      blockedUsers: { id: number }[];
-      blockedByUsers: { id: number }[];
-    }>;
-  } = personalLeadSources
-) {
-  const candidates = await sources.getCandidates();
-  if (!candidates) return 'no-candidates' as const;
-  const [{ likes, engagements }, follows, hidden] = await Promise.all([
-    sources.listStake(userId),
-    sources.getFollows(userId),
-    sources.getHidden(userId),
-  ]);
-  return pickPersonalLead({
-    viewerId: userId,
-    browsingLevel,
-    stake: [...likes, ...engagements.map((e) => ({ ...e, muted: e.type === 'Mute' }))],
-    follows,
-    hiddenModelIds: new Set(hidden.hiddenModels.map((m) => m.id)),
-    hiddenUserIds: new Set(
-      [...hidden.hiddenUsers, ...hidden.blockedUsers, ...hidden.blockedByUsers].map((u) => u.id)
-    ),
-    candidates,
-  });
-}
-
-/**
- * Lead ids, cached per viewer and browsing level. Only page 1 computes; later pages read the same entry
- * to exclude what page 1 showed, and a miss there excludes nothing. Any failure, or a compute past the
- * budget, gives no lead (plain Hot).
- */
-export async function getPersonalLeadModelIds(
-  {
-    userId,
-    browsingLevel,
-    firstPage,
-  }: {
-    userId: number;
-    browsingLevel: number;
-    firstPage: boolean;
-  },
-  compute: (
-    userId: number,
-    browsingLevel: number
-  ) => ReturnType<typeof computePersonalLead> = computePersonalLead
-): Promise<number[]> {
-  const key = `${REDIS_KEYS.CACHES.PERSONAL_HOT_LEAD}:${userId}:${browsingLevel}` as const;
-  const cached = await clusterCacheGuard.readOr(
-    'personal hot lead get',
-    () => redis.packed.get<number[]>(key),
-    'unavailable' as const
-  );
-  if (cached === 'unavailable') return [];
-  if (Array.isArray(cached)) return cached;
-  if (!firstPage) return [];
-
-  const started = Date.now();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const budget = new Promise<'timeout'>((resolve) => {
-    timer = setTimeout(() => resolve('timeout'), PERSONAL_LEAD_BUDGET_MS);
-  });
-  const result = await Promise.race([
-    compute(userId, browsingLevel).catch((error) => {
-      logToAxiom({ type: 'error', name: 'personal-hot-lead', error: safeError(error) });
-      return 'failed' as const;
-    }),
-    budget,
-  ]).finally(() => clearTimeout(timer));
-  if (result === 'failed' || result === 'no-candidates') return [];
-
-  const ids = result === 'timeout' ? [] : result.ids;
-  // A timeout is cached briefly: long enough that a slow viewer is not recomputed on every page 1
-  // and page 2 hides nothing, short enough that a passing slowdown does not cost an hour of leads.
-  await clusterCacheGuard.writeBestEffort('personal hot lead set', () =>
-    redis.packed.set(key, ids, {
-      EX: result === 'timeout' ? PERSONAL_LEAD_TIMEOUT_TTL_S : PERSONAL_LEAD_TTL_S,
-    })
-  );
-  logToAxiom({
-    type: 'info',
-    name: 'personal-hot-lead',
-    payload: {
-      size: ids.length,
-      stakeArm: result === 'timeout' ? 0 : result.stakeArm,
-      creatorArm: result === 'timeout' ? 0 : result.creatorArm,
-      timedOut: result === 'timeout',
-      ms: Date.now() - started,
-    },
-  });
-  return ids;
 }

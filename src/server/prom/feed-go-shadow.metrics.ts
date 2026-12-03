@@ -56,7 +56,6 @@ export const FEED_GO_SHADOW_ENDPOINTS = [
   'as-posts',
   'v1-images',
   'infinite',
-  'model-getall',
   'v1-models',
   'v1-models-id',
   'model-associated',
@@ -75,7 +74,7 @@ const feedGoShadowCounter = registerInstrumentationMetric(
         'Sampled requests mirrored to the feed-go shadow comparator, by outcome and endpoint ' +
         '(as-posts: image.getImagesAsPostsInfinite, flag feed-go-shadow; v1-images: GET ' +
         '/api/v1/images, flag feed-go-shadow-v1-images; infinite: image.getInfinite, flag ' +
-        'feed-go-shadow-infinite; model-getall: model.getAll, flag feed-go-shadow-model-getall; ' +
+        'feed-go-shadow-infinite; ' +
         'v1-models / v1-models-id: GET /api/v1/models and /api/v1/models/[id], flag ' +
         'feed-go-shadow-v1-models; model-associated: model.getAssociatedResourcesCardData, flag ' +
         'feed-go-shadow-model-associated; site-search: POST /api/search/*, flag ' +
@@ -148,7 +147,7 @@ const feedGoProbeCounter = registerInstrumentationMetric(
 );
 
 try {
-  for (const endpoint of ['as-posts', 'infinite', 'model-getall', 'v1-images'] as const) {
+  for (const endpoint of ['as-posts', 'infinite', 'v1-images'] as const) {
     for (const outcome of FEED_GO_PROBE_OUTCOMES) {
       feedGoProbeCounter.inc({ outcome, feed_endpoint: endpoint }, 0);
     }

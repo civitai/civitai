@@ -21,7 +21,6 @@ import {
   FEED_GO_TRAINING_DATA_SQL_HEADER,
   FEED_GO_PROBE_PATH,
   FEED_GO_SHADOW_INFINITE_PATH,
-  FEED_GO_SHADOW_MODEL_GET_ALL_PATH,
   FEED_GO_SHADOW_PATH,
   resetFeedGoShadowForTests,
 } from '~/server/trpc/feed-go-shadow';
@@ -64,7 +63,6 @@ const flag = vi.hoisted(() => ({
 const handler = vi.hoisted(() => ({
   fail: false,
   infiniteBadRequest: false,
-  modelsBadRequest: false,
   // When set, the procedure waits (up to 1s) for feed-go to have received a probe before it
   // computes, and records whether it had: the probe must not depend on the handler finishing.
   awaitProbe: false,
@@ -125,13 +123,7 @@ vi.mock('~/server/routers', async () => {
         }),
       }),
       model: router({
-        getAll: publicProcedure.query(async () => {
-          if (handler.modelsBadRequest) {
-            const { TRPCError } = await import('@trpc/server');
-            throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid cursor' });
-          }
-          return PAYLOAD;
-        }),
+        getAll: publicProcedure.query(async () => PAYLOAD),
       }),
     }),
   };
@@ -242,7 +234,6 @@ beforeEach(() => {
   handler.probeSeen = undefined;
   handler.probePath = FEED_GO_PROBE_PATH;
   handler.infiniteBadRequest = false;
-  handler.modelsBadRequest = false;
   h.writeDevalue = false;
   configure({
     FEED_GO_SHADOW_URL: fakeBase,
@@ -430,13 +421,17 @@ describe('feed-go shadow, end to end', () => {
           'as-posts',
           'v1-images',
           'infinite',
-          'model-getall',
           'v1-models',
           'v1-models-id',
           'model-associated',
         ])
       );
       for (const v of values) expect(Object.keys(v.labels), name).not.toContain('endpoint');
+      // model.getAll is not mirrored any more (its Node implementation is deleted): no series.
+      expect(
+        values.map((v) => v.labels.feed_endpoint),
+        name
+      ).not.toContain('model-getall');
     }
   });
 });
@@ -558,56 +553,22 @@ describe('feed-go shadow, image.getInfinite end to end', () => {
   });
 });
 
+// model.getAll's Node implementation is deleted (the procedure forwards to the Go feed service): the
+// real route never mirrors it, even with its old flag and the gallery's on.
 describe('feed-go shadow, model.getAll end to end', () => {
   const MODELS = 'model.getAll';
 
-  it('flag on: one POST to its own compare path with the raw input and the envelope Node wrote', async () => {
-    flag.shadow = false; // the gallery flag plays no part
+  it('is never mirrored, with every flag on (control: image.getInfinite is, in the same setup)', async () => {
+    flag.shadow = true;
     flag.models = true;
-    resetFeedGoShadowForTests();
-    const served = await get(MODELS, {
-      cookie: '__Secure-civ-token=hdr.payload.sig; theme=dark',
-    });
-    expect(served.status).toBe(200);
-    expect(JSON.parse(served.text).result.data).toEqual(SUPERJSON_PAYLOAD);
-    const posts = await receivedWithin(1);
-    expect(posts).toHaveLength(1);
-    expect(posts[0].path).toBe(FEED_GO_SHADOW_MODEL_GET_ALL_PATH);
-    expect(posts[0].body.input).toBe(INPUT);
-    expect(posts[0].body.node).toEqual(SUPERJSON_PAYLOAD);
-    expect(posts[0].body.headers).toEqual({
-      host: new URL(baseUrl).host,
-      cookie: '__Secure-civ-token=hdr.payload.sig',
-    });
-    // Exactly one: nothing more arrives (the gallery procedure was not asked).
-    expect(await receivedWithin(2, 200)).toHaveLength(1);
-  });
-
-  it('a 4xx answer is not mirrored, and is counted as skipped_status under its endpoint', async () => {
-    flag.models = true;
-    resetFeedGoShadowForTests();
-    handler.modelsBadRequest = true;
-    const before = await outcomeCounts('model-getall');
-    const served = await get(MODELS);
-    expect(served.status).toBe(400);
-    const start = Date.now();
-    while (
-      ((await outcomeCounts('model-getall')).skipped_status ?? 0) ===
-        (before.skipped_status ?? 0) &&
-      Date.now() - start < 1000
-    )
-      await new Promise((r) => setTimeout(r, 10));
-    expect((await outcomeCounts('model-getall')).skipped_status).toBe(
-      (before.skipped_status ?? 0) + 1
-    );
-    expect(await receivedWithin(1, 200)).toHaveLength(0);
-  });
-
-  it('flag off: nothing is mirrored (the first case proves the same request IS when on)', async () => {
-    flag.models = false;
+    flag.infinite = true;
     resetFeedGoShadowForTests();
     expect((await get(MODELS)).status).toBe(200);
     expect(await receivedWithin(1, 200)).toHaveLength(0);
+    expect((await get('image.getInfinite')).status).toBe(200);
+    const posts = await receivedWithin(1);
+    expect(posts).toHaveLength(1);
+    expect(posts[0].path).toBe(FEED_GO_SHADOW_INFINITE_PATH);
   });
 });
 
