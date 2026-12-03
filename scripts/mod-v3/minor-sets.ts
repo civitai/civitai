@@ -3,7 +3,8 @@
  * the ingestion scan's own minor calls. Reads a replica in one REPEATABLE READ READ ONLY transaction and
  * writes local files only. No user id is written: owners are used in memory to keep the sets owner-disjoint.
  *
- *   DATABASE_URL=<replica> pnpm exec tsx scripts/mod-v3/minor-sets.ts --out <dir>
+ *   DATABASE_URL=<replica> CLICKHOUSE_HOST=... CLICKHOUSE_USERNAME=... CLICKHOUSE_PASSWORD=... \
+ *   pnpm exec tsx scripts/mod-v3/minor-sets.ts --out <dir>
  *     [--ruled-since 2026-08-15] [--train-days 30] [--statement-timeout-ms 60000]
  *
  * Writes <dir>/sets.csv (imageId, set eval|eval_deleted|train, y 1|0, animeLabel, fold) and <dir>/manifest.json, and prints
@@ -13,6 +14,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import pg from 'pg';
+import { createClient } from '@clickhouse/client';
 import { csamInBlockedForSql } from '@civitai/shared/csam-blocked-for';
 import {
   csamReportListedImageIdsSql,
@@ -21,6 +23,7 @@ import {
   ownerHeldImageSql,
   sharedFileHeldImageSql,
 } from '@civitai/shared/held-media';
+import { imageAuditContentHash, SCANNER_HITS_SQL } from '@civitai/shared/media-signals';
 
 const arg = (name: string, fallback?: string) => {
   const i = process.argv.indexOf(name);
@@ -33,7 +36,8 @@ export const EXCLUSION_LEGS: [string, string][] = [
   ['csam_listed_image', `(src.id)::text IN (${csamReportListedImageIdsSql()})`],
   ['csam_shared_file', sharedFileHeldImageSql('img')],
   ['csam_phash_twin', heldPHashTwinSql('img')],
-  ['csam_signal', csamSignalImageSql('img')],
+  // On `ghost` (src.id, img.pHash) so a ruled image whose Image row is gone still has its label item read.
+  ['csam_signal', csamSignalImageSql('ghost')],
   ['owner_held', ownerHeldImageSql('img')],
 ];
 
@@ -52,6 +56,7 @@ WITH src AS (
 SELECT src.id, src.y, img."userId" AS owner, NULL::text AS "animeLabel", img.id IS NULL AS deleted,
   ${legColumns}
 FROM src LEFT JOIN "Image" img ON img.id = src.id
+CROSS JOIN LATERAL (SELECT src.id AS id, img."pHash" AS "pHash") ghost
 WHERE img.type = 'image' OR img.id IS NULL`;
 
 /**
@@ -73,6 +78,7 @@ WITH src AS (
 SELECT src.id, src.y, img."userId" AS owner, src."animeLabel", false AS deleted,
   ${legColumns}
 FROM src JOIN "Image" img ON img.id = src.id
+CROSS JOIN LATERAL (SELECT src.id AS id, img."pHash" AS "pHash") ghost
 WHERE img.type = 'image'`;
 
 type Row = {
@@ -82,6 +88,40 @@ type Row = {
   animeLabel: string | null;
   deleted: boolean;
 } & Record<string, unknown>;
+
+/** Image ids any ingestion scan (either model version) marked CSAM, from ClickHouse scanner_label_results. */
+async function scannerCsamHits(ids: number[]) {
+  if (!process.env.CLICKHOUSE_HOST)
+    throw new Error('CLICKHOUSE_HOST required: the scanner CSAM leg is not optional');
+  const ch = createClient({
+    url: process.env.CLICKHOUSE_HOST,
+    username: process.env.CLICKHOUSE_USERNAME,
+    password: process.env.CLICKHOUSE_PASSWORD,
+    request_timeout: 60_000,
+  });
+  const byHash = new Map(ids.map((id) => [imageAuditContentHash(id), id]));
+  const hits = new Set<number>();
+  try {
+    const hashes = [...byHash.keys()];
+    for (let i = 0; i < hashes.length; i += 1000) {
+      const result = await ch.query({
+        query: SCANNER_HITS_SQL,
+        query_params: { hashes: hashes.slice(i, i + 1000) },
+        format: 'JSONEachRow',
+        clickhouse_settings: { max_execution_time: 60, readonly: '1' },
+      });
+      for (const row of await result.json<{
+        contentHash: string;
+        csamHit: number | string | boolean;
+      }>())
+        if (Number(row.csamHit) === 1 || row.csamHit === true)
+          hits.add(byHash.get(row.contentHash)!);
+    }
+  } finally {
+    await ch.close();
+  }
+  return hits;
+}
 
 /** The sets.csv lines (header first), built in memory; prints aggregate counts only. */
 export async function buildSets({
@@ -110,10 +150,18 @@ export async function buildSets({
     await db.end();
   }
 
+  const scannerCsam = await scannerCsamHits([...evalRows, ...trainRows].map((r) => Number(r.id)));
   const keep = (rows: Row[], set: string) => {
     for (const [leg] of EXCLUSION_LEGS)
       console.log(`${set} leg ${leg}: dropped ${rows.filter((r) => r[leg] === true).length}`);
-    return rows.filter((r) => !EXCLUSION_LEGS.some(([leg]) => r[leg] === true));
+    console.log(
+      `${set} leg scanner_csam_hit: dropped ${
+        rows.filter((r) => scannerCsam.has(Number(r.id))).length
+      }`
+    );
+    return rows.filter(
+      (r) => !EXCLUSION_LEGS.some(([leg]) => r[leg] === true) && !scannerCsam.has(Number(r.id))
+    );
   };
   const evalAll = keep(evalRows, 'eval');
   // Ruled images with no Image row keep their scan rows: graded for the detector only (eval_deleted).

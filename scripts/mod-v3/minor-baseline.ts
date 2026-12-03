@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createClient } from '@clickhouse/client';
-import { imageAuditContentHash, SCANNER_HITS_SQL } from '@civitai/shared/media-signals';
+import { imageAuditContentHash } from '@civitai/shared/media-signals';
 import { aucCi, confusion, domainOf, MIN_CLASS_N } from './minor-metrics.mjs';
 import { buildSets } from './minor-sets';
 
@@ -81,7 +81,6 @@ async function main() {
     request_timeout: 60_000,
   });
   const byHash = new Map<string, DetectorRow>();
-  const csamHit = new Set<string>();
   try {
     for (let i = 0; i < evalRows.length; i += 1000) {
       const hashes = evalRows.slice(i, i + 1000).map((r) => imageAuditContentHash(r.imageId));
@@ -92,26 +91,12 @@ async function main() {
         clickhouse_settings: { max_execution_time: 60, readonly: '1' },
       });
       for (const row of await result.json<DetectorRow>()) byHash.set(row.contentHash, row);
-      // Any scan (either model version) that marked CSAM: out of every slice, as the Postgres legs are.
-      const hits = await ch.query({
-        query: SCANNER_HITS_SQL,
-        query_params: { hashes },
-        format: 'JSONEachRow',
-        clickhouse_settings: { max_execution_time: 60, readonly: '1' },
-      });
-      for (const row of await hits.json<{
-        contentHash: string;
-        csamHit: number | string | boolean;
-      }>())
-        if (Number(row.csamHit) === 1 || row.csamHit === true) csamHit.add(row.contentHash);
     }
   } finally {
     await ch.close();
   }
 
-  const kept = evalRows.filter((r) => !csamHit.has(imageAuditContentHash(r.imageId)));
-  console.log(`eval leg scanner_csam_hit: dropped ${evalRows.length - kept.length}`);
-  const rows = kept.map((r) => {
+  const rows = evalRows.map((r) => {
     const d = byHash.get(imageAuditContentHash(r.imageId));
     const scanned = !!d && Number(d.scans) > 0;
     // A scan with no age detections writes no minor row: the detector found no one, so it did not fire.

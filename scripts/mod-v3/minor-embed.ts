@@ -7,10 +7,12 @@
  *   pnpm exec tsx scripts/mod-v3/minor-embed.ts --sets <dir>/sets.csv --out <dir>/vectors --token-env <NAME> \
  *     --max-steps N [--steps 32] [--sleep-ms 1000] [--wait-s 60] [--dry-run]
  *
- * --max-steps is the cost cap for this run: reaching it stops with exit 5. A later run resumes from ids.i32.
+ * --max-steps is the cost cap over every run (sent.json): reaching it stops with exit 5. A later run resumes from
+ * ids.i32 and never re-sends an id it marked pending, so a batch lost to a crash is not paid for twice.
  * The first workflow's currencies, transactions and callbacks are printed; any non-empty one stops (exit 4).
  * Any non-2xx stops (exit 1). Writes ids.i32 + vectors.f32 (float32, 256 per id, same order), failed.csv
- * (imageId, step status) and manifest.json.
+ * (imageId, status; every id is written `pending` before its submit, so one pending and absent from ids.i32 was
+ * sent and lost) and manifest.json.
  */
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -136,6 +138,9 @@ async function main() {
   // The cap is cumulative across resumes: a resumed run cannot spend past it without the file being edited.
   const sentPath = join(out, 'sent.json');
   let sent = existsSync(sentPath) ? Number(JSON.parse(readFileSync(sentPath, 'utf8')).sent) : 0;
+  if (!Number.isFinite(sent) || sent < 0)
+    throw new Error('sent.json is unreadable: refusing to run without a cap');
+  let workflows = 0;
   const nonEmpty = (v: unknown) =>
     Array.isArray(v)
       ? v.length > 0
@@ -187,9 +192,11 @@ async function main() {
         console.log(JSON.stringify(shown, null, 2));
         return;
       }
-      let wf = await request('POST', `/v2/consumer/workflows?wait=${waitS}`, body);
+      // Counted and marked before the POST: a submit that is accepted but whose answer is lost is still paid for.
       sent += items.length;
       writeFileSync(sentPath, JSON.stringify({ sent }));
+      appendFileSync(failPath, items.map((it) => `${it.imageId},pending\n`).join(''));
+      let wf = await request('POST', `/v2/consumer/workflows?wait=${waitS}`, body);
       workflows++;
       console.error(`workflow ${wf.id} submitted (${items.length} steps, ${sent} total)`);
       if (workflows === 1)
@@ -201,18 +208,11 @@ async function main() {
           })}`
         );
       if (carriesMoney(wf, 'at submit')) return;
-      try {
-        while (!TERMINAL.has(String(wf.status))) {
-          wf = await request(
-            'GET',
-            `/v2/consumer/workflows/${encodeURIComponent(wf.id!)}?wait=${waitS}&until=completion`
-          );
-        }
-      } catch (error) {
-        // An ephemeral workflow can vanish once terminal. Mark the batch lost rather than leave it to be re-sent
-        // (and paid for) by the next run; re-sending it is the operator's call.
-        appendFileSync(failPath, items.map((it) => `${it.imageId},lost\n`).join(''));
-        throw error;
+      while (!TERMINAL.has(String(wf.status))) {
+        wf = await request(
+          'GET',
+          `/v2/consumer/workflows/${encodeURIComponent(wf.id!)}?wait=${waitS}&until=completion`
+        );
       }
       if (carriesMoney(wf, 'when terminal')) return;
       const byName = new Map((wf.steps ?? []).map((s) => [s.name, s]));
