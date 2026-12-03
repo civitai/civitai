@@ -44,16 +44,10 @@ func TestIntegrationCommentSectionGolden(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 
-	f := loadGolden(t)
-	ran := 0
-	for _, c := range f.Cases {
+	for _, c := range loadGolden(t).Cases {
 		t.Run(c.Name, func(t *testing.T) {
 			got, err := c.run(ctx, pool)
 			checkAnswer(t, c, got, err)
 		})
-		ran++
-	}
-	if ran != len(f.Cases) {
-		t.Fatalf("ran %d of %d cases", ran, len(f.Cases))
 	}
 }
