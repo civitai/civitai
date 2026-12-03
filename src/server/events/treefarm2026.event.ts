@@ -27,8 +27,8 @@ export const treefarm2026 = createEvent(name, {
   teams: [],
   cosmeticName: 'Ornament',
   badgePrefix: 'Tree Farm 2026',
-  // No `image` yet: it takes the banner art's CDN id once uploaded.
   banner: {
+    image: '0095fcab-db78-467b-b047-b3cd833f3cbb',
     accent: 'Hang an ornament.',
     text: `Fill the trees together, ${dates}.`,
     cta: 'Hang yours',

@@ -32,6 +32,7 @@ describe('Tree Farm banner and menu entry', () => {
       accent: 'Hang an ornament.',
       cta: 'Hang yours',
       imageFade: 'both',
+      image: '0095fcab-db78-467b-b047-b3cd833f3cbb',
       href: `/events/${treefarm2026.name}`,
     });
     expect(banners[0].text).toBe('Fill the trees together, Dec 9 to Dec 31.');
