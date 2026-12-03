@@ -216,8 +216,9 @@ func readRow(ctx context.Context, db Querier, id int) (homeBlockRow, bool, error
 //   - a clone's metadata (resolveSource): `home-block-source-miss`, `home-block-source-stale`,
 //     `home-block-source-failed`, `home-block-source-decode`;
 //   - `home-block-metadata`: a metadata that is not an object (Node reads a row's null as `{}`);
-//   - `home-block-gated`: a `featureFlag` member (any value: isHomeBlockGated tests `!== undefined`) or
-//     an Event block: canViewHomeBlock decides per viewer, and the controller keeps it off the edge;
+//   - `home-block-event` (an Event block) and the `featureFlag` reasons below (any value:
+//     isHomeBlockGated tests `!== undefined`): canViewHomeBlock decides per viewer, and the controller
+//     keeps the answer off the edge;
 //   - `home-block-announcement` (the controller keeps it off the edge), `home-block-cosmetic-shop` (its
 //     entry is a section, read with a rotation and never measured a hit), `home-block-type` (Social has
 //     no identifier, and any other type is unknown here);
@@ -278,7 +279,7 @@ func ServeFor(ctx context.Context, d *Deps, req Request) (Answer, error) {
 		return Answer{}, err
 	}
 	if r.typ == "Event" {
-		return Answer{}, fallback.New("home-block-gated")
+		return Answer{}, fallback.New("home-block-event")
 	}
 	private := false
 	if flag, flagged := metadata.Get("featureFlag"); flagged {
@@ -331,16 +332,77 @@ func ServeFor(ctx context.Context, d *Deps, req Request) (Answer, error) {
 	return Answer{Value: v, Private: private}, nil
 }
 
-// gate is canViewHomeBlock's flag check (placeholder until the port: every flagged block is handed
-// back, as before).
-func (d *Deps) gate(_ context.Context, _ any, _ *Viewer) error {
-	return fallback.New("home-block-gated")
+// gate is canViewHomeBlock's flag check for viewer (nil: none), or the hand-back (see ServeFor).
+func (d *Deps) gate(ctx context.Context, flag any, viewer *Viewer) error {
+	if !d.ServeFlagged || d.Flags == nil {
+		return fallback.New("home-block-gated")
+	}
+	name, isStr := flag.(string)
+	key, known := fliptKeys()[name]
+	if !isStr || !known {
+		return fallback.New("home-block-flag-unknown")
+	}
+	if viewer != nil && viewer.APIKey {
+		return fallback.New("home-block-gated-key")
+	}
+	if viewer != nil && viewer.IsModerator {
+		return nil // isFliptOnForTesters: a moderator is on without asking Flipt
+	}
+	entity := "0" // isFliptPublic
+	if viewer != nil && viewer.ID != 0 {
+		entity = strconv.Itoa(viewer.ID)
+	}
+	on, err := d.Flags.Enabled(ctx, key, entity, map[string]string{"userId": entity, "isModerator": "false"})
+	if err != nil {
+		return fallback.Wrap("home-block-flag-failed", err)
+	}
+	if !on {
+		return fallback.New("home-block-denied")
+	}
+	return nil
 }
 
-// collectionShared is getCollectionBlockAudience for a user's own Collection block (placeholder until
-// the port: handed back, as before).
-func (d *Deps) collectionShared(_ context.Context, _ homeBlockRow, _ jspack.Obj) error {
-	return fallback.New("home-block-collection-audience")
+// sqlCollection is getCollectionBlockAudience's read (`dbRead.collection.findUnique`, select read and
+// userId), on the replica.
+const sqlCollection = `SELECT "read"::text, "userId" FROM "Collection" WHERE "id" = $1`
+
+// collectionShared is getCollectionBlockAudience for a user's own Collection block, or the hand-back
+// (see ServeFor): nil when the audience is `shared` whoever the viewer is.
+func (d *Deps) collectionShared(ctx context.Context, r homeBlockRow, metadata jspack.Obj) error {
+	if !d.ServeUserCollections {
+		return fallback.New("home-block-collection-audience")
+	}
+	id, err := collectionID(metadata)
+	if err != nil {
+		return err
+	}
+	if id > math.MaxInt32 {
+		return fallback.New("home-block-identifier")
+	}
+	rows, err := d.Replica.Query(ctx, sqlCollection, int(id))
+	if err != nil {
+		return fallback.Wrap("home-block-collection-failed", err)
+	}
+	defer rows.Close()
+	var read string
+	var owner int
+	found := false
+	if rows.Next() {
+		if err := rows.Scan(&read, &owner); err != nil {
+			return fallback.Wrap("home-block-collection-failed", err)
+		}
+		found = true
+	}
+	if err := rows.Err(); err != nil {
+		return fallback.Wrap("home-block-collection-failed", err)
+	}
+	if !found {
+		return fallback.New("home-block-collection-miss")
+	}
+	if read == "Public" || (read == "Unlisted" && owner == r.userID) {
+		return nil
+	}
+	return fallback.New("home-block-collection-viewer")
 }
 
 // collectionID is metadata.collection?.id when it is a positive integer within float64's exact range

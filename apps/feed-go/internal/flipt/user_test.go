@@ -90,3 +90,29 @@ func TestUserFlagClientTimeoutBacksOff(t *testing.T) {
 		t.Fatalf("server asked %d times, want 1", n)
 	}
 }
+
+// UserFlags asks Flipt for each flag by its own name and caches each flag's answers apart: the same
+// viewer on two flags is two reads, the same flag again none.
+func TestUserFlagsPerFlag(t *testing.T) {
+	f := &fakeFlipt{flags: map[string]bool{"flag-a": true, "flag-b": false}}
+	srv := f.serve(t)
+	c, err := New(Config{URL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := NewUserFlags(c)
+	evalCtx := map[string]string{"userId": "4101", "isModerator": "false"}
+	for _, step := range []struct {
+		flag string
+		want bool
+		reqs int
+	}{{"flag-a", true, 1}, {"flag-b", false, 2}, {"flag-a", true, 2}, {"flag-b", false, 2}} {
+		on, err := u.Enabled(context.Background(), step.flag, "4101", evalCtx)
+		if err != nil || on != step.want || len(f.reqs) != step.reqs {
+			t.Fatalf("%s: %v, %v after %d requests; want %v after %d", step.flag, on, err, len(f.reqs), step.want, step.reqs)
+		}
+	}
+	if got := f.reqs[1].body["flagKey"]; got != "flag-b" {
+		t.Fatalf("second read asked for %v, want flag-b", got)
+	}
+}

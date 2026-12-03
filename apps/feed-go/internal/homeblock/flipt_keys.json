@@ -69,6 +69,7 @@
   "featurePages": "feature-pages",
   "featurePagesDiscussion": "feature-pages-discussion",
   "feedGoTransport": "feed-go-transport",
+  "feedGoTransportHomeBlock": "feed-go-transport-home-block",
   "feedGoTransportInfinite": "feed-go-transport-infinite",
   "feedGoTransportModelGetAll": "feed-go-transport-model-getall",
   "feedImpressions": "feed-impressions",

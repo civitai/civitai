@@ -294,3 +294,20 @@ spread, the cache key and `edgeCacheIt`'s assignments are transcribed (each name
 ```bash
 TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-home-block.mjs   # from the repo root
 ```
+
+## `home-block-viewer/`
+
+`homeBlock.getHomeBlock` for the shapes that depend on the caller (DESIGN.md §21.5): a signed-in caller
+on an ungated block, a `featureFlag` block decided for a signed-in viewer (in superjson and devalue), a
+moderator and a signed-out caller on a public flag, and a user's Public and own-Unlisted Collection
+blocks. Each file holds the viewer, the Flipt answers Node evaluated (`flags`), whether the pool writes
+devalue, the request (with its headers), the HomeBlock and Collection rows, the cache entry and Node's
+answer. `gen-home-block-viewer.mjs` writes them (and `internal/homeblock/flipt_keys.json`) through the
+real msgpackr, superjson, devalue writer, tRPC `resolveResponse`, input schema, host mapping,
+`buildTrpcCacheHeaders`, `canDecodeDevalueResponse`, `PRIVATE_CACHE_CONTROL` and feature-flag registry;
+createContext's cache, edgeCacheIt, the controller's skip, canViewHomeBlock and the audience are
+transcribed. `internal/server/homeblock_viewer_golden_test.go` compares body and headers byte for byte.
+
+```bash
+TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-home-block-viewer.mjs   # from the repo root
+```

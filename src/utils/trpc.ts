@@ -380,7 +380,8 @@ export function shouldBatch(op: {
  *  - it's a `query` for a procedure in `GO_TRANSPORT_PROCEDURES`,
  *  - THAT procedure's own flag is on for this user (`feedGoTransport` for
  *    `image.getImagesAsPostsInfinite`, `feedGoTransportModelGetAll` for `model.getAll`,
- *    `feedGoTransportInfinite` for `image.getInfinite`),
+ *    `feedGoTransportInfinite` for `image.getInfinite`, `feedGoTransportHomeBlock` for
+ *    `homeBlock.getHomeBlock`),
  *  - we're in an authenticated browser: a signed-out browser always uses `/api/trpc`,
  *  - it would leave as a GET (`shouldSendQueryAsPost` false): the Go service answers GETs only.
  */

@@ -370,6 +370,22 @@ func personalHotLeadReader(cfg *config.Config) (server.UserFlagReader, error) {
 	return flipt.NewUserFlag(fc, server.PersonalHotLeadFlag), nil
 }
 
+// homeBlockFlagReader reads the Flipt keys of home blocks' `featureFlag`s per viewer from FLIPT_URL
+// (nil without it, or with FEED_GO_HOME_BLOCK_SERVE_FLAGGED off: every flagged block is handed back).
+// Answers are cached per flag and viewer (flipt.UserFlags); a read is bounded as the personal hot
+// lead's is.
+func homeBlockFlagReader(cfg *config.Config) (homeblock.FlagReader, error) {
+	if cfg.FliptURL == "" || !cfg.HomeBlockServeFlagged {
+		return nil, nil
+	}
+	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment,
+		Timeout: personalHotLeadTimeout})
+	if err != nil {
+		return nil, err
+	}
+	return flipt.NewUserFlags(fc), nil
+}
+
 // userHubsReader reads server.UserHubsFlag per viewer from FLIPT_URL for image.getInfinite's `hubId`
 // (nil without it, or with FEED_GO_INFINITE_SERVE_INPUT_HUB_ID off: every `hubId` request falls back).
 // Answers are cached per viewer (fliptuser.UserFlag); a read is bounded as the personal hot lead's is.
@@ -1076,6 +1092,12 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		log.Error("flag not read; every hubId request falls back", "flag", server.UserHubsFlag, "err", err)
 	}
+	// nil (no FLIPT_URL, a bad one, or FEED_GO_HOME_BLOCK_SERVE_FLAGGED off): every flagged home block
+	// is handed back.
+	homeBlockFlags, err := homeBlockFlagReader(cfg)
+	if err != nil {
+		log.Error("home-block flag reader not built; every flagged home block is handed back", "err", err)
+	}
 	// nil (no FLIPT_URL, or a bad one): only moderators see other users' songs.
 	music, err := musicReader(cfg)
 	if err != nil {
@@ -1101,7 +1123,8 @@ func run(log *slog.Logger) error {
 		Models:           models,
 		ServeModelGetAll: cfg.ServeModelGetAll,
 		// homeBlock.getHomeBlock reads the replica and the cache cluster, never writes either.
-		HomeBlock:       &homeblock.Deps{Replica: pool, Cache: cache, Prefix: cfg.CacheKeyPrefix},
+		HomeBlock: &homeblock.Deps{Replica: pool, Cache: cache, Prefix: cfg.CacheKeyPrefix,
+			ServeFlagged: cfg.HomeBlockServeFlagged, Flags: homeBlockFlags, ServeUserCollections: cfg.HomeBlockServeUserCollections},
 		ServeHomeBlock:  cfg.ServeHomeBlock,
 		PersonalHotLead: personalHotLead,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR: a flagged viewer's later Hot pages, lead excluded.
@@ -1361,7 +1384,9 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS", cfg.GalleryServeGallerySettingsMiss,
 		"FEED_GO_GALLERY_SERVE_FILTER_KEYS", cfg.GalleryServeFilterKeys,
 		"FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS", cfg.GalleryAnswerUnmappedSorts)
-	log.Info("public homeBlock.getHomeBlock", "FEED_GO_SERVE_HOME_BLOCK", cfg.ServeHomeBlock)
+	log.Info("public homeBlock.getHomeBlock", "FEED_GO_SERVE_HOME_BLOCK", cfg.ServeHomeBlock,
+		"FEED_GO_HOME_BLOCK_SERVE_FLAGGED", cfg.HomeBlockServeFlagged, "flag reader configured", homeBlockFlags != nil,
+		"FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS", cfg.HomeBlockServeUserCollections)
 	log.Info("public model.getAll", "FEED_GO_SERVE_MODEL_GETALL", cfg.ServeModelGetAll,
 		"FEED_GO_GETALL_SERVE_INPUT_IDS", cfg.GetAllServeInputIDs, "FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", cfg.GetAllServeInputFollowed,
 		"FEED_GO_GETALL_SERVE_HIDE_PAID", cfg.GetAllServeHidePaid,
