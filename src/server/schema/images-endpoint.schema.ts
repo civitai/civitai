@@ -18,8 +18,9 @@ import {
   numericString,
 } from '~/utils/zod-helpers';
 
-// The `/api/v1/images` query (src/pages/api/v1/images/index.ts parses `req.query` with it). In its own
-// module so scripts/feed-go-input-schemas.ts can project it without loading the route's handler.
+// The `/api/v1/images` query. The route's Node implementation is deleted (it forwards to the Go feed
+// service); the schema stays as the source scripts/feed-go-input-schemas.ts projects into the Go
+// service's schemas.json, which the Go route reads its query with.
 // TODO merge with getInfiniteImagesSchema
 export const imagesEndpointSchema = z.object({
   limit: numericString(z.number().min(0).max(200)).default(constants.galleryFilterDefaults.limit),
@@ -35,8 +36,8 @@ export const imagesEndpointSchema = z.object({
   //
   // 🔴 Three properties a caller must not assume away:
   //   1. RESULTS ARE A SUBSET. An id the viewer may not see and an id that does
-  //      not exist are BOTH simply absent — deliberately indistinguishable. See
-  //      the note above `handleImagesRequest`.
+  //      not exist are BOTH simply absent — deliberately indistinguishable (a
+  //      disclosure bit: see `BlockGatedImage` in block-gated-images.service.ts).
   //   2. ORDER IS `sort`, NOT REQUEST ORDER. The filter is a SQL
   //      `i."id" = ANY(...)`; re-key by `item.id` client-side.
   //   3. `ids` FORCES THE LEGACY DB PATH (image-search.service.ts). Meili feed

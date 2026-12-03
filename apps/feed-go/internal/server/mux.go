@@ -81,7 +81,8 @@ func publicRoutes(s *Server) []publicRoute {
 	return routes
 }
 
-// InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints, the Go-first
+// InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints (every
+// mirrored route but GET /api/v1/images), the Go-first
 // probe endpoint (`/internal/probe/<procedure>`), the SSR serve endpoint
 // (`/internal/serve/image.getInfinite`, ssr_serve.go), the heap-threshold dump's
 // `/debug/heapdump/latest[/goroutine]` when Server.HeapDump is set (FEED_GO_HEAP_DUMP), and — only when
@@ -106,7 +107,9 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 		return withPprofRoutes(mux, withPprof)
 	}
 	mux.HandleFunc("/internal/shadow/"+Procedure, s.ShadowHandler)
-	mux.HandleFunc("/internal/shadow"+V1ImagesPath, s.ShadowV1Handler)
+	// No shadow endpoint for GET /api/v1/images (V1ImagesPath): the Node app's implementation is
+	// deleted, so it has no answer to post here. ShadowV1Handler stays: the golden and port tests drive
+	// it with Node's recorded answers.
 	mux.HandleFunc("/internal/shadow"+V1ModelsPath, s.ShadowV1ModelsHandler)
 	mux.HandleFunc("/internal/shadow"+V1ModelsPath+"/id", s.ShadowV1ModelsIDHandler)
 	mux.HandleFunc("/internal/shadow/"+ProcedureInfinite, s.ShadowInfiniteHandler)

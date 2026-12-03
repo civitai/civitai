@@ -1,7 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import superjson from 'superjson';
 import { FLIPT_FEATURE_FLAGS } from '~/server/flipt/client';
-import { imagesEndpointSchema } from '~/server/schema/images-endpoint.schema';
 import {
   FEED_GO_SHADOW_ENDPOINTS,
   recordFeedGoProbeOutcome,
@@ -10,7 +9,6 @@ import {
   type FeedGoProbeOutcome,
   type FeedGoShadowEndpoint,
   type FeedGoShadowOutcome,
-  type FeedGoV1ShapeClass,
 } from '~/server/prom/feed-go-shadow.metrics';
 import {
   FEED_GO_FORWARDED_HEADERS as COPIED_HEADERS,
@@ -37,11 +35,10 @@ import { isFeedGoParityReplay } from '~/server/trpc/feed-go-parity-replay';
  * - `model.getAssociatedResourcesCardData` (tRPC; flag `feed-go-shadow-model-associated`): the same
  *   capture, posted to its own compare path (`feed_endpoint="model-associated"`). A signed-in browser
  *   batches it when `trpcBatching` is on for that user, and a batched call is never sampled;
- * - the REST routes, `GET /api/v1/images` (flag `feed-go-shadow-v1-images`) and
- *   `GET /api/v1/models` + `GET /api/v1/models/[id]` (one flag, `feed-go-shadow-v1-models`): the raw
- *   query string, the path and the JSON body the handler passed to `res.json`, captured by the
- *   handler itself. A request carrying an API credential is not mirrored (`skipped_credential`):
- *   the body can echo it. The exception, off unless `FEED_GO_SHADOW_V1_MODELS_CREDENTIALS=true`:
+ * - the REST routes `GET /api/v1/models` + `GET /api/v1/models/[id]` (one flag,
+ *   `feed-go-shadow-v1-models`): the raw query string, the path and the JSON body the handler passed
+ *   to `res.json`, captured by the handler itself. A request carrying an API credential is not
+ *   mirrored (`skipped_credential`): the body can echo it. The exception, off unless `FEED_GO_SHADOW_V1_MODELS_CREDENTIALS=true`:
  *   an `/api/v1/models/[id]` request whose credential is an Authorization header (never a
  *   `?token=`) is mirrored with a description of it in place of the key
  *   (`feed-go-shadow-credential.ts`: the key's `generateSecretHash`, never the key). The list never.
@@ -86,10 +83,11 @@ import { isFeedGoParityReplay } from '~/server/trpc/feed-go-parity-replay';
  * request the shadow sampler already sampled (so it is inside that sample's per-second token), for
  * a further `FEED_GO_GOFIRST_PROBE_SAMPLE_RATE` fraction of them (default 0: off), takes its own
  * slot under the shared in-flight cap, and has the shadow timeout. `image.getInfinite` and
- * `model.getAll` are probed the same way; `GET /api/v1/images` too, at
- * `/internal/probe/api/v1/images` with its raw query as `input` and its `path`, at its own rate
- * (`FEED_GO_GOFIRST_PROBE_V1_IMAGES_SAMPLE_RATE`, default 0: off), started where the route decides
- * its sample (after the cheap rejects and the bulkhead slot, before the gallery gates and the search).
+ * `model.getAll` are probed the same way.
+ *
+ * `GET /api/v1/images` is not mirrored, and not probed: its Node implementation is deleted (the route
+ * forwards to the Go feed service, feed-go-forwarder.ts), so there is no Node answer to compare and no
+ * Node compute for a probe to run ahead of.
  */
 
 export const FEED_GO_SHADOW_PROCEDURE = 'image.getImagesAsPostsInfinite';
@@ -97,9 +95,6 @@ export const FEED_GO_SHADOW_PATH = `/internal/shadow/${FEED_GO_SHADOW_PROCEDURE}
 /** The second tRPC procedure mirrored under its own flag, and feed-go's compare path for it. */
 export const FEED_GO_SHADOW_INFINITE_PROCEDURE = 'image.getInfinite';
 export const FEED_GO_SHADOW_INFINITE_PATH = `/internal/shadow/${FEED_GO_SHADOW_INFINITE_PROCEDURE}`;
-/** The REST route mirrored under its own flag, and feed-go's compare path for it. */
-export const FEED_GO_SHADOW_V1_IMAGES_ROUTE = '/api/v1/images';
-export const FEED_GO_SHADOW_V1_IMAGES_PATH = `/internal/shadow${FEED_GO_SHADOW_V1_IMAGES_ROUTE}`;
 /** The REST model routes (one flag), and feed-go's compare paths for them. */
 export const FEED_GO_SHADOW_V1_MODELS_ROUTE = '/api/v1/models';
 export const FEED_GO_SHADOW_V1_MODELS_PATH = `/internal/shadow${FEED_GO_SHADOW_V1_MODELS_ROUTE}`;
@@ -119,8 +114,6 @@ export const FEED_GO_PROBE_PATH = `/internal/probe/${FEED_GO_SHADOW_PROCEDURE}`;
 export const FEED_GO_PROBE_INFINITE_PATH = `/internal/probe/${FEED_GO_SHADOW_INFINITE_PROCEDURE}`;
 /** feed-go's Go-first probe path for `model.getAll`. */
 export const FEED_GO_PROBE_MODEL_GET_ALL_PATH = `/internal/probe/${FEED_GO_SHADOW_MODEL_GET_ALL_PROCEDURE}`;
-/** feed-go's Go-first probe path for `GET /api/v1/images`. */
-export const FEED_GO_PROBE_V1_IMAGES_PATH = `/internal/probe${FEED_GO_SHADOW_V1_IMAGES_ROUTE}`;
 
 export const SHADOW_DEFAULT_TIMEOUT_MS = 2_000;
 export const SHADOW_MAX_TIMEOUT_MS = 10_000;
@@ -146,11 +139,11 @@ export const FEED_GO_COMPARED_RESPONSE_HEADERS = [
 ] as const;
 
 /**
- * The response headers mirrored with a REST sample (`/api/v1/images`, `/api/v1/models`,
- * `/api/v1/models/[id]`): the list above, plus what the public API's caching and browser access
- * depend on there (shadow.RESTComparedHeaders in apps/feed-go): the ETag Next's `res.json` sets (a
- * cache revalidates with it), the CORS headers the endpoint wrappers set, the config's
- * X-Frame-Options, and the X-Expires an `etag` query can add. The sample says which list it carries
+ * The response headers mirrored with a REST sample (`/api/v1/models`, `/api/v1/models/[id]`): the
+ * list above, plus what the public API's caching and browser access depend on there
+ * (shadow.RESTComparedHeaders in apps/feed-go): the ETag Next's `res.json` sets (a cache revalidates
+ * with it), the CORS headers the endpoint wrappers set, the config's X-Frame-Options, and the
+ * X-Expires an `etag` query can add. The sample says which list it carries
  * (`responseHeaderSet: 'rest'`), so feed-go compares these only when Node sent them.
  */
 export const FEED_GO_COMPARED_REST_RESPONSE_HEADERS = [
@@ -213,8 +206,6 @@ export function pickShadowResponseHeaders(
 export type FeedGoShadowConfig = {
   /** Full compare endpoint URL, or undefined (disabled). */
   url: string | undefined;
-  /** Full compare endpoint URL for `/api/v1/images`, or undefined (disabled). */
-  v1ImagesUrl: string | undefined;
   /** Full compare endpoint URLs for `/api/v1/models` and `/api/v1/models/[id]`. */
   v1ModelsUrl: string | undefined;
   v1ModelsIdUrl: string | undefined;
@@ -239,25 +230,11 @@ export type FeedGoShadowConfig = {
   probeModelGetAllUrl: string | undefined;
   /** The fraction of sampled requests that are also probed (0 = none, 1 = every one). */
   probeRate: number;
-  /** Full Go-first probe URL for `GET /api/v1/images`, or undefined (disabled). */
-  probeV1ImagesUrl?: string;
-  /**
-   * The fraction of sampled `GET /api/v1/images` requests that are also probed
-   * (`FEED_GO_GOFIRST_PROBE_V1_IMAGES_SAMPLE_RATE`, default 0: off). Its own rate, so turning the
-   * REST probe on is a separate step from the tRPC probes' `FEED_GO_GOFIRST_PROBE_SAMPLE_RATE`.
-   */
-  probeV1ImagesRate?: number;
   /**
    * `FEED_GO_SHADOW_V1_MODELS_CREDENTIALS` (`true` or `1`; default off): mirror an `[id]`
    * request with an Authorization credential, described rather than forwarded (see the module doc).
    */
   v1ModelsCredentials?: boolean;
-  /**
-   * `FEED_GO_SHADOW_V1_IMAGES_CREDENTIALS` (`true` or `1`; default off): mirror a `GET /api/v1/images`
-   * request with an Authorization credential, described rather than forwarded
-   * (`apiCredentialDescriptor`), instead of counting it `skipped_credential`. A `?token=` never.
-   */
-  v1ImagesCredentials?: boolean;
   /**
    * `FEED_GO_SHADOW_V1_MODELS_QUERY` (`true` or `1`; default off): mirror a `GET /api/v1/models`
    * request with a text `query` (the search path). Off, such a request is never sampled, as before
@@ -281,7 +258,6 @@ type Env = Record<string, string | undefined>;
  */
 export function readFeedGoShadowConfig(env: Env = process.env): FeedGoShadowConfig {
   let url: string | undefined;
-  let v1ImagesUrl: string | undefined;
   let v1ModelsUrl: string | undefined;
   let v1ModelsIdUrl: string | undefined;
   let infiniteUrl: string | undefined;
@@ -291,14 +267,12 @@ export function readFeedGoShadowConfig(env: Env = process.env): FeedGoShadowConf
   let probeUrl: string | undefined;
   let probeInfiniteUrl: string | undefined;
   let probeModelGetAllUrl: string | undefined;
-  let probeV1ImagesUrl: string | undefined;
   const base = env.FEED_GO_SHADOW_URL?.trim();
   if (base) {
     try {
       const parsed = new URL(base);
       if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
         url = new URL(FEED_GO_SHADOW_PATH, parsed).toString();
-        v1ImagesUrl = new URL(FEED_GO_SHADOW_V1_IMAGES_PATH, parsed).toString();
         v1ModelsUrl = new URL(FEED_GO_SHADOW_V1_MODELS_PATH, parsed).toString();
         v1ModelsIdUrl = new URL(FEED_GO_SHADOW_V1_MODELS_ID_PATH, parsed).toString();
         infiniteUrl = new URL(FEED_GO_SHADOW_INFINITE_PATH, parsed).toString();
@@ -308,11 +282,9 @@ export function readFeedGoShadowConfig(env: Env = process.env): FeedGoShadowConf
         probeUrl = new URL(FEED_GO_PROBE_PATH, parsed).toString();
         probeInfiniteUrl = new URL(FEED_GO_PROBE_INFINITE_PATH, parsed).toString();
         probeModelGetAllUrl = new URL(FEED_GO_PROBE_MODEL_GET_ALL_PATH, parsed).toString();
-        probeV1ImagesUrl = new URL(FEED_GO_PROBE_V1_IMAGES_PATH, parsed).toString();
       }
     } catch {
       url = undefined;
-      v1ImagesUrl = undefined;
       v1ModelsUrl = undefined;
       v1ModelsIdUrl = undefined;
       infiniteUrl = undefined;
@@ -322,12 +294,10 @@ export function readFeedGoShadowConfig(env: Env = process.env): FeedGoShadowConf
       probeUrl = undefined;
       probeInfiniteUrl = undefined;
       probeModelGetAllUrl = undefined;
-      probeV1ImagesUrl = undefined;
     }
   }
   return {
     url,
-    v1ImagesUrl,
     v1ModelsUrl,
     v1ModelsIdUrl,
     infiniteUrl,
@@ -338,16 +308,11 @@ export function readFeedGoShadowConfig(env: Env = process.env): FeedGoShadowConf
     probeInfiniteUrl,
     probeModelGetAllUrl,
     probeRate: envNumber(env.FEED_GO_GOFIRST_PROBE_SAMPLE_RATE, 0, 0, 1),
-    probeV1ImagesUrl,
-    probeV1ImagesRate: envNumber(env.FEED_GO_GOFIRST_PROBE_V1_IMAGES_SAMPLE_RATE, 0, 0, 1),
     v1ModelsCredentials: ['true', '1'].includes(
       (env.FEED_GO_SHADOW_V1_MODELS_CREDENTIALS ?? '').trim().toLowerCase()
     ),
     v1ModelsQuery: ['true', '1'].includes(
       (env.FEED_GO_SHADOW_V1_MODELS_QUERY ?? '').trim().toLowerCase()
-    ),
-    v1ImagesCredentials: ['true', '1'].includes(
-      (env.FEED_GO_SHADOW_V1_IMAGES_CREDENTIALS ?? '').trim().toLowerCase()
     ),
     corpusOnlyRate: envNumber(env.FEED_GO_SHADOW_CORPUS_ONLY_RATE, 0, 0, 1),
     rate: envNumber(env.FEED_GO_SHADOW_SAMPLE_RATE, 0, 0, 1),
@@ -521,12 +486,8 @@ type Captured = { envelope: unknown } | { data: unknown } | { siteSearch: SiteSe
  * The REST routes: their samples carry a path and capture their own JSON body (site-search: its call
  * and the backend's answer too).
  */
-type RestEndpoint = Extract<
-  FeedGoShadowEndpoint,
-  'v1-images' | 'v1-models' | 'v1-models-id' | 'site-search'
->;
+type RestEndpoint = Extract<FeedGoShadowEndpoint, 'v1-models' | 'v1-models-id' | 'site-search'>;
 const REST_ENDPOINTS: ReadonlySet<FeedGoShadowEndpoint> = new Set<FeedGoShadowEndpoint>([
-  'v1-images',
   'v1-models',
   'v1-models-id',
   'site-search',
@@ -585,8 +546,6 @@ export type FeedGoShadowDeps = {
   config: FeedGoShadowConfig;
   /** The `feed-go-shadow` flag. */
   enabled: () => boolean;
-  /** The `feed-go-shadow-v1-images` flag (absent: the REST route is never sampled). */
-  enabledV1Images?: () => boolean;
   /** The `feed-go-shadow-v1-models` flag (absent: neither model route is sampled). */
   enabledV1Models?: () => boolean;
   /** The `feed-go-shadow-site-search` flag (absent: `POST /api/search/*` is never sampled). */
@@ -659,7 +618,6 @@ function siteSearchSampleBody(
 /** A sampler instance. The module exports one wired to the env, the flag and the counter. */
 export function createFeedGoShadow(deps: FeedGoShadowDeps) {
   const { config, enabled } = deps;
-  const enabledV1Images = deps.enabledV1Images ?? (() => false);
   const enabledV1Models = deps.enabledV1Models ?? (() => false);
   const enabledInfinite = deps.enabledInfinite ?? (() => false);
   const enabledModelGetAll = deps.enabledModelGetAll ?? (() => false);
@@ -694,7 +652,6 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
 
   /** The mirrored REST routes: each one's compare URL and flag. */
   const restRoutes: Record<RestEndpoint, { url: string | undefined; enabled: () => boolean }> = {
-    'v1-images': { url: config.v1ImagesUrl, enabled: enabledV1Images },
     'v1-models': { url: config.v1ModelsUrl, enabled: enabledV1Models },
     'v1-models-id': { url: config.v1ModelsIdUrl, enabled: enabledV1Models },
     'site-search': { url: config.siteSearchUrl, enabled: enabledSiteSearch },
@@ -900,8 +857,6 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
         input,
         path: path || undefined,
         headers,
-        // The images route can be probed (`probe`): its start time, as a tRPC sample's.
-        ...(endpoint === 'v1-images' ? { startedAt: epochNow() } : {}),
         done: false,
       };
     } catch {
@@ -911,19 +866,16 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
 
   /**
    * The header describing the request's credential (FEED_GO_SAMPLE_CREDENTIAL_HEADER), or undefined
-   * when the request is not mirrored: another route (the list included), that route's credential
-   * sampling off (`[id]`: v1ModelsCredentials; the images route: v1ImagesCredentials; each route
-   * hands its own description in as `opts.credential`), a `?token=` (the query string itself carries
-   * it, and the images body's `nextPage` keeps it), or no description.
+   * when the request is not mirrored: another route (the list included), `[id]`'s credential
+   * sampling off (v1ModelsCredentials; the route hands its own description in as `opts.credential`),
+   * a `?token=` (the query string itself carries it), or no description.
    */
   function credentialHeaders(
     endpoint: RestEndpoint,
     req: ShadowRequestLike,
     opts: RestSampleOptions
   ): Record<string, string> | undefined {
-    const on =
-      (endpoint === 'v1-models-id' && config.v1ModelsCredentials) ||
-      (endpoint === 'v1-images' && config.v1ImagesCredentials);
+    const on = endpoint === 'v1-models-id' && config.v1ModelsCredentials;
     if (!on || req.query.token !== undefined || !opts.credential) return undefined;
     let credential: string | undefined;
     try {
@@ -1065,14 +1017,6 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
     }
   }
 
-  /** `beginRest` for `GET /api/v1/images`. */
-  function beginV1Images(
-    req: ShadowRequestLike,
-    opts: RestSampleOptions = {}
-  ): FeedGoShadowSample | undefined {
-    return beginRest('v1-images', req, opts);
-  }
-
   /**
    * `beginRest` for `POST /api/search/*`: the handler calls it after its cheap rejects (the rate
    * limit, the profanity refusal). A request carrying an API credential is never mirrored.
@@ -1105,17 +1049,16 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
   }
 
   /**
-   * The Go-first probe for a sampled request of a probed endpoint (the three tRPC procedures above,
-   * and `GET /api/v1/images` at its own rate): call it at the start of the request, before the
-   * handler runs. Starts the POST synchronously (its bytes leave on a later turn of the event
-   * loop) and never awaits it; the probe holds its own in-flight slot until the POST settles. At most
-   * once per sample. Never throws.
+   * The Go-first probe for a sampled request of a probed endpoint (the three tRPC procedures above):
+   * call it at the start of the request, before the handler runs. Starts the POST synchronously (its
+   * bytes leave on a later turn of the event loop) and never awaits it; the probe holds its own
+   * in-flight slot until the POST settles. At most once per sample. Never throws.
    */
   function probe(sample: FeedGoShadowSample | undefined): void {
     try {
       if (!sample || sample.probed) return;
-      // The endpoints feed-go has a probe for: three tRPC procedures and `GET /api/v1/images`, the
-      // latter at its own rate (default 0). No other REST sample is probed.
+      // The endpoints probed: three tRPC procedures (not `GET /api/v1/images`: its Node
+      // implementation is deleted). No REST sample is probed.
       const url =
         sample.endpoint === 'as-posts'
           ? config.probeUrl
@@ -1123,11 +1066,8 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
           ? config.probeInfiniteUrl
           : sample.endpoint === 'model-getall'
           ? config.probeModelGetAllUrl
-          : sample.endpoint === 'v1-images'
-          ? config.probeV1ImagesUrl
           : undefined;
-      const rate =
-        sample.endpoint === 'v1-images' ? config.probeV1ImagesRate ?? 0 : config.probeRate;
+      const rate = config.probeRate;
       if (!url || rate <= 0) return;
       if (!enabledProbe()) return;
       if (random() >= rate) return;
@@ -1415,7 +1355,6 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
   return {
     begin,
     beginRest,
-    beginV1Images,
     beginSiteSearch,
     captureSiteSearch,
     sampleSsrPrefetch,
@@ -1423,7 +1362,6 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
     run,
     capture,
     captureRest,
-    captureV1Images: captureRest,
     finish,
     inFlight: () => inFlight,
   };
@@ -1437,9 +1375,6 @@ function getInstance(): FeedGoShadow {
   instance ??= createFeedGoShadow({
     config: readFeedGoShadowConfig(),
     enabled: createCachedFlagGate(readFliptSwitch(() => FLIPT_FEATURE_FLAGS.FEED_GO_SHADOW)),
-    enabledV1Images: createCachedFlagGate(
-      readFliptSwitch(() => FLIPT_FEATURE_FLAGS.FEED_GO_SHADOW_V1_IMAGES)
-    ),
     enabledV1Models: createCachedFlagGate(
       readFliptSwitch(() => FLIPT_FEATURE_FLAGS.FEED_GO_SHADOW_V1_MODELS)
     ),
@@ -1478,24 +1413,6 @@ export function beginFeedGoShadow(req: ShadowRequestLike): FeedGoShadowSample | 
   const sample = owner.begin(req);
   if (sample) owners.set(sample, owner);
   return sample;
-}
-
-/**
- * `GET /api/v1/images`: whether this request is sampled (see `beginV1Images`; `opts.credential`
- * describes an Authorization credential: `apiCredentialDescriptor`). Never throws.
- */
-export function beginFeedGoShadowV1Images(
-  req: ShadowRequestLike,
-  opts?: RestSampleOptions
-): FeedGoShadowSample | undefined {
-  try {
-    const owner = getInstance();
-    const sample = owner.beginV1Images(req, opts);
-    if (sample) owners.set(sample, owner);
-    return sample;
-  } catch {
-    return undefined;
-  }
 }
 
 /**
@@ -1563,56 +1480,6 @@ export function captureFeedGoShadowRest(sample: FeedGoShadowSample, body: unknow
     (owners.get(sample) ?? getInstance()).captureRest(sample, body);
   } catch {
     /* never throw from the handler */
-  }
-}
-
-/** `GET /api/v1/images`: `captureFeedGoShadowRest` under its original name. */
-export const captureFeedGoShadowV1Images = captureFeedGoShadowRest;
-
-/** The `/api/v1/images` request shapes, by what feed-go can port (see FEED_GO_V1_SHAPE_CLASSES). */
-export type FeedGoV1ShapeInput = {
-  ids?: readonly unknown[];
-  imageId?: unknown;
-  modelId?: unknown;
-  modelVersionId?: unknown;
-  tags?: readonly unknown[];
-  baseModels?: readonly unknown[];
-  withMeta?: boolean;
-  withTags?: boolean;
-};
-
-/**
- * The query keys feed-go's ParseV1 accepts: imagesEndpointSchema's (the keys its generated
- * allow-list, apps/feed-go/internal/inputschema/schemas.json, is projected from and held to by the
- * schema-drift test) plus `token`, the API key. Any other key is `input-unknown-key` there.
- */
-const V1_ACCEPTED_KEYS: ReadonlySet<string> = new Set([
-  ...Object.keys(imagesEndpointSchema.shape),
-  'token',
-]);
-
-/**
- * The shape class of one `/api/v1/images` request, from its parsed query (null when it did not
- * parse), its raw query (zod strips an unknown key, so only `req.query` shows one) and its final
- * status, in feed-go's own fallback order (ParseV1). Pure and cheap.
- */
-export function feedGoV1ShapeClass(
-  req: ShadowRequestLike,
-  data: FeedGoV1ShapeInput | null,
-  statusCode: number
-): FeedGoV1ShapeClass {
-  try {
-    if (statusCode !== 200 || !data) return 'non200';
-    if (hasApiCredential(req)) return 'api_key';
-    if (data.imageId !== undefined) return 'unported_imageId';
-    if (data.tags !== undefined) return 'unported_tags';
-    if (data.baseModels !== undefined) return 'unported_baseModels';
-    if (Object.keys(req.query).some((k) => !V1_ACCEPTED_KEYS.has(k))) return 'unported_unknownKey';
-    if (data.modelId && !data.modelVersionId) return 'unported_modelId_only';
-    if (data.withTags) return 'unported_withTags';
-    return 'ported';
-  } catch {
-    return 'non200';
   }
 }
 
