@@ -72,16 +72,16 @@ describe('getModel3DById images held by a rule', () => {
   };
 
   it.each([
-    ['their uploader', { id: UPLOADER }],
-    ['a moderator', { id: 6, isModerator: true }],
-  ])('reach %s with only that they are held', async (_who, user) => {
+    ['their uploader', { id: UPLOADER }, heldImage],
+    ['a moderator', { id: 6, isModerator: true }, { ...heldImage, needsReview: 'minor' }],
+  ])('reach %s with only that they are held', async (_who, user, image) => {
     dbMock.dbRead.model3D.findUnique.mockResolvedValue({
       id: 9,
       userId: UPLOADER,
       status: Model3DStatus.Published,
       deletedAt: null,
-      thumbnailImage: heldImage,
-      sourceImage: heldImage,
+      thumbnailImage: image,
+      sourceImage: image,
       tags: [],
     } as never);
     dbMock.dbRead.model3DReview.findUnique.mockResolvedValue(null as never);
@@ -133,6 +133,28 @@ describe('getModel3DById images held by a rule', () => {
         const [card] = await getModel3DFeedItemsByIds({ ids: [9], user: user as never });
         expect([needsReview, card.thumbnailImage]).toEqual([needsReview, null]);
       }
+    }
+  );
+
+  // Decision (Moderation Lead, 2026-12-03): one hold is its uploader's only; moderators review it on
+  // the dedicated surfaces, not here. Every other hold reaches the uploader and moderators.
+  it.each([
+    ['csam', [true, false, false, false]],
+    ['minor', [true, true, false, false]],
+    ['poi', [true, true, false, false]],
+    ['appeal', [true, true, false, false]],
+  ] as const)(
+    '🔴 a %s hold reaches [uploader, moderator, stranger, signed-out] as pinned',
+    async (needsReview, expected) => {
+      modelWith({ ...heldImage, needsReview } as typeof heldImage);
+      dbMock.dbRead.model3DReview.findUnique.mockResolvedValue(null as never);
+      const viewers = [{ id: UPLOADER }, { id: 6, isModerator: true }, { id: 6 }, undefined];
+      const shown = [];
+      for (const user of viewers) {
+        const model = await getModel3DById({ id: 9, user: user as never });
+        shown.push(model.thumbnailImage !== null && model.sourceImage !== null);
+      }
+      expect([needsReview, shown]).toEqual([needsReview, expected]);
     }
   );
 
