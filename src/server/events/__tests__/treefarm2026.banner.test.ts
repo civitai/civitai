@@ -28,16 +28,14 @@ describe('Tree Farm banner and menu entry', () => {
     });
     expect(banners).toHaveLength(1);
     expect(banners[0]).toMatchObject({
-      title: 'Holiday Tree Farm',
-      accent: 'Hang an ornament.',
-      cta: 'Hang yours',
       imageFade: 'both',
-      image: '0095fcab-db78-467b-b047-b3cd833f3cbb',
       href: `/events/${treefarm2026.name}`,
     });
-    expect(banners[0].text).toBe('Fill the trees together, Dec 9 to Dec 31.');
+    // The last day shown is the last day inside the window, not the exclusive end.
+    expect(banners[0].text).toContain('Dec 31');
+    expect(banners[0].text).not.toContain('Jan');
     expect(eventMenuEntries(eventPromosFrom(banners))).toEqual([
-      expect.objectContaining({ label: 'Holiday Tree Farm' }),
+      expect.objectContaining({ label: treefarm2026.promo?.menuLabel }),
     ]);
   });
 

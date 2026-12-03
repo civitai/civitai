@@ -5,15 +5,16 @@ import {
   TREE_FARM_2026_PREVIEW_FROM,
   TREE_FARM_2026_STARTS_AT,
 } from '~/shared/constants/treefarm2026.constants';
+import { formatDate } from '~/utils/date-helpers';
 import { createEvent } from './base.event';
 
 const name: (typeof REDIS_KEYS)['TREE_FARM']['2026']['BASE'] = TREE_FARM_2026_EVENT;
 
-// The banner's dates read the window, so they cannot drift from it; ENDS_AT is exclusive.
-const day = (d: Date) =>
-  d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
-const dates = `${day(TREE_FARM_2026_STARTS_AT)} to ${day(
-  new Date(TREE_FARM_2026_ENDS_AT.getTime() - 1)
+// ENDS_AT is exclusive.
+const dates = `${formatDate(TREE_FARM_2026_STARTS_AT, 'MMM D', true)} to ${formatDate(
+  TREE_FARM_2026_ENDS_AT.getTime() - 1,
+  'MMM D',
+  true
 )}`;
 
 // No teams, no scoring and no bank: registered for the window, the flag and preview (event-access.ts)
@@ -32,7 +33,6 @@ export const treefarm2026 = createEvent(name, {
     accent: 'Hang an ornament.',
     text: `Fill the trees together, ${dates}.`,
     cta: 'Hang yours',
-    // The art's backdrop colour, so the strip runs on seamlessly beside the faded image.
     background: '#14183a',
     imageFade: 'both',
   },

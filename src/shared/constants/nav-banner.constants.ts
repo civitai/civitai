@@ -16,7 +16,7 @@ export type NavBanner = {
   image?: string;
   // Fills the strip where the image does not reach. Match the image's left edge.
   background?: string;
-  // `both` fades the image's right edge too, so it floats clear of the cta; unset fades only its left edge.
+  // From `sm` up, `both` fades the image's right edge too, so it floats clear of the cta; unset fades only its left edge.
   imageFade?: 'both';
   // Colours for a strip that carries another product's palette; unset keeps the default look.
   theme?: NavBannerTheme;
