@@ -281,7 +281,22 @@ func jsonValue(dec *json.Decoder) (any, error) {
 // order, every number as float64, the timestamp extension as time.Time, fixext1 type 0 as
 // Undefined). Declared lengths are checked against the bytes left before anything is allocated.
 func Decode(b []byte) (any, error) {
-	d := &decoder{b: b}
+	return decode(&decoder{b: b})
+}
+
+// BigInt is a msgpack int64 (0xd3) or uint64 (0xcf) as DecodeBigInt reads it: its decimal digits.
+// msgpackr writes those two codes only for a JS BigInt (a number past 32 bits is a float64, 0xcb) and
+// reads them back as a BigInt, which superjson writes as a string with a `bigint` annotation.
+type BigInt string
+
+// DecodeBigInt is Decode, except that an int64 or uint64 is a BigInt rather than a float64: for a
+// caller that must tell a JS BigInt from a number (homeblock, which hands it back). Decode keeps the
+// float64 reading its other callers were built on.
+func DecodeBigInt(b []byte) (any, error) {
+	return decode(&decoder{b: b, bigint: true})
+}
+
+func decode(d *decoder) (any, error) {
 	v, err := d.value(0)
 	if err != nil {
 		return nil, err
@@ -295,6 +310,8 @@ func Decode(b []byte) (any, error) {
 type decoder struct {
 	b []byte
 	i int
+	// bigint: read int64 and uint64 as BigInt (DecodeBigInt).
+	bigint bool
 }
 
 var errShort = errors.New("jspack: msgpack value truncated")
@@ -350,7 +367,13 @@ func (d *decoder) value(depth int) (any, error) {
 		return false, nil
 	case 0xc3:
 		return true, nil
-	case 0xcc, 0xcd, 0xce, 0xcf:
+	case 0xcf:
+		u, err := d.uint(8)
+		if d.bigint {
+			return BigInt(strconv.FormatUint(u, 10)), err
+		}
+		return float64(u), err
+	case 0xcc, 0xcd, 0xce:
 		u, err := d.uint(1 << (c - 0xcc))
 		return float64(u), err
 	case 0xd0:
@@ -364,6 +387,9 @@ func (d *decoder) value(depth int) (any, error) {
 		return float64(int32(u)), err
 	case 0xd3:
 		u, err := d.uint(8)
+		if d.bigint {
+			return BigInt(strconv.FormatInt(int64(u), 10)), err
+		}
 		return float64(int64(u)), err
 	case 0xca:
 		u, err := d.uint(4)

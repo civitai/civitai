@@ -29,7 +29,6 @@ import clsx from 'clsx';
 import React, { useMemo, useState } from 'react';
 import { TipBuzzButton } from '~/components/Buzz/TipBuzzButton';
 import { ChatUserButton } from '~/components/Chat/ChatUserButton';
-import { useContainerSmallerThan } from '~/components/ContainerProvider/useContainerSmallerThan';
 import { ContentClamp } from '~/components/ContentClamp/ContentClamp';
 import { DomainLinkIcons } from '~/components/DomainIcon/DomainLinkIcons';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
@@ -40,6 +39,7 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 
 import { RankBadge } from '~/components/Leaderboard/RankBadge';
 import { UserContextMenu } from '~/components/Profile/UserContextMenu';
+import { useProfileRedesignLayout } from '~/components/Profile/useProfileRedesignLayout';
 import { SidebarBackgroundArt } from '~/components/Profile/SidebarBackgroundArt';
 import { UserStats } from '~/components/Profile/UserStats';
 import { ShareButton } from '~/components/ShareButton/ShareButton';
@@ -122,7 +122,7 @@ const mapSize: Record<
 export function ProfileSidebar({ username, className }: { username: string; className?: string }) {
   const router = useRouter();
   const colorScheme = useComputedColorScheme('dark');
-  const isMobile = useContainerSmallerThan('sm');
+  const { isMobile, wideRedesign: redesign } = useProfileRedesignLayout();
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
   const showEventCosmetics = useShowEventCosmetics();
@@ -135,8 +135,6 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   const [showAllBadges, setShowAllBadges] = useState<boolean>(false);
   const [enlargedBadge, setEnlargedBadge] = useState<number | null>(null);
   const sizeOpts = mapSize[isMobile ? 'mobile' : 'desktop'];
-  // Mobile renders this inside ProfileHeader with its own action row, so only desktop changes.
-  const redesign = !!features.profileRedesign && !isMobile;
   const avatarSize = redesign ? constants.profile.sidebarAvatarSize : sizeOpts.avatar;
   const [mainBuzzColor] = useAvailableBuzz();
   const buzzColorConfig = useBuzzCurrencyConfig(mainBuzzColor);
