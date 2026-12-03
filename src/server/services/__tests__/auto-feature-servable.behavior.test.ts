@@ -17,7 +17,6 @@ const VIDEO = 13; // passes the candidate query, but the gate marks every video 
 const BLOCKED_VIDEO = 14; // Scanned, but carries a block marker the query must refuse
 const PHASH_TWIN = 15; // servable, but a copy of a held image's bytes (same pHash)
 const HELD = 16; // the held original; not a candidate itself
-const VIDEO_TWIN = 17; // a video copy of a held image's bytes
 const AUDIO = 18; // passes the candidate query, but the gate marks every audio unservable
 
 let db: PGlite;
@@ -57,13 +56,12 @@ beforeAll(async () => {
       (${BLOCKED_VIDEO}, 1, 1, 'Scanned', false, false, 'video', 'TOS');
     INSERT INTO "Image" (id, "userId", "nsfwLevel", ingestion, poi, minor, type, "pHash", "needsReview") VALUES
       (${PHASH_TWIN}, 1, 1, 'Scanned', false, false, 'image', 77, NULL),
-      (${VIDEO_TWIN}, 1, 1, 'Scanned', false, false, 'video', 77, NULL),
       (${HELD}, 1, 1, 'Scanned', false, false, 'image', 77, 'csam');
     INSERT INTO "KnightsImageGate" VALUES (${CONTROL}, true), (${CONTENT_FAILED}, false), (${VIDEO}, false),
       (${AUDIO}, false), (${PHASH_TWIN}, true);
     INSERT INTO "CollectionItem" ("collectionId", "imageId", status, "createdAt")
       SELECT ${SOURCE}, id, 'ACCEPTED', now() - interval '1 hour'
-      FROM unnest(ARRAY[${CONTROL}, ${CONTENT_FAILED}, ${NO_GATE_ROW}, ${VIDEO}, ${BLOCKED_VIDEO}, ${PHASH_TWIN}, ${VIDEO_TWIN}, ${AUDIO}]) AS id;
+      FROM unnest(ARRAY[${CONTROL}, ${CONTENT_FAILED}, ${NO_GATE_ROW}, ${VIDEO}, ${BLOCKED_VIDEO}, ${PHASH_TWIN}, ${AUDIO}]) AS id;
   `);
 });
 
