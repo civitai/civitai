@@ -179,7 +179,7 @@ func TestServeSearchScopedKey(t *testing.T) {
 		// Positive controls: a full-scope personal key keeps both views (the owner clause, a moderator's
 		// skipped POI clauses), with the switch off as on.
 		{name: "control: user 42's full personal key reads as the owner", key: "s-full", enforce: "enforce", off: true,
-			window: user42, has: []string{"poi != true OR user.id = 42", private}},
+			window: user42, has: []string{`"poi != true OR user.id = 42"`, `"availability != Private OR user.id = 42"`}, lacks: []string{poi, private}},
 		{name: "control: the moderator's full personal key reads as a moderator", key: "s-mod-full", enforce: "enforce",
 			window: user44, lacks: []string{poi}},
 
