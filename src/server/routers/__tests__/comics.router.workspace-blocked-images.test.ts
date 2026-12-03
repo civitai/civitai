@@ -646,6 +646,26 @@ describe("a reference's images", () => {
     expect(urls(ref)).toEqual(['ref-clean']);
     expect(ref.images[0]?.image).not.toHaveProperty('blockedFor');
   });
+
+  it("gives a moderator who owns it another uploader's minor-held image, not a csam-held one", async () => {
+    const held = (needsReview: string) => ({
+      ...cleanImage,
+      userId: 99,
+      needsReview,
+      url: `ref-${needsReview}`,
+    });
+    dbMock.dbRead.comicReference.findUnique.mockResolvedValue({
+      id: 11,
+      userId: MODERATOR.id,
+      images: [
+        { position: 0, image: held('minor') },
+        { position: 1, image: held('csam') },
+      ],
+    } as never);
+    expect(urls(await callerFor(MODERATOR).getReference({ referenceId: 11 }))).toEqual([
+      'ref-minor',
+    ]);
+  });
 });
 
 describe('more panel and reference reads', () => {

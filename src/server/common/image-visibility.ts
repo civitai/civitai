@@ -465,7 +465,7 @@ export const isImageNotRestricted = (
 ) => !isRestrictedImage(image) || (isUploaderId(viewerId) && image.userId === viewerId);
 
 export type ServableOptions = {
-  /** A moderator on a comic workspace read: keeps a row whose only hold is a 'minor' review. */
+  /** The viewer acts as a moderator (`actsAsModerator`): keeps a row whose only hold is a 'minor' review. */
   minorHoldVisible?: boolean;
   /**
    * The request carries the owner's view (`isSessionOrFullUserKey`): the uploader keeps their own

@@ -919,6 +919,7 @@ function isRowShownToViewer(
 ) {
   return (
     isImageShownToViewer(row, ctx.user?.id, isGreen, {
+      minorHoldVisible: actsAsModerator(ctx),
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
     }) && blockLeavesMedia(row, ctx.user?.id, actsAsModerator(ctx))
   );

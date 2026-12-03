@@ -34,7 +34,7 @@ const callerFor = (user: { id: number; isModerator: boolean } | undefined) =>
     ip: '127.0.0.1',
   } as never);
 
-const project = () => ({
+const project = (panelReview: string | null = null) => ({
   id: 3,
   name: 'Comic',
   description: null,
@@ -77,7 +77,7 @@ const project = () => ({
           position: 0,
           image: {
             ...image(9),
-            needsReview: null,
+            needsReview: panelReview,
             tosViolation: false,
             hash: null,
             width: 1,
@@ -125,5 +125,28 @@ describe.each([
   it('gives the uploader the owner-visible review state, and a moderator the raw one', async () => {
     expect((await fetch(UPLOADER)).coverImage).toMatchObject({ needsReview: 'review' });
     expect((await fetch(MODERATOR)).coverImage).toMatchObject({ needsReview: 'poi' });
+  });
+});
+
+describe('a panel image under review on getPublicProjectForReader', () => {
+  const readReviewed = (user: typeof STRANGER | undefined) => {
+    dbMock.dbRead.comicProject.findUnique.mockResolvedValue(project('poi') as never);
+    return callerFor(user).getPublicProjectForReader({ id: 3 });
+  };
+  const panelImage = async (user: typeof STRANGER | undefined) =>
+    (await readReviewed(user)).chapters[0].panels[0].image;
+
+  // A panel under review holds its chapter back (`isPanelTainted`), so its review state never
+  // reaches a stranger: the only chapter is withheld and the comic reads as missing.
+  it.each([
+    ['a signed-out reader', undefined],
+    ['a stranger', STRANGER],
+  ])('is withheld from %s with its chapter', async (__, user) => {
+    await expect(readReviewed(user)).rejects.toThrow('Comic not found');
+  });
+
+  it('gives the uploader the owner-visible review state, and a moderator the raw one', async () => {
+    expect(await panelImage(UPLOADER)).toMatchObject({ needsReview: 'review' });
+    expect(await panelImage(MODERATOR)).toMatchObject({ needsReview: 'poi' });
   });
 });

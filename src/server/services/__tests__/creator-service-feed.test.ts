@@ -73,6 +73,7 @@ type Row = {
     tosViolation: boolean;
     nsfwLevel: number;
     modelRestricted?: boolean;
+    userId?: number;
   } | null;
   seller: {
     username: string | null;
@@ -555,6 +556,47 @@ describe('services feed covers restricted by their base model', () => {
       expect(covers[sfw.id]).toMatchObject({ nsfwLevel: NsfwLevel.PG });
       expect(covers[clean.id]).toMatchObject({ nsfwLevel: NsfwLevel.R });
     }
+  });
+});
+
+describe("an offering cover's review state", () => {
+  const cover = (needsReview: string | null) => ({
+    coverImageId: 1,
+    coverImage: {
+      ingestion: ImageIngestionStatus.Scanned,
+      needsReview,
+      tosViolation: false,
+      nsfwLevel: NsfwLevel.PG,
+      userId: SELLER,
+    },
+  });
+  const feedCover = async (viewerId: number) => {
+    const { items } = await getServiceOfferingFeed({
+      sort: 'newest',
+      limit: 50,
+      servable: allBrowsingLevelsFlag,
+      browsingLevel: allBrowsingLevelsFlag,
+      viewerId,
+    });
+    return items[0]?.coverImage;
+  };
+  const pageCover = async (offering: Row, viewerId: number) =>
+    (await getServiceOfferingById({ id: offering.id, servable: allBrowsingLevelsFlag, viewerId }))
+      .coverImage;
+
+  it('goes on the feed and the page to its uploader only', async () => {
+    const listed = row(cover(null));
+    table = [listed];
+    expect(await feedCover(VISITOR)).not.toHaveProperty('needsReview');
+    expect(await feedCover(SELLER)).toHaveProperty('needsReview', null);
+    expect(await pageCover(listed, VISITOR)).not.toHaveProperty('needsReview');
+    expect(await pageCover(listed, SELLER)).toHaveProperty('needsReview', null);
+  });
+
+  it("reaches its uploader on their unlisted offering's page as the owner-visible state", async () => {
+    const draft = row({ status: ServiceOfferingStatus.Draft, ...cover('poi') });
+    table = [draft];
+    expect(await pageCover(draft, SELLER)).toHaveProperty('needsReview', 'review');
   });
 });
 
