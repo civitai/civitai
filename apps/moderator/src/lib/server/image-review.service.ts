@@ -83,6 +83,7 @@ export async function getImageReviewQueue({
   excludedTagIds,
   browsingLevel,
   userId,
+  modelId,
   capturesOnly,
   cursor,
   limit,
@@ -93,6 +94,8 @@ export async function getImageReviewQueue({
   browsingLevel: number;
   /** One owner's images only. */
   userId?: number;
+  /** Images made with any version of this model only; `'none'`, images with no model resource. */
+  modelId?: number | 'none';
   /** Feedback page captures only. */
   capturesOnly?: boolean;
   cursor?: number;
@@ -153,11 +156,7 @@ export async function getImageReviewQueue({
       captureStampInt('reporterId').as('captureReporterId'),
       'cr.username as captureReporterUsername',
     ])
-    // needsReview + ingestion equality drives the Image_needsReview_index partial index. The bit-op
-    // browsing-level test and the correlated tag EXISTS/NOT EXISTS subqueries stay as sql fragments.
-    .where(sql<boolean>`(i."nsfwLevel" = 0 OR (i."nsfwLevel" & ${browsingLevel}) != 0)`)
-    .where('i.needsReview', '=', needsReview)
-    .where('i.ingestion', 'in', reviewQueueIngestion(needsReview))
+    .where(inReviewQueue(needsReview, browsingLevel))
     .$if(!!tagIds?.length, (qb) =>
       qb.where(
         sql<boolean>`EXISTS (SELECT 1 FROM "TagsOnImageDetails" toi WHERE toi."imageId" = i.id AND toi."tagId" IN (${sql.join(
@@ -173,12 +172,11 @@ export async function getImageReviewQueue({
       )
     )
     .$if(userId != null, (qb) => qb.where('i.userId', '=', userId!))
+    .$if(modelId != null, (qb) =>
+      qb.where(modelId === 'none' ? NO_MODEL_RESOURCE : madeWithModel(modelId!))
+    )
     .$if(!!capturesOnly, (qb) => qb.where('i.userId', '=', FEEDBACK_CAPTURE_OWNER_ID))
     .$if(setAside != null, (qb) => qb.where(sql<boolean>`not ${setAsideCounts('i', setAside!)}`))
-    // Audio review's Held tab decides these; the CSAM flag is not one it decides.
-    .$if(needsReview !== FLAG_KEPT_THROUGH_BLOCK, (qb) =>
-      qb.where(sql<boolean>`NOT ${sql.raw(onHeldTabText('i'))}`)
-    )
     .$if(cursor != null, (qb) => qb.where('i.id', '<', cursor!))
     .orderBy('i.id', 'desc')
     .limit(limit + 1)
@@ -216,6 +214,90 @@ export async function getImageReviewQueue({
     })),
     nextCursor,
   };
+}
+
+/** Which images a review queue lists, for an `Image as i`: one fragment, so the by-model counts
+ *  cannot drift from the grid they link to. needsReview + ingestion drive `Image_needsReview_index`. */
+function inReviewQueue(needsReview: ImageReviewType, browsingLevel: number) {
+  return sql<boolean>`(i."nsfwLevel" = 0 OR (i."nsfwLevel" & ${browsingLevel}) != 0)
+    AND i."needsReview" = ${needsReview}
+    AND i.ingestion IN (${sql.join(reviewQueueIngestion(needsReview))})
+    ${
+      // Audio review's Held tab decides these; the CSAM flag is not one it decides.
+      needsReview === FLAG_KEPT_THROUGH_BLOCK ? sql`` : sql`AND NOT ${sql.raw(onHeldTabText('i'))}`
+    }`;
+}
+
+const madeWithModel = (modelId: number) =>
+  sql<boolean>`EXISTS (SELECT 1 FROM "ImageResourceNew" ir JOIN "ModelVersion" mv ON mv.id = ir."modelVersionId"
+    WHERE ir."imageId" = i.id AND mv."modelId" = ${modelId})`;
+const NO_MODEL_RESOURCE = sql<boolean>`NOT EXISTS (SELECT 1 FROM "ImageResourceNew" ir WHERE ir."imageId" = i.id)`;
+
+export const REVIEW_QUEUE_MODEL_LIMIT = 500;
+
+export type ReviewQueueModel = {
+  modelId: number;
+  name: string;
+  type: string;
+  /** The model itself is flagged as depicting a real person. */
+  poi: boolean;
+  images: number;
+  latestImageId: number;
+};
+
+/**
+ * One review queue as one row per model its images were made with, PoI-flagged models first. An image
+ * made with several models counts under each. `unlinked` is the images with no model resource at all
+ * (flagged by their prompt, tags or a bounty). The filters are `getImageReviewQueue`'s, so a row's
+ * count is what its `modelId` view lists.
+ */
+export async function getReviewQueueByModel({
+  needsReview,
+  browsingLevel,
+}: {
+  needsReview: ImageReviewType;
+  browsingLevel: number;
+}): Promise<{ models: ReviewQueueModel[]; unlinked: number; truncated: boolean }> {
+  const inQueue = dbRead.selectFrom('Image as i').where(inReviewQueue(needsReview, browsingLevel));
+  const [rows, unlinked] = await Promise.all([
+    inQueue
+      .innerJoin('ImageResourceNew as ir', 'ir.imageId', 'i.id')
+      .innerJoin('ModelVersion as mv', 'mv.id', 'ir.modelVersionId')
+      .innerJoin('Model as m', 'm.id', 'mv.modelId')
+      .select([
+        'm.id as modelId',
+        'm.name',
+        'm.type',
+        'm.poi',
+        sql<number>`count(DISTINCT i.id)::int`.as('images'),
+        sql<number>`max(i.id)`.as('latestImageId'),
+      ])
+      .groupBy('m.id')
+      .orderBy('m.poi', 'desc')
+      .orderBy('images', 'desc')
+      .orderBy('m.id')
+      .limit(REVIEW_QUEUE_MODEL_LIMIT + 1)
+      .execute(),
+    inQueue
+      .where(NO_MODEL_RESOURCE)
+      .select(sql<number>`count(*)::int`.as('count'))
+      .executeTakeFirstOrThrow(),
+  ]);
+  return {
+    models: rows.slice(0, REVIEW_QUEUE_MODEL_LIMIT),
+    unlinked: unlinked.count,
+    truncated: rows.length > REVIEW_QUEUE_MODEL_LIMIT,
+  };
+}
+
+/** The name of the model a `modelId` view is filtered to; null when there is no such model. */
+export async function getModelName(modelId: number): Promise<string | null> {
+  const row = await dbRead
+    .selectFrom('Model')
+    .select('name')
+    .where('id', '=', modelId)
+    .executeTakeFirst();
+  return row?.name ?? null;
 }
 
 export async function getModerationRuleDefinitions(
