@@ -30,7 +30,7 @@ AS $$
 $$;
 
 -- The user who owns a subject, or NULL when the type is not one V3 writes or the row is gone. A training_entry id is
--- '<ModelFile.id>:<hash of the entry path>'.
+-- '<ModelFile.id>:<blob id of the entry>' (from its AIR; no path text).
 CREATE OR REPLACE FUNCTION label_store.subject_owner(p_subject_type TEXT, p_subject_id TEXT)
 RETURNS INTEGER
 LANGUAGE plpgsql

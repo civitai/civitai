@@ -134,7 +134,7 @@ question, `v3.<surface>.<head>`, never a human-labelled one, so they cannot move
   `v3_image_allowed` (readable by their owner only); every other type is judged by its owner and its own CSAM text
   holds. `submit_prediction` refuses a V3 question on a subject not routed to `general`, whoever calls it.
 - `subject_owner(type, id)`: `submit_prediction` stores an owner for images, `training_entry`
-  (`<ModelFile.id>:<entry hash>`) and each `<domain>_text` type, so `erase_owner` reaches them.
+  (`<ModelFile.id>:<entry blob id>`) and each `<domain>_text` type, so `erase_owner` reaches them.
 - `delete_predictions(sourceRef, limit)` (one run's undo, `scripts/v3-shadow-undo.ts`) and
   `delete_v3_subject_predictions(type, ids)` (the sweep): V3 questions only, at most 5,000 rows per call, change
   rows included, consensus re-run.

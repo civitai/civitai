@@ -244,7 +244,7 @@ describe('subject_owner and the ownerHash submit_prediction stores', () => {
       `INSERT INTO "Model" ("id", "userId") VALUES (7, ${OWNER});
        INSERT INTO "ModelVersion" ("id", "modelId") VALUES (8, 7);
        INSERT INTO "ModelFile" VALUES (9, 8);`,
-      '9:0123456789abcdef',
+      '9:blob-1',
     ],
   ])(
     'hashes the owner of a %s, and judges it by that owner',
@@ -538,10 +538,10 @@ describe('v3_text_held', () => {
                  INSERT INTO "ModelVersion" ("id", "modelId") VALUES (8, 7);
                  INSERT INTO "ModelFile" VALUES (9, 8);`);
       expect(await subjectAllowed('model_text', '7')).toBe(true);
-      expect(await subjectAllowed('training_entry', '9:0123456789abcdef')).toBe(true);
+      expect(await subjectAllowed('training_entry', '9:blob-1')).toBe(true);
       await run(`UPDATE "Model" SET "meta" = '{"unpublishedReason": "${reason}"}'`);
       expect(await subjectAllowed('model_text', '7')).toBe(false);
-      expect(await subjectAllowed('training_entry', '9:0123456789abcdef')).toBe(false);
+      expect(await subjectAllowed('training_entry', '9:blob-1')).toBe(false);
     }
   );
 
@@ -549,9 +549,9 @@ describe('v3_text_held', () => {
     await run(`INSERT INTO "Model" ("id", "userId") VALUES (7, ${OWNER});
                INSERT INTO "ModelVersion" ("id", "modelId") VALUES (8, 7);
                INSERT INTO "ModelFile" VALUES (9, 8);`);
-    expect(await subjectAllowed('training_entry', '10:0123456789abcdef')).toBe(false);
+    expect(await subjectAllowed('training_entry', '10:blob-1')).toBe(false);
     await hold('Model', 7);
-    expect(await subjectAllowed('training_entry', '9:0123456789abcdef')).toBe(false);
+    expect(await subjectAllowed('training_entry', '9:blob-1')).toBe(false);
   });
 
   it('restates the shared CSAM text-hold test and minor unpublish reasons', () => {
