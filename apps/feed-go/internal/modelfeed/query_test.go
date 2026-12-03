@@ -155,15 +155,6 @@ func TestBuildBaseModelPaths(t *testing.T) {
 }
 
 // Asking for None also takes a model on a non-commercial base, whatever it stores.
-func TestBuildCommercialUseNone(t *testing.T) {
-	stmt := build(t, PageQuery{Take: 10, Sort: SortHighestRated, BrowsingLevel: 1, AllowCommercialUse: []string{"None"}})
-	got := norm(stmt.Text)
-	want := `(COALESCE((SELECT lv."baseModel" FROM "ModelVersion" lv WHERE lv."modelId" = m.id AND lv.status = 'Published'::"ModelStatus" ORDER BY lv.index LIMIT 1) = ANY($2::text[]), false) OR m."allowCommercialUse" && $1::text[]::"CommercialUse"[])`
-	if !strings.Contains(got, want) {
-		t.Errorf("missing %s\n in %s", want, got)
-	}
-}
-
 // Every optional filter, each with its bound value in order.
 func TestBuildFilters(t *testing.T) {
 	no, yes := false, true

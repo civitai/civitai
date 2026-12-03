@@ -444,7 +444,19 @@ func RawQuery(in *RawInput) (string, []any, error) {
 	}
 	and = append(and, sqlRaw(pAlias+`."status" = `).arg("Published").raw(`::"ModelStatus"`))
 	if len(in.AllowCommercialUse) > 0 {
-		and = append(and, sqlRaw(`m."allowCommercialUse" && ARRAY[`).sub(sqlJoinArgs(in.AllowCommercialUse, ",")).raw(`]::"CommercialUse"[]`))
+		// Keep in sync with getModelsRaw (model.service.ts): a latest published version on a
+		// non-commercial base allows [None] whatever is stored.
+		stored := sqlRaw(`m."allowCommercialUse" && ARRAY[`).sub(sqlJoinArgs(in.AllowCommercialUse, ",")).raw(`]::"CommercialUse"[]`)
+		nonCommercialBase := sqlRaw(`COALESCE((
+        SELECT lv."baseModel" FROM "ModelVersion" lv
+        WHERE lv."modelId" = m.id AND lv.status = 'Published'::"ModelStatus"
+        ORDER BY lv.index LIMIT 1
+      ) = ANY(ARRAY[`).sub(sqlJoinArgs(nonCommercialBaseModels, ",")).raw(`]::text[]), false)`)
+		if containsString(in.AllowCommercialUse, "None") {
+			and = append(and, sqlRaw("(").sub(nonCommercialBase).raw(" OR ").sub(stored).raw(")"))
+		} else {
+			and = append(and, sqlRaw("(NOT ").sub(nonCommercialBase).raw(" AND ").sub(stored).raw(")"))
+		}
 	}
 	if len(in.IDs) > 0 {
 		and = append(and, sqlRaw(`mm."modelId" IN (`).sub(sqlJoinArgs(in.IDs, ",")).raw(")"))

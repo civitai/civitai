@@ -1058,7 +1058,7 @@ export const getModelsRaw = async ({
   // Filter by model permissions
   if (allowCommercialUse && allowCommercialUse.length > 0) {
     // getEffectiveCommercialUse: a model whose latest published version is on a non-commercial base
-    // allows [None] whatever it stores, as its card and page say. feed-go builds the same clause.
+    // allows [None] whatever it stores. Keep in sync with feed-go modelfeed/query.go and v1models/raw.go.
     const stored = Prisma.sql`m."allowCommercialUse" && ARRAY[${Prisma.join(
       allowCommercialUse,
       ','

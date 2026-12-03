@@ -247,11 +247,18 @@ func TestIntegrationModelPageFilters(t *testing.T) {
 		q.AllowCommercialUse = uses
 		return integIDs(integPage(t, pool, q))
 	}
+	// Only the latest Published version's base counts: a newer Draft and an older Published version
+	// on a non-commercial base change nothing.
+	nc := table.NonCommercial[0]
+	integtest.Exec(t, pool, `UPDATE "ModelVersion" SET index = 1 WHERE id = 3101601;
+		INSERT INTO "ModelVersion" (id, "modelId", "baseModel", status, index) VALUES
+		  (3101611, 3101001, '`+nc+`', 'Draft', 0), (3101612, 3101001, '`+nc+`', 'Published', 2)`)
 	integWant(t, "commercial use, a commercial base", commercial("Image"), []int{3101001})
-	integtest.Exec(t, pool, `UPDATE "ModelVersion" SET "baseModel" = '`+table.NonCommercial[0]+`' WHERE id = 3101601`)
+	integtest.Exec(t, pool, `UPDATE "ModelVersion" SET "baseModel" = '`+nc+`' WHERE id = 3101601`)
 	integWant(t, "commercial use, a non-commercial base", commercial("Image"), []int{})
 	integWant(t, "no commercial use, a non-commercial base", commercial("None"), []int{3101001, 3101002})
-	integtest.Exec(t, pool, `UPDATE "ModelVersion" SET "baseModel" = 'Pony' WHERE id = 3101601`)
+	integtest.Exec(t, pool, `UPDATE "ModelVersion" SET "baseModel" = 'Pony', index = NULL WHERE id = 3101601;
+		DELETE FROM "ModelVersion" WHERE id IN (3101611, 3101612)`)
 	// The poi and minor switches, with the owner's carve-out.
 	integtest.Exec(t, pool, `UPDATE "ModelMetric" SET poi = true, minor = true WHERE "modelId" = 3101001`)
 	integWant(t, "poi", integIDs(integPage(t, pool, PageQuery{Take: 10, Sort: SortHighestRated, BrowsingLevel: 1, DisablePoi: true})), []int{3101002})

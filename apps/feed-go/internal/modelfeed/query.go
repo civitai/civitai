@@ -505,8 +505,8 @@ func (q *PageQuery) Build() (SQL, error) {
 	// `!sessionUser?.isModerator || !status?.length`: status is not ported, so always Published.
 	and = append(and, p+`."status" = 'Published'::"ModelStatus"`)
 	if len(q.AllowCommercialUse) > 0 {
-		// getEffectiveCommercialUse: a model whose latest published version is on a non-commercial base
-		// allows [None] whatever it stores (getModelsRaw builds the same clause).
+		// Keep in sync with getModelsRaw (model.service.ts): a latest published version on a
+		// non-commercial base allows [None] whatever is stored.
 		stored := `m."allowCommercialUse" && ` + b.arg(q.AllowCommercialUse) + `::text[]::"CommercialUse"[]`
 		nonCommercialBase := `COALESCE((SELECT lv."baseModel" FROM "ModelVersion" lv` +
 			` WHERE lv."modelId" = m.id AND lv.status = 'Published'::"ModelStatus" ORDER BY lv.index LIMIT 1)` +
