@@ -49,15 +49,13 @@ vi.mock('~/components/UserSettings/hooks', async (orig) => ({
   ...(await orig<typeof UserSettingsHooks>()),
   useCurrentUserSettings: () => ({}),
 }));
-vi.mock('~/components/HiddenPreferences/useApplyHiddenPreferences', () => ({
-  useApplyHiddenPreferences: () => ({ items: [] }),
-}));
 
 import { AccountProvider } from '~/components/CivitaiWrapped/AccountProvider';
 import {
   ContainerProvider,
   useContainerProviderStore,
 } from '~/components/ContainerProvider/ContainerProvider';
+import { HiddenPreferencesProvider } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
 import { ProfileHeader } from '~/components/Profile/ProfileHeader';
 import { ProfileNavigation, SubnavProfileNavigation } from '~/components/Profile/ProfileNavigation';
 import { BrowserSettingsProvider } from '~/providers/BrowserSettingsProvider';
@@ -95,7 +93,9 @@ describe('the profile tabs in the site sub-navigation', () => {
           {withHeader && (
             <AccountProvider>
               <BrowserSettingsProvider>
-                <ProfileHeader username="alice" />
+                <HiddenPreferencesProvider>
+                  <ProfileHeader username="alice" />
+                </HiddenPreferencesProvider>
               </BrowserSettingsProvider>
             </AccountProvider>
           )}
@@ -114,7 +114,7 @@ describe('the profile tabs in the site sub-navigation', () => {
     renderAt(390);
 
     await measured(390);
-    expect(imagesTab().query()).not.toBeNull();
+    await expect.element(imagesTab()).toBeInTheDocument();
   });
 
   test('leave it on wider screens with the redesign on (the header renders them)', async () => {
@@ -132,7 +132,24 @@ describe('the profile tabs in the site sub-navigation', () => {
       renderAt(width, true);
 
       await measured(width);
+      // Before the phone re-render lands the wide header draws the tabs, which is also exactly one;
+      // only the phone header renders an inline sidebar.
+      if (width === 390)
+        await expect
+          .poll(() =>
+            document.querySelector('[data-profile-redesign-header] [data-profile-sidebar]')
+          )
+          .not.toBeNull();
       expect(imagesTab().all()).toHaveLength(1);
     }
   );
+
+  test.each([390, 1024])('render exactly once with the redesign off at %ipx', async (width) => {
+    state.features = {};
+    renderAt(width, true);
+
+    await measured(width);
+    await expect.element(imagesTab()).toBeInTheDocument();
+    expect(imagesTab().all()).toHaveLength(1);
+  });
 });
