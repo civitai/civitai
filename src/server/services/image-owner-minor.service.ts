@@ -15,8 +15,9 @@ import { isDefined } from '~/utils/type-guards';
 
 export const OWNER_MINOR_FLAG_ACTIVITY = 'minor:true';
 export const OWNER_MINOR_REVIEW_ACTIVITY = 'requestMinorReview';
-/** Logged by the Mod Studio minor queue when a moderator accepts and keeps the flag. */
+/** Logged by the Mod Studio minor queue when a moderator accepts and keeps, or clears, the flag. */
 const MINOR_KEPT_ACTIVITY = 'minorQueueAccept';
+const MINOR_CLEARED_ACTIVITY = 'clearMinor';
 export const MINOR_REVIEW_COOLDOWN_DAYS = 7;
 
 export const MINOR_REVIEW_UNAVAILABLE =
@@ -26,35 +27,43 @@ export type OwnerMinorAction = 'flag' | 'requestReview';
 
 const MINOR_QUEUE = 'minor';
 
-/** Every owner action: their own image, not removed or blocked, not a song. */
+/** Every owner action: their own scanned and rated image, not removed or blocked, not a song. A
+ *  scan still to come would decide the image's review on its own signals, not this flag. */
 const ownerImageSql = (imageId: number, userId: number) => Prisma.sql`
   "Image".id = ${imageId} AND "Image"."userId" = ${userId}
+  AND "Image".ingestion = 'Scanned' AND "Image"."nsfwLevel" > 0
   AND NOT ${hasBlockMarkerSql('Image')} AND "Image".type <> 'audio'`;
+
+/** No moderator ruling of these kinds on the image within the cooldown. */
+const notRuledRecentlySql = (activities: string[]) => Prisma.sql`NOT EXISTS (
+    SELECT 1 FROM "ModActivity" ma
+    WHERE ma."entityType" = 'image' AND ma."entityId" = "Image".id
+      AND ma.activity IN (${Prisma.join(activities)})
+      AND ma."createdAt" > now() - ${Prisma.raw(`interval '${MINOR_REVIEW_COOLDOWN_DAYS} days'`)}
+  )`;
 
 /** A review request also needs a flagged image that is in no review queue, is not on a child-safety
  *  path, and was not kept by a moderator within the cooldown. */
 const requestableSql = Prisma.sql`
   "Image".minor AND "Image"."needsReview" IS NULL
   AND ${Prisma.raw(notWithheldTargetSql({ csamReview: false }))}
-  AND NOT EXISTS (
-    SELECT 1 FROM "ModActivity" ma
-    WHERE ma."entityType" = 'image' AND ma."entityId" = "Image".id
-      AND ma.activity = ${MINOR_KEPT_ACTIVITY}
-      AND ma."createdAt" > now() - ${Prisma.raw(`interval '${MINOR_REVIEW_COOLDOWN_DAYS} days'`)}
-  )`;
+  AND ${notRuledRecentlySql([MINOR_KEPT_ACTIVITY])}`;
 
 /**
  * The one decision for both owner actions: which rows the write may touch and what it sets.
  * A flag sets `minor` and, on an image rated above PG-13 that no queue holds, also sends it to the
  * minor review queue (the minor rule outranks the rating; a moderator rules on the pair). It never
- * replaces a `needsReview` another queue set. A request only sends the image to that queue.
+ * replaces a `needsReview` another queue set, and within the cooldown after a moderator ruled on the
+ * flag it sets the flag without queueing again. A request only sends the image to that queue.
  */
 export function ownerMinorWrite(action: OwnerMinorAction) {
   if (action === 'flag')
     return {
       where: Prisma.sql`NOT "Image".minor`,
       set: Prisma.sql`minor = TRUE, "needsReview" = CASE
-        WHEN "needsReview" IS NULL AND "nsfwLevel" > ${NsfwLevel.PG13} THEN ${MINOR_QUEUE}
+        WHEN "needsReview" IS NULL AND "nsfwLevel" > ${NsfwLevel.PG13}
+          AND ${notRuledRecentlySql([MINOR_KEPT_ACTIVITY, MINOR_CLEARED_ACTIVITY])}
+        THEN ${MINOR_QUEUE}
         ELSE "needsReview" END`,
       activity: OWNER_MINOR_FLAG_ACTIVITY,
     };

@@ -122,6 +122,23 @@ describe('owner flags their image as minor', () => {
     expect(await image()).toEqual({ minor: true, needsReview: null });
   });
 
+  it('refuses an image the scan has not rated yet', async () => {
+    await seed({ nsfwLevel: 0, ingestion: 'Pending' });
+    expect(await code(ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER }))).toBe('NOT_FOUND');
+    expect((await image()).minor).toBe(false);
+  });
+
+  it('flags without queueing again within 7 days of a moderator clearing the flag', async () => {
+    await seed({ nsfwLevel: 8 });
+    await holder.db.exec(`INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId")
+      VALUES (5, 'image', 'clearMinor', ${IMAGE})`);
+    await expect(ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER })).resolves.toEqual({
+      flagged: true,
+      queued: false,
+    });
+    expect(await image()).toEqual({ minor: true, needsReview: null });
+  });
+
   it('never replaces a review another queue set', async () => {
     await seed({ nsfwLevel: 8, needsReview: 'poi' });
     await ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER });
@@ -159,6 +176,14 @@ describe('owner requests a review of the minor flag', () => {
       'BAD_REQUEST'
     );
     expect((await log()).length).toBe(1);
+  });
+
+  it('refuses an image the scan has not rated yet', async () => {
+    await seed({ minor: true, nsfwLevel: 0, ingestion: 'Pending' });
+    expect(await code(requestImageMinorReview({ imageId: IMAGE, userId: OWNER }))).toBe(
+      'BAD_REQUEST'
+    );
+    expect((await image()).needsReview).toBe(null);
   });
 
   it('refuses an image that is not flagged', async () => {

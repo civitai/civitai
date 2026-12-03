@@ -113,6 +113,8 @@ export async function getRecentModActivity(): Promise<QueueActivity[]> {
     .select(['ma.entityType', 'ma.activity', 'ma.createdAt', 'u.username'])
     .where('ma.userId', '>', AUTOMATED_USER_ID)
     .where('ma.activity', 'not like', HIDDEN_ACTIVITY_PREFIX)
+    // An image's owner logs their own minor flag and review request; neither is moderator work.
+    .where(sql<boolean>`ma.details->>'by' IS DISTINCT FROM 'owner'`)
     .orderBy('ma.createdAt', 'desc')
     .limit(RECENT_ACTIVITY_ROWS)
     .execute();
