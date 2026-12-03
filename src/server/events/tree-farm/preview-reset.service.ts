@@ -12,7 +12,7 @@ import {
   TREE_FARM_2026_STARTS_AT,
 } from '~/shared/constants/treefarm2026.constants';
 import { getTreeFarmRungState } from './boards.service';
-import { bustLineCache, getFreshTreesCollectionId, TREE_PUBLISH_LOCK } from './line.service';
+import { bustLineCache, getFreshTreesCollectionId, lockTreePublish } from './line.service';
 import { ornamentOnImageSql } from './ornament-row';
 
 const EVENT = TREE_FARM_2026_EVENT;
@@ -106,7 +106,7 @@ async function takeDownOrnaments(placementIds: number[]) {
 async function stampShipDone(treeIds: number[]) {
   for (const treeId of treeIds)
     await dbWrite.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${TREE_PUBLISH_LOCK}::int, ${treeId}::int)`;
+      await lockTreePublish(tx, treeId);
       await tx.$executeRaw`
         UPDATE "EventTree" SET "shipDoneAt" = COALESCE("shipDoneAt", now()) WHERE id = ${treeId}
       `;
@@ -174,8 +174,8 @@ export async function resetTreeFarmPreview({
   const before = await readPreview(now);
   if (dryRun) return { dryRun, before, after: null };
 
-  // Repeated until a read finds nothing, so a ship that was already running when the switch went
-  // off is caught by the next pass rather than left public.
+  // Repeated until a read finds nothing (at most MAX_PASSES), so a ship that was already running
+  // when the switch went off is caught by the next pass rather than left public.
   let after = before;
   for (let pass = 0; pass < MAX_PASSES && leftovers(after).length; pass++) {
     await resetPass(after, moderatorId, steps);

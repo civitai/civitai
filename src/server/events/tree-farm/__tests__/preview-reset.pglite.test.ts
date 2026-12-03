@@ -6,9 +6,12 @@ import {
   resetSteps as realSteps,
   resetTreeFarmPreview,
 } from '~/server/events/tree-farm/preview-reset.service';
-import { ornamentPlacementData } from '~/server/events/tree-farm/ornament-row';
+import { hungTodaySql, ornamentPlacementData } from '~/server/events/tree-farm/ornament-row';
+import { TREE_FARM_MILESTONES } from '~/server/events/tree-farm/boards.service';
+import { Prisma } from '@prisma/client';
 import {
   TREE_FARM_2026_EVENT as EVENT,
+  TREE_FARM_2026_MILESTONE_KEY,
   TREE_FARM_2026_STARTS_AT as START,
 } from '~/shared/constants/treefarm2026.constants';
 
@@ -160,6 +163,9 @@ const steps = (o: { skipTakeDown?: boolean; lineOn?: boolean } = {}) => ({
   ...(o.skipTakeDown ? { takeDown: async () => undefined } : {}),
 });
 
+// Placers are numbered in tree order: tree 1's one ornament is placer 1, tree 3's start at 2.
+const PLACER_ON_TREE_3 = 2;
+const IN_PREVIEW = new Date(Date.now() + 60 * 60 * 1000);
 const rows = async (sql: string) => (await h.pg.query(sql)).rows as Record<string, unknown>[];
 const NOW = new Date(START.getTime() - 60 * 60 * 1000);
 
@@ -263,6 +269,44 @@ describe('resetTreeFarmPreview', () => {
          FROM "EventTree" t JOIN "Post" p ON p.id = t."postId" WHERE t.id = 3`
       )
     ).toEqual([{ unpublished: true, stamped: true }]);
+  });
+
+  // The reset's real takedown, read by the real once-a-day check: the tester gets the day back.
+  it("an ornament the reset took off no longer uses its placer's day", async () => {
+    const hungToday = async () => {
+      const [row] = await h.prisma.$queryRaw<{ hung: boolean }[]>`
+        SELECT EXISTS (SELECT 1 FROM "Placement" p WHERE ${hungTodaySql(
+          Prisma.sql`${PLACER_ON_TREE_3}`,
+          Prisma.sql`${31}`,
+          IN_PREVIEW
+        )}) AS hung`;
+      return row.hung;
+    };
+    expect(await hungToday()).toBe(true);
+    await resetTreeFarmPreview({ moderatorId: MOD, dryRun: false, now: NOW, steps: steps() });
+    expect(await hungToday()).toBe(false);
+  });
+
+  // A rung opened before launch is reported for the operator and never written or counted as left.
+  it('reports an opened milestone rung without touching it', async () => {
+    await h.pg.query(
+      `INSERT INTO "Cosmetic" (id, name, source, data, "availableStart") VALUES (1, $1, 'Claim', $2, $3)`,
+      [
+        TREE_FARM_MILESTONES[0].cosmeticName,
+        JSON.stringify({ [TREE_FARM_2026_MILESTONE_KEY]: EVENT }),
+        BEFORE_START,
+      ]
+    );
+    const result = await resetTreeFarmPreview({
+      moderatorId: MOD,
+      dryRun: false,
+      now: NOW,
+      steps: steps(),
+    });
+    expect(result.after?.openedRungs).toEqual([TREE_FARM_MILESTONES[0].id]);
+    expect(await rows(`SELECT "availableStart" FROM "Cosmetic" WHERE id = 1`)).toEqual([
+      { availableStart: BEFORE_START },
+    ]);
   });
 
   // Positive control: a step that leaves its rows behind must fail the run, naming what is left.
