@@ -93,9 +93,12 @@ describe('profile picture lookup', () => {
     }
   );
 
-  it('returns the picture of a user whose avatar is held for another review', async () => {
+  // 🔴 The cache is read for every viewer, so an avatar under any review hold is left out of it.
+  it('returns no picture for a user whose avatar is held for any review', async () => {
     await db.query(`UPDATE "Image" SET "needsReview" = 'poi' WHERE id = 10`);
-    expect((await lookupProfilePictures([OWNER]))[OWNER]).toMatchObject({ id: 10 });
+    const result = await lookupProfilePictures([OWNER, OTHER]);
+    expect(result).not.toHaveProperty(String(OWNER));
+    expect(result[OTHER]).toMatchObject({ id: 20 });
   });
 
   it.each(['Pending', 'Error'])(
