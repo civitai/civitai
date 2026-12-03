@@ -6476,7 +6476,16 @@ Postgres, or reading them from the index, which differs when the index is stale)
 (MEILI_RESOURCE_SELECT_CONCURRENCY) and 10 s timeout are not mirrored: a search slower than this
 service's bound is handed back and Node runs it again, so under a slow index the picker's searches can
 double;
-the per-caller headers every Go-served tRPC route lacks (§9).
+the per-caller headers every Go-served tRPC route lacks (§9); a searched string holding U+FFFD is
+handed back (`input-invalid`): it may be a lone surrogate the JSON decoder replaced, which Node sends on
+unchanged.
+
+There is no live parity check: the route has no shadow and is not in `ParityEndpoints`, so once the
+switch is on nothing compares Go's bytes with Node's on real index documents (date spellings, unusual
+keys, number forms the fixtures do not hold). What stands in for it at the flip is the fallback ledger:
+`feed_go_fallback_total{feed_endpoint="resource-select"}` by reason (a hit this port does not model is
+`resource-select-hit`, never answered) and the served share against §23.5.
+A ramp holds at its first weight until the hit hand-back rate is read.
 
 ### 23.5 Share of the calls served
 

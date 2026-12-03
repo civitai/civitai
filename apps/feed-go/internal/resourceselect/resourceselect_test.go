@@ -50,6 +50,12 @@ func TestParse(t *testing.T) {
 		`{` + ok + `,"lookup":{}}`:                         "input-invalid",
 		`{` + ok + `,"lookup":{"modelId":0}}`:              "input-invalid",
 		`{` + ok + `,"canGenerate":"true"}`:                "input-invalid",
+		// A lone surrogate (decoded here as U+FFFD; Node sends it on unchanged), in each searched string.
+		`{` + ok + `,"query":"\ud800x"}`:                                     "input-invalid",
+		`{` + ok + `,"tagName":"\udfff"}`:                                    "input-invalid",
+		`{` + ok + `,"filterBaseModels":["\ud800"]}`:                         "input-invalid",
+		`{` + ok + `,"resources":[{"type":"LORA","baseModels":["\ud800"]}]}`: "input-invalid",
+		`{` + ok + `,"query":"plain"}`:                                       "",
 	} {
 		_, err := Parse(raw(t, in))
 		if got := fallback.Reason(err); got != reason {

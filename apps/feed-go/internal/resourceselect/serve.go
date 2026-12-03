@@ -219,12 +219,12 @@ func bookmarkedModels(ctx context.Context, d *Deps, viewerID int) ([]int, error)
 	collection := 0
 	for rows.Next() {
 		var id int
-		var typ string
+		var typ *string // CollectionType is nullable
 		if err := rows.Scan(&id, &typ); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		if typ == "Model" && collection == 0 {
+		if typ != nil && *typ == "Model" && collection == 0 {
 			collection = id
 		}
 	}

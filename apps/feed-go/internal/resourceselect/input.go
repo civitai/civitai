@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"math"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 )
@@ -69,7 +71,7 @@ var errInvalid = fallback.New("input-invalid")
 // exactly is handed back: `input-unknown-key` for a key zod strips (top level, in a resource or in
 // `lookup`), `input-invalid` for anything the schema refuses, and for the values it accepts that are
 // not modelled here: a fractional or negative `cursor` or `limit` (sent to the search backend as they
-// are), a `null` for an optional key.
+// are), a `null` for an optional key, a string holding U+FFFD (text).
 func Parse(raw map[string]any) (Input, error) {
 	for k := range raw {
 		if !inputKeys[k] && !transportKeys[k] {
@@ -85,7 +87,7 @@ func Parse(raw map[string]any) (Input, error) {
 		return Input{}, errInvalid
 	}
 	if v, has := raw["query"]; has {
-		if in.Query, ok = v.(string); !ok {
+		if in.Query, ok = text(v); !ok {
 			return Input{}, errInvalid
 		}
 	}
@@ -133,7 +135,7 @@ func Parse(raw map[string]any) (Input, error) {
 		return Input{}, err
 	}
 	if v, has := raw["tagName"]; has {
-		if in.TagName, ok = v.(string); !ok {
+		if in.TagName, ok = text(v); !ok {
 			return Input{}, errInvalid
 		}
 	}
@@ -177,6 +179,14 @@ func Parse(raw map[string]any) (Input, error) {
 		in.Lookup = l
 	}
 	return in, nil
+}
+
+// text is a string value that reaches the search as it came. A U+FFFD may stand for a lone surrogate
+// the JSON decoder replaced, which Node sends on unchanged (a different search): not modelled, so
+// refused like a value the schema refuses.
+func text(v any) (string, bool) {
+	s, ok := v.(string)
+	return s, ok && !strings.ContainsRune(s, utf8.RuneError)
 }
 
 func enum(v any, set map[string]bool) (string, bool) {
@@ -235,7 +245,7 @@ func stringList(raw map[string]any, key string, set map[string]bool) ([]string, 
 	}
 	out := make([]string, 0, len(list))
 	for _, e := range list {
-		s, ok := e.(string)
+		s, ok := text(e)
 		if !ok || (set != nil && !set[s]) {
 			return nil, errInvalid
 		}
