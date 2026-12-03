@@ -9428,10 +9428,19 @@ export const updateImagesFlag = async ({
 };
 
 export async function refreshImageResources(imageId: number) {
+  // Detect and upsert first, then drop only the detected rows detection no longer returns:
+  // deleting first would leave the image with no detected resources whenever detection throws.
+  const resources = await createImageResources({ imageId });
+  const keptVersionIds = (resources ?? []).map((r) => r.modelversionid).filter(isDefined);
   await dbWrite.$queryRaw`
-    DELETE FROM "ImageResourceNew" WHERE "imageId" = ${imageId} AND detected
+    DELETE FROM "ImageResourceNew"
+    WHERE "imageId" = ${imageId} AND detected
+    ${
+      keptVersionIds.length
+        ? Prisma.sql`AND "modelVersionId" NOT IN (${Prisma.join(keptVersionIds)})`
+        : Prisma.empty
+    }
   `;
-  await createImageResources({ imageId });
   await imageResourcesCache.refresh(imageId);
   return await dbWrite.imageResourceHelper.findMany({ where: { imageId } });
 }
