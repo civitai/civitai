@@ -23,7 +23,12 @@
  *    --v2-levels <v2.csv> (from rate-v2.ts) --v2-map <map.json> --v2-map-sha256 <hex> adds the v2 rater on mod_locked
  *    (mod_locked_v2) and a coarse mature/not comparison at the map's matureCut. The map is kept off the repo; a hash
  *    mismatch exits 1 before any v2 score is read. mod_locked_v2_posthoc_no_restricted repeats it without the ids the
- *    rater flagged restricted, with their count: a post-hoc reading, labelled so in the report.
+ *    rater flagged restricted, with their count: a post-hoc reading, labelled so in the report. With v2 it also reports
+ *    ageBands (the paired mod_locked ids in four id quartiles, head and v2 on each) and modLockedNoVectorV2 (v2 alone on
+ *    the mod_locked ids with no vector).
+ *    --reweight-train weights the loss so each class counts at its share of the planned train ids (vector or not), for a
+ *    partial vector delivery; report.trainClasses records both mixes and the weights. knights_heldout always carries
+ *    probeReweightedToPlannedMix, the probe's per-class accuracy weighted to the planned held-out knights mix.
  *
  * Writes report.json, head.json (weights) and manifest.json to --out (an absolute path). All stay on the desk.
  */
@@ -230,7 +235,14 @@ if (planPath) {
   process.exit(0);
 }
 
+// Class counts over every id the split assigns, vector or not: what a partial vector delivery is measured against.
+const plannedTrain = {};
+const plannedHeldKnights = {};
 for (const [id, image] of images) {
+  if (!isHeld(image) && image.knights !== undefined)
+    plannedTrain[image.knights] = (plannedTrain[image.knights] ?? 0) + 1;
+  if (isHeld(image) && image.knights !== undefined && !MOD_SETS.some((s) => image[s] !== undefined))
+    plannedHeldKnights[image.knights] = (plannedHeldKnights[image.knights] ?? 0) + 1;
   if (!row.has(id)) {
     noVector++;
     continue;
@@ -238,6 +250,27 @@ for (const [id, image] of images) {
   if (isHeld(image)) heldOut.push(id);
   else if (image.knights !== undefined) train.push(id);
 }
+const deliveredTrain = {};
+for (const id of train)
+  deliveredTrain[images.get(id).knights] = (deliveredTrain[images.get(id).knights] ?? 0) + 1;
+const total = (counts) => Object.values(counts).reduce((a, b) => a + b, 0);
+// --reweight-train weights each train row by planned share / delivered share of its class, so the loss sees the
+// planned class mix. Shares are over the classes that have delivered rows, so the weights average 1 over the delivered
+// rows; a planned class with no delivered row cannot be restored, gets weight null and its planned rows are counted.
+const reweight = process.argv.includes('--reweight-train');
+const deliveredClasses = CLASSES.filter((c) => deliveredTrain[c]);
+const plannedOnDelivered = deliveredClasses.reduce((a, c) => a + (plannedTrain[c] ?? 0), 0);
+const classWeight = Object.fromEntries(
+  CLASSES.map((c) => [
+    c,
+    !reweight
+      ? 1
+      : deliveredTrain[c]
+      ? (plannedTrain[c] ?? 0) / plannedOnDelivered / (deliveredTrain[c] / total(deliveredTrain))
+      : null,
+  ])
+);
+const plannedWithoutDelivery = total(plannedTrain) - plannedOnDelivered;
 
 // --- 3. head: softmax regression, Adam, mini-batch
 const K = CLASSES.length;
@@ -293,9 +326,10 @@ for (let epoch = 0; epoch < EPOCHS; epoch++) {
       let sum = 0;
       for (let k = 0; k < K; k++) sum += z[k] = Math.exp(z[k] - max);
       const y = CLASSES.indexOf(trainLabel.get(id));
-      loss -= Math.log(z[y] / sum);
+      const w = classWeight[CLASSES[y]];
+      loss -= w * Math.log(z[y] / sum);
       for (let k = 0; k < K; k++) {
-        const g = z[k] / sum - (k === y ? 1 : 0);
+        const g = w * (z[k] / sum - (k === y ? 1 : 0));
         const base = k * (DIMENSIONS + 1);
         for (let d = 0; d < DIMENSIONS; d++) grad[base + d] += g * vectors[r * DIMENSIONS + d];
         grad[base + DIMENSIONS] += g;
@@ -334,10 +368,34 @@ function score(ids, truthOf, producer) {
     const t = tp[c] ?? 0;
     return t === 0 ? 0 : (2 * t) / (2 * t + (fp[c] ?? 0) + (fn[c] ?? 0));
   });
+  const perClass = {};
+  for (const c of CLASSES) {
+    const n = (tp[c] ?? 0) + (fn[c] ?? 0);
+    if (n) perClass[c] = { n, right: tp[c] ?? 0 };
+  }
   return {
     n: ids.length,
     accuracy: ids.length ? right / ids.length : null,
     macroF1: f1s.length ? f1s.reduce((a, b) => a + b, 0) / f1s.length : null,
+    perClass,
+  };
+}
+
+/**
+ * Accuracy if the classes came in the proportions of `mix` (counts), over the classes both have (the rest are listed in
+ * classesMissing). It corrects skew between classes only, not skew within a class such as image age.
+ */
+function reweighted(perClass, mix) {
+  const covered = CLASSES.filter((c) => perClass[c] && mix[c]);
+  const weight = covered.reduce((a, c) => a + mix[c], 0);
+  if (!weight) return null;
+  return {
+    accuracy: covered.reduce(
+      (a, c) => a + (mix[c] / weight) * (perClass[c].right / perClass[c].n),
+      0
+    ),
+    mix,
+    classesMissing: CLASSES.filter((c) => mix[c] && !perClass[c]),
   };
 }
 
@@ -416,6 +474,13 @@ const report = {
   heldOut: heldOut.length,
   noVector,
   offClass,
+  trainClasses: {
+    reweighted: reweight,
+    planned: plannedTrain,
+    delivered: deliveredTrain,
+    weights: classWeight,
+    plannedWithoutDelivery,
+  },
   sets: {},
 };
 for (const [name, { truth, scanner, ids, posthoc, excludedRestricted }] of Object.entries(sets)) {
@@ -447,6 +512,53 @@ for (const [name, { truth, scanner, ids, posthoc, excludedRestricted }] of Objec
       mcnemarP: mcnemar(probeOnly, scannerOnly),
     },
     ratingV2: { n: 0, reason: 'not stored per image (Image.nsfwAxes empty for site images)' },
+  };
+}
+
+// The probe on knights_heldout as if its rows came in the planned held-out mix: separates class skew in a partial
+// vector delivery from a broken pipeline when compared with an earlier full-delivery run.
+report.sets.knights_heldout.probeReweightedToPlannedMix = reweighted(
+  report.sets.knights_heldout.probe.perClass,
+  plannedHeldKnights
+);
+
+// Age check: the paired mod_locked ids cut into four equal bands by image id (oldest first), the head and v2 on each.
+// mod_locked ids with no vector are scored by v2 alone, to show whether the ids the delivery missed rate differently.
+if (v2LevelsPath) {
+  const truthOf = (id) => images.get(id).mod_locked;
+  const v2Of = (id) => images.get(id).scanner.v2;
+  const paired = heldOut
+    .filter((id) => has(id, 'mod_locked') && v2Of(id) !== undefined)
+    .sort((a, b) => a - b);
+  report.ageBands = [0, 1, 2, 3].map((q) => {
+    const ids = paired.slice(
+      Math.floor((q * paired.length) / 4),
+      Math.floor(((q + 1) * paired.length) / 4)
+    );
+    let headOnly = 0;
+    let v2Only = 0;
+    for (const id of ids) {
+      const h = predict(id) === truthOf(id);
+      const r = v2Of(id) === truthOf(id);
+      if (h && !r) headOnly++;
+      if (r && !h) v2Only++;
+    }
+    return {
+      band: q + 1,
+      idMin: ids[0] ?? null,
+      idMax: ids.at(-1) ?? null,
+      head: score(ids, truthOf, predict),
+      v2: score(ids, truthOf, v2Of),
+      mcnemarP: mcnemar(headOnly, v2Only),
+    };
+  });
+  const missed = [...images.keys()]
+    .filter((id) => !row.has(id) && has(id, 'mod_locked') && v2Of(id) !== undefined)
+    .sort((a, b) => a - b);
+  report.modLockedNoVectorV2 = {
+    idMin: missed[0] ?? null,
+    idMax: missed.at(-1) ?? null,
+    v2: score(missed, truthOf, v2Of),
   };
 }
 
