@@ -291,7 +291,7 @@ jobs:
           [ "$failed" -eq 0 ]
           [ "$hydrate" -ge 49 ]
           [ "$feed" -ge 23 ]
-          [ "$models" -ge 15 ]
+          [ "$models" -ge 16 ]
 
       # Both binaries the image ships (apps/feed-go/Dockerfile), built as it builds them. The help
       # path's exit code is cmd/feed-eval's own unit test; this does not see the image's layout.

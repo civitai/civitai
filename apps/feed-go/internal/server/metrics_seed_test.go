@@ -198,7 +198,7 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	// shadow endpoint x (deadline, canceled, panic); each probe endpoint x the same three; and the
 	// request-determined serve series (TestRequestFallbackReasonsAreSeeded); and the key-state serve
 	// series (TestKeyStateFallbackReasonsAreSeeded).
-	const want = 7*5 + 8*3 + 4*3 + 235 + 2
+	const want = 7*5 + 8*3 + 4*3 + 237 + 2
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
@@ -282,6 +282,9 @@ var wantRequestFallbackReasons = map[string][]string{
 		"input-status", "input-needsReview", "input-pending", "input-supportsGeneration",
 		"input-isFeatured", "input-availability", "input-publishedFrom", "input-publishedTo",
 		"input-poiOnly", "input-minorOnly", "input-page", "input-priceMin", "input-priceMax",
+		// The price port's leftovers (FEED_GO_GETALL_SERVE_PRICE on): a value the schema refuses, and a
+		// string JS Number may read otherwise.
+		"input-price-invalid", "input-price-unread",
 	},
 	EndpointV1Models: {
 		"method", "region-blocked", "crawler-user-agent", "bearer-token",
@@ -340,8 +343,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		}
 		total += len(want)
 	}
-	if total != 235 {
-		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 235", total)
+	if total != 237 {
+		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 237", total)
 	}
 
 	reg := prometheus.NewRegistry()
