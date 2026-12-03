@@ -127,6 +127,7 @@ describe('an image made with a base model that restricts mature images', () => {
   });
 });
 
+// civitai/civitai#11411.
 describe('a panel whose image is under a review hold', () => {
   const held = (needsReview: string) => ({
     id: 1,
@@ -185,6 +186,26 @@ describe('a panel whose image is under a review hold', () => {
 
   it('is served to anyone for a review that is not a hold (control)', () => {
     expect(servedUrl(held('appeal'), reader.id)).toBe('u');
+  });
+
+  it('carries a review that is not a hold to its uploader and a moderator, and to no one else', () => {
+    const servedImage = (viewerId?: number, asModerator = false) => {
+      const chapter = {
+        panels: [{ imageUrl: 'u' as string | null, image: held('poi') as object | null }],
+      };
+      withholdRestrictedPanelImages(
+        [chapter as Parameters<typeof withholdRestrictedPanelImages>[0][number]],
+        viewerId,
+        asModerator
+      );
+      return chapter.panels[0].image;
+    };
+    for (const viewerId of [reader.id, undefined]) {
+      expect(servedImage(viewerId)).toMatchObject({ id: 1 });
+      expect(servedImage(viewerId)).not.toHaveProperty('needsReview');
+    }
+    expect(servedImage(OWNER)).toMatchObject({ needsReview: 'review' });
+    expect(servedImage(moderator.id, true)).toMatchObject({ needsReview: 'poi' });
   });
 });
 

@@ -56,7 +56,7 @@ describe('getModel3DById images rated Blocked', () => {
   });
 });
 
-// An image held for review, carrying server-owned metadata keys.
+// An image held for review, carrying server-owned metadata keys (civitai/civitai#11411).
 describe('getModel3DById images held by a rule', () => {
   const heldImage = {
     id: 2,

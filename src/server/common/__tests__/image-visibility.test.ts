@@ -238,6 +238,7 @@ describe('isLevelShownOnDomain', () => {
   });
 });
 
+// The review-hold policy by viewer and credential (civitai/civitai#11411).
 describe('isImageServable', () => {
   const UPLOADER = 5;
   const row = (over: Partial<Parameters<typeof isImageServable>[0]> = {}) => ({
