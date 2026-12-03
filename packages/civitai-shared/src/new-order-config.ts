@@ -93,7 +93,7 @@ export function mergeNewOrderConfig(
   for (const key of ['abuseDetection', 'poolQuotas'] as const) {
     if (patch[key] === undefined && !(key === 'abuseDetection' && clearAbuseDetection.length))
       continue;
-    const next = { ...asObject(stored[key]), ...(patch[key] ?? {}) };
+    const next: Record<string, unknown> = { ...asObject(stored[key]), ...(patch[key] ?? {}) };
     if (key === 'abuseDetection') for (const field of clearAbuseDetection) delete next[field];
     merged[key] = next;
   }

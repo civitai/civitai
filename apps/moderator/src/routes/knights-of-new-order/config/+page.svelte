@@ -18,13 +18,13 @@
 
   <StatusStrip context={data.context} />
 
+  <RecentChanges lastChange={data.lastChange} summary={changeSummary} />
+
   {#key JSON.stringify(data.settings)}
     <ConfigEditor settings={data.settings} />
   {/key}
 
   <TagReviewSwitch on={data.settings.config.modTagReview === true} />
-
-  <RecentChanges lastChange={data.lastChange} summary={changeSummary} />
 
   {#key JSON.stringify(data.voteLimits.settings)}
     <VoteLimitsSection

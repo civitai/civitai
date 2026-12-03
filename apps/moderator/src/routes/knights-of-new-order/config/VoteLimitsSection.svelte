@@ -96,11 +96,13 @@
       defaultValue={limitDefault(key)}
       defaultHint="Both games use this while none is saved."
       error={errors[key]}
+      onreset={() => {
+        if (draft) draft.limits[key] = String(NEW_ORDER_VOTE_LIMIT_DEFAULTS[key]);
+      }}
     >
       <NumberInput
         id="vl-{key}"
         unit="votes"
-        placeholder={String(NEW_ORDER_VOTE_LIMIT_DEFAULTS[key])}
         value={draft.limits[key]}
         invalid={Boolean(errors[key])}
         oninput={(value) => {

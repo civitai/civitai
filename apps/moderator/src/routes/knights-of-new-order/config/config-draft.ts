@@ -287,15 +287,23 @@ function sourceChanges(settings: SourcesSettings, draft: Draft) {
   ];
 }
 
-export function changeCount(settings: SourcesSettings, draft: Draft): number {
-  return (
-    sourceChanges(settings, draft).filter(Boolean).length +
-    NUMBER_KEYS.filter((key) => numberChange(settings, draft, key) !== null).length +
-    TOGGLE_KEYS.filter(
+const SOURCE_LABELS = ['Sources on', 'SFW rate', 'NSFW rate', 'Yes/no share', MAX_OPEN_LABEL];
+
+/** The labels of the settings the draft changes, in page order: what the unsaved bar lists. */
+export function changedSettingLabels(settings: SourcesSettings, draft: Draft): string[] {
+  return [
+    ...SOURCE_LABELS.filter((_, i) => sourceChanges(settings, draft)[i]),
+    ...NUMBER_KEYS.filter((key) => numberChange(settings, draft, key) !== null),
+    ...TOGGLE_KEYS.filter(
       (key) => toggleSubmission(settings.config.game?.[key], draft.toggles[key]) !== null
-    ).length
+    ),
+  ].map((key) =>
+    key in KNIGHTS_GAME_SETTINGS ? KNIGHTS_GAME_SETTINGS[key as KnightsGameSettingKey].label : key
   );
 }
+
+export const changeCount = (settings: SourcesSettings, draft: Draft): number =>
+  changedSettingLabels(settings, draft).length;
 
 /** The sources action's whole form (it always writes the switch and both rates), or null when no source field changed. */
 export function sourcesFormData(settings: SourcesSettings, draft: Draft): FormData | null {

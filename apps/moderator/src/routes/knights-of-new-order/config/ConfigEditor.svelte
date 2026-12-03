@@ -17,6 +17,7 @@
   import type { SourcesSettings } from '$lib/server/knights/sources-config.service';
   import {
     changeCount,
+    changedSettingLabels,
     fieldError,
     gameFormData,
     killSwitchChanged,
@@ -51,6 +52,7 @@
   let confirmOpen = $state(false);
 
   const count = $derived(changeCount(seed, draft));
+  const changedLabels = $derived(changedSettingLabels(seed, draft));
   const sourcesTouched = $derived(sourcesFormData(seed, draft) !== null);
   const errors = $derived({
     sfw: sourcesTouched ? percentError(draft.sources.sfw, true) : null,
@@ -359,7 +361,7 @@
     >
       <div class="min-w-0 flex-1">
         <p class="text-sm font-medium text-dark-0">
-          {count} unsaved {count === 1 ? 'change' : 'changes'}
+          {count} unsaved {count === 1 ? 'change' : 'changes'} to the settings above: {changedLabels.join(', ')}
         </p>
         {#if invalid}
           <p class="text-xs text-red-400">Fix {invalid === 1 ? 'the field' : `${invalid} fields`} marked above to save.</p>
@@ -377,7 +379,7 @@
           onclick={() => (needsConfirm ? (confirmOpen = true) : save(false))}
           data-touch-target
         >
-          {submitting ? 'Saving…' : 'Save'}
+          {submitting ? 'Saving…' : `Save ${count} ${count === 1 ? 'change' : 'changes'}`}
         </Button>
       </div>
     </div>

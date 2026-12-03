@@ -78,7 +78,8 @@ const count = (value: number) => value.toLocaleString('en-US', { maximumFraction
 
 const showThreshold = (key: ThresholdKey, value: number) => {
   const { unit } = THRESHOLD_ROWS[key];
-  return unit === '%' ? `${count(value)}%` : `${count(value)} ${unit}`;
+  if (unit === '%') return `${count(value)}%`;
+  return `${count(value)} ${value === 1 ? unit.replace(/s$/, '') : unit}`;
 };
 
 /** The default the scan uses for a threshold, shown as the box shows a value. */

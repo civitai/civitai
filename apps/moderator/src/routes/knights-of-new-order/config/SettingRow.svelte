@@ -38,9 +38,7 @@
   const tip = $derived(
     custom
       ? 'Saved on this page.'
-      : env
-        ? `Knights' built-in default. ${env} on the Knights server overrides it when set; this page can't see that.`
-        : (defaultHint ?? 'Built-in default.')
+      : (defaultHint ?? 'Built-in default.')
   );
 </script>
 
@@ -59,7 +57,12 @@
               {/snippet}
             </Tooltip.Trigger>
             <Tooltip.Content class="max-w-xs">
-              {tip}
+              {#if !custom && env}
+                Knights' built-in default. <code class="break-all">{env}</code> on the Knights server overrides
+                it when set; this page can't see that.
+              {:else}
+                {tip}
+              {/if}
             </Tooltip.Content>
           </Tooltip.Root>
         </Tooltip.Provider>

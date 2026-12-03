@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { SourcesSettings } from '$lib/server/knights/sources-config.service';
 import {
   changeCount,
+  changedSettingLabels,
   changeSummary,
   fieldError,
   gameFormData,
@@ -294,5 +295,22 @@ describe('changeSummary', () => {
         { enabled: true, sfwRate: 1, nsfwRate: 0.3 }
       )
     ).toBe('No change');
+  });
+});
+
+describe('changedSettingLabels', () => {
+  it('names each changed setting by its page label, and counts the same ones', () => {
+    const seed = settings({ game: { hiddenCheckRate: 0.05 } });
+    const draft = seedDraft(seed);
+    expect(changedSettingLabels(seed, draft)).toEqual([]);
+    draft.sources.sfw = '40';
+    draft.numbers.hiddenCheckProbationShare = { text: '12', reset: false };
+    draft.toggles.inquisitorQueue = 'on';
+    expect(changedSettingLabels(seed, draft)).toEqual([
+      'SFW rate',
+      'Probation share',
+      'In-game inquisitor queue',
+    ]);
+    expect(changeCount(seed, draft)).toBe(3);
   });
 });

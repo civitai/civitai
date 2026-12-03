@@ -36,6 +36,7 @@ describe('thresholdDefault', () => {
   it('shows the shared default with the unit the box shows', () => {
     expect(thresholdDefault('smiteDominantPct')).toBe('100%');
     expect(thresholdDefault('minTotalRatings')).toBe('10 ratings');
+    expect(thresholdDefault('smiteMaxUniqueRatings')).toBe('1 level');
   });
 });
 
