@@ -538,6 +538,9 @@ func (c V1Models) Validate(bearerAuth bool) error {
 	if c.SearchServeOAuthKey && !c.RestScopeEnforceSet {
 		return errors.New("FEED_GO_SEARCH_SERVE_OAUTH_KEY is on without REST_SCOPE_ENFORCE: site search answers an OAuth key signed out or as its user as the app's REST_SCOPE_ENFORCE decides it, so set it as the app's pods have it")
 	}
+	if c.SearchServeScopedKey && !c.RestScopeEnforceSet {
+		return errors.New("FEED_GO_SEARCH_SERVE_SCOPED_KEY is on without REST_SCOPE_ENFORCE: site search answers a scoped API key signed out or as its user as the app's REST_SCOPE_ENFORCE decides it, so set it as the app's pods have it")
+	}
 	if c.ImagesServeKeyScope && !c.RestScopeEnforceSet {
 		return errors.New("FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE is on without REST_SCOPE_ENFORCE: a key short of the images route's scope is answered as the app's REST_SCOPE_ENFORCE decides it, so set it as the app's pods have it")
 	}
