@@ -151,8 +151,8 @@ export const ownerMediaSql = (ownerId?: number | null, alias = 'i') =>
     : Prisma.sql`TRUE`;
 
 /**
- * `ownerMediaAllowed` as a Prisma `Image` filter, for picking a cover. It also refuses a Blocked
- * level: a rescan request can clear `ingestion` and `blockedFor` and leave that level behind.
+ * `ownerMediaAllowed` as a Prisma `Image` filter. It also refuses a Blocked level: a rescan request
+ * can clear `ingestion` and `blockedFor` and leave that level behind.
  */
 export const ownerMediaAllowedWhere = (): Prisma.ImageWhereInput => ({
   OR: [

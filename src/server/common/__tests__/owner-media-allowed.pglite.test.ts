@@ -348,7 +348,8 @@ describe('ownerMediaAllowed, reviewedBlocks on', () => {
   });
 });
 
-describe('ownerMediaAllowedWhere, the cover filter', () => {
+// civitai/civitai#11509, ruled as a follow-up to civitai/civitai#11474.
+describe('ownerMediaAllowedWhere, the Prisma filter', () => {
   it('refuses a Blocked level a rescan left behind, and keeps an exempt block', async () => {
     // Another owner, so the twin-agreement cells above stay as they are.
     const owner = 3;
