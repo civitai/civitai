@@ -23,7 +23,8 @@ const h = vi.hoisted(() => ({
   lab: null as unknown,
   submits: [] as { body: Record<string, unknown> }[],
   /** What each submit answers; default a succeeded embed. */
-  nextSubmit: [] as ('THROW' | 'NO_ID')[],
+  nextSubmit: [] as ('THROW' | 'NO_ID' | 'REJECT')[],
+  configured: true,
   onSubmit: null as null | (() => Promise<void>),
   producerRefs: [] as { question: string; latestRef: string }[],
   /** Rows the fake ClickHouse returns for the disagreement list. */
@@ -41,6 +42,7 @@ vi.mock('../db', () => ({
 vi.mock('../moderator-db', () => ({ getModeratorDb: () => ({ withTables: () => h.lab }) }));
 vi.mock('../orchestrator', () => ({
   getOrchestratorClient: () => ({}),
+  isOrchestratorConfigured: () => h.configured,
   isGoneStatus: (status: number) => status === 404 || status === 410,
 }));
 vi.mock('../clickhouse', () => ({
@@ -63,6 +65,7 @@ vi.mock('@civitai/orchestration-client', () => ({
     const next = h.nextSubmit.shift();
     if (next === 'THROW') throw new Error('timeout');
     if (next === 'NO_ID') return { data: undefined };
+    if (next === 'REJECT') return { data: undefined, response: { status: 400 } };
     return {
       data: {
         id: `0-wf-${++wf}`,
@@ -133,6 +136,7 @@ beforeEach(async () => {
   h.submits = [];
   h.nextSubmit = [];
   h.onSubmit = null;
+  h.configured = true;
   h.producerRefs = [{ question: 'v3.uploads.rating', latestRef: `rating@${SHA}` }];
 });
 
@@ -213,6 +217,25 @@ describe('runLab', () => {
     expect(result).toMatchObject({ ok: true, scores: [], refused: [1] });
   });
 
+  // 🔴 The allow-list is read again right before each submit, not once per batch: a hold that lands
+  // while image 1 embeds must keep image 2's bytes from being sent at all.
+  it('never sends an image held while an earlier one in the batch was embedding', async () => {
+    h.onSubmit = async () => {
+      await mainPg.exec(`CREATE OR REPLACE FUNCTION label_store.v3_allowed(p_image_id integer)
+        RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT p_image_id NOT IN (2, ${MINOR}) $$;`);
+    };
+    const result = await runLab(MODERATOR, [1, 2]);
+    expect(sentUrls()).toEqual([expect.stringContaining('/key-1.png/')]);
+    expect(result).toMatchObject({ ok: true, refused: [2] });
+  });
+
+  it('does not trip on a submit the orchestrator refused, but stops the batch', async () => {
+    h.nextSubmit = ['REJECT'];
+    expect(await runLab(MODERATOR, [1, 2])).toMatchObject({ ok: true, stopped: true });
+    expect(h.submits).toHaveLength(1);
+    expect(await runLab(MODERATOR, [2])).toMatchObject({ ok: true, stopped: false });
+  });
+
   it.each([
     [
       'head-drift',
@@ -226,6 +249,7 @@ describe('runLab', () => {
     ],
     ['head-not-configured', () => delete process.env.CURATION_HEAD_JSON],
     ['disabled', () => delete process.env.V3_LAB_ENABLED],
+    ['orchestrator-not-configured', () => (h.configured = false)],
   ])('refuses with no submit: %s', async (reason, arrange) => {
     arrange();
     expect(await runLab(MODERATOR, [1])).toMatchObject({ ok: false, reason });

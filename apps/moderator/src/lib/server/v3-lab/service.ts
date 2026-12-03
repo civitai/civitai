@@ -2,7 +2,7 @@ import { getWorkflow, submitWorkflow, type Workflow } from '@civitai/orchestrati
 import { scoreRatingHead } from '@civitai/shared/rating-head';
 import { env } from '$env/dynamic/private';
 import { dbWrite } from '../db';
-import { getOrchestratorClient, isGoneStatus } from '../orchestrator';
+import { getOrchestratorClient, isGoneStatus, isOrchestratorConfigured } from '../orchestrator';
 import type { LabScore } from '$lib/v3-lab';
 import { v3AllowedIds } from './allowed';
 import { readLabContext } from './context';
@@ -28,6 +28,7 @@ export const labEnabled = () => env.V3_LAB_ENABLED === 'true';
 
 export type LabRefusal =
   | 'disabled'
+  | 'orchestrator-not-configured'
   | 'head-not-configured'
   | 'no-producer'
   | 'producers-split'
@@ -52,6 +53,8 @@ export type RunLabResult =
  */
 export async function runLab(moderatorId: number, imageIds: number[]): Promise<RunLabResult> {
   if (!labEnabled()) return { ok: false, reason: 'disabled', refused: [] };
+  if (!isOrchestratorConfigured())
+    return { ok: false, reason: 'orchestrator-not-configured', refused: [] };
   const lab = loadLabHead();
   if (!lab) return { ok: false, reason: 'head-not-configured', refused: [] };
   // 🔴 "Try it" must show the V3 that runs in shadow, never another head.
@@ -84,31 +87,35 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
   const started = Date.now();
   const vectors = new Map<number, number[]>();
   const done = new Set<number>();
+  const heldMidBatch = new Set<number>();
   let stopped = false;
   for (const run of reserved.runs) {
     if (!stopped && (Date.now() - started > BATCH_BUDGET_MS || (await isTripped(db))))
       stopped = true;
-    if (stopped) {
+    // 🔴 Re-checked per image, right before its submit: a hold can land while the batch runs.
+    const held = !stopped && !(await v3AllowedIds([run.imageId])).has(run.imageId);
+    if (held) heldMidBatch.add(run.imageId);
+    if (stopped || held) {
       await settleRun(db, run.id, { skipped: true });
       continue;
     }
     const { outcome, workflow } = await embedOne(urlById.get(run.imageId)!);
     if (!(await settleRun(db, run.id, outcome)))
       console.error('[v3-lab] run row did not settle', { runId: run.id, outcome });
-    if ('unknown' in outcome) stopped = true;
-    if ('skipped' in outcome) continue;
+    if ('unknown' in outcome || 'rejected' in outcome) stopped = true;
+    if ('skipped' in outcome || 'rejected' in outcome) continue;
     done.add(run.imageId);
     const vector = workflow ? readEmbedding(workflow.steps) : null;
     if (vector) vectors.set(run.imageId, vector);
   }
 
-  // Re-checked before anything is shown: a hold can land while the batch runs.
+  // And again before anything is shown.
   const stillAllowed = await v3AllowedIds([...vectors.keys()]);
   const context = await readLabContext([...stillAllowed]);
   const scores: LabScore[] = [];
   for (const id of eligible) {
     const vector = vectors.get(id);
-    if (vector && !stillAllowed.has(id)) {
+    if (heldMidBatch.has(id) || (vector && !stillAllowed.has(id))) {
       refused.push(id);
       continue;
     }
@@ -129,18 +136,27 @@ async function embedOne(
   imageUrl: string
 ): Promise<{ outcome: RunOutcome; workflow: Workflow | null }> {
   let workflow: Workflow | undefined;
+  let status: number | undefined;
   try {
-    const { data } = await submitWorkflow({
+    const { data, response } = await submitWorkflow({
       client: getOrchestratorClient(),
       body: buildEmbedWorkflow(imageUrl),
       query: { wait: WAIT_SECONDS },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     workflow = data;
+    status = response?.status;
   } catch (e) {
     console.error('[v3-lab] submit failed', { error: e });
   }
-  if (!workflow?.id) return { outcome: { unknown: true }, workflow: null };
+  if (!workflow?.id) {
+    console.error('[v3-lab] submit returned no workflow', { status });
+    // A 4xx is the orchestrator refusing the request, so nothing ran; anything else may have.
+    return {
+      outcome: status && status >= 400 && status < 500 ? { rejected: status } : { unknown: true },
+      workflow: null,
+    };
+  }
   const workflowId = workflow.id;
 
   // Ephemeral: once terminal the workflow is gone, so its result comes back on the submit or a held
@@ -160,9 +176,9 @@ async function embedOne(
       console.error('[v3-lab] poll failed', { workflowId, error: e });
     }
   }
-  const status = String(workflow.status ?? 'unknown');
+  const state = String(workflow.status ?? 'unknown');
   return {
-    outcome: { workflowId, workflowStatus: TERMINAL.has(status) ? status : `unfinished:${status}` },
-    workflow: TERMINAL.has(status) ? workflow : null,
+    outcome: { workflowId, workflowStatus: TERMINAL.has(state) ? state : `unfinished:${state}` },
+    workflow: TERMINAL.has(state) ? workflow : null,
   };
 }

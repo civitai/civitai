@@ -68,6 +68,7 @@ const runIdsSchema = z.object({
 
 const REFUSAL: Record<LabRefusal, string> = {
   disabled: 'The Lab is turned off.',
+  'orchestrator-not-configured': 'The orchestrator is not configured for this app.',
   'head-not-configured': 'The V3 head is not configured for this app.',
   'no-producer': 'No V3 producer has written yet, so there is no shadow head to match.',
   'producers-split': 'The V3 producers run different heads. Nothing was scored.',
@@ -90,7 +91,9 @@ export const actions: Actions = {
       return null;
     });
     if (!result)
-      return fail(500, { error: 'The Lab hit an error partway. Nothing more was sent.' });
+      return fail(500, {
+        error: 'The Lab hit an error. Every image it sent is counted in its limits.',
+      });
     if (!result.ok)
       return fail(result.reason === 'nothing-eligible' ? 400 : 409, {
         error: REFUSAL[result.reason],

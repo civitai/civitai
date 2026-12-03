@@ -22,7 +22,7 @@ export function embedImageUrl(key: string): string | null {
 /**
  * 🔴 `ephemeral: true` is a condition of running the Lab at all: without it the workflow document,
  * embedding included, lands in the orchestrator's 31-day telemetry store. Pinned in
- * `v3-lab-workflow.test.ts`, which also fails if a submit goes out of `service.ts` any other way.
+ * `v3-lab-service.pglite.test.ts` on the bodies `runLab` actually sends.
  *
  * Like the scan probe: no callbacks, no metadata, nothing naming a user or an image.
  */

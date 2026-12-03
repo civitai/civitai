@@ -95,6 +95,8 @@ export async function reserveRuns(
 
 export type RunOutcome =
   | { workflowId: string; workflowStatus: string }
+  /** The orchestrator refused the submit (a 4xx): nothing ran. */
+  | { rejected: number }
   /** Sent, and no id came back: it may have run, so it trips the breaker. */
   | { unknown: true }
   /** Never sent. */
@@ -112,6 +114,8 @@ export async function settleRun(db: V3LabDb, runId: string, outcome: RunOutcome)
             workflow_id: outcome.workflowId,
             workflow_status: outcome.workflowStatus,
           }
+        : 'rejected' in outcome
+        ? { status: 'submit-failed' as const, workflow_status: `rejected:${outcome.rejected}` }
         : 'unknown' in outcome
         ? { status: 'submit-failed' as const, workflow_status: UNKNOWN_SUBMIT, tripped: true }
         : { status: 'submit-failed' as const }),

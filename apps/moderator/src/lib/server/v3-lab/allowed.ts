@@ -6,8 +6,8 @@ import { dbWrite } from '../db';
  * already refuses. The one allow-list every V3 surface uses (CSAM legs, owner holds, minors, POI);
  * nothing here restates any leg of it.
  *
- * Fail-closed: until the routine exists (or while this role cannot execute it) every id is refused,
- * so the Lab cannot submit before its gate is applied.
+ * Fail-closed: until the routine exists every id is refused, so the Lab cannot submit before its
+ * gate is applied. Without EXECUTE on it the query throws, which sends nothing either.
  */
 export async function v3AllowedIds(imageIds: number[]): Promise<Set<number>> {
   if (!imageIds.length) return new Set();

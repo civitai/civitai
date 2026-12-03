@@ -16,7 +16,13 @@ export function loadLabHead(): LabHead | null {
   const raw = env.CURATION_HEAD_JSON;
   if (!raw) return null;
   if (cached?.raw !== raw) {
-    const head = parseRatingHead(JSON.parse(raw));
+    let head: RatingHead;
+    try {
+      head = parseRatingHead(JSON.parse(raw));
+    } catch {
+      // Not rethrown as is: a JSON error quotes the input, and the weights are private.
+      throw new Error('CURATION_HEAD_JSON is malformed');
+    }
     cached = { raw, head: { head, sha: ratingHeadSha(head) } };
   }
   return cached.head;
