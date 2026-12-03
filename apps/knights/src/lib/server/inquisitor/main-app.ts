@@ -28,18 +28,6 @@ function httpsMainAppBase(): string {
   return base;
 }
 
-/** The claims of a token the hub just minted. Not verified here: the main app verifies it. */
-function mintedClaims(token: string): Record<string, unknown> | null {
-  try {
-    const claims: unknown = JSON.parse(
-      Buffer.from(token.split('.')[1] ?? '', 'base64url').toString()
-    );
-    return claims && typeof claims === 'object' ? (claims as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Writes an image's level as the acting moderator's ruling, through the main app so its side effects run (the moderator
  * activity record, caches, search). Exchanges the moderator's verified session at the hub for a token good for this one
@@ -67,12 +55,13 @@ export async function setImageLevelAsModerator({
     throw new OverrideWriteError('no hub client to exchange the session with', false);
   }
 
+  const resource = `${mainAppPublicOrigin()}${RATING_PATH}`;
   // A failed exchange never reached the main app, so nothing was written.
-  const { accessToken } = await exchangeSessionToken({
+  const { accessToken, claims } = await exchangeSessionToken({
     clientId,
     clientSecret,
     sessionToken,
-    resource: `${mainAppPublicOrigin()}${RATING_PATH}`,
+    resource,
     imageId,
     signal: AbortSignal.timeout(TIMEOUT_MS),
   }).catch((error: unknown) => {
@@ -82,9 +71,9 @@ export async function setImageLevelAsModerator({
       false
     );
   });
-  const claims = mintedClaims(accessToken);
   if (
-    claims?.sub !== String(moderatorId) ||
+    claims.sub !== String(moderatorId) ||
+    claims.aud !== resource ||
     claims.client_id !== clientId ||
     claims.image_id !== imageId
   ) {
@@ -96,7 +85,6 @@ export async function setImageLevelAsModerator({
     'content-type': 'application/json',
     authorization: `Bearer ${accessToken}`,
   };
-  // Settles the image's rating requests, so they stop counting toward the moderators' rating queue.
   const body = JSON.stringify({ items: [{ imageId, nsfwLevel: level }], status: 'Actioned' });
   const noAnswer = (error: unknown): never => {
     throw new OverrideWriteError(

@@ -1,4 +1,6 @@
+import { decodeJwt, type JWTPayload } from 'jose';
 import { hubFetch } from './hub';
+import { clientBasicAuth } from './service-token';
 
 const TOKEN_EXCHANGE_GRANT = 'urn:ietf:params:oauth:grant-type:token-exchange';
 const SESSION_TOKEN_TYPE = 'urn:civitai:token-type:session';
@@ -32,7 +34,8 @@ export class SessionExchangeError extends Error {
 /**
  * Exchanges a user's hub session for a short-lived token for one session resource and one image (RFC
  * 8693, `subject_token_type` `urn:civitai:token-type:session`), authenticating as a confidential client.
- * Mint one per write: the resource accepts each token once.
+ * Returns the token and its claims, decoded but not verified. Mint one per write: the resource accepts
+ * each token once.
  */
 export async function exchangeSessionToken({
   clientId,
@@ -41,10 +44,7 @@ export async function exchangeSessionToken({
   resource,
   imageId,
   signal,
-}: ExchangeSessionInput): Promise<{ accessToken: string }> {
-  const basic = Buffer.from(
-    `${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`
-  ).toString('base64');
+}: ExchangeSessionInput): Promise<{ accessToken: string; claims: JWTPayload }> {
   let res: Response;
   try {
     res = await hubFetch('/api/auth/oauth/token', {
@@ -52,7 +52,7 @@ export async function exchangeSessionToken({
       method: 'POST',
       redirect: 'error',
       headers: {
-        authorization: `Basic ${basic}`,
+        authorization: clientBasicAuth(clientId, clientSecret),
         'content-type': 'application/x-www-form-urlencoded',
       },
       body: new URLSearchParams({
@@ -82,5 +82,12 @@ export async function exchangeSessionToken({
   if (typeof accessToken !== 'string' || !accessToken) {
     throw new SessionExchangeError(null, res.status);
   }
-  return { accessToken };
+  // Decoded, not verified: the resource verifies it. The caller checks it names what it asked for.
+  let claims: JWTPayload;
+  try {
+    claims = decodeJwt(accessToken);
+  } catch {
+    throw new SessionExchangeError(null, res.status);
+  }
+  return { accessToken, claims };
 }

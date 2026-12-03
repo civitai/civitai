@@ -14,7 +14,13 @@ const jwtOf = (claims: Record<string, unknown>) =>
   `${b64({ alg: 'ES256', typ: 'at+jwt' })}.${b64(claims)}.c2lnbmF0dXJlLW5vdC1jaGVja2Vk`;
 // Shaped like real ones, so the leak scan below would see either.
 const SESSION = jwtOf({ sub: String(MOD_ID), purpose: 'session', jti: 'sess' });
-const MINTED_CLAIMS = { sub: String(MOD_ID), client_id: 'knights', image_id: IMAGE_ID, jti: 'x-1' };
+const MINTED_CLAIMS = {
+  sub: String(MOD_ID),
+  aud: RATING_URL,
+  client_id: 'knights',
+  image_id: IMAGE_ID,
+  jti: 'x-1',
+};
 const MINTED = jwtOf(MINTED_CLAIMS);
 const JWT_RE = /eyJ[A-Za-z0-9_-]{10,}/;
 
@@ -122,12 +128,15 @@ describe('setImageLevelAsModerator', () => {
     expect(fetchMock).not.toHaveBeenCalled();
 
     process.env.CIVITAI_APP_URL = 'http://localhost:3000';
+    const aud = 'http://localhost:3000/api/mod/image/set-nsfw-level';
+    hubReply = () => json({ access_token: jwtOf({ ...MINTED_CLAIMS, aud }) });
     expect(await write()).toEqual({ ok: true });
   });
 
   it.each([
     ['another moderator', { sub: '8' }],
     ['another client', { client_id: 'other-app' }],
+    ['another audience', { aud: 'https://main.example/api/mod/image/kono-set-nsfw-level' }],
     ['another image', { image_id: 13 }],
     ['no image', { image_id: undefined }],
   ])('posts nothing when the minted token names %s', async (_label, over) => {
@@ -214,7 +223,9 @@ describe('setImageLevelAsModerator never puts a token where it is logged', () =>
 
   /** Everything a log line could be built from: the console calls, and the error with its whole cause chain. */
   function logged(error: unknown, spies: ReturnType<typeof vi.spyOn>[]): string {
-    const parts: string[] = spies.flatMap((spy) => spy.mock.calls.flat().map((arg: unknown) => String(arg)));
+    const parts: string[] = spies.flatMap((spy) =>
+      spy.mock.calls.flat().map((arg: unknown) => String(arg))
+    );
     for (let e = error as { cause?: unknown } | undefined; e; e = e.cause as typeof e) {
       parts.push(
         String(e),
@@ -264,6 +275,10 @@ describe('setImageLevelAsModerator through the in-cluster address', () => {
   let server: Server;
   let seen: Seen[];
   let reply: (res: ServerResponse) => void;
+  const CLUSTER_MINTED = jwtOf({
+    ...MINTED_CLAIMS,
+    aud: 'https://civitai.com/api/mod/image/set-nsfw-level',
+  });
 
   beforeEach(async () => {
     seen = [];
@@ -287,6 +302,7 @@ describe('setImageLevelAsModerator through the in-cluster address', () => {
     const { port } = server.address() as AddressInfo;
     process.env.CIVITAI_INTERNAL_URL = `http://127.0.0.1:${port}`;
     process.env.CIVITAI_APP_URL = 'https://civitai.com';
+    hubReply = () => json({ access_token: CLUSTER_MINTED });
   });
   afterEach(async () => {
     delete process.env.CIVITAI_INTERNAL_URL;
@@ -305,7 +321,7 @@ describe('setImageLevelAsModerator through the in-cluster address', () => {
         url: '/api/mod/image/set-nsfw-level',
         host: 'civitai.com',
         cookie: undefined,
-        authorization: `Bearer ${MINTED}`,
+        authorization: `Bearer ${CLUSTER_MINTED}`,
         body: JSON.stringify({ items: [{ imageId: IMAGE_ID, nsfwLevel: 8 }], status: 'Actioned' }),
       },
     ]);

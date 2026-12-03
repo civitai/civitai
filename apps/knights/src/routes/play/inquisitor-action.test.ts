@@ -48,7 +48,12 @@ const TOKEN_URL = 'https://auth.example/api/auth/oauth/token';
 const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
 /** The hub's answer to an exchange: a token for the moderator and the image asked for. */
 const hubExchange = vi.fn(async (body: URLSearchParams) => {
-  const claims = { sub: String(MOD), client_id: 'knights', image_id: Number(body.get('image_id')) };
+  const claims = {
+    sub: String(MOD),
+    aud: body.get('resource'),
+    client_id: 'knights',
+    image_id: Number(body.get('image_id')),
+  };
   return new Response(JSON.stringify({ access_token: `${b64({})}.${b64(claims)}.sig` }));
 });
 
