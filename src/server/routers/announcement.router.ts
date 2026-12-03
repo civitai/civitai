@@ -42,6 +42,7 @@ import { z } from 'zod';
 import { applyRequestDomainColor } from '~/server/middleware.trpc';
 import { requestServableLevels } from '~/server/utils/browsing-level';
 import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 export const announcementRouter = router({
@@ -135,6 +136,7 @@ export const announcementRouter = router({
         userId: ctx.user.id,
         isModerator: ctx.user.isModerator,
         isMember: mayAddAnnouncementActions(ctx.user),
+        asModerator: actsAsModerator(ctx),
       })
     ),
   deleteCreatorAnnouncement: guardedProcedure.input(getByIdSchema).mutation(({ ctx, input }) =>

@@ -232,6 +232,13 @@ const periodStartDate = (period: MetricTimeframe): Date | null => {
 // Read helpers
 // ---------------------------------------------------------------------------
 
+/** The `isImageServable` options of a 3D model read: the owner view on a session or full-access
+ *  key, and a moderator's minor holds. */
+const model3dView = (asOwner: boolean, asModerator: boolean) => ({
+  ownerSeesHeld: asOwner,
+  minorHoldVisible: asModerator,
+});
+
 export type Model3DGetById = NonNullable<Awaited<ReturnType<typeof getModel3DById>>>;
 export const getModel3DById = async ({
   id,
@@ -275,13 +282,10 @@ export const getModel3DById = async ({
       : null;
 
     const servable = withServableImage(
-      withServableImage(model3d, 'thumbnailImage', user?.id, {
-        ownerSeesHeld: asOwner,
-        minorHoldVisible: asModerator,
-      }),
+      withServableImage(model3d, 'thumbnailImage', user?.id, model3dView(asOwner, asModerator)),
       'sourceImage',
       user?.id,
-      { ownerSeesHeld: asOwner, minorHoldVisible: asModerator }
+      model3dView(asOwner, asModerator)
     );
     return {
       ...servable,
@@ -492,10 +496,12 @@ async function withUserReviews(
   const reviewByModel = new Map(userReviews.map((r) => [r.model3dId, r]));
   return rows.map(({ tags, ...rest }) => {
     const review = reviewByModel.get(rest.id);
-    const servable = withServableImage(rest, 'thumbnailImage', user?.id, {
-      ownerSeesHeld: asOwner,
-      minorHoldVisible: asModerator,
-    });
+    const servable = withServableImage(
+      rest,
+      'thumbnailImage',
+      user?.id,
+      model3dView(asOwner, asModerator)
+    );
     return {
       ...servable,
       thumbnailImage: forDisplay(servable.thumbnailImage),
@@ -1431,10 +1437,12 @@ export const getModel3DByPostId = async ({
   )
     return null;
 
-  const { thumbnailImage: thumbnail } = withServableImage(model3d, 'thumbnailImage', userId, {
-    ownerSeesHeld: asOwner,
-    minorHoldVisible: asModerator,
-  });
+  const { thumbnailImage: thumbnail } = withServableImage(
+    model3d,
+    'thumbnailImage',
+    userId,
+    model3dView(asOwner, asModerator)
+  );
   return {
     id: model3d.id,
     name: model3d.name,

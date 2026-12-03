@@ -1359,3 +1359,29 @@ describe('announcement cover fields and scan state', () => {
     }
   });
 });
+
+// civitai/civitai#11411: a save hands the cover back as the read DTO does.
+describe("a saved announcement's cover review state", () => {
+  const saved = async (asModerator?: boolean) => {
+    tx.announcement.create.mockResolvedValue({
+      id: 55,
+      cover: {
+        id: 3,
+        url: 'c',
+        userId: AUTHOR,
+        nsfwLevel: 1,
+        blockedFor: null,
+        needsReview: 'csam',
+      },
+    });
+    return (await upsertCreatorAnnouncement({ ...validInput, userId: AUTHOR, asModerator })).cover;
+  };
+
+  it('reaches a non-moderator author only as the owner-visible state', async () => {
+    expect(await saved()).toMatchObject({ needsReview: 'review' });
+  });
+
+  it('reaches a moderator raw', async () => {
+    expect(await saved(true)).toMatchObject({ needsReview: 'csam' });
+  });
+});

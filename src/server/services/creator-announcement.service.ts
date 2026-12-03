@@ -26,7 +26,12 @@ import { createKeyedTtlMemo } from '~/server/utils/ttl-memoize';
 import { isDefined } from '~/utils/type-guards';
 import { throwAuthorizationError, throwBadRequestError } from '~/server/utils/errorHandling';
 import { DomainColor, UserEngagementType } from '~/shared/utils/prisma/enums';
-import { isImageShownAtLevels, isUploaderId } from '~/server/common/image-visibility';
+import {
+  isImageShownAtLevels,
+  isUploaderId,
+  withReviewForViewer,
+} from '~/server/common/image-visibility';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { blockLeavesMedia } from '~/server/common/image-block-marker';
 
 // Two-arg classed form, as free-placement uses: the one-arg form shares an int4 keyspace
@@ -578,7 +583,21 @@ export function clampAnnouncementWindow({
   return { startsAt: start, endsAt: end };
 }
 
-export async function upsertCreatorAnnouncement({
+/** The saved announcement for its author: the cover's review state as the read DTO gives it. */
+export async function upsertCreatorAnnouncement(
+  input: Parameters<typeof upsertCreatorAnnouncementRow>[0] & { asModerator?: boolean }
+) {
+  const { asModerator = false, ...args } = input;
+  const row = await upsertCreatorAnnouncementRow(args);
+  return {
+    ...row,
+    cover:
+      row.cover &&
+      withReviewForViewer(imageForViewer(row.cover, asModerator), args.userId, asModerator),
+  };
+}
+
+async function upsertCreatorAnnouncementRow({
   userId,
   isModerator = false,
   isMember = false,
