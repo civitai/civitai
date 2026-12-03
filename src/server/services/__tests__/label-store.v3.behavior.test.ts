@@ -1,0 +1,308 @@
+import { PGlite } from '@electric-sql/pglite';
+import { readFileSync } from 'fs';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BAN_REASONS_ALWAYS_REMOVING_MEDIA } from '@civitai/shared/held-url';
+import { bootLabelStore, V3_SHADOW_MIGRATION } from './label-store.fixture';
+
+vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
+
+/**
+ * The V3 shadow producers' allow-list, owners and deletes (migration 20280103120000). Every leg has a case it refuses
+ * and the control it passes, so a leg that stops firing fails here by name.
+ */
+
+const db = { pg: null as unknown as PGlite };
+const IMAGE = 501;
+const OWNER = 11;
+
+beforeAll(async () => {
+  db.pg = await PGlite.create();
+  await bootLabelStore(db.pg);
+  await db.pg.exec(`
+    ALTER TABLE "Model" ADD COLUMN "userId" integer;
+    CREATE TABLE "ModelFile" ("id" integer PRIMARY KEY, "modelVersionId" integer NOT NULL);
+    CREATE TABLE "Article" ("id" integer PRIMARY KEY, "userId" integer NOT NULL);
+    CREATE TABLE "Bounty" ("id" integer PRIMARY KEY, "userId" integer);
+    CREATE TABLE "Challenge" ("id" integer PRIMARY KEY, "createdById" integer);
+    CREATE TABLE "Crucible" ("id" integer PRIMARY KEY, "userId" integer NOT NULL);
+    CREATE TABLE "Collection" ("id" integer PRIMARY KEY, "userId" integer NOT NULL);
+    CREATE TABLE "Storyline" ("id" integer PRIMARY KEY, "userId" integer NOT NULL);
+    CREATE TABLE "ComicProject" ("id" integer PRIMARY KEY, "userId" integer NOT NULL);
+    CREATE TABLE "Model3D" ("id" integer PRIMARY KEY, "userId" integer NOT NULL);
+  `);
+});
+
+afterAll(async () => {
+  await db.pg.close();
+});
+
+beforeEach(async () => {
+  await db.pg.exec(`
+    TRUNCATE label_store.subject, label_store.change, label_store.record_failure,
+      label_store.erased_subject, label_store.erased_owner RESTART IDENTITY CASCADE;
+    TRUNCATE "Image", "CsamReport", "User", "Model", "ModelVersion", "ModelFile", "Article", "Challenge"
+      RESTART IDENTITY CASCADE;
+  `);
+  await db.pg.query(`INSERT INTO "User" ("id") VALUES ($1), (12)`, [OWNER]);
+  await db.pg.query(`INSERT INTO "Image" ("id", "userId", "url") VALUES ($1, $2, 'u-501')`, [
+    IMAGE,
+    OWNER,
+  ]);
+});
+
+const run = (sql: string) => db.pg.exec(sql);
+const allowed = async (imageId: number | null = IMAGE) =>
+  (await db.pg.query<{ ok: boolean | null }>(`SELECT label_store.v3_allowed($1) AS ok`, [imageId]))
+    .rows[0].ok;
+const ownerAllowed = async (userId: number | null) =>
+  (
+    await db.pg.query<{ ok: boolean | null }>(`SELECT label_store.v3_allowed_owner($1) AS ok`, [
+      userId,
+    ])
+  ).rows[0].ok;
+
+describe('v3_allowed', () => {
+  it('passes a clean image of a clean owner (the control)', async () => {
+    // Holds elsewhere: another owner's report and ban, another image's flags.
+    await run(`INSERT INTO "User" ("id", "bannedAt") VALUES (13, now())`);
+    await run(`INSERT INTO "Image" ("id", "userId", "url", "minor", "poi", "needsReview")
+               VALUES (601, 12, 'u-601', true, true, 'csam')`);
+    await run(`INSERT INTO "CsamReport" ("userId", "images", "details")
+               VALUES (12, '[601]', '{"secondaryUserId": 13}')`);
+    expect(await allowed()).toBe(true);
+  });
+
+  it.each([
+    ['needsReview csam (image_excluded)', `UPDATE "Image" SET "needsReview" = 'csam'`],
+    ['blockedFor CSAM (image_excluded)', `UPDATE "Image" SET "blockedFor" = 'CSAM'`],
+    [
+      'a CsamReport listing the image (image_excluded)',
+      `INSERT INTO "CsamReport" ("userId", "images") VALUES (12, '[{"id": ${IMAGE}}]')`,
+    ],
+    [
+      'another image sharing its file is excluded (image_excluded)',
+      `INSERT INTO "Image" ("id", "userId", "url", "needsReview") VALUES (602, 12, 'u-501', 'csam')`,
+    ],
+    [
+      'a CsamReport on the owner',
+      `INSERT INTO "CsamReport" ("userId", "images") VALUES (${OWNER}, '[]')`,
+    ],
+    [
+      'a CsamReport naming the owner as secondaryUserId',
+      `INSERT INTO "CsamReport" ("userId", "details") VALUES (12, '{"secondaryUserId": "${OWNER}"}')`,
+    ],
+    [
+      'an owner ban for a media-removing reason',
+      `UPDATE "User" SET "bannedAt" = now(), "meta" = '{"banDetails": {"reasonCode": "SexualMinor"}}' WHERE "id" = ${OWNER}`,
+    ],
+    [
+      'an owner ban with no reason code',
+      `UPDATE "User" SET "bannedAt" = now(), "meta" = '{}' WHERE "id" = ${OWNER}`,
+    ],
+    [
+      'an owner ban with null meta',
+      `UPDATE "User" SET "bannedAt" = now(), "meta" = NULL WHERE "id" = ${OWNER}`,
+    ],
+    ['a deleted owner', `UPDATE "User" SET "deletedAt" = now() WHERE "id" = ${OWNER}`],
+    ['an owner with no User row', `DELETE FROM "User" WHERE "id" = ${OWNER}`],
+    ['minor-flagged', `UPDATE "Image" SET "minor" = true`],
+    ['needsReview minor', `UPDATE "Image" SET "needsReview" = 'minor'`],
+    ['acceptableMinor', `UPDATE "Image" SET "acceptableMinor" = true`],
+    ['POI', `UPDATE "Image" SET "poi" = true`],
+    ['needsReview poi', `UPDATE "Image" SET "needsReview" = 'poi'`],
+  ])('refuses %s', async (_leg, hold) => {
+    expect(await allowed()).toBe(true);
+    await run(hold);
+    expect(await allowed()).toBe(false);
+  });
+
+  it('passes an owner banned for a reason that does not remove media', async () => {
+    await run(`UPDATE "User" SET "bannedAt" = now(), "meta" = '{"banDetails": {"reasonCode": "Spam"}}'
+               WHERE "id" = ${OWNER}`);
+    expect(await allowed()).toBe(true);
+  });
+
+  it('passes an owner a report names by a secondaryUserId that is not an id', async () => {
+    await run(
+      `INSERT INTO "CsamReport" ("userId", "details") VALUES (12, '{"secondaryUserId": "x${OWNER}"}')`
+    );
+    expect(await allowed()).toBe(true);
+  });
+
+  it('refuses each media-removing ban reason the site lists', async () => {
+    for (const code of BAN_REASONS_ALWAYS_REMOVING_MEDIA) {
+      await run(`UPDATE "User" SET "bannedAt" = now(),
+                   "meta" = '{"banDetails": {"reasonCode": "${code}"}}' WHERE "id" = ${OWNER}`);
+      expect({ code, ok: await allowed() }).toEqual({ code, ok: false });
+    }
+  });
+
+  it('restates exactly BAN_REASONS_ALWAYS_REMOVING_MEDIA', () => {
+    // The SQL list is a copy: this fails when either side changes alone.
+    const sql = readFileSync(V3_SHADOW_MIGRATION, 'utf8');
+    const list = /reasonCode}' IN \(([^)]*)\)/.exec(sql)?.[1];
+    const codes = [...(list ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    expect(codes.sort()).toEqual([...BAN_REASONS_ALWAYS_REMOVING_MEDIA].sort());
+  });
+
+  it('refuses a missing image and a NULL id, never answering NULL', async () => {
+    expect(await allowed(999)).toBe(false);
+    expect(await allowed(null)).toBe(false);
+  });
+
+  it.each(['minor', 'acceptableMinor', 'poi'])('refuses a NULL %s', async (column) => {
+    await run(`ALTER TABLE "Image" ALTER COLUMN "${column}" DROP NOT NULL`);
+    try {
+      await run(`UPDATE "Image" SET "${column}" = NULL`);
+      expect(await allowed()).toBe(false);
+    } finally {
+      await run(`UPDATE "Image" SET "${column}" = false;
+                 ALTER TABLE "Image" ALTER COLUMN "${column}" SET NOT NULL`);
+    }
+  });
+});
+
+describe('v3_allowed_owner', () => {
+  it('passes a clean owner and refuses a NULL or unknown one', async () => {
+    expect(await ownerAllowed(OWNER)).toBe(true);
+    expect(await ownerAllowed(null)).toBe(false);
+    expect(await ownerAllowed(999)).toBe(false);
+  });
+
+  it('refuses an owner a report names as secondaryUserId', async () => {
+    await run(
+      `INSERT INTO "CsamReport" ("userId", "details") VALUES (12, '{"secondaryUserId": ${OWNER}}')`
+    );
+    expect(await ownerAllowed(OWNER)).toBe(false);
+    expect(await ownerAllowed(12)).toBe(false);
+  });
+});
+
+describe('subject_owner and the ownerHash submit_prediction stores', () => {
+  const submit = (subjectType: string, subjectId: string, ref = `${subjectType}:${subjectId}`) =>
+    db.pg.query(
+      `SELECT label_store.submit_prediction($1, $2, 'h', 'v3.test.head', 'x', 'head@abc', $3)`,
+      [subjectType, subjectId, ref]
+    );
+  const ownerHashOf = async (subjectType: string, subjectId: string) =>
+    (
+      await db.pg.query<{ owner: string | null; expected: string }>(
+        `SELECT s."ownerHash" AS owner, label_store.person_hash('owner', ${OWNER}) AS expected
+         FROM label_store.subject s WHERE s."subjectType" = $1 AND s."subjectId" = $2`,
+        [subjectType, subjectId]
+      )
+    ).rows[0];
+
+  it.each([
+    ['article_text', `INSERT INTO "Article" VALUES (5, ${OWNER})`, '5'],
+    ['model_text', `INSERT INTO "Model" ("id", "userId") VALUES (5, ${OWNER})`, '5'],
+    ['challenge_text', `INSERT INTO "Challenge" VALUES (5, ${OWNER})`, '5'],
+    [
+      'training_entry',
+      `INSERT INTO "Model" ("id", "userId") VALUES (7, ${OWNER});
+       INSERT INTO "ModelVersion" ("id", "modelId") VALUES (8, 7);
+       INSERT INTO "ModelFile" VALUES (9, 8);`,
+      '9:0123456789abcdef',
+    ],
+  ])('hashes the owner of a %s', async (subjectType, setup, subjectId) => {
+    await run(setup);
+    await submit(subjectType, subjectId);
+    const row = await ownerHashOf(subjectType, subjectId);
+    expect(row.owner).toBe(row.expected);
+  });
+
+  it('erases a text subject with its owner', async () => {
+    await run(`INSERT INTO "Article" VALUES (5, ${OWNER})`);
+    await submit('article_text', '5');
+    await db.pg.query(`SELECT label_store.erase_owner($1)`, [OWNER]);
+    expect((await db.pg.query(`SELECT 1 FROM label_store.subject`)).rows).toEqual([]);
+  });
+
+  it('stores no owner for a system challenge or a missing row', async () => {
+    await run(`INSERT INTO "Challenge" VALUES (6, NULL)`);
+    await submit('challenge_text', '6');
+    await submit('article_text', '404');
+    const { rows } = await db.pg.query(`SELECT "ownerHash" FROM label_store.subject`);
+    expect(rows).toEqual([{ ownerHash: null }, { ownerHash: null }]);
+  });
+});
+
+describe('the V3 deletes and feeds', () => {
+  const submit = (subjectId: number, question: string, ref: string) =>
+    db.pg.query(`SELECT label_store.submit_prediction('image', $1, 'h', $2, 'x', 'head@abc', $3)`, [
+      String(subjectId),
+      question,
+      ref,
+    ]);
+  const predictions = async () =>
+    (
+      await db.pg.query<{ sourceRef: string; question: string }>(
+        `SELECT "sourceRef", "question" FROM label_store.prediction ORDER BY "id"`
+      )
+    ).rows;
+  const predictionChanges = async () =>
+    (
+      await db.pg.query<{ question: string }>(
+        `SELECT "question" FROM label_store.change WHERE "kind" = 'prediction' ORDER BY "id"`
+      )
+    ).rows.map((r) => r.question);
+
+  beforeEach(async () => {
+    await run(`INSERT INTO "Image" ("id", "userId", "url") VALUES (502, ${OWNER}, 'u-502')`);
+    await submit(IMAGE, 'v3.s2.head', 'run-a');
+    await submit(502, 'v3.s2.head', 'run-a');
+    await submit(IMAGE, 'v3.s1.head', 'run-b');
+    // A non-V3 pipeline prediction under the same ref: no V3 delete may touch it.
+    await submit(IMAGE, 'image.sexual_prompt', 'run-a');
+  });
+
+  it('delete_predictions deletes one run of V3 rows and their changes, in batches', async () => {
+    const del = async (limit: number) =>
+      (
+        await db.pg.query<{ n: number }>(
+          `SELECT label_store.delete_predictions('run-a', $1) AS n`,
+          [limit]
+        )
+      ).rows[0].n;
+    expect(await del(1)).toBe(1);
+    expect(await del(5000)).toBe(1);
+    expect(await del(5000)).toBe(0);
+    expect(await predictions()).toEqual([
+      { sourceRef: 'pipeline:run-b', question: 'v3.s1.head' },
+      { sourceRef: 'pipeline:run-a', question: 'image.sexual_prompt' },
+    ]);
+    expect(await predictionChanges()).toEqual(['v3.s1.head', 'image.sexual_prompt']);
+  });
+
+  it('delete_predictions refuses a limit outside 1-5000', async () => {
+    await expect(
+      db.pg.query(`SELECT label_store.delete_predictions('run-a', 5001)`)
+    ).rejects.toThrow(/limit of 1-5000/);
+    await expect(db.pg.query(`SELECT label_store.delete_predictions('run-a', 0)`)).rejects.toThrow(
+      /limit of 1-5000/
+    );
+  });
+
+  it('delete_v3_subject_predictions deletes every V3 row on the subjects and nothing else', async () => {
+    const { rows } = await db.pg.query<{ n: number }>(
+      `SELECT label_store.delete_v3_subject_predictions('image', ARRAY[$1]) AS n`,
+      [String(IMAGE)]
+    );
+    expect(rows[0].n).toBe(2);
+    expect(await predictions()).toEqual([
+      { sourceRef: 'pipeline:run-a', question: 'v3.s2.head' },
+      { sourceRef: 'pipeline:run-a', question: 'image.sexual_prompt' },
+    ]);
+  });
+
+  it('the feeds leave out V3 questions', async () => {
+    const feed = await db.pg.query<{ question: string }>(
+      `SELECT "question" FROM label_store.predictions_feed`
+    );
+    expect(feed.rows.map((r) => r.question)).toEqual(['image.sexual_prompt']);
+    const changes = await db.pg.query<{ question: string | null }>(
+      `SELECT DISTINCT "question" FROM label_store.changes_feed WHERE "question" IS NOT NULL`
+    );
+    expect(changes.rows.map((r) => r.question)).toEqual(['image.sexual_prompt']);
+  });
+});
