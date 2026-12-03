@@ -63,10 +63,10 @@ describe('user.getUsageLimits token scope', () => {
 
   it("shows a moderator's exemption to a session but regular rows to a MediaWrite-only token", async () => {
     const session = await caller(TokenScope.Full, MODERATOR).getUsageLimits();
-    const allowances = (limits: { id: string }[]) =>
+    const allowances = <T extends { id: string }>(limits: T[]) =>
       limits.filter((l) => /^(posts|comments)\.(hourly|daily)$/.test(l.id));
     expect(session.limits.every((l) => l.limit === null)).toBe(true);
-    expect(allowances(session.limits).map((l) => [l.id, (l as { limit: null }).limit])).toEqual([
+    expect(allowances(session.limits).map((l) => [l.id, l.limit])).toEqual([
       ['posts.daily', null],
       ['comments.hourly', null],
       ['comments.daily', null],
