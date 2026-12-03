@@ -412,6 +412,37 @@ describe('POST /api/internal/blocks/review-build-callback', () => {
     }
   );
 
+  // RESUBMIT REPLACES: a version its author replaced with a newer submission is `withdrawn` (with
+  // the replaced marker) while its review build may still be running. Neither outcome of that
+  // build may touch it: no apply, no preview write, no retry, no build-failed verdict.
+  // An invariant guard (this abort predates the replace): it pins that a replaced row reads as
+  // no longer active, whatever the build reports.
+  it.each(['Succeeded', 'Failed'])(
+    'a %s build of a version its author replaced → aborts: no apply, no state write',
+    async (status) => {
+      mockFindUnique.mockResolvedValueOnce({
+        deployDetail: JSON.stringify({ sha: SHA }),
+        status: 'withdrawn',
+        deployState: 'preview-building',
+      });
+      const { req, res } = makeReqRes(
+        JSON.stringify({
+          mode: 'review',
+          slug: SLUG,
+          sha: SHA,
+          publishRequestId: PUBREQ,
+          imageRef: expectedReviewImageRef(SLUG, SHA),
+          status,
+        })
+      );
+      await handler(req, res);
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toMatchObject({ applied: false });
+      expect(mockTriggerApplyReview).not.toHaveBeenCalled();
+      expect(mockMarkPreview).not.toHaveBeenCalled();
+    }
+  );
+
   it('request already decided (approved) → aborts: no apply, no state write', async () => {
     // The request was approved/rejected before the build finished; the approve
     // path already tore down + flipped deployState to a production value. A late

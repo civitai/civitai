@@ -37,6 +37,7 @@ import {
   type CoverPressDeps,
   type IconPressDeps,
   type ListingMediaDeps,
+  type ResubmitSource,
   type ScreenshotPressDeps,
 } from '@civitai/app-assistant';
 import { createCoverCards } from '~/components/Apps/AppAssistant/assistantCover';
@@ -109,6 +110,7 @@ export function createAssistantGate({
   listingText,
   tell,
   onAppChanged,
+  resubmit,
 }: {
   /** The page's own refusal for a call, if any; counted against the per-reply limit like any call. */
   refuse?: (name: string) => string | null;
@@ -153,6 +155,11 @@ export function createAssistantGate({
   tell?: (text: string) => void;
   /** Told after a call changed the open app's files (`createGateCore`): the source-repo save. */
   onAppChanged?: (app: string) => void;
+  /**
+   * The user's own version of the open app in review, and its block.manifest.json version: a
+   * submit_for_review offer says it replaces that version, bumping a same version first.
+   */
+  resubmit?: ResubmitSource;
 } = {}): AssistantGate {
   const submitCards = submit ? createSubmitCards(submit) : null;
   const feedbackCards = feedback ? createFeedbackStatusCards(feedback) : null;
@@ -258,6 +265,7 @@ export function createAssistantGate({
     },
     openApp,
     onAppChanged,
+    ...(resubmit ? { resubmit } : {}),
   });
 
   const set_checklist: ChatTool = { ...core.tools[SET_CHECKLIST], render: renderChecklist };

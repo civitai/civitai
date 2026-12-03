@@ -98,6 +98,8 @@ const {
 const mockTx = {
   $executeRawUnsafe: vi.fn(async () => 0),
   $executeRaw: vi.fn(async () => 0),
+  // The withdraw's approve-claim read under the app lock: none running.
+  $queryRaw: vi.fn(async () => []),
   appBlockPublishRequest: {
     // Build slots held: none by default.
     count: vi.fn(async () => 0),

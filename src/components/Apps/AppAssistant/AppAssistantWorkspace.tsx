@@ -61,6 +61,8 @@ import {
   createAppFeedbackSource,
   createSourceSaveScheduler,
   limitCardOf,
+  manifestResubmitSource,
+  ownVersionInReview,
   safeOldest,
   sleepingNotLive,
   startOrWakeApp,
@@ -695,6 +697,13 @@ export function AppAssistantWorkspace({
         trpcVanilla.appListings.listingHistory.query({ appListingId }),
       listFeedback: (input) => trpcVanilla.appFeedback.listForListing.query(input),
     });
+    // The open app's block.manifest.json through its sandbox, as the user.
+    const manifestOfOpenApp = () => {
+      const app = live.current.active?.app;
+      const files = manifestFilesRef.current;
+      if (!app || !files) throw new Error('the app is not running');
+      return { app, files };
+    };
     return createAssistantGate({
       refuse: (name) =>
         // Features are planned for an app, so not before one exists.
@@ -714,6 +723,22 @@ export function AppAssistantWorkspace({
       },
       // A chat changes only the app it made or chose: a new chat never builds over the open one.
       openApp: () => live.current.active?.app ?? null,
+      // A submit replaces the user's own version in review; a manifest declaring that same version
+      // is bumped first. (On the server runner the runner reads and bumps it.)
+      resubmit: manifestResubmitSource({
+        inReview: async () => {
+          const app = live.current.active?.app;
+          return app ? ownVersionInReview(await feedbackSource.review(app)) : null;
+        },
+        readManifest: async () => {
+          const { app, files } = manifestOfOpenApp();
+          return files.read(app);
+        },
+        writeManifest: async (text) => {
+          const { app, files } = manifestOfOpenApp();
+          await files.write(app, text);
+        },
+      }),
       onAppChanged: (app) => {
         if (!remoteRunnerRef.current) sourceSaves.changed(app);
       },
