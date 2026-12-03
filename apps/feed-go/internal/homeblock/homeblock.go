@@ -228,7 +228,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (any, error) {
 	if err != nil {
 		return nil, fallback.Wrap("home-block-cache-failed", err)
 	}
-	decoded, err := jspack.Decode(raw)
+	decoded, err := jspack.DecodeBigInt(raw)
 	if err != nil {
 		return nil, fallback.Wrap("home-block-cache-decode", err)
 	}
@@ -285,7 +285,7 @@ func (d *Deps) resolveSource(ctx context.Context, sourceID int) (jspack.Obj, err
 	if err != nil {
 		return nil, fallback.Wrap("home-block-source-failed", err)
 	}
-	decoded, err := jspack.Decode(raw)
+	decoded, err := jspack.DecodeBigInt(raw)
 	if err != nil {
 		return nil, fallback.Wrap("home-block-source-decode", err)
 	}
@@ -417,7 +417,8 @@ func errValue(format string, args ...any) error {
 //     writer here does not;
 //   - a Date with nanoseconds below a millisecond (msgpackr never writes one; JS truncates it), or
 //     outside the years toISOString writes with four digits;
-//   - a msgpack bin (msgpackr reads a Buffer);
+//   - a msgpack bin (msgpackr reads a Buffer), or an int64 / uint64 (jspack.BigInt: msgpackr reads a
+//     BigInt, which superjson writes as a string with a `bigint` annotation);
 //   - a `__proto__` member: JS assigns it as the prototype in superjson's walk, so it leaves the answer;
 //   - a string or member name that is not UTF-8 (msgpackr's form of a lone surrogate), or that holds
 //     U+2028 or U+2029, which JSON.stringify writes raw and the writer here escapes.
