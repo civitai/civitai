@@ -2682,6 +2682,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       const modelId = await resolveModelIdFromBlockInstance(input.blockInstanceId);
       await assertCanManageBlocks(ctx, modelId);
       // B3: forward modelId so the write pins on (blockInstanceId, modelId).
@@ -2703,6 +2704,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       // Post kill_per_model_installs: the per-model-pinned shape lives on
       // block_user_subscriptions (block_instance_id is UNIQUE there for
       // pinned rows).
@@ -2736,6 +2738,7 @@ export const blocksRouter = router({
     .use(enforceAppBlocksFlag)
     .input(z.object({ blockInstanceId: z.string().min(1).max(64) }))
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       const sub = await dbWrite.blockUserSubscription.findUnique({
         where: { blockInstanceId: input.blockInstanceId },
         select: { appBlockId: true, slotId: true, targetModelIds: true },
@@ -4241,6 +4244,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       const { setSubscriptionPinnedVersion } = await import(
         '~/server/services/blocks/user-app-surface.service'
       );
@@ -5140,6 +5144,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       const { revokeStorageImportGrant } = await import(
         '~/server/services/apps/storage-import-grant.service'
       );
@@ -5728,6 +5733,7 @@ export const blocksRouter = router({
     .use(enforceAppBlocksFlag)
     .input(z.object({ subscriptionId: z.string().min(1).max(64) }))
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       await BlockRegistry.deleteSubscription({
         subscriptionId: input.subscriptionId,
         userId: ctx.user!.id,
