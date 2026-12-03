@@ -76,6 +76,7 @@ import {
   imageNotRestrictedWhere,
   isClearOfReviewHold,
   notHeldForReviewWhere,
+  ownerMediaAllowedWhere,
   servableView,
   withServableImage,
 } from '~/server/common/image-visibility';
@@ -1798,7 +1799,16 @@ export const getModel3DRelatedPosts = async ({
           ],
         }
       : viewerId
-      ? { OR: [{ userId: viewerId, ...(asOwner ? {} : { needsReview: null }) }, coverGate] }
+      ? {
+          OR: [
+            {
+              userId: viewerId,
+              AND: [ownerMediaAllowedWhere()],
+              ...(asOwner ? {} : { needsReview: null }),
+            },
+            coverGate,
+          ],
+        }
       : coverGate;
     const visibility: Prisma.PostWhereInput = isModerator
       ? {}

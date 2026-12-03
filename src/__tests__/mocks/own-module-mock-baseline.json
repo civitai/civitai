@@ -811,7 +811,7 @@
   "src/components/Profile/ShowcaseItemsInput.geometry.test.tsx": 2,
   "src/components/Profile/ShowcaseItemsInput.imageOwner.browser.test.tsx": 8,
   "src/components/Profile/__tests__/ProfileLayout2.milestoneSchema.test.ts": 5,
-  "src/components/Profile/__tests__/ProfileNavigation.music.browser.test.tsx": 5,
+  "src/components/Profile/__tests__/ProfileNavigation.music.browser.test.tsx": 4,
   "src/components/Profile/__tests__/profile-tabs-legacy-username.browser.test.tsx": 13,
   "src/components/Reaction/ImageReactorsPreview.browser.test.tsx": 3,
   "src/components/Reaction/ReactionButton.point-pop.browser.test.tsx": 3,

@@ -1,3 +1,5 @@
+import { codeRulesOf } from '~/__tests__/usage-limit-rules';
+import type { UsageLimitRef } from '~/shared/constants/usage-limits';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as MiddlewareTrpc from '~/server/middleware.trpc';
 import type * as FeedbackService from '~/server/services/feedback.service';
@@ -267,9 +269,8 @@ describe('feedback — the generic route refuses the app-block area', () => {
 describe('feedback.create — the submission quota is not widened by uploads', () => {
   it('wires exactly those numbers into the router’s rate limiter', () => {
     expect(rateLimitCalls).toHaveLength(1);
-    const [limits] = rateLimitCalls[0] as [{ limit: number; period: number }];
-    expect(limits.limit).toBe(5);
-    expect(limits.period).toBe(3600);
+    const [ref] = rateLimitCalls[0] as [UsageLimitRef];
+    expect(codeRulesOf(ref)).toMatchObject([{ limit: 5, period: 3600 }]);
   });
 
   it('takes no condition and no shared key — nothing about the payload can widen it', () => {

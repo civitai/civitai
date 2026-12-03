@@ -798,11 +798,17 @@ export const addResourceToPostImageHandler = async ({
 
 export const removeResourceFromPostImageHandler = async ({
   input,
+  ctx,
 }: {
   input: RemoveResourceFromPostImageInput;
+  ctx: ProtectedContext;
 }) => {
   try {
-    return await removeResourceFromPostImage(input);
+    return await removeResourceFromPostImage({
+      ...input,
+      userId: ctx.user.id,
+      isModerator: !!ctx.user.isModerator,
+    });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);

@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import {
   getDepositAddressHandler,
   getBuzzConversionRateHandler,
@@ -26,7 +27,7 @@ export const nowPaymentsRouter = router({
   getDepositAddress: protectedProcedure
     .meta({ requiredScope: TokenScope.Full })
     .input(getDepositAddressInputSchema)
-    .use(rateLimit({ limit: 60, period: CacheTTL.hour }))
+    .use(rateLimit(usageLimits('account.crypto-deposit-addresses')))
     .query(getDepositAddressHandler),
   getDepositHistory: protectedProcedure
     .meta({ requiredScope: TokenScope.Full })
@@ -48,7 +49,7 @@ export const nowPaymentsRouter = router({
     .query(getBuzzConversionRateHandler),
   reconcileMyDeposits: protectedProcedure
     .meta({ requiredScope: TokenScope.Full })
-    .use(rateLimit({ limit: 1, period: 60 }))
+    .use(rateLimit(usageLimits('account.crypto-deposit-checks')))
     .mutation(reconcileUserDepositsHandler),
   reconcileUserDeposits: moderatorProcedure
     .input(z.object({ userId: z.number() }))

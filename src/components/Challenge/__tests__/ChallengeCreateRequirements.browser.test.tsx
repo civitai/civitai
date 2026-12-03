@@ -13,7 +13,15 @@ describe('ChallengeCreateRequirements — creation limits', () => {
     renderWithProviders(
       <ChallengeCreateRequirements
         noun="crucible"
-        eligibility={eligibility([{ key: 'activeLimit', met: false, activeCount: 1, limit: 1 }])}
+        eligibility={eligibility([
+          {
+            key: 'activeLimit',
+            met: false,
+            activeCount: 1,
+            limit: 1,
+            limitsByTier: { free: 1, founder: 2, bronze: 2, silver: 3, gold: 5 },
+          },
+        ])}
       />
     );
 

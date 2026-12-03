@@ -66,17 +66,11 @@ export const resourceLoadRouter = router({
       getResourceLoadState(input.modelVersionIds, await coverageAudience(ctx.user ?? undefined))
     ),
   getResidency: protectedProcedure
-    .use(
-      rateLimit([{ limit: 120, period: 60 }], undefined, { sharedKey: 'resource-load:residency' })
-    )
+    .use(rateLimit(usageLimits('generation.model-residency-reads')))
     .input(getResourceResidencySchema)
     .query(({ input }) => getResourceResidency(input.modelVersionIds)),
   getDownloadStatus: protectedProcedure
-    .use(
-      rateLimit([{ limit: 60, period: 60 }], undefined, {
-        sharedKey: 'resource-load:download-status',
-      })
-    )
+    .use(rateLimit(usageLimits('generation.model-download-status-reads')))
     .input(getDownloadStatusSchema)
     .query(({ input }) => getLiveResourceResidency(input.modelVersionIds)),
   getQueue: publicProcedure

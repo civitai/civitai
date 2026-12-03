@@ -1083,7 +1083,7 @@ export function OrchestratorEndpoint(
   requiredScope: bigint
 ) {
   const scoped = async (req: AxiomAPIRequest, res: NextApiResponse, user: SessionUser) => {
-    // Same rule as tRPC's enforceTokenScope: a cookie session and a full-scope key pass.
+    // A cookie session and any full-scope credential pass; any other must carry requiredScope.
     const credential = getRequestCredential(req);
     if (
       credential.tokenScope !== TokenScope.Full &&

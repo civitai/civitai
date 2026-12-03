@@ -5703,7 +5703,14 @@ export const getImagesForPosts = async ({
 export const removeImageResource = async ({
   imageId,
   modelVersionId,
-}: RemoveImageResourceSchema) => {
+  userId,
+  isModerator,
+  via,
+}: RemoveImageResourceSchema & {
+  userId: number;
+  isModerator: boolean;
+  via: 'post.removeResourceFromImage' | 'image.removeResource';
+}) => {
   try {
     const image = await dbRead.image.findFirst({
       where: { id: imageId },
@@ -5713,6 +5720,18 @@ export const removeImageResource = async ({
 
     const resource = await dbWrite.imageResourceNew.delete({
       where: { imageId_modelVersionId: { imageId, modelVersionId } },
+    });
+    // A resource row keeps no history: without this, a credit missing from a model's gallery
+    // cannot be told apart from one that detection never wrote.
+    void logToAxiom({
+      type: 'info',
+      name: 'image-resource-removed',
+      imageId,
+      modelVersionId,
+      userId,
+      isModerator,
+      via,
+      payload: { detected: resource.detected },
     });
 
     await queueImageSearchIndexUpdate({
@@ -8986,7 +9005,32 @@ async function withoutUnviewableMetaVersions({
     ? await filterViewableModelVersions(versions, image.user, { checkGrants: !inTransaction })
     : [];
   const allowed = new Set(viewable.map((v) => v.id));
+  const dropped = assertedIds.filter((id) => !allowed.has(id));
+  if (dropped.length)
+    void logToAxiom({
+      type: 'info',
+      name: 'image-resources-meta-version-dropped',
+      imageId,
+      modelVersionIds: dropped,
+      payload: { uploaderId: image?.user?.id ?? null },
+    });
   return resources.filter((r) => !isMetaAssertedResource(r) || allowed.has(r.modelversionid!));
+}
+
+/** The resources createImageResources writes, so the set reconcileDetectedImageResources keeps. */
+export async function detectImageResources({
+  imageId,
+  tx,
+}: {
+  imageId: number;
+  tx?: Prisma.TransactionClient;
+}) {
+  return withoutUnviewableMetaVersions({
+    imageId,
+    resources: await getImageResourcesFromImageId({ imageId, tx }),
+    dbClient: tx ?? dbWrite,
+    inTransaction: !!tx,
+  });
 }
 
 export async function createImageResources({
@@ -8997,11 +9041,13 @@ export async function createImageResources({
   tx?: Prisma.TransactionClient;
 }) {
   const dbClient = tx ?? dbWrite;
-  const resources = await withoutUnviewableMetaVersions({
+  const resources = await detectImageResources({ imageId, tx });
+  // Per run, so a credit later missing from a gallery shows whether detection ever wrote it.
+  void logToAxiom({
+    type: 'info',
+    name: 'image-resources-detected',
     imageId,
-    resources: await getImageResourcesFromImageId({ imageId, tx }),
-    dbClient,
-    inTransaction: !!tx,
+    modelVersionIds: uniq(resources.map((r) => r.modelversionid).filter(isDefined)),
   });
   if (!resources.length) return null;
 
@@ -9442,12 +9488,13 @@ export const updateImagesFlag = async ({
   return written;
 };
 
-export async function refreshImageResources(imageId: number) {
+/** Re-runs detection for an image and returns the version ids of the detected rows it removed. */
+export async function reconcileDetectedImageResources(imageId: number) {
   // Detect and upsert first, then drop only the detected rows detection no longer returns:
   // deleting first would leave the image with no detected resources whenever detection throws.
   const resources = await createImageResources({ imageId });
   const keptVersionIds = (resources ?? []).map((r) => r.modelversionid).filter(isDefined);
-  await dbWrite.$queryRaw`
+  const removed = await dbWrite.$queryRaw<{ modelVersionId: number }[]>`
     DELETE FROM "ImageResourceNew"
     WHERE "imageId" = ${imageId} AND detected
     ${
@@ -9455,8 +9502,14 @@ export async function refreshImageResources(imageId: number) {
         ? Prisma.sql`AND "modelVersionId" NOT IN (${Prisma.join(keptVersionIds)})`
         : Prisma.empty
     }
+    RETURNING "modelVersionId"
   `;
   await imageResourcesCache.refresh(imageId);
+  return removed.map((r) => r.modelVersionId);
+}
+
+export async function refreshImageResources(imageId: number) {
+  await reconcileDetectedImageResources(imageId);
   return await dbWrite.imageResourceHelper.findMany({ where: { imageId } });
 }
 

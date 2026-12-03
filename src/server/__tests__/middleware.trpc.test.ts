@@ -100,6 +100,7 @@ vi.mock('~/env/client', () => ({
 
 import { rateLimit } from '../middleware.trpc';
 import { updateImageAcceptableMinorRateLimits } from '~/server/schema/image.schema';
+import { getUsageLimitDef, usageLimits } from '~/shared/constants/usage-limits';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 const mockHGet = redisMock.redis.packed.hGet;
@@ -308,7 +309,7 @@ describe('rateLimit — a refusal decided by the claim script', () => {
 });
 
 describe("rateLimit — an image's acceptable-minor flag changes", () => {
-  const [rule] = updateImageAcceptableMinorRateLimits;
+  const rule = { limit: getUsageLimitDef('images.acceptable-minor-updates').base };
   const attempts = (n: number) => Array.from({ length: n }, (_, i) => Date.now() - 1000 * (i + 1));
   const change = (isModerator: boolean, prior: number) => {
     rateLimit(updateImageAcceptableMinorRateLimits);
@@ -334,5 +335,26 @@ describe("rateLimit — an image's acceptable-minor flag changes", () => {
     const router = readFileSync(join(process.cwd(), 'src/server/routers/image.router.ts'), 'utf8');
     const procedure = router.slice(router.indexOf('updateAccetableMinor:')).split('.mutation(')[0];
     expect(procedure).toContain('.use(rateLimit(updateImageAcceptableMinorRateLimits))');
+  });
+});
+
+describe('rateLimit — an entry with its own bucket', () => {
+  it('counts every procedure using the entry in that bucket, which /me/limits reads', async () => {
+    rateLimit(usageLimits('account.email-changes'));
+    const next = vi.fn(async () => ({ ok: true }));
+    const ctx = { ...baseCtx, user: { id: 42, isModerator: false } };
+    await capturedHandler.handler!({ ...baseArg, ctx, path: 'other.procedure', next });
+    expect(mockHGet).toHaveBeenCalledWith(expect.stringMatching(/:user:requestEmailChange$/), 'user:42');
+  });
+
+  it('refuses, when the router loads, a sharedKey that is not the entry bucket', () => {
+    expect(() =>
+      rateLimit(usageLimits('account.email-changes'), undefined, { sharedKey: 'somewhere:else' })
+    ).toThrow(/not the entries' user:requestEmailChange/);
+    expect(() =>
+      rateLimit(usageLimits('account.email-changes'), undefined, {
+        sharedKey: 'user:requestEmailChange',
+      })
+    ).not.toThrow();
   });
 });
