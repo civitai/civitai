@@ -13,6 +13,7 @@
 \set ON_ERROR_STOP on
 
 -- Written `pending` BEFORE the submit, then `submitted` (with its workflow) or `submit-failed`.
+-- An id the Lab will not score is written `refused` and never submitted.
 CREATE TABLE IF NOT EXISTS v3_lab_run (
   id               bigserial   PRIMARY KEY,
   created_at       timestamptz NOT NULL DEFAULT now(),
@@ -22,7 +23,7 @@ CREATE TABLE IF NOT EXISTS v3_lab_run (
   -- The head the score was taken with (ratingHeadSha).
   head_sha         text        NOT NULL,
   status           text        NOT NULL DEFAULT 'pending'
-                   CONSTRAINT v3_lab_run_status_valid CHECK (status IN ('pending', 'submitted', 'submit-failed')),
+                   CONSTRAINT v3_lab_run_status_valid CHECK (status IN ('pending', 'submitted', 'submit-failed', 'refused')),
   workflow_id      text,
   -- The orchestrator's terminal status, or one the Lab records itself (`unknown-submit`, `abandoned`).
   workflow_status  text,

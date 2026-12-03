@@ -78,11 +78,17 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
   }
   const eligible = imageIds.filter((id) => urlById.has(id));
   const refused = imageIds.filter((id) => !urlById.has(id));
-  if (!eligible.length) return { ok: false, reason: 'nothing-eligible', refused };
 
   const db = labDb();
-  const reserved = await reserveRuns(db, moderatorId, eligible, lab.sha);
-  if (!reserved.ok) return { ok: false, reason: reserved.reason, refused };
+  const reserved = await reserveRuns(
+    db,
+    moderatorId,
+    imageIds.map((imageId) => ({ imageId, refused: !urlById.has(imageId) })),
+    lab.sha
+  );
+  // Refused ids are reported only with a request that was recorded.
+  if (!reserved.ok) return { ok: false, reason: reserved.reason, refused: [] };
+  if (!eligible.length) return { ok: false, reason: 'nothing-eligible', refused };
 
   const started = Date.now();
   const vectors = new Map<number, number[]>();
@@ -93,13 +99,14 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
     if (!stopped && (Date.now() - started > BATCH_BUDGET_MS || (await isTripped(db))))
       stopped = true;
     // 🔴 Re-checked per image, right before its submit: a hold can land while the batch runs.
-    const held = !stopped && !(await v3AllowedIds([run.imageId])).has(run.imageId);
+    const url = urlById.get(run.imageId);
+    const held = !stopped && !!url && !(await v3AllowedIds([run.imageId])).has(run.imageId);
     if (held) heldMidBatch.add(run.imageId);
-    if (stopped || held) {
+    if (stopped || held || !url) {
       await settleRun(db, run.id, { skipped: true });
       continue;
     }
-    const { outcome, workflow } = await embedOne(urlById.get(run.imageId)!);
+    const { outcome, workflow } = await embedOne(url);
     if (!(await settleRun(db, run.id, outcome)))
       console.error('[v3-lab] run row did not settle', { runId: run.id, outcome });
     if ('unknown' in outcome || 'rejected' in outcome) stopped = true;

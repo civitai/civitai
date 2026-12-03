@@ -1,6 +1,7 @@
 import { sql, type Kysely } from 'kysely';
 import type { Generated, Timestamp } from '../moderator-db/types';
 import { getModeratorDb } from '../moderator-db';
+import { auditRows } from '../run-audit';
 import { V3_LAB_LIMITS } from '$lib/v3-lab';
 
 /** Hand-declared: the table is hand-applied (`apps/moderator/v3-lab/schema.sql`), not pulled. */
@@ -11,7 +12,7 @@ export type V3LabTables = {
     moderator_id: number;
     image_id: number;
     head_sha: string;
-    status: Generated<'pending' | 'submitted' | 'submit-failed'>;
+    status: Generated<'pending' | 'submitted' | 'submit-failed' | 'refused'>;
     workflow_id: string | null;
     workflow_status: string | null;
     completed_at: Timestamp | null;
@@ -32,13 +33,14 @@ const ABANDONED = 'abandoned';
 export type ReserveRefusal = 'breaker' | 'moderator-hourly' | 'global-daily';
 
 /**
- * Writes one `pending` row per image, or none. The rows ARE the counters and the breaker, so the
+ * Writes one row per requested image, or none: `pending` for each it will submit, `refused` for the
+ * rest. Every row counts toward the limits. The rows ARE the counters and the breaker, so the
  * checks and the insert share one transaction under an advisory lock.
  */
 export async function reserveRuns(
   db: V3LabDb,
   moderatorId: number,
-  imageIds: number[],
+  requested: { imageId: number; refused: boolean }[],
   headSha: string
 ): Promise<
   { ok: true; runs: { id: string; imageId: number }[] } | { ok: false; reason: ReserveRefusal }
@@ -69,26 +71,22 @@ export async function reserveRuns(
       ])
       .executeTakeFirstOrThrow();
     if (state.tripped > 0) return { ok: false, reason: 'breaker' } as const;
-    if (state.hourly + imageIds.length > V3_LAB_LIMITS.perModeratorPerHour)
+    if (state.hourly + requested.length > V3_LAB_LIMITS.perModeratorPerHour)
       return { ok: false, reason: 'moderator-hourly' } as const;
-    if (state.daily + imageIds.length > V3_LAB_LIMITS.globalPerDay)
+    if (state.daily + requested.length > V3_LAB_LIMITS.globalPerDay)
       return { ok: false, reason: 'global-daily' } as const;
 
     const rows = await trx
       .insertInto('v3_lab_run')
-      .values(
-        imageIds.map((imageId) => ({
-          moderator_id: moderatorId,
-          image_id: imageId,
-          head_sha: headSha,
-        }))
-      )
-      .returning(['id', 'image_id'])
+      .values(auditRows(requested, { moderator_id: moderatorId, head_sha: headSha }))
+      .returning(['id', 'image_id', 'status'])
       .execute();
-    if (rows.length !== imageIds.length) throw new Error('v3 lab audit insert incomplete');
+    if (rows.length !== requested.length) throw new Error('v3 lab audit insert incomplete');
     return {
       ok: true,
-      runs: rows.map((r) => ({ id: String(r.id), imageId: r.image_id })),
+      runs: rows
+        .filter((r) => r.status === 'pending')
+        .map((r) => ({ id: String(r.id), imageId: r.image_id })),
     } as const;
   });
 }

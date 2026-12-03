@@ -49,11 +49,7 @@ vi.mock('../clickhouse', () => ({
   getClickhouse: () => ({
     query: async ({ query }: { query: string }) => ({
       json: async () =>
-        query.includes('ORDER BY createdAt DESC, subjectId')
-          ? h.listRows
-          : query.includes('count() AS total')
-          ? [{ total: String(h.listRows.length) }]
-          : h.producerRefs,
+        query.includes('ORDER BY createdAt DESC, subjectId') ? h.listRows : h.producerRefs,
     }),
   }),
 }));
@@ -199,6 +195,24 @@ describe('runLab', () => {
     expect(h.submits).toHaveLength(0);
   });
 
+  // Decision (the project lead's): every requested id is audited and counts toward the limits,
+  // refused or not. Do not move the refusal back in front of reserveRuns.
+  it('records a refused id in the audit table and counts it toward the hourly limit', async () => {
+    await runLab(MODERATOR, [MINOR]);
+    const { rows } = await labPg.query<{ status: string; image_id: number }>(
+      'SELECT status, image_id FROM v3_lab_run'
+    );
+    expect(rows).toEqual([{ status: 'refused', image_id: MINOR }]);
+
+    await labPg.exec(`INSERT INTO v3_lab_run (moderator_id, image_id, head_sha, status)
+      SELECT ${MODERATOR}, 1, 'x', 'refused' FROM generate_series(1, 99)`);
+    expect(await runLab(MODERATOR, [MINOR])).toEqual({
+      ok: false,
+      reason: 'moderator-hourly',
+      refused: [],
+    });
+  });
+
   it('refuses everything, with no submit, while the allow-list routine does not exist', async () => {
     await mainPg.exec('DROP FUNCTION label_store.v3_allowed(integer)');
     expect(await runLab(MODERATOR, [1, 2])).toMatchObject({
@@ -269,6 +283,7 @@ describe('runLab', () => {
 describe('getDisagreements', () => {
   const row = (subjectId: string) => ({
     subjectId,
+    question: 'v3.uploads.rating',
     surface: 'uploads',
     v1Value: 'pg',
     value: 'r',
