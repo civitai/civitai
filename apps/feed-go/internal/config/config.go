@@ -395,6 +395,12 @@ type Config struct {
 	// one of the two (ValidateV1ImagesInput).
 	V1ImagesAnswerInputFraction bool
 	V1ImagesAnswerInputSpelling bool
+	// V1ImagesAnswerInputRouting is FEED_GO_V1_IMAGES_ANSWER_INPUT_ROUTING (default off): a query that
+	// earns the schema's 400 is answered even when it also takes a routing check this service hands
+	// back (a `userId` or `imageId` reading as 0, NaN included; a `modelId` without a version; a true
+	// `withTags`), as the app's handler writes the 400 before it routes. Alone it answers nothing: the
+	// issues are still each answered only with their own switch (feed.V1Ports.AnswerInputRouting).
+	V1ImagesAnswerInputRouting bool
 	// V1ImagesServeOtherMethods is FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS (default off; needs
 	// FEED_GO_V1_IMAGES_SERVE_METHODS): a bodyless PUT, PATCH or DELETE on `/api/v1/images` is computed as
 	// a GET, as PublicEndpoint (no method gate) runs the handler for it, instead of `method`; a request
@@ -871,6 +877,7 @@ func Load() (*Config, error) {
 		V1ImagesAnswerDateCursor:     boolEnv("FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR", false),
 		V1ImagesAnswerInputFraction:  boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_FRACTION", false),
 		V1ImagesAnswerInputSpelling:  boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_SPELLING", false),
+		V1ImagesAnswerInputRouting:   boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_ROUTING", false),
 		V1ImagesServeOtherMethods:    boolEnv("FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS", false),
 		V1ImagesServeCrawlers:        boolEnv("FEED_GO_V1_IMAGES_SERVE_CRAWLERS", false),
 

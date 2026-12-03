@@ -46,12 +46,13 @@ const (
 	V1PortDateCursor    = "date-cursor"
 	V1PortInputFraction = "input-fraction"
 	V1PortInputSpelling = "input-spelling"
+	V1PortInputRouting  = "input-routing"
 )
 
 // V1InputPorts are the input ports' labels, in the order the counter is seeded.
 var V1InputPorts = []string{
 	V1PortInputNumber, V1PortInputUsername, V1PortInputPeriod, V1PortInputType, V1PortInputIDs, V1PortTags, V1PortDateCursor,
-	V1PortInputFraction, V1PortInputSpelling,
+	V1PortInputFraction, V1PortInputSpelling, V1PortInputRouting,
 }
 
 // V1InputPortOf is the input port whose switch answers the shapes handed back under reason, and

@@ -141,6 +141,13 @@ type V1Ports struct {
 	// a feed-path cursor in keysetCursorSchema's Date spelling carries the app's 400 too
 	// (AssertFeedOffsetCursorWith): toISOString of the Date it parses to is the cursor as sent.
 	AnswerDateCursor bool
+	// AnswerInputRouting is FEED_GO_V1_IMAGES_ANSWER_INPUT_ROUTING: a routing check this service hands
+	// back (`v1-user-zero`, `v1-image-id` for a `userId` / `imageId` reading as 0, NaN included,
+	// `v1-model-only`, `v1-with-tags`) no longer stops the parse: the app's handler writes the schema's
+	// 400 before it routes, so a query whose issues are each answered carries that 400 (counted on the
+	// `input-routing` port too). With no issue the query is handed back under the routing check's
+	// reason, as before. Alone it answers nothing.
+	AnswerInputRouting bool
 }
 
 // AnswersInput reports whether any schema-issue answer is on (nodeanswer.V1ImagesInputInvalid is
