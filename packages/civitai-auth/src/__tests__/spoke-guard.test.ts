@@ -70,6 +70,7 @@ describe('createSpokeGuard', () => {
       status: 'ok',
       user: normie,
       setCookies: [],
+      sessionToken: 't',
     });
   });
 
@@ -179,9 +180,11 @@ describe('createSpokeGuard (cookie mode)', () => {
     h.resolveSessionUser.mockImplementation(async (t: string) =>
       t === 'own' ? { user: normie } : INVALID
     );
+    // `sessionToken` is the token that signed them in, so a caller using the session gets that one, not the dead one.
     expect(await guardOf().check(`${SHARED}=dead; ${HOST}=own`, PAGE)).toMatchObject({
       status: 'ok',
       user: normie,
+      sessionToken: 'own',
     });
   });
 
@@ -249,7 +252,7 @@ describe('createSpokeGuard (cookie mode)', () => {
       PAGE,
       { navigation: false }
     );
-    expect(r).toEqual({ status: 'ok', user: normie, setCookies: [] });
+    expect(r).toEqual({ status: 'ok', user: normie, setCookies: [], sessionToken: aged(5) });
     expect(refresh).not.toHaveBeenCalled();
   });
 

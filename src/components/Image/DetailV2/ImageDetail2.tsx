@@ -1,4 +1,5 @@
 import { imageStatsToReactionMetrics } from '~/components/Reaction/image-reaction-metrics';
+import { useImageStatsFillIn } from '~/components/Image/hooks/useImageStatsFillIn';
 import { storedSongDurationSec } from '~/shared/utils/song-play';
 import type { ActionIconProps, BadgeProps, ButtonProps } from '@mantine/core';
 import {
@@ -1091,12 +1092,9 @@ function ImageDetailReactions({
     ownerId: image.user.id,
     reactions: image.reactions,
   });
+  const stats = useImageStatsFillIn(image.id, image.stats);
   return (
-    <Metrics
-      entityType="Image"
-      entityId={image.id}
-      initial={imageStatsToReactionMetrics(image.stats)}
-    >
+    <Metrics entityType="Image" entityId={image.id} initial={imageStatsToReactionMetrics(stats)}>
       {(metrics) => (
         <ImageReactorsPreview imageId={image.id} ownerId={image.user.id}>
           <Reactions
@@ -1104,7 +1102,7 @@ function ImageDetailReactions({
             entityType="image"
             reactions={image.reactions}
             metrics={metrics}
-            metricsUnknown={image.stats?.statsUnknown}
+            metricsUnknown={stats?.statsUnknown}
             targetUserId={image.user.id}
             disableBuzzTip={image.poi}
             // Wrap, never shrink: a shrunk pill cuts its count off.

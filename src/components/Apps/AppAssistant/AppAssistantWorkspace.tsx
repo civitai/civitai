@@ -42,10 +42,14 @@ import {
   exportFileName,
   saveBlob,
 } from '~/components/Apps/AppAssistant/appExport';
-import type { PreparedSubmit } from '~/components/Apps/AppAssistant/assistantSubmit';
+import type { HeldSubmit, PreparedSubmit } from '~/components/Apps/AppAssistant/assistantSubmit';
 import {
+  LISTING_FOLLOW_UP_MESSAGE,
+  heldSubmitAfterSend,
+  sendAsUser,
   sendForReview,
   submitBundleFromExport,
+  submittedListingFrom,
 } from '~/components/Apps/AppAssistant/assistantSubmit';
 import { setFeedbackStatusVia } from '~/components/Apps/AppAssistant/assistantFeedback';
 import {
@@ -57,9 +61,12 @@ import {
   createAppFeedbackSource,
   createSourceSaveScheduler,
   limitCardOf,
+  manifestResubmitSource,
+  ownVersionInReview,
   safeOldest,
   sleepingNotLive,
   startOrWakeApp,
+  type SubmittedListing,
   type WakeResult,
 } from '@civitai/app-assistant';
 import { saveAppSource } from '~/components/Apps/AppAssistant/appSourceSave';
@@ -93,6 +100,8 @@ import {
   createBrowserCoverDeps,
 } from '~/components/Apps/AppAssistant/coverArt';
 import { FreeUpSlotCard } from '~/components/Apps/AppAssistant/FreeUpSlotCard';
+import { createBrowserListingMediaDeps } from '~/components/Apps/AppAssistant/listingMedia';
+import { useCFImageUpload } from '~/hooks/useCFImageUpload';
 import { lineageOf, rememberLineage } from '~/components/Apps/AppAssistant/sleepLineage';
 import {
   AppActionError,
@@ -112,6 +121,11 @@ import {
   fetchSandboxDevServerStatus,
   fetchSandboxTunnelStatus,
 } from '~/components/Apps/AppAssistant/previewTunnelStatus';
+import {
+  sandboxManifestFiles,
+  versionInReviewOf,
+  type ManifestFiles,
+} from '~/components/Apps/AppAssistant/assistantListingText';
 import {
   RESTART_PREVIEW_FAILED,
   appAssistantRemoteRunnerFor,
@@ -156,6 +170,14 @@ export const HELD_RECORD_MS = 3 * 60_000;
 
 /** No Restart preview in progress, and none failed. */
 const IDLE_RESTART = { pending: false, error: null } as const;
+
+/** The held submit (`submittedRef`), while it is `app`'s: a submit of another app is told to no reply. */
+function openAppSubmit(
+  held: { listing: SubmittedListing } | null,
+  app: string | null | undefined
+): SubmittedListing | null {
+  return held && held.listing.app === app ? held.listing : null;
+}
 
 function EnableCard({
   onEnable,
@@ -356,6 +378,10 @@ export function AppAssistantWorkspace({
   );
   // Apps the user woke on this page: their dependencies need installing again (the instructions).
   const wokenApps = useRef(new Set<string>());
+  // The last submit the user's press sent, for the reply to the next message they send (the one
+  // after that no longer hears of it: `onSend`), and only while it is the open app's (in whichever
+  // of its chats that message is sent).
+  const submittedRef = useRef<HeldSubmit | null>(null);
 
   const [activeName, setActiveName] = useState<string | null>(null);
   const active = apps.find((s) => s.name === activeName) ?? null;
@@ -646,60 +672,166 @@ export function AppAssistantWorkspace({
   const remoteRunnerRef = useRef(remoteRunner);
   remoteRunnerRef.current = remoteRunner;
   const sourceSaves = useMemo(() => createSourceSaveScheduler({ save: saveAppSource }), []);
+  // The listing editor's own upload (store screenshots and icons from the App Assistant's cards).
+  const { uploadToCF, resetFiles } = useCFImageUpload();
+  const uploadRef = useRef({ uploadToCF, resetFiles });
+  uploadRef.current = { uploadToCF, resetFiles };
+  // The open app's sandbox endpoint, read by the media cards when they capture (set below).
+  const mcpUrlRef = useRef<string | null>(null);
   useEffect(
     () => () => {
       void sourceSaves.flush();
     },
     [sourceSaves]
   );
-  const gate = useMemo(
-    () =>
-      createAssistantGate({
-        refuse: (name) =>
-          // Features are planned for an app, so not before one exists.
-          name === SET_CHECKLIST && !live.current.active ? NO_APP_REFUSAL : appTools.refusal(name),
-        onReply: appTools.newReply,
-        currentApp: () => live.current.active?.name ?? null,
-        // Submit for review: the user's press sends the app's export to the review queue as them.
-        submit: {
-          prepare: (name) => prepareSubmitRef.current(name),
-          send: (prepared) => sendForReview(prepared),
+  // One client for the cover and the icon: both are paid on the user's chat token.
+  const orchestration = useMemo(() => chatTokenOrchestration(tokens), [tokens]);
+  // The open app's block.manifest.json through its sandbox, as the user: what a listing-text card
+  // reads and what its press writes. Null while no app runs (set below, once `mcpUrl` is known).
+  const manifestFilesRef = useRef<ManifestFiles | null>(null);
+  const gate = useMemo(() => {
+    // The open app's review and user feedback, through My builds' own reads as the user.
+    const feedbackSource = createAppFeedbackSource({
+      listMine: () => trpcVanilla.appListings.listMine.query(),
+      listingHistory: (appListingId) =>
+        trpcVanilla.appListings.listingHistory.query({ appListingId }),
+      listFeedback: (input) => trpcVanilla.appFeedback.listForListing.query(input),
+    });
+    // The open app's block.manifest.json through its sandbox, as the user.
+    const manifestOfOpenApp = () => {
+      const app = live.current.active?.app;
+      const files = manifestFilesRef.current;
+      if (!app || !files) throw new Error('the app is not running');
+      return { app, files };
+    };
+    return createAssistantGate({
+      refuse: (name) =>
+        // Features are planned for an app, so not before one exists.
+        name === SET_CHECKLIST && !live.current.active ? NO_APP_REFUSAL : appTools.refusal(name),
+      onReply: appTools.newReply,
+      currentApp: () => live.current.active?.name ?? null,
+      // Submit for review: the user's press sends the app's export to the review queue as them.
+      submit: {
+        prepare: (name) => prepareSubmitRef.current(name),
+        send: (prepared) => sendForReview(prepared),
+        // The next reply is told what the store listing still needs, and offers to fix it.
+        sent: (receipt, app) => {
+          const listing = submittedListingFrom(receipt, app);
+          submittedRef.current = listing ? { listing, seen: false } : null;
         },
-        // A chat changes only the app it made or chose: a new chat never builds over the open one.
-        openApp: () => live.current.active?.app ?? null,
-        onAppChanged: (app) => {
-          if (!remoteRunnerRef.current) sourceSaves.changed(app);
+        followUp: () => sendAsUser(chatRef.current, LISTING_FOLLOW_UP_MESSAGE),
+      },
+      // A chat changes only the app it made or chose: a new chat never builds over the open one.
+      openApp: () => live.current.active?.app ?? null,
+      // A submit replaces the user's own version in review; a manifest declaring that same version
+      // is bumped first. (On the server runner the runner reads and bumps it.)
+      resubmit: manifestResubmitSource({
+        inReview: async () => {
+          const app = live.current.active?.app;
+          return app ? ownVersionInReview(await feedbackSource.review(app)) : null;
         },
-        // The open app's review and user feedback, through My builds' own reads as the user; a status
-        // changes only when the user presses its card. (On the server runner the runner reads it.)
-        feedback: {
-          source: createAppFeedbackSource({
-            listMine: () => trpcVanilla.appListings.listMine.query(),
-            listingHistory: (appListingId) =>
-              trpcVanilla.appListings.listingHistory.query({ appListingId }),
-            listFeedback: (input) => trpcVanilla.appFeedback.listForListing.query(input),
-          }),
-          setStatus: setFeedbackStatusVia((input) =>
-            trpcVanilla.appFeedback.setOwnerStatus.mutate(input)
-          ),
+        readManifest: async () => {
+          const { app, files } = manifestOfOpenApp();
+          return files.read(app);
         },
-        cover: createBrowserCoverDeps({
-          currentApp: () => {
-            const app = live.current.active?.app;
-            return app && isAppBlockId(app) ? app : null;
-          },
-          api: {
-            getMyListingForApp: (input, opts) =>
-              trpcVanilla.appListings.getMyListingForApp.query(input, opts),
-            ingestAssetFromUrl: (input) => trpcVanilla.appListings.ingestAssetFromUrl.mutate(input),
-            setCover: (input) => trpcVanilla.appListings.setCover.mutate(input),
-          },
-          orchestration: chatTokenOrchestration(tokens),
-          onAttached: () => void trpcUtils.current.appListings.getMyListingForApp.invalidate(),
-        }),
+        writeManifest: async (text) => {
+          const { app, files } = manifestOfOpenApp();
+          await files.write(app, text);
+        },
       }),
-    [appTools, tokens, sourceSaves]
-  );
+      onAppChanged: (app) => {
+        if (!remoteRunnerRef.current) sourceSaves.changed(app);
+      },
+      // The open app's review and user feedback, through My builds' own reads as the user; a status
+      // changes only when the user presses its card. (On the server runner the runner reads it.)
+      feedback: {
+        source: feedbackSource,
+        setStatus: setFeedbackStatusVia((input) =>
+          trpcVanilla.appFeedback.setOwnerStatus.mutate(input)
+        ),
+      },
+      // Making the open app's source public: only the user's press on its card, as them.
+      sourcePublish: {
+        setPublic: async ({ app, public: makePublic }) => {
+          const listing = await trpcVanilla.appListings.getMyListingForApp.query({ slug: app });
+          return trpcVanilla.appListings.setSourcePublic.mutate({
+            appListingId: listing.appListingId,
+            public: makePublic,
+          });
+        },
+      },
+      // The listing text: only the user's press on its card writes block.manifest.json; then the
+      // chat tells the assistant, as the user, which offers submit for review.
+      listingText: {
+        openApp: () => live.current.active?.app ?? null,
+        files: {
+          read: (app) =>
+            manifestFilesRef.current
+              ? manifestFilesRef.current.read(app)
+              : Promise.reject(new Error('the app is not running')),
+          write: (app, text) =>
+            manifestFilesRef.current
+              ? manifestFilesRef.current.write(app, text)
+              : Promise.reject(new Error('the app is not running')),
+        },
+        // A version waiting for review means no submit now (the card and the message say so).
+        versionInReview: async (app) => versionInReviewOf(await feedbackSource.review(app)),
+        onSaved: (app) => {
+          // Saved from the page in both modes: the runner saves only after its own tool calls, so it
+          // never hears of this write. A save commits the whole app as the sandbox holds it.
+          sourceSaves.changed(app);
+        },
+      },
+      // A press on a listing-text, screenshot or icon card that did its thing says so in the chat,
+      // as the user, so App Assistant replies with the next step (a submit, the next listing gap).
+      tell: (text) => void chatRef.current?.send(text),
+      cover: createBrowserCoverDeps({
+        currentApp: () => {
+          const app = live.current.active?.app;
+          return app && isAppBlockId(app) ? app : null;
+        },
+        api: {
+          getMyListingForApp: (input, opts) =>
+            trpcVanilla.appListings.getMyListingForApp.query(input, opts),
+          ingestAssetFromUrl: (input) => trpcVanilla.appListings.ingestAssetFromUrl.mutate(input),
+          setCover: (input) => trpcVanilla.appListings.setCover.mutate(input),
+        },
+        orchestration,
+        onAttached: () => void trpcUtils.current.appListings.getMyListingForApp.invalidate(),
+      }),
+      // Store screenshots (captured from the open app's sandbox) and the icon (a crop of the
+      // cover, or generated): only the user's press on a card puts one on the listing, as them,
+      // through the listing editor's own upload and attach.
+      listingMedia: createBrowserListingMediaDeps({
+        currentApp: () => {
+          const app = live.current.active?.app;
+          return app && isAppBlockId(app) ? app : null;
+        },
+        api: {
+          getMyListingForApp: (input, opts) =>
+            trpcVanilla.appListings.getMyListingForApp.query(input, opts),
+          addScreenshot: (input) => trpcVanilla.appListings.addScreenshot.mutate(input),
+          setIcon: (input) => trpcVanilla.appListings.setIcon.mutate(input),
+          ingestAssetFromUrl: (input) => trpcVanilla.appListings.ingestAssetFromUrl.mutate(input),
+        },
+        upload: {
+          // The hook keeps each upload's file until reset: the cards show their own previews.
+          uploadToCF: async (file) => {
+            try {
+              return await uploadRef.current.uploadToCF(file);
+            } finally {
+              uploadRef.current.resetFiles();
+            }
+          },
+          persistAssetImage: (input) => trpcVanilla.appListings.persistAssetImage.mutate(input),
+        },
+        orchestration,
+        mcpUrl: () => mcpUrlRef.current,
+        sandboxToken: (opts) => tokens.getToken({ ...opts, purpose: 'sandbox' }),
+        onAttached: () => void trpcUtils.current.appListings.getMyListingForApp.invalidate(),
+      }),
+    });
+  }, [appTools, tokens, sourceSaves, orchestration]);
   // What was verified belongs to the sandbox it was verified in, and so does a Submit for review offer.
   useEffect(() => {
     gate.reset();
@@ -741,6 +873,7 @@ export function AppAssistantWorkspace({
         canPreview: live.current.canPreview,
         previewHost: live.current.session?.host ?? null,
         ...(remoteRunner ? { runner: 'remote' as const } : {}),
+        submitted: openAppSubmit(submittedRef.current, live.current.active?.app),
         ...(hibernate
           ? {
               sleeping: sleepingNotLive(live.current.apps ?? [], live.current.sleeping ?? []).map(
@@ -762,7 +895,12 @@ export function AppAssistantWorkspace({
         remoteRunner,
         () => {
           const app = live.current.active?.app ?? null;
-          return hibernate && app && wokenApps.current.has(app) ? { app, woken: true } : { app };
+          const submitted = openAppSubmit(submittedRef.current, app);
+          return {
+            app,
+            ...(hibernate && app && wokenApps.current.has(app) ? { woken: true as const } : {}),
+            ...(submitted ? { submitted } : {}),
+          };
         },
         () => runnerCredentials
       ),
@@ -828,6 +966,7 @@ export function AppAssistantWorkspace({
     active?.state === 'running' && sandboxUrl && isSandboxServiceUrl(active.mcpUrl, sandboxUrl)
       ? active.mcpUrl
       : null;
+  mcpUrlRef.current = mcpUrl;
   const mcpServers = useMemo<ChatMcpServer[]>(
     () =>
       mcpUrl
@@ -854,6 +993,9 @@ export function AppAssistantWorkspace({
     [mcpUrl, tokens]
   );
   usePreviewKeepAlive(previewPane, keepAwake);
+  manifestFilesRef.current = mcpUrl
+    ? sandboxManifestFiles(mcpUrl, (opts) => tokens.getToken({ ...opts, purpose: 'sandbox' }))
+    : null;
   // The open app's sandbox says whether the app is built (server runner): read by the look for a preview.
   const appBuiltRef = useRef<((app: string) => Promise<boolean | null>) | null>(null);
   appBuiltRef.current =
@@ -1340,7 +1482,7 @@ export function AppAssistantWorkspace({
   // A failed reply waiting on its app is not asked for after a message of the user's, nor in another
   // chat: at once, as the chat can say it can send before the next render.
   const onSend = useCallback(
-    (text: string, queue: BeforeSendDetail['queue']) => {
+    (text: string, queue: BeforeSendDetail['queue'], edit = false) => {
       // Before the message may be kept back: a resume ask and a waiting message never both act.
       endResumeAsk();
       lastSent.current = text;
@@ -1348,6 +1490,8 @@ export function AppAssistantWorkspace({
       setSlot(null);
       // A message of the user's (or Set up itself) answers the fork's Set up card.
       dismissForkSetup();
+      // A sent submit is told to the reply to this message, and to an edit of it, not after.
+      submittedRef.current = heldSubmitAfterSend(submittedRef.current, edit);
       // A new turn: the chat's own asks for a reply after it start afresh.
       const chat = `\n${chatIdRef.current}`;
       for (const keys of [autoGaveUp.current, autoWoke.current])

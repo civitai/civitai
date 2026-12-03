@@ -363,6 +363,16 @@ export const appUsageLimitDefs = [
     message: MARKETPLACE_READS_MESSAGE,
   },
   {
+    // Zip downloads of an app's published source view (each a full archive of the commit).
+    id: 'apps.source-downloads',
+    area: 'apps',
+    kind: 'abuse',
+    label: 'App source downloads per hour',
+    window: rolling(HOUR),
+    base: 20,
+    message: 'Too many source downloads — try again later.',
+  },
+  {
     id: 'apps.hidden-apps',
     area: 'apps',
     kind: 'abuse',

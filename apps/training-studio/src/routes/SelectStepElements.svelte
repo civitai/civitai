@@ -47,6 +47,7 @@
     versionStatusKey,
     runCard,
     cardSupportsKohya,
+    customOnlyOnKohya,
     kohyaSeedCard,
     runEngine,
     runSupportsKohya,
@@ -92,9 +93,12 @@
   const kohyaEnabled = $derived(enabledFlags.has(KOHYA_FLAG_KEY));
 
   // The "from" price for a card — the single source of truth lives in trainingFlow so Select/Data/Review
-  // can't drift. Null when the orchestrator hasn't quoted it (the caller shows a muted em-dash).
+  // can't drift. Null when the orchestrator hasn't quoted it (the caller shows a muted em-dash). Unfocused
+  // cards are priced on the grid's engine: in Kohya mode the grid lists Kohya cards.
   function price(cardType: string): number | null {
-    return focused.cardType === cardType ? runFromPrice(prices, focused) : cardFromPrice(prices, cardType, enabledFlags);
+    return focused.cardType === cardType
+      ? runFromPrice(prices, focused)
+      : cardFromPrice(prices, cardType, enabledFlags, kohyaMode ? 'kohya' : undefined);
   }
 
   // Seed from a restored selection (Back from Data) when present, else the defaults. untrack marks the
@@ -814,6 +818,8 @@
           {/if}
           {#if isCustom(primary)}
             {@render customAirInput(primary, 0)}
+          {:else if kohyaEnabled && runEngine(primary) !== 'kohya' && customOnlyOnKohya(card)}
+            <p class="mt-2 text-xs text-dark-2">To train on a custom {card.name} checkpoint, switch the engine to Kohya.</p>
           {/if}
         </div>
       {/if}
@@ -986,8 +992,10 @@
     {/snippet}
   </StickySummary>
 
+  <!-- An embedding host sets --training-studio-bottom-inset to the height of its own bottom chrome
+       (the main app's footer bar and floating buttons), which would otherwise cover this bar. -->
   <div
-    class="sticky bottom-3 z-20 rounded-xl border border-dark-4 bg-dark-6 p-3 shadow-lg lg:hidden"
+    class="sticky bottom-[calc(0.75rem+var(--training-studio-bottom-inset,0px))] z-20 rounded-xl border border-dark-4 bg-dark-6 p-3 shadow-lg lg:hidden"
   >
     <div class="flex items-center gap-3">
       <!-- No quote: drop the price and let the button take the row rather than show a bare dash. -->

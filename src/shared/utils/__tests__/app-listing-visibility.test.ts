@@ -227,8 +227,9 @@ describe('listingVisibleInStore — unset falls back, a set level BINDS', () => 
   it('[NEW] a SET level BINDS on an `approved` listing — an owner can RESTRICT a live one', () => {
     // 🔴 THE CAPABILITY D1 PUTS IN SCOPE, and the one a widen-only predicate silently drops.
     // `private` on an approved listing takes it out of the store entirely (unlisting);
-    // `moderators`/`testers` pull it back to that cohort. All DISCOVERY-ONLY — the run route
-    // never consults this column — which is why the UI copy must not promise access control.
+    // `moderators`/`testers` pull it back to that cohort. The on-site run route applies the
+    // level as well (`pageAppRunVisibleTo`); an off-site listing's URL stays open, which is
+    // why the UI copy must not promise access control.
     for (const floor of FLOORS) {
       for (const visibility of APP_LISTING_VISIBILITIES) {
         expect(

@@ -561,7 +561,13 @@ export function AppListingActionsMenu({
             <ModListingVisibilityModal
               target={
                 modVisibilityOpened
-                  ? { id: listing.id, slug: listing.slug, status: modStatus }
+                  ? {
+                      id: listing.id,
+                      slug: listing.slug,
+                      status: modStatus,
+                      // The typed kind (`kindData`), not the DTO's plain-string `kind`.
+                      kind: listing.kindData.kind,
+                    }
                   : null
               }
               onClose={modVisibilityModal.close}

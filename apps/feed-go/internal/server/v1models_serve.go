@@ -341,11 +341,15 @@ func (s *Server) v1ModelsDeps() *v1models.Deps {
 	return s.V1Models.Deps
 }
 
-// v1ListLenient is FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING (v1models.Config.ServeQueryEncoding): every
-// reader of the list query decodes it as the port does.
-func (s *Server) v1ListLenient() bool {
+// v1ListDecoding is FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING and FEED_GO_V1_MODELS_SERVE_QUERY_UTF8
+// (v1models.Config.ServeQueryEncoding, ServeQueryUTF8): every reader of the list query decodes it as
+// the port does.
+func (s *Server) v1ListDecoding() v1models.QueryDecoding {
 	d := s.v1ModelsDeps()
-	return d != nil && d.Config.ServeQueryEncoding
+	if d == nil {
+		return v1models.QueryDecoding{}
+	}
+	return v1models.QueryDecoding{Lenient: d.Config.ServeQueryEncoding, UTF8: d.Config.ServeQueryUTF8}
 }
 
 // notModified is Next's `fresh(req.headers, { etag })` for the answer c (v1models.Fresh, over the
@@ -418,7 +422,7 @@ func (s *Server) v1ModelsServeOnly(ctx context.Context, r *http.Request, detail,
 	if !listSession && v1models.HasSessionCookie(r.Header) {
 		return false, fallback.New("v1-models-session-cookie")
 	}
-	if etagCheckedWith(r, s.v1ListLenient()) {
+	if etagCheckedWith(r, s.v1ListDecoding()) {
 		return false, fallback.New("v1-models-etag")
 	}
 	return false, nil
@@ -427,18 +431,18 @@ func (s *Server) v1ModelsServeOnly(ctx context.Context, r *http.Request, detail,
 // v1ModelsHeadersUnknown: on the list, an `etag` query lets Node add X-Expires read from its
 // database, so the headers are not computed here and the shadow's response compare is `uncompared`.
 func (s *Server) v1ModelsHeadersUnknown(r *http.Request, detail bool) bool {
-	return !detail && etagCheckedWith(r, s.v1ListLenient())
+	return !detail && etagCheckedWith(r, s.v1ListDecoding())
 }
 
 // etagChecked is MixedAuthEndpoint's `!!req.query.etag && req.query.etag !== ""`: one empty value is
 // no check; a non-empty value, or the key repeated (an array, truthy), is.
 func etagChecked(r *http.Request) bool {
-	return etagCheckedWith(r, false)
+	return etagCheckedWith(r, v1models.QueryDecoding{})
 }
 
 // etagCheckedWith is etagChecked over the list query as the list reads it (v1models.ParseSearch).
-func etagCheckedWith(r *http.Request, lenient bool) bool {
-	params, err := v1models.ParseSearch(r.URL.RawQuery, lenient)
+func etagCheckedWith(r *http.Request, dec v1models.QueryDecoding) bool {
+	params, err := v1models.ParseSearch(r.URL.RawQuery, dec)
 	if err != nil {
 		return false
 	}

@@ -149,6 +149,22 @@ type V1Models struct {
 	// not a full-scope personal key, instead of handing it back (`bearer-key-uncacheable`). Needs
 	// FEED_GO_V1_IMAGES_SERVE_BEARER (Validate) and FEED_GO_BEARER_KEY_MISS_FILL (ValidateImagesOAuthKey).
 	ImagesServeOAuthKey bool
+	// SearchServeOAuthKey is FEED_GO_SEARCH_SERVE_OAUTH_KEY (default off): on the PUBLIC
+	// `/api/search/*` route only, an API key the app never caches (an OAuth client's key, an `Access`
+	// token) is read from the primary, as the app reads it on every request, and decided as the route's
+	// wrapper decides it under the app's REST_SCOPE_ENFORCE (server.searchResolve), instead of handing
+	// it back (`bearer-key-uncacheable`). It lives here, beside the v1 routes' OAuth switches, because it
+	// shares their prerequisites: REST_SCOPE_ENFORCE set (Validate) and FEED_GO_BEARER_KEY_MISS_FILL
+	// (ValidateSearchOAuthKey). Inert without FEED_GO_SEARCH_SERVE_CREDENTIAL (the route then reads no
+	// API key at all).
+	SearchServeOAuthKey bool
+	// SearchServeScopedKey is FEED_GO_SEARCH_SERVE_SCOPED_KEY (default off): on the PUBLIC
+	// `/api/search/*` route only, an API key the principal cache holds that is not a full-scope personal
+	// key (a scoped key, a `System` key, a `User` key holding Full plus another bit) is decided as the
+	// route's wrapper decides it under the app's REST_SCOPE_ENFORCE (server.searchResolve), instead of
+	// handing it back (`bearer-scoped-key`). It needs REST_SCOPE_ENFORCE set (Validate) and adds no
+	// primary read (so no miss fill and no eval-mode override). Inert without FEED_GO_SEARCH_SERVE_CREDENTIAL (the route then reads no API key).
+	SearchServeScopedKey bool
 	// AnswerUnknownKey is FEED_GO_V1_ANSWER_UNKNOWN_KEY (default off): on the PUBLIC `/api/v1/images`,
 	// `/api/v1/models` and `/api/v1/models/[id]` routes, an API key the primary has no ApiKey row for
 	// (FEED_GO_BEARER_KEY_MISS_FILL's read found none) is answered signed out with the credentialed
@@ -176,6 +192,10 @@ type V1Models struct {
 	SearchHost    string
 	SearchAPIKey  string
 	SearchTimeout time.Duration
+	// SearchAPIKeyNext is SEARCH_API_KEY_NEXT: SEARCH_API_KEY's value once the backend's master key
+	// is rotated. Set, the client uses whichever of the two the backend accepts
+	// (v1models.MeiliClient.SetNextAPIKey). Unset = SearchAPIKey only.
+	SearchAPIKeyNext string
 	// CircuitTripThreshold, CircuitWindow and CircuitCooldown are the Node app's search circuit
 	// settings (MEILI_CIRCUIT_TRIP_THRESHOLD, MEILI_CIRCUIT_WINDOW_SECONDS,
 	// MEILI_CIRCUIT_COOLDOWN_SECONDS); 0 (unset, or not a positive integer) = the Node app's default.
@@ -291,6 +311,12 @@ type V1Models struct {
 	// bodyless PUT, PATCH or DELETE as a GET (PublicEndpoint has no method gate) instead of handing it
 	// back (`method`). Inert without FEED_GO_V1_MODELS_ID_SERVE_METHODS, which decides every method.
 	IDServeOtherMethods bool
+	// IDServeOriginPreflight is FEED_GO_V1_MODELS_ID_SERVE_ORIGIN_PREFLIGHT (default off): `[id]` answers
+	// a preflight (OPTIONS, no Authorization) whose Origin the block-app allow-list does not accept with
+	// the preflight's 200 (withBlockScope passes it to PublicEndpoint) instead of handing it back
+	// (`method`). Needs FEED_GO_V1_MODELS_SERVE_ORIGIN, whose decision it reads (Validate); inert without
+	// FEED_GO_V1_MODELS_ID_SERVE_METHODS, which decides every method.
+	IDServeOriginPreflight bool
 	// ServeTagUnicode is FEED_GO_V1_MODELS_SERVE_TAG_UNICODE (default off): the list's `tag`
 	// blocked-name test is made with JS's lowercasing, so a non-ASCII tag or blocked name is answered
 	// instead of handed back (`v1-models-tag`). It reads nothing new.
@@ -312,6 +338,11 @@ type V1Models struct {
 	// FEED_GO_V1_MODELS_ID_ANSWER_ID (default off), `[id]` only: the path segment read as its schema
 	// reads it, a refused one answered with the app's 400 (`v1-models-id`). They read nothing.
 	ServeIDsNumber, ServeQueryEncoding, AnswerID bool
+	// ServeQueryUTF8 is FEED_GO_V1_MODELS_SERVE_QUERY_UTF8 (default off; needs
+	// FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING, Validate): escaped bytes in the list query that decode to
+	// invalid UTF-8 are read as URLSearchParams reads them (each maximal invalid subpart one U+FFFD)
+	// instead of handed back (`v1-models-query-utf8`). It reads nothing new.
+	ServeQueryUTF8 bool
 	// IDAnswerLagFlagged is FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED (default off; needs
 	// FEED_GO_V1_MODELS_ANSWER_NOT_FOUND), `[id]` only: a model the statement finds no row for whose lag
 	// flag is set is answered with Node's 404 too (Node reads the same replica without the flag) instead
@@ -357,12 +388,17 @@ func LoadV1Models() V1Models {
 		ImagesServeKeyNone:  boolEnv("FEED_GO_V1_IMAGES_SERVE_KEY_NONE", false),
 		ImagesServeKeyScope: boolEnv("FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE", false),
 		ImagesServeOAuthKey: boolEnv("FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY", false),
+		// Site search's keys the app never caches, decided under REST_SCOPE_ENFORCE.
+		SearchServeOAuthKey: boolEnv("FEED_GO_SEARCH_SERVE_OAUTH_KEY", false),
+		// Site search's cached keys short of a full-scope personal key, decided under REST_SCOPE_ENFORCE.
+		SearchServeScopedKey: boolEnv("FEED_GO_SEARCH_SERVE_SCOPED_KEY", false),
 		// API keys with no ApiKey row, answered signed out on the three public v1 routes.
 		AnswerUnknownKey:  boolEnv("FEED_GO_V1_ANSWER_UNKNOWN_KEY", false),
 		ParityImages:      boolEnv("FEED_GO_SERVE_PARITY_V1_IMAGES", false),
 		ServeQuery:        boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY", false),
 		SearchHost:        strings.TrimSpace(os.Getenv("SEARCH_HOST")),
 		SearchAPIKey:      os.Getenv("SEARCH_API_KEY"),
+		SearchAPIKeyNext:  os.Getenv("SEARCH_API_KEY_NEXT"),
 		SearchTimeout:     2500 * time.Millisecond,
 		ServeDataMiss:     boolEnv("FEED_GO_V1_MODELS_SERVE_DATA_MISS", false),
 		ServeTagsMiss:     boolEnv("FEED_GO_V1_MODELS_SERVE_TAGS_MISS", false),
@@ -389,6 +425,7 @@ func LoadV1Models() V1Models {
 		ServeUsernameMiss:       boolEnv("FEED_GO_V1_MODELS_SERVE_USERNAME_MISS", false),
 		OriginHosts:             boolEnv("FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS", false),
 		IDServeOtherMethods:     boolEnv("FEED_GO_V1_MODELS_ID_SERVE_OTHER_METHODS", false),
+		IDServeOriginPreflight:  boolEnv("FEED_GO_V1_MODELS_ID_SERVE_ORIGIN_PREFLIGHT", false),
 		ServeTagUnicode:         boolEnv("FEED_GO_V1_MODELS_SERVE_TAG_UNICODE", false),
 		// The list's answers to a query or cursor the app certainly refuses, with the app's own body.
 		AnswerMalformed: boolEnv("FEED_GO_V1_MODELS_ANSWER_MALFORMED", false),
@@ -400,6 +437,7 @@ func LoadV1Models() V1Models {
 		// Number()-spelled ids and lenient percent-decoding on the list; the `[id]` segment's schema.
 		ServeIDsNumber:     boolEnv("FEED_GO_V1_MODELS_SERVE_IDS_NUMBER", false),
 		ServeQueryEncoding: boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING", false),
+		ServeQueryUTF8:     boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY_UTF8", false),
 		AnswerID:           boolEnv("FEED_GO_V1_MODELS_ID_ANSWER_ID", false),
 		IDAnswerLagFlagged: boolEnv("FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED", false),
 
@@ -445,6 +483,12 @@ func LoadV1Models() V1Models {
 func (c V1Models) Validate(bearerAuth bool) error {
 	if c.OriginHosts && !c.ServeOrigin {
 		return errors.New("FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS is on without FEED_GO_V1_MODELS_SERVE_ORIGIN: GET /api/v1/models/[id] decides an Origin only with that switch, so it would decide no origin host")
+	}
+	if c.IDServeOriginPreflight && !c.ServeOrigin {
+		return errors.New("FEED_GO_V1_MODELS_ID_SERVE_ORIGIN_PREFLIGHT is on without FEED_GO_V1_MODELS_SERVE_ORIGIN: an OPTIONS /api/v1/models/[id] Origin is decided only with that switch's block-app allow-list, so it would answer nothing")
+	}
+	if c.ServeQueryUTF8 && !c.ServeQueryEncoding {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_QUERY_UTF8 is on without FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING: GET /api/v1/models reads invalid UTF-8 as the app does only on the lenient decoding that switch turns on, so it would decide nothing")
 	}
 	if c.Serve && c.FallbackURL == "" {
 		return errors.New("FEED_GO_SERVE_V1_MODELS is on without FEED_GO_V1_FALLBACK_URL: the public model routes need the Node app that serves /api/v1 for their fallbacks")
@@ -515,6 +559,12 @@ func (c V1Models) Validate(bearerAuth bool) error {
 			return errors.New(sw.name + " is on without FEED_GO_V1_IMAGES_SERVE_BEARER: GET /api/v1/images decides an API credential only with that switch, so it would decide none")
 		}
 	}
+	if c.SearchServeOAuthKey && !c.RestScopeEnforceSet {
+		return errors.New("FEED_GO_SEARCH_SERVE_OAUTH_KEY is on without REST_SCOPE_ENFORCE: site search answers an OAuth key signed out or as its user as the app's REST_SCOPE_ENFORCE decides it, so set it as the app's pods have it")
+	}
+	if c.SearchServeScopedKey && !c.RestScopeEnforceSet {
+		return errors.New("FEED_GO_SEARCH_SERVE_SCOPED_KEY is on without REST_SCOPE_ENFORCE: site search answers a scoped API key signed out or as its user as the app's REST_SCOPE_ENFORCE decides it, so set it as the app's pods have it")
+	}
 	if c.ImagesServeKeyScope && !c.RestScopeEnforceSet {
 		return errors.New("FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE is on without REST_SCOPE_ENFORCE: a key short of the images route's scope is answered as the app's REST_SCOPE_ENFORCE decides it, so set it as the app's pods have it")
 	}
@@ -565,6 +615,17 @@ func RestScopeEnforcement(v string) string {
 func (c V1Models) ValidateImagesOAuthKey(missFill bool) error {
 	if c.ImagesServeOAuthKey && !missFill {
 		return errors.New("FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY is on without FEED_GO_BEARER_KEY_MISS_FILL: an OAuth key is never in the principal cache, so its ApiKey row is read from the primary by the miss fill that switch turns on (never in eval mode)")
+	}
+	return nil
+}
+
+// ValidateSearchOAuthKey refuses FEED_GO_SEARCH_SERVE_OAUTH_KEY unless the principal-cache miss fill
+// is wired (missFill: FEED_GO_BEARER_KEY_MISS_FILL on, outside eval mode and a frozen clock): an OAuth
+// key is never cached, so without that primary read every one would still be handed back as a miss,
+// and the setting would claim what it cannot do.
+func (c V1Models) ValidateSearchOAuthKey(missFill bool) error {
+	if c.SearchServeOAuthKey && !missFill {
+		return errors.New("FEED_GO_SEARCH_SERVE_OAUTH_KEY is on without FEED_GO_BEARER_KEY_MISS_FILL: an OAuth key is never in the principal cache, so its ApiKey row is read from the primary by the miss fill that switch turns on (never in eval mode)")
 	}
 	return nil
 }

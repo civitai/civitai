@@ -145,6 +145,20 @@ describe('checkNotifications', () => {
 
     await check(site);
 
-    expect(countReviews).toHaveBeenCalledWith({ userId: 7, levels });
+    expect(countReviews).toHaveBeenCalledWith({
+      userId: 7,
+      levels,
+      views: { asOwner: true, asModerator: false },
+    });
+  });
+
+  it('counts pending reviews as a moderator for a moderator session', async () => {
+    countBoxes.mockResolvedValue(0);
+
+    await check({ isModerator: true });
+
+    expect(countReviews).toHaveBeenCalledWith(
+      expect.objectContaining({ views: { asOwner: true, asModerator: true } })
+    );
   });
 });

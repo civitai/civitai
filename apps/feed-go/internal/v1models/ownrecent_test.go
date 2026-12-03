@@ -32,7 +32,7 @@ func tailAfterCursorID(t *testing.T, text string) string {
 }
 
 func TestRawQueryFavoritesRecentlyAdded(t *testing.T) {
-	base := RawInput{Archived: true, Sort: SortRecentlyAdded, BrowsingLevel: 1, ViewerID: 42, Take: 2,
+	base := RawInput{IncludeWithheld: true, Archived: true, Sort: SortRecentlyAdded, BrowsingLevel: 1, ViewerID: 42, Take: 2,
 		CollectionID: 77, CollectionViewerID: 42}
 
 	// With a cursor: the join (its own args first, as the FROM binds before the WHERE), the inclusive

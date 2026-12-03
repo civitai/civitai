@@ -73,6 +73,10 @@ import { isMediaHost } from '~/shared/utils/media-host';
 import { toOriginalEdgeUrl } from '~/client-utils/edge-url';
 import { isCivitaiSiteUrl } from '~/utils/civitai-url';
 import { env } from '~/env/client';
+import {
+  UNMARKED_SOURCE_IMAGE_HINT,
+  UNMARKED_SOURCE_IMAGES_HINT,
+} from '~/shared/constants/mature-source.constants';
 
 type AspectRatio = `${number}:${number}`;
 
@@ -873,6 +877,11 @@ export function SourceImageUploadMultiple({
   // TODO - better error messaging
 
   const imagesMissingMetadataCount = previewImages.filter((x) => missingAiMetadata[x.url]).length;
+  const missingMetadataAlert = imagesMissingMetadataCount > 0 && (
+    <Alert color="yellow">
+      {imagesMissingMetadataCount > 1 ? UNMARKED_SOURCE_IMAGES_HINT : UNMARKED_SOURCE_IMAGE_HINT}
+    </Alert>
+  );
   const _error = initialError ?? error;
 
   // Starts a queued card. Every update finds the card by id: two cards can share a url.
@@ -1771,12 +1780,7 @@ export function SourceImageUploadMultiple({
           {_error && <Alert color="red">{_error}</Alert>}
           {unreadablePickAlert}
           {signInAlert}
-          {imagesMissingMetadataCount > 0 && (
-            <Alert color="yellow" title="We couldn't detect valid metadata in one or more images.">
-              Outputs based on these images must be PG, PG-13, or they will be blocked and you will
-              not be refunded.
-            </Alert>
-          )}
+          {missingMetadataAlert}
         </div>
       ) : isSingleMode ? (
         <div className="flex w-full flex-col gap-2" id={id}>
@@ -1784,12 +1788,7 @@ export function SourceImageUploadMultiple({
           {_error && <Alert color="red">{_error}</Alert>}
           {unreadablePickAlert}
           {signInAlert}
-          {imagesMissingMetadataCount > 0 && (
-            <Alert color="yellow" title="We couldn't detect valid metadata in this image.">
-              Outputs based on this image must be PG, PG-13, or they will be blocked and you will
-              not be refunded.
-            </Alert>
-          )}
+          {missingMetadataAlert}
         </div>
       ) : (
         <div className="flex flex-col gap-3" id={id}>
@@ -1798,18 +1797,7 @@ export function SourceImageUploadMultiple({
           {_error && <Alert color="red">{_error}</Alert>}
           {unreadablePickAlert}
           {signInAlert}
-          {imagesMissingMetadataCount > 0 && (
-            <Alert
-              color="yellow"
-              title={`We couldn't detect valid metadata in ${
-                imagesMissingMetadataCount > 1 ? 'these images' : 'this image'
-              }.`}
-            >
-              {`Outputs based on ${
-                imagesMissingMetadataCount > 1 ? 'these images' : 'this image'
-              } must be PG, PG-13, or they will be blocked and you will not be refunded.`}
-            </Alert>
-          )}
+          {missingMetadataAlert}
         </div>
       )}
     </Provider>

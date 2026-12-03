@@ -443,12 +443,28 @@ describe('self-hosted runner gate', () => {
       event: { pull_request: { ...github.event.pull_request, labels: [{ name: 'full-ci' }] } },
     };
   };
+  // The unit shards never run on a pull_request event, labelled or not: the `full-ci` label runs
+  // them through full-ci.yml's dispatch, once (lint.yml header). The dispatch cases are the
+  // positive control: the same evaluation that reads false for every PR reads true there.
   it.each([
-    ['a same-repo', repo, true],
-    ['a fork', 'someone/civitai', false],
-    ['a deleted fork', null, false],
-  ] as const)('unit runs on %s pull_request labelled full-ci: %s', (_label, headRepo, expected) => {
-    expect(evaluate(String(unitJob.if), { github: labelled(headRepo), vars: {} })).toBe(expected);
+    ['a same-repo', repo],
+    ['a fork', 'someone/civitai'],
+    ['a deleted fork', null],
+  ] as const)('unit does not run on %s pull_request labelled full-ci', (_label, headRepo) => {
+    expect(evaluate(String(unitJob.if), { github: labelled(headRepo), vars: {} })).toBe(false);
+    expect(evaluate(String(unitJob.if), { github: pr(headRepo), vars: {} })).toBe(false);
+  });
+  it.each<[string, Record<string, string>]>([
+    ['the full-ci dispatch', { only: 'all', skip_passed: 'true' }],
+    ['the batch dispatch', { only: 'unit' }],
+    ['a one-shard dispatch', { only: 'unit-3' }],
+  ])('unit runs on %s', (_label, inputs) => {
+    const github = { repository: repo, event_name: 'workflow_dispatch', event: {} };
+    expect(evaluate(String(unitJob.if), { github, vars: {}, inputs })).toBe(true);
+  });
+  it('unit does not run on a push', () => {
+    const github = { repository: repo, event_name: 'push', event: {} };
+    expect(evaluate(String(unitJob.if), { github, vars: {} })).toBe(false);
   });
 
   const off = { CIVITAI_DC_OFF: 'true' };
@@ -529,4 +545,46 @@ describe('self-hosted runner gate', () => {
       }
     }
   );
+
+  // BURST: `max-parallel` on the dispatched shard matrices, evaluated (not just read): the bot's
+  // batch dispatch on `main` runs every shard at once (its wall time is the batch contract), every
+  // other dispatch half of them. The mutants show the evaluation notices a broken batch arm.
+  describe('max-parallel on the lint.yml shard matrices', () => {
+    const lintJobs = (workflows.find((w) => w.file === 'lint.yml')?.doc.jobs ?? {}) as Record<
+      string,
+      { strategy?: { 'max-parallel'?: unknown } }
+    >;
+    const expr = (id: string) => String(lintJobs[id]?.strategy?.['max-parallel'] ?? '');
+    const ctx = (actor: string, ref: string, only: string) => ({
+      github: { repository: repo, event_name: 'workflow_dispatch', actor, ref, event: {} },
+      vars: {},
+      inputs: { only },
+    });
+    const BOT = 'github-actions[bot]';
+    const cases: Array<[string, ReturnType<typeof ctx>, number, number]> = [
+      ['the main batch (bot, only=unit, main)', ctx(BOT, 'refs/heads/main', 'unit'), 6, 3],
+      ['a full-ci dispatch (bot, only=all, PR branch)', ctx(BOT, 'refs/heads/some-pr', 'all'), 3, 2],
+      ['a hand dispatch of only=unit on main', ctx('someone', 'refs/heads/main', 'unit'), 3, 2],
+      ['a hand dispatch on a branch', ctx('someone', 'refs/heads/x', 'all'), 3, 2],
+      ['the bot, only=unit, not main', ctx(BOT, 'refs/heads/x', 'unit'), 3, 2],
+    ];
+
+    it.each(cases)('%s: unit %i, component %i', (_label, c, unitN, componentN) => {
+      expect(evaluate(expr('unit'), c)).toBe(unitN);
+      expect(evaluate(expr('component'), c)).toBe(componentN);
+    });
+
+    // Positive control on the instrument: each broken batch arm evaluates to the capped value for
+    // the batch, which the case above would reject.
+    it.each([
+      ['the ref check pointed elsewhere', (e: string) => e.replace("'refs/heads/main'", "'refs/heads/master'")],
+      ['the actor check pointed elsewhere', (e: string) => e.replace("'github-actions[bot]'", "'someone-else'")],
+      ['the arms swapped', (e: string) => e.replace('&& 6 || 3', '&& 3 || 6')],
+    ])('a mutant with %s reads differently for the main batch', (_label, mutate) => {
+      const batch = cases[0][1];
+      const mutant = mutate(expr('unit'));
+      expect(mutant).not.toBe(expr('unit'));
+      expect(evaluate(mutant, batch)).not.toBe(6);
+    });
+  });
 });

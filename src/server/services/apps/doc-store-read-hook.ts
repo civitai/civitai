@@ -3,27 +3,10 @@
 // apps/storage-hook-runner/README.md "Read hooks", wire contract `ReadRequest` in its
 // `src/contract.ts`).
 //
-// WHERE IT RUNS (`doc-store-api.ts`, `run()`): between the store read and `presentDocs`, for the
-// three viewer reads only: `get` (and `@me`, which is a get at the derived key), `getMany` and
-// `list`. ONE runner call per page: a get is a page of one, a batch get or a list page up to 100.
-// The store read before it has already applied serve-time migration, content levels, moderation
-// hiding and private-media redaction, so the hook only ever sees what this viewer could have been
-// served without it.
-//
-// WHAT IT DOES NOT RUN ON (the hook shapes VIEWER reads, nothing else): a write's echo, the write
-// path's `before` read (`readBefore` in `doc-store-hook.ts`: a permission hook decides on the
-// STORED body), moderator views, the report API, the rater, maintenance, migrations, backfills,
-// purges, `exportMyAppRecords`, `shared-item-key`, and the app-data shadow (skipped for a
-// read-hooked collection: it would compare the transformed page against untransformed streams).
-// Nor on the readers that serve documents WITHOUT the site: the registry adapter's private,
-// import, level and per-viewer streams, the registry export, and app-data-go behind them. Those
-// are refused by `manifestDeclaresReadHook` (`block-storage.constants.ts`, the raw approved
-// manifest): a stream of a read-hooked collection ends `read_hooked` and carries none of its
-// documents (`private-feed.ts`, `level-feed.ts`, `viewer-feed.ts`), the export resolves no such
-// collection (`doc-streams.ts`), and the block-token mint stops pointing the SDK at app-data-go
-// for an app with any `readHook` (`resolveAppDataInit`, `app-data-writes-routing.ts`).
-// `__tests__/doc-store-read-hook.ledger.test.ts` pins every call site of a document-store read,
-// each with which of these it is.
+// The hook runs on the site's viewer reads (`get`, `@me`, `getMany`, `list`), one runner call
+// per page. `__tests__/doc-store-read-hook.ledger.test.ts` is the single list of document-store
+// read sites and, for each, whether it runs the hook, refuses a read-hooked collection, or never
+// serves a viewer.
 //
 // WHAT IT GUARANTEES:
 //   - FAIL CLOSED. A runner that is unconfigured, unreachable, slower than the client timeout,
@@ -60,14 +43,12 @@
 //     document, so they still reveal that a key the hook hides exists. A read hook shapes what a
 //     read serves; it is not an access-control boundary.
 //
-// TURN-ON PRECONDITION: the `readHooks` storage switch must not be switched on before the read
-// runner is configured (`STORAGE_HOOK_READ_RUNNER_URL` + `STORAGE_HOOK_READ_RUNNER_SECRET`) on
-// every pod that serves the storage route: until then every read of a read-hooked collection there
-// answers 503. Each process publishes `civitai_app_block_storage_read_hook_runner_configured` (1/0,
-// evaluated on every scrape by /api/metrics, `refreshReadHookRunnerConfigured` below); the switch
-// waits for that gauge to read 1 on every pod that serves the storage route (ask an infra owner
-// which pools those are). A pod that does not serve the route reads 0 by design; a read of a
-// read-hooked collection that reaches one anyway fails closed (503).
+// STANDING INVARIANT: the read runner (`STORAGE_HOOK_READ_RUNNER_URL` +
+// `STORAGE_HOOK_READ_RUNNER_SECRET`) must stay configured on every pod that serves the storage
+// route; until it is, every read of a read-hooked collection there answers 503. Each process
+// publishes `civitai_app_block_storage_read_hook_runner_configured` (1/0, evaluated on every scrape
+// by /api/metrics, `refreshReadHookRunnerConfigured` below). A pod that does not serve the route
+// reads 0 by design; a read of a read-hooked collection that reaches one anyway fails closed (503).
 import type { Registry } from 'prom-client';
 import { logToAxiom } from '~/server/logging/client';
 import {
@@ -96,6 +77,7 @@ import {
   type HookRunnerConfig,
 } from '~/server/services/apps/doc-store-hook';
 import {
+  isObject,
   jsonEqual,
   validateDocAgainstCollectionSchema,
 } from '~/server/services/apps/doc-store-schema';
@@ -140,13 +122,11 @@ export function clampReadHookTimeoutMs(ms: number | undefined): number {
 }
 
 /**
- * The client's HTTP timeout for one read page. The runner's backstop for a page is
- * `readBudgetMs` (`timeoutMs` + 0.25 ms per document + 0.2 ms per KiB + 30 ms) + 100 ms from
- * dispatch; before dispatch the call can queue, and the request thread parses the body; then the
- * network. So: `timeoutMs` + 1 ms per document + 0.3 ms per KiB + 30 + 100 (backstop) + 250 (queue)
- * + 100 (network). Shorter turns a slow but healthy
- * page into `hook_unavailable`; a page queued behind another app's slowest page can still meet it,
- * and is refused (fail closed), never served unhooked.
+ * The client's HTTP timeout for one read page: the hook's own timeout plus every allowance the
+ * runner's backstop grants the page (per document, per KiB, setup), plus margins for the call
+ * queuing before dispatch and for the network. The client must outwait the runner's backstop, or
+ * it would give up on a page the runner is still entitled to finish: a timeout shorter than this
+ * refuses a slow but healthy page as `hook_unavailable` (fail closed, never served unhooked).
  */
 export function readHookClientTimeoutMs(
   timeoutMs: number | undefined,
@@ -230,9 +210,6 @@ type PageAnswer =
   | { kind: 'fault'; outcome: StorageReadHookCallOutcome }
   | { kind: 'unavailable'; why: string };
 
-const isObj = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v);
-
 const DOC_CAUSES: ReadonlySet<unknown> = new Set(['error', 'invalid_result']);
 
 /**
@@ -240,7 +217,7 @@ const DOC_CAUSES: ReadonlySet<unknown> = new Set(['error', 'invalid_result']);
  * document, in order, each echoing its key. Anything else is not an answer (fail closed).
  */
 export function readPageResult(result: unknown, sent: readonly { key: string }[]): PageAnswer {
-  if (!isObj(result)) return { kind: 'unavailable', why: 'result is not an object' };
+  if (!isObject(result)) return { kind: 'unavailable', why: 'result is not an object' };
   if (result.kind === 'fault') {
     const outcome = typeof result.cause === 'string' ? PAGE_FAULTS[result.cause] : undefined;
     return outcome
@@ -255,10 +232,10 @@ export function readPageResult(result: unknown, sent: readonly { key: string }[]
   const docs: DocAnswer[] = [];
   for (let i = 0; i < sent.length; i++) {
     const d: unknown = result.docs[i];
-    if (!isObj(d) || d.key !== sent[i].key)
+    if (!isObject(d) || d.key !== sent[i].key)
       return { kind: 'unavailable', why: 'page key mismatch' };
     const keys = Object.keys(d).sort().join(',');
-    if (keys === 'body,key' && isObj(d.body)) {
+    if (keys === 'body,key' && isObject(d.body)) {
       docs.push({ kind: 'body', body: d.body });
     } else if (
       d.hide === true &&

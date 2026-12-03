@@ -1,4 +1,5 @@
 import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
+import { WITHHELD_RULE_TABLES_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'fs';
 import path from 'path';
@@ -120,6 +121,7 @@ beforeAll(async () => {
     ${postModelTablesSql};
     CREATE TABLE "Report" (id serial PRIMARY KEY, status text NOT NULL DEFAULT 'Pending');
   `);
+  await db.exec(WITHHELD_RULE_TABLES_SQL);
   await db.exec(childSafetyCaseTablesSql);
   const triggers = readFileSync(
     path.resolve(

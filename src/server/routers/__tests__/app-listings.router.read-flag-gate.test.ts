@@ -31,7 +31,9 @@ const {
   mockGetListingCard,
   mockListAppListingReviews,
   mockGetHidden,
+  mockResolveStoreVisibleListingRef,
 } = vi.hoisted(() => ({
+  mockResolveStoreVisibleListingRef: vi.fn(),
   mockListStoreListingsBySlugs: vi.fn(),
   mockGetHidden: vi.fn(),
   mockResolveStoreVisibilityScope: vi.fn(),
@@ -59,6 +61,7 @@ vi.mock('~/server/services/blocks/app-listing.service', () => ({
   getListingDetail: (...a: unknown[]) => mockGetListingDetail(...a),
   getListingCard: (...a: unknown[]) => mockGetListingCard(...a),
   getListingHiddenByBrowsingLevel: (...a: unknown[]) => mockGetHidden(...a),
+  resolveStoreVisibleListingRef: (...a: unknown[]) => mockResolveStoreVisibleListingRef(...a),
 }));
 vi.mock('~/server/services/blocks/app-listing-review.service', () => ({
   listAppListingReviews: (...a: unknown[]) => mockListAppListingReviews(...a),
@@ -231,6 +234,38 @@ describe('appListings.getAppDetail — scope gate', () => {
       expect.anything(),
       expect.objectContaining({ scope: 'public-external' })
     );
+  });
+});
+
+describe('appListings.getPublishedSource / getPublishedSourceDownload — the store detail’s gate', () => {
+  // The source view is readable exactly where the store detail is: the same scope, floor, host and
+  // browsing level reach `resolveStoreVisibleListingRef`, and a listing it hides is NOT_FOUND.
+  beforeEach(() => {
+    mockResolveStoreVisibleListingRef.mockReset();
+    mockResolveStoreVisibleListingRef.mockResolvedValue(null);
+  });
+  const notPublic = { code: 'NOT_FOUND', message: "This app's source is not public." };
+
+  it('anonymous (none): NOT_FOUND, the gate not even consulted', async () => {
+    const caller = appListingsRouter.createCaller(fakeCtx(undefined) as never);
+    await expect(caller.getPublishedSource({ slug: 'foo' })).rejects.toMatchObject(notPublic);
+    await expect(caller.getPublishedSourceDownload({ slug: 'foo' })).rejects.toMatchObject(
+      notPublic
+    );
+    expect(mockResolveStoreVisibleListingRef).not.toHaveBeenCalled();
+  });
+
+  it('moderator (full): the detail gate is asked with the request’s scope, and a hidden listing is NOT_FOUND', async () => {
+    const caller = appListingsRouter.createCaller(fakeCtx(modUser) as never);
+    await expect(caller.getPublishedSource({ slug: 'foo' })).rejects.toMatchObject(notPublic);
+    await expect(caller.getPublishedSourceDownload({ slug: 'foo' })).rejects.toMatchObject(
+      notPublic
+    );
+    expect(mockResolveStoreVisibleListingRef).toHaveBeenCalledTimes(2);
+    for (const [input, opts] of mockResolveStoreVisibleListingRef.mock.calls) {
+      expect(input).toEqual({ slug: 'foo' });
+      expect(opts).toMatchObject({ scope: 'full', floor: 'public', redCapable: false });
+    }
   });
 });
 

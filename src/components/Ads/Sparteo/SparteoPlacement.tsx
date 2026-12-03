@@ -39,10 +39,6 @@ export function SparteoPlacement({
         // The placement class stays off the support-us fallback, so the tag never fills it.
         adClassName={clsx(
           'civ-p rounded-md bg-[var(--civ-p-bg,theme(colors.gray.1))] dark:bg-[var(--civ-p-bg,theme(colors.dark.6))]',
-          // Sparteo's wrapper adds its own min-height, margin and padding (inline, hence the `!`),
-          // as if nothing reserved the space; this box already does. The negative margin lets its
-          // 16px brand label hang below a full-height ad instead of growing the box.
-          '[&>div]:!m-0 [&>div]:!-mb-[16px] [&>div]:!min-h-0 [&>div]:!p-0',
           placementClassName
         )}
         className={className}

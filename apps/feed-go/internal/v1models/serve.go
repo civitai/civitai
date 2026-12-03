@@ -102,7 +102,7 @@ func ServeDetail(ctx context.Context, d *Deps, req DetailRequest) (*Answer, erro
 	}
 	res, err := d.getModelsWithVersions(ctx, withVersionsInput{
 		raw: RawInput{
-			IDs: []int{id}, Sort: SortHighestRated, Archived: true, Period: "AllTime", PeriodMode: "published",
+			IDs: []int{id}, Sort: SortHighestRated, Archived: true, IncludeWithheld: true, Period: "AllTime", PeriodMode: "published",
 			BrowsingLevel: level, misses: d.misses(req.Serving),
 		},
 		ignoreAddons: true,
@@ -387,6 +387,7 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 	}
 	if req.Viewer != nil {
 		raw.ViewerID = req.Viewer.ID
+		raw.NoOwnerView = req.Viewer.NoOwnerView
 	}
 	own.apply(&raw)
 	if text == nil {

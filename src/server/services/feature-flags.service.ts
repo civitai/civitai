@@ -406,6 +406,7 @@ const featureFlags = createFeatureFlags({
   ernieTraining: { availability: ['mod'], fliptKey: 'ernie-training' },
   hidreamO1Training: { availability: ['mod'], fliptKey: 'hidream-o1-training' },
   qwen21Training: { availability: ['mod'], fliptKey: 'qwen21-training' },
+  fibo2Training: { availability: ['mod'], fliptKey: 'fibo2-training' },
   mingTraining: { availability: ['mod'], fliptKey: 'ming-training' },
   yue2Training: { availability: ['mod'], fliptKey: 'yue2-training' },
   animaTraining: { availability: ['mod'], fliptKey: 'anima-training' },
@@ -521,6 +522,8 @@ const featureFlags = createFeatureFlags({
   // Search by uploaded image: drop or pick a file in image search. Checked on top of `moreLikeThis`
   // and never wider than it. Dark for everyone, mods included, until Flipt turns it on.
   imageSearchUpload: { availability: [], fliptKey: 'image-search-upload' },
+  // Is this AI? watermark check. Not public until afterWatermarkCheck deletes the upload.
+  isThisAiWatermark: { availability: [], fliptKey: 'is-this-ai-watermark' },
   // Newest matches in the feed search's sort menu. Dark: Flipt is its only switch.
   imageSearchNewestSort: { availability: [], fliptKey: 'image-search-newest-sort' },
   // Article search (/search/articles, the header and the quick-search dropdown) answers from the

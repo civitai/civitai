@@ -12,8 +12,9 @@ vi.mock('~/components/HatTurf/useHatTurfFeedPlayer', () => ({
 }));
 vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => ({ id: 1 }) }));
 // Providers the harness does not mount, which throw rather than default.
+const showNsfw = vi.hoisted(() => ({ value: true }));
 vi.mock('~/components/Filters/useSortAvailability', () => ({
-  useSortAvailability: () => ({ isModerator: false, canViewNsfw: true, showNsfw: true }),
+  useSortAvailability: () => ({ isModerator: false, canViewNsfw: true, showNsfw: showNsfw.value }),
 }));
 vi.mock('~/hooks/useIsClient', () => ({ default: () => true }));
 vi.mock('~/hooks/useDomainColor', () => ({ useDomainColor: () => 'blue' }));
@@ -32,20 +33,42 @@ vi.mock('~/hooks/useIsMobile', async (importOriginal) => ({
 }));
 
 const PLAYER = { event: 'e', teams: ['Blue', 'Green', 'Pink', 'Yellow'] };
-const render = () =>
-  renderWithProviders(
-    <FiltersProvider>
-      <SortFilter type="images" />
-      <MediaFiltersDropdown filterType="images" isFeed />
-    </FiltersProvider>
-  );
+const feed = () => (
+  <FiltersProvider>
+    <SortFilter type="images" />
+    <MediaFiltersDropdown filterType="images" isFeed />
+  </FiltersProvider>
+);
+const render = () => renderWithProviders(feed());
 const openSort = () => page.getByRole('button', { name: /Most Reactions|hats/ }).click();
 const openFilters = () => page.getByRole('button', { name: 'Filters', exact: true }).click();
 
 beforeEach(() => {
   player.value = null;
+  showNsfw.value = true;
   // The filter store persists; each test starts from the defaults.
   localStorage.clear();
+});
+
+const WITHHELD_NOTE = 'Newest needs mature content turned on. Showing Most Reactions instead.';
+
+describe('the sort menu on a withheld Newest', () => {
+  test('says why Most Reactions is served, and not once a Hat Turf sort is picked', async () => {
+    player.value = PLAYER;
+    const view = await render();
+    await openSort();
+    await page.getByRole('menuitem', { name: 'Newest' }).click();
+    await expect.element(page.getByRole('button', { name: 'Newest' })).toBeInTheDocument();
+    // Mature content turned off with Newest still saved.
+    showNsfw.value = false;
+    await view.rerender(feed());
+    await openSort();
+    await expect.element(page.getByText(WITHHELD_NOTE)).toBeInTheDocument();
+    await page.getByRole('menuitem', { name: 'Most hats' }).click();
+    await page.getByRole('button', { name: 'Most hats' }).click();
+    await expect.element(page.getByRole('menuitem', { name: 'Fewest hats' })).toBeInTheDocument();
+    expect(page.getByText(WITHHELD_NOTE).query()).toBeNull();
+  });
 });
 
 describe('Hat Turf in the image feed filters', () => {

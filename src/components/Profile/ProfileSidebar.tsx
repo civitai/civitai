@@ -57,6 +57,10 @@ import { CopyButton } from '~/components/CopyButton/CopyButton';
 import { AlertWithIcon } from '../AlertWithIcon/AlertWithIcon';
 import type { PrivacySettingsSchema } from '~/server/schema/user-profile.schema';
 import type { SidebarBackgroundCosmetic } from '~/server/selectors/cosmetic.selector';
+import {
+  decorationFrameOverhang,
+  shownDecorationFrame,
+} from '~/components/UserAvatar/decoration-frame.util';
 import { RenderHtml } from '~/components/RenderHtml/RenderHtml';
 import { openUserProfileEditModal } from '~/components/Dialog/triggers/user-profile-edit';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
@@ -312,19 +316,25 @@ export function ProfileSidebar({ username, className }: { username: string; clas
     </AlertWithIcon>
   );
 
-  // The sidebar scrolls, so it clips a showcase hat reaching above the avatar unless it makes room.
+  // The sidebar scrolls, so it clips a showcase hat or a large frame reaching above the avatar
+  // unless it makes room.
   const hatRoom =
     showEventCosmetics && isShowcaseHatShowing(user.showcaseHat)
       ? avatarHatOverhang(user.showcaseHat, avatarSize)
       : 0;
-  // Redesign: a hat gets just enough room for itself and its drop shadow, never less than the
-  // no-hat padding. Never undefined: dropping the inline padding-top beside a `var()` padding
-  // shorthand leaves padding-top at 0, clipping the avatar once the hat goes.
-  const hatPaddingTop = !hatRoom
+  const frame = redesign
+    ? shownDecorationFrame({ ...user, cosmetics: equippedCosmetics })
+    : undefined;
+  const frameRoom = frame ? decorationFrameOverhang(avatarSize, frame) : 0;
+  const avatarRoom = Math.max(hatRoom, frameRoom);
+  // Redesign: a hat or frame gets just enough room for itself and a hat's drop shadow, never less
+  // than the plain padding. Never undefined: dropping the inline padding-top beside a `var()`
+  // padding shorthand leaves padding-top at 0, clipping the avatar once the hat goes.
+  const avatarPaddingTop = !avatarRoom
     ? 'md'
     : redesign
-    ? `max(var(--mantine-spacing-md), ${hatRoom + 4}px)`
-    : `calc(var(--mantine-spacing-md) + ${hatRoom}px)`;
+    ? `max(var(--mantine-spacing-md), ${avatarRoom + 4}px)`
+    : `calc(var(--mantine-spacing-md) + ${avatarRoom}px)`;
 
   const avatar = (
     <UserAvatar
@@ -406,7 +416,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       className={clsx(className, redesign && 'isolate')}
       gap={sizeOpts.spacing}
       p="md"
-      pt={hatPaddingTop ?? constants.profile.sidebarAvatarTop}
+      pt={avatarPaddingTop ?? constants.profile.sidebarAvatarTop}
       pos={redesign ? 'relative' : undefined}
       data-profile-redesign={redesign || undefined}
     >

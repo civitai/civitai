@@ -58,7 +58,9 @@ vi.mock('~/server/redis/crucible-elo.redis', async (importOriginal) => ({
 // post.service and image.service import each other: loaded first, post.service binds to the mocked
 // image.service rather than the original that image.service's own factory is still loading.
 await import('~/server/services/post.service');
-const { takeDownCrucible, cancelCrucible } = await import('~/server/services/crucible.service');
+const { takeDownCrucible, cancelCrucible, withdrawCrucibleEntry } = await import(
+  '~/server/services/crucible.service'
+);
 
 let db: PGlite;
 const sqlOf = (strings: TemplateStringsArray, values: unknown[]) => Prisma.sql(strings, ...values);
@@ -84,7 +86,8 @@ beforeAll(async () => {
     CREATE TABLE "Crucible"(id int PRIMARY KEY, status "CrucibleStatus", "endAt" timestamp(3),
       "takenDownAt" timestamp(3), "takenDownById" int, "takedownReason" text,
       "takedownRefundsCreator" boolean NOT NULL DEFAULT false);
-    CREATE TABLE "CrucibleEntry"(id int PRIMARY KEY, "crucibleId" int, "imageId" int);
+    CREATE TABLE "CrucibleEntry"(id int PRIMARY KEY, "crucibleId" int, "imageId" int,
+      "userId" int DEFAULT 1);
     CREATE TABLE "Image"(id int PRIMARY KEY, "postId" int);
     CREATE TABLE "Post"(id int PRIMARY KEY, "publishedAt" timestamp(3), metadata jsonb,
       "userId" int DEFAULT 1);
@@ -114,6 +117,11 @@ beforeEach(async () => {
       (13, now() + interval '1 day', '{"${CRUCIBLE_ENTRY_DRAFT_METADATA_KEY}": true}');
     INSERT INTO "Image" VALUES (100, 10), (101, 11), (102, 12), (103, 13);
     INSERT INTO "CrucibleEntry" VALUES (1, 1, 100), (2, 1, 101), (3, 1, 102), (4, 4, 103);
+    -- Another entrant's post, scheduled for crucible 4's end like the one it withdraws.
+    INSERT INTO "Post"(id, "publishedAt", metadata, "userId") VALUES
+      (14, now() + interval '1 day', '{"${CRUCIBLE_ENTRY_DRAFT_METADATA_KEY}": true}', 2);
+    INSERT INTO "Image" VALUES (104, 14);
+    INSERT INTO "CrucibleEntry" VALUES (5, 4, 104, 2);
   `);
   dbMock.dbWrite.$queryRaw.mockImplementation((async (strings: TemplateStringsArray, ...values) => {
     const sql = sqlOf(strings, values);
@@ -126,6 +134,32 @@ beforeEach(async () => {
     const sql = sqlOf(strings, values);
     return (await db.query(sql.text, sql.values)).affectedRows ?? 0;
   }) as never);
+  dbMock.dbWrite.crucibleEntry.findUnique.mockImplementation(
+    (async ({ where }: { where: { id: number } }) =>
+      (
+        await db.query(
+          `SELECT "crucibleId", "userId", "imageId" FROM "CrucibleEntry" WHERE id = $1`,
+          [where.id]
+        )
+      ).rows[0] ?? null) as never
+  );
+  // Runs the withdraw's statements on the same database; its row lock is not under test here.
+  dbMock.dbWrite.$transaction.mockImplementation((async (fn: (tx: unknown) => unknown) =>
+    fn({
+      $queryRaw: async () => [{ id: 1 }],
+      crucibleEntry: {
+        updateMany: async ({ where }: { where: { id: number; userId: number } }) => ({
+          count:
+            (
+              await db.query(
+                `UPDATE "CrucibleEntry" SET "imageId" = NULL
+                 WHERE id = $1 AND "userId" = $2 AND "imageId" IS NOT NULL`,
+                [where.id, where.userId]
+              )
+            ).affectedRows ?? 0,
+        }),
+      },
+    })) as never);
   dbMock.dbWrite.image.findMany.mockImplementation(
     (async ({ where }: { where: { postId: { in: number[] } } }) =>
       (
@@ -275,5 +309,34 @@ describe('a cancel racing a takedown', () => {
       `SELECT "publishedAt" FROM "Post" WHERE id = 13`
     );
     expect(rows[0].publishedAt!.getTime()).toBeGreaterThan(Date.now());
+  });
+});
+
+describe("a withdrawn entry's post", () => {
+  const publishedAt = async (id: number) =>
+    (
+      await db.query<{ publishedAt: Date | null }>(
+        `SELECT "publishedAt" FROM "Post" WHERE id = $1`,
+        [id]
+      )
+    ).rows[0].publishedAt;
+
+  it("goes back to the entrant's drafts, out of search", async () => {
+    await withdrawCrucibleEntry({ entryId: 5, userId: 2 });
+
+    expect(await publishedAt(14)).toBeNull();
+    expect(queueImageSearchIndexUpdate).toHaveBeenCalledWith({ ids: [104], action: 'Delete' });
+    // The other entries' posts stay scheduled.
+    expect((await publishedAt(13))!.getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it('stays a draft when the crucible is cancelled', async () => {
+    await withdrawCrucibleEntry({ entryId: 5, userId: 2 });
+    dbMock.dbWrite.crucible.updateMany.mockResolvedValue({ count: 1 } as never);
+
+    await cancelCrucible({ id: 4, userId: 1, isModerator: true });
+
+    expect(await publishedAt(14)).toBeNull();
+    expect((await publishedAt(13))!.getTime()).toBeLessThanOrEqual(Date.now());
   });
 });

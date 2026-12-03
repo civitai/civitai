@@ -752,6 +752,26 @@ var RequestOutcomes = []string{"served", "served_empty", "served_cached", "fallb
 // (RequestFallbackReasons); every other reason is endpoint-specific and stays lazy.
 var computeFallbackReasons = []string{"deadline", "canceled", "panic"}
 
+// keyStateFallbackReasons are, per public route, the hand-back reasons seeded at 0 for mode serve that
+// the request alone does not decide (so not RequestFallbackReasons, nor the request-determined class an
+// external consumer subtracts): an API key's scope, which is key state, decides them. On
+// image.getInfinite, a malformed envelope on the refused-Origin path with a scoped key
+// (originKeyEnvelope, FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS), and the same shape on model.getAll
+// (FEED_GO_GETALL_SERVE_CREDENTIAL): seeded so the switch's first such hand-back is an increase from 0.
+var keyStateFallbackReasons = map[string][]string{
+	EndpointInfinite:    {"infinite-key-scope-envelope"},
+	EndpointModelGetAll: {"getall-key-scope-envelope"},
+}
+
+// viewerStateFallbackReasons are, per public route, the hand-back reasons seeded at 0 for mode serve
+// that the session's viewer (signed in, moderator, key user) decides with the input, not the request
+// alone: on model.getAll, a `pending` page whose image read the review-hold rule changes
+// (modelfeed.ReasonPendingHeld, FEED_GO_GETALL_HANDBACK_PENDING_HELD). Seeded so the switch's first
+// such hand-back is an increase from 0.
+var viewerStateFallbackReasons = map[string][]string{
+	EndpointModelGetAll: {modelfeed.ReasonPendingHeld},
+}
+
 // RequestFallbackReasons is, per public route, every fallback reason the request alone decides (its
 // method, region, user agent, headers, credential form, path, query or input, never a store's state
 // or this process's config) that the route's serve path can reach: the series seedOutcomes creates at
@@ -789,6 +809,9 @@ func RequestFallbackReasons() map[string][]string {
 		"verified-bot", "input-envelope", "input-invalid", "input-unknown-key", "input-ids",
 		"model-cursor", "model-sort-recently-added", "model-collection-id", "model-ids", "input-hidePaid",
 		"input-published-range",
+		// The price port's leftovers (FEED_GO_GETALL_SERVE_PRICE on): a value the schema refuses, and a
+		// string JS Number may read otherwise (modelfeed.priceBound).
+		"input-price-invalid", "input-price-unread",
 	}, prefixed("input-", modelfeed.UnsupportedInputKeys()))
 	v1Models := sortedUnion(policy, v1, []string{
 		"v1-models-session-cookie", "v1-models-etag", "v1-models-query-encoding", "v1-models-authed-only",
@@ -901,7 +924,7 @@ func shadowResultReachable(endpoint, result string) bool {
 
 // seedOutcomes creates, at 0, every request outcome, shadow result and generic fallback series the
 // serve, shadow and probe paths can reach, and serving the request-determined fallback reasons
-// (RequestFallbackReasons), so a new pod's first event is an increase from 0 that
+// (RequestFallbackReasons) and the key-state ones (keyStateFallbackReasons), so a new pod's first event is an increase from 0 that
 // rate() over its lifetime counts, rather than the creation of a series at 1 that it does not. The
 // label values are the closed sets above crossed with the endpoints each path serves; the series are
 // the ones those paths create on their own, never more.
@@ -919,6 +942,16 @@ func (m *Metrics) seedOutcomes() {
 		}
 	}
 	for e, reasons := range RequestFallbackReasons() {
+		for _, r := range reasons {
+			m.Fallbacks.WithLabelValues(e, "serve", r)
+		}
+	}
+	for e, reasons := range keyStateFallbackReasons {
+		for _, r := range reasons {
+			m.Fallbacks.WithLabelValues(e, "serve", r)
+		}
+	}
+	for e, reasons := range viewerStateFallbackReasons {
 		for _, r := range reasons {
 			m.Fallbacks.WithLabelValues(e, "serve", r)
 		}

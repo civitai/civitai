@@ -138,3 +138,55 @@ describe('getImagesForModelVersion with no browsing level', () => {
     expect(await versionImageIds()).toEqual([2]);
   });
 });
+
+describe('getImagesForModelVersion pending: images held for review', () => {
+  const HELD_CSAM = 1;
+  const HELD_MINOR = 2;
+  const CLEAN = 3;
+  beforeEach(async () => {
+    await db.query(
+      `INSERT INTO "Image" (id, "userId", "postId", index, "nsfwLevel", "needsReview") VALUES
+         ($1, $4, $5, 0, $6, 'csam'), ($2, $4, $5, 1, $6, 'minor'), ($3, $4, $5, 2, $6, NULL)`,
+      [HELD_CSAM, HELD_MINOR, CLEAN, OWNER, POST, PG]
+    );
+  });
+  const pendingIds = async (
+    user: { id: number; isModerator?: boolean },
+    view: { ownerSeesHeld?: boolean; asModerator?: boolean }
+  ) =>
+    (
+      await getImagesForModelVersion({
+        modelVersionIds: [VERSION],
+        imagesPerVersion: 20,
+        pending: true,
+        browsingLevel: PG,
+        user: user as never,
+        ...view,
+      })
+    )
+      .map((i) => i.id)
+      .sort();
+
+  it('shows a moderator on a session a minor hold, never a csam hold', async () => {
+    expect(await pendingIds({ id: 99, isModerator: true }, { asModerator: true })).toEqual([
+      HELD_MINOR,
+      CLEAN,
+    ]);
+  });
+
+  it('shows a moderator on an app token no held image', async () => {
+    expect(await pendingIds({ id: 99, isModerator: true }, {})).toEqual([CLEAN]);
+  });
+
+  it('shows the owner on a session both of their own held images', async () => {
+    expect(await pendingIds({ id: OWNER }, { ownerSeesHeld: true })).toEqual([
+      HELD_CSAM,
+      HELD_MINOR,
+      CLEAN,
+    ]);
+  });
+
+  it('shows the owner on a scoped key or app token neither of their own held images', async () => {
+    expect(await pendingIds({ id: OWNER }, {})).toEqual([CLEAN]);
+  });
+});

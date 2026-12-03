@@ -380,6 +380,14 @@ describe('a model', () => {
     await expect(visible(moderator)).resolves.toBeUndefined();
   });
 
+  it("hides the owner's own poi model from their scoped key, not their own draft", async () => {
+    const scopedOwner = { ...owner, apiKeyId: 9, tokenScope: 1n };
+    dbMock.dbRead.model.findUnique.mockResolvedValue(model({ poi: true }) as never);
+    await expect(visible(scopedOwner)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    dbMock.dbRead.model.findUnique.mockResolvedValue(model({ status: 'Draft' }) as never);
+    await expect(visible(scopedOwner)).resolves.toBeUndefined();
+  });
+
   it('keeps a locked model readable', async () => {
     dbMock.dbRead.model.findUnique.mockResolvedValue(model({ locked: true }) as never);
     await expect(visible(member)).resolves.toBeUndefined();

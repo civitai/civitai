@@ -57,8 +57,8 @@ import { readRunnerAdmission } from './runner-client';
 //      type; no user or client in the metric). Within REFRESH_REUSE_GRACE of the rotation the old
 //      token is plain invalid_grant instead: a client that sent the same refresh twice (a retry, two
 //      tabs) has not been robbed.
-//   4. Every OAuth access token records how it was minted (`ApiKey.mintOrigin`). Nothing reads it yet
-//      except the main app's offline Buzz cap.
+//   4. Every OAuth access token records how it was minted (`ApiKey.mintOrigin`). Only the refresh
+//      grant reads it, for a chain's root origin (`readRefreshChainColumns`).
 //
 // Tombstones live on the cache redis, one key per rotated token with a TTL, not in Postgres: they are
 // write-once, read only on a refresh that misses its row, and expire on their own, which is what a

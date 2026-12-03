@@ -17,6 +17,7 @@ import { env } from '~/env/server';
 import { isSystemOrchestratorConfigured } from '~/server/services/orchestrator/system-token';
 import type { SCAN_ONLY_RESCAN_OP } from '~/server/services/orchestrator/model-scan-ops';
 import { isProd } from '~/env/other';
+import { constants } from '~/server/common/constants';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { isTrustedOrchestratorUrl } from '~/server/services/orchestrator/trusted-blob-url';
@@ -100,6 +101,10 @@ const REPORTED_LONGER_TOLERANCE_SECONDS = 1;
 const SCAN_PROBE_DEADLINE_MS = 3_000;
 // Bounds the spread for an implausible duration.
 const SPREAD_MAX_DURATION_SECONDS = 60 * 60;
+// A video with neither a probed nor a reported duration stops being resubmitted once its scan has
+// been retried this many times: each attempt scans it at full coverage, so this bounds the cost.
+// The ingest cron's own ceilings are getImageScanRetryLimit (image-scan-failure.ts).
+const UNMEASURED_SCAN_RETRY_LIMIT = 3;
 
 type FrameExtraction = { frameRate: number; uniqueThreshold: number; maxFrames: number };
 
@@ -123,7 +128,14 @@ export function videoFrameSampling(
   if (durationSeconds === undefined || !Number.isFinite(durationSeconds) || durationSeconds <= 0)
     return {
       first: VIDEO_FRAME_EXTRACTION,
-      spreadRates: [spreadRateOver(SCAN_FLOOR_SECONDS), ...coverageBeyond(SCAN_FLOOR_SECONDS)],
+      spreadRates: [
+        spreadRateOver(SCAN_FLOOR_SECONDS),
+        // Unmeasured, the report alone can't bound the length: cover out to the longest video an
+        // upload may be, or the report if it is longer.
+        spreadRateOver(
+          Math.max(constants.mediaUpload.maxVideoDurationSeconds, reportedSeconds ?? 0)
+        ),
+      ],
     };
   const coverage = coverageBeyond(
     Math.max(durationSeconds + REPORTED_LONGER_TOLERANCE_SECONDS, SPREAD_MIN_DURATION_SECONDS)
@@ -138,17 +150,26 @@ export function videoFrameSampling(
   };
 }
 
-/** The stored (uploader-reported) duration of a video, or undefined when it can't be read. */
-async function storedVideoDuration(imageId: number) {
+/**
+ * The stored (uploader-reported) duration of a video, undefined when it can't be read, and how many
+ * times its scan has been retried (0 when unknown, so an unread row is still scanned).
+ */
+async function storedVideoScanState(imageId: number) {
   try {
     // primary: the scan is submitted right after upload, before the replica may have the row.
     const image = await dbWrite.image.findUnique({
       where: { id: imageId },
-      select: { metadata: true },
+      select: { metadata: true, scanJobs: true },
     });
-    return videoDurationSeconds('video', image?.metadata);
+    const retryCount = Number(
+      (image?.scanJobs as { retryCount?: unknown } | null)?.retryCount ?? 0
+    );
+    return {
+      reportedSeconds: videoDurationSeconds('video', image?.metadata),
+      retryCount: Number.isFinite(retryCount) ? retryCount : 0,
+    };
   } catch {
-    return undefined;
+    return { reportedSeconds: undefined, retryCount: 0 };
   }
 }
 
@@ -158,10 +179,10 @@ async function storedVideoDuration(imageId: number) {
  */
 async function probedVideoDuration(imageId: number, url: string) {
   const startedAt = Date.now();
-  const [probed, reportedSeconds] = await Promise.all([
+  const [probed, { reportedSeconds, retryCount }] = await Promise.all([
     // A probe error leaves the spread at its fallback spacing; it never fails the scan submit.
     probeVideoDimensions(url, { deadlineMs: SCAN_PROBE_DEADLINE_MS }).catch(() => null),
-    storedVideoDuration(imageId),
+    storedVideoScanState(imageId),
   ]);
   const probedSeconds = probed?.duration;
   void logToAxiom({
@@ -171,7 +192,7 @@ async function probedVideoDuration(imageId: number, url: string) {
     durationMs: Date.now() - startedAt,
     payload: { probedSeconds: probedSeconds ?? null, reportedSeconds: reportedSeconds ?? null },
   });
-  return { probedSeconds, reportedSeconds };
+  return { probedSeconds, reportedSeconds, retryCount };
 }
 
 function imageScanSteps({
@@ -247,6 +268,7 @@ export async function createImageIngestionRequest({
   wait,
   priority = 'normal',
   type = 'image',
+  operatorInitiated = false,
 }: {
   imageId: number;
   url: string;
@@ -254,6 +276,8 @@ export async function createImageIngestionRequest({
   wait?: number;
   priority?: Priority;
   type?: MediaType;
+  /** Set by server code only: a moderator's rescan or manual ingest, never resubmission by the cron. */
+  operatorInitiated?: boolean;
 }) {
   // 🔴 This is the funnel for the image-scan INGESTION path. `getEdgeUrl` forwards
   // absolute http(s)/blob: URLs through unmodified, so without this guard every path that
@@ -310,13 +334,28 @@ export async function createImageIngestionRequest({
     String(imageId)
   );
   const mediaUrl = { $ref: '$arguments', path: 'mediaUrl' };
-  const sampling =
-    type === 'video' &&
-    (await isFlipt(FLIPT_FEATURE_FLAGS.VIDEO_SCAN_SPREAD_FRAMES, String(imageId)))
-      ? await probedVideoDuration(imageId, url).then(({ probedSeconds, reportedSeconds }) =>
-          videoFrameSampling(probedSeconds, reportedSeconds)
-        )
-      : undefined;
+  const durations = type === 'video' ? await probedVideoDuration(imageId, url) : undefined;
+  if (
+    durations &&
+    !operatorInitiated &&
+    durations.probedSeconds === undefined &&
+    durations.reportedSeconds === undefined &&
+    durations.retryCount >= UNMEASURED_SCAN_RETRY_LIMIT
+  )
+    // The reason classifies permanent, so the ingest cron stops resubmitting.
+    return {
+      data: undefined,
+      body: undefined,
+      error: new Error(
+        `unscannable: no measurable duration after ${durations.retryCount} scan attempts`
+      ),
+      status: undefined,
+      retryAfter: undefined,
+      useImageScanning,
+    };
+  const sampling = durations
+    ? videoFrameSampling(durations.probedSeconds, durations.reportedSeconds)
+    : undefined;
   const spreadSteps = (sampling?.spreadRates ?? []).map((frameRate, i) => ({
     name: i === 0 ? 'videoFramesSpread' : 'videoFramesCoverage',
     frameRate,

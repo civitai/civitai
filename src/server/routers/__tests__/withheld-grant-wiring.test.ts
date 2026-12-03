@@ -29,7 +29,8 @@ beforeAll(async () => {
   await holder.db.exec(`
     ${CSAM_LINK_TABLES_SQL}
     CREATE TABLE "Image" (id int PRIMARY KEY, url text NOT NULL, ingestion text, "needsReview" text,
-      "blockedFor" text, "userId" int, "pHash" bigint, "postId" int);
+      "blockedFor" text, "userId" int, "pHash" bigint, "postId" int,
+      minor boolean NOT NULL DEFAULT true, "updatedAt" timestamp);
     ${WITHHELD_TABLES_SQL}
     INSERT INTO "Image" (id, url, ingestion, "needsReview", "userId") VALUES (${WITHHELD}, 'key-a', 'Scanned', 'csam', 7);
   `);
@@ -66,12 +67,16 @@ const moderatorCtx = (csamReports: boolean) =>
 const moderator = (csamReports: boolean) => createCaller(moderatorCtx(csamReports));
 
 describe('image.toggleImageFlag, through the router', () => {
+  const minor = async () =>
+    (await holder.db.query<{ minor: boolean }>(`SELECT minor FROM "Image" WHERE id = ${WITHHELD}`))
+      .rows[0].minor;
+
   it("refuses clearing a withheld image's flag for a moderator without the grant", async () => {
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: true } as never);
     await expect(
       moderator(false).toggleImageFlag({ id: WITHHELD, flag: 'minor' })
     ).rejects.toSatisfy((e) => e instanceof TRPCError && e.code === 'FORBIDDEN');
-    expect(dbMock.dbWrite.image.update).not.toHaveBeenCalled();
+    expect(await minor()).toBe(true);
   });
 
   it('clears it for a moderator with the grant', async () => {
@@ -79,7 +84,7 @@ describe('image.toggleImageFlag, through the router', () => {
     await moderator(true)
       .toggleImageFlag({ id: WITHHELD, flag: 'minor' })
       .catch(() => undefined);
-    expect(dbMock.dbWrite.image.update).toHaveBeenCalledTimes(1);
+    expect(await minor()).toBe(false);
   });
 });
 

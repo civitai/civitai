@@ -262,6 +262,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // inline at post time and from the mirror jobs. Read with no user everywhere, so a segment rollout
   // never matches: on is `enabled` true, the brake is `enabled` false.
   FEATURE_PAGES_MIRROR = 'feature-pages-mirror',
+  // The recipe runner loop job and its reconciler mirror (shadow recipe runs on data.civitai.com).
+  // Read with no user, so on is `enabled` true; unknown or unreachable reads as off.
+  RECIPE_RUNNER_LOOP = 'recipe-runner-loop',
   // The weekly missed-notification digest email (`missed-notification-digest` job), evaluated per user.
   MISSED_NOTIFICATION_DIGEST = 'missed-notification-digest',
   // The "see it on civitai.red" pointer for a training dataset .com refuses for its rating
@@ -556,7 +559,8 @@ export enum FLIPT_FEATURE_FLAGS {
   // (app block id = SOURCE app through an import, context { collection }) per migration target.
   // Absent or unreachable reads as closed.
   APP_BLOCKS_STORAGE_VIEWER_KEYED_OPEN = 'app-blocks-storage-viewer-keyed-open',
-  // Who may DECLARE an App Storage permission hook (`storage.collections.<c>.hook`): checked at
+  // Who may DECLARE an App Storage permission hook (`storage.collections.<c>.hook`) or read hook
+  // (`.readHook`, once the `readHooks` storage switch is on): checked at
   // submit, on the git-push path and at approve, for a hook that is new or changed against the
   // approved manifest, on the actor who introduced it (the submitter, or the pusher on the git-push
   // path). EVALUATED PER AUTHOR — entityId = the user id, context = `buildFliptContext(user)` — so
@@ -731,10 +735,7 @@ export enum FLIPT_FEATURE_FLAGS {
   // Evaluated with the imageId, so ramp by percentage or boolean. Never changes the visual verdict.
   VIDEO_AUDIO_SCAN = 'video-audio-scan',
 
-  // Adds a second frame extraction to each ingested video, spread across its whole length, on top
-  // of the unchanged first one. DEFAULT-OFF: an unknown flag or unreachable Flipt sends only the
-  // first. Evaluated with the imageId and no context, so ramp by percentage or boolean; a segment
-  // matches nothing, and a boolean enabled with a segment rollout is on for everyone.
+  // No longer read: every ingested video gets the spread extraction. Remove with its Flipt key.
   VIDEO_SCAN_SPREAD_FRAMES = 'video-scan-spread-frames',
 
   // Records image-scan flags in the moderator label queue. DEFAULT-OFF: leave it off until the queue's
@@ -878,6 +879,18 @@ export enum FLIPT_FEATURE_FLAGS {
   // (`createCachedFlagGate`, `~/server/services/image-metrics-clickhouse`). The key must exist in
   // flag state (enabled: false) before this code serves traffic.
   IMAGE_METRICS_DEDICATED_CLICKHOUSE = 'image-metrics-dedicated-clickhouse',
+
+  // On: the image page's metric read goes through `~/server/services/image-metrics-guard`. Its
+  // server render gives ClickHouse CLICKHOUSE_IMAGE_METRICS_SSR_TIMEOUT_MS, then renders with stats
+  // unknown and the browser fills them in (`image.getStats`); every guarded read is capped per
+  // process (no queueing), cancelled on timeout, and stopped by a circuit breaker while ClickHouse
+  // fails. Off (and unknown, or a client that has not initialised): the read is unguarded with the
+  // CLICKHOUSE_IMAGE_METRICS_TIMEOUT_MS budget, as before. Kill: disable.
+  //
+  // 🔴 BOOLEAN ONLY, global: evaluated with no entityId, at most once per 5s per process
+  // (`createCachedFlagGate`). The key must exist in flag state (enabled: false) before this code
+  // serves traffic.
+  IMAGE_METRICS_SSR_GUARD = 'image-metrics-ssr-guard',
 
   // On, with CLICKHOUSE_DOWNLOADS_HOST and CLICKHOUSE_DOWNLOADS_USERNAME set: the user-downloads
   // cache lookup reads the dedicated downloads replica (`~/server/services/downloads-clickhouse`).

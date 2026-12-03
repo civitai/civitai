@@ -59,6 +59,8 @@ async function renderCounts(gradient: boolean, bleed?: string) {
         fontFamily: FONT,
         fontSize: 20,
         ['--buzz-gradient' as string]: 'linear-gradient(#000 50%, #e00 50%)',
+        ['--buzz-gradient-top' as string]: '#000',
+        ['--buzz-gradient-bottom' as string]: '#e00',
       }}
     >
       {DIGITS.map((n) => (

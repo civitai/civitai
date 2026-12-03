@@ -173,7 +173,11 @@ describe('POST …/app-feedback/review', () => {
     expect(listMineMock).toHaveBeenCalledWith({ userId: OWNER });
     expect(historyMock).toHaveBeenCalledWith({ appListingId: OWNED_LISTING, userId: OWNER });
     expect(json).toEqual({
-      listing: { status: 'rejected', problems: [{ label: 'Add an icon', blocking: true }] },
+      // The problem's code is carried through: the assistant names its fix from it.
+      listing: {
+        status: 'rejected',
+        problems: [{ code: 'missing_icon', label: 'Add an icon', blocking: true }],
+      },
       submissions: [
         {
           kind: 'version',

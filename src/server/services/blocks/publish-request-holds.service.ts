@@ -17,6 +17,12 @@ import {
   APPROVE_CLAIM_TTL_MINUTES,
   type PublishRequestHoldKind,
 } from '~/shared/constants/publish-request-holds.constants';
+import {
+  NO_LONGER_PENDING_REFUSAL,
+  REPLACED_BY_KEY,
+  ReplaceDuringApproveError,
+  type ReplacedBy,
+} from '~/shared/utils/publish-request-replaced';
 
 type RawClient = Pick<Prisma.TransactionClient, '$queryRaw' | '$executeRaw'>;
 
@@ -229,38 +235,13 @@ export async function clearHold(
 /**
  * The review BOOT CHECK's hold: an ordinary review hold placed by the system user under
  * `BOOT_CHECK_HOLD_LABEL`, so approve refuses it like any other and a moderator can override it
- * with a reason. Only these columns identify it; no other hold is ever matched by them.
+ * with a reason. Only these columns identify it; no other hold is ever matched by them. An enforced
+ * failure no longer places one (the build gate takes the failure, `syncBootCheckHold`); a pass
+ * still clears one placed before that.
  */
 const systemHoldMatch = (label: string) => Prisma.sql`
   placed_by_label = ${label} AND placed_by_user_id = ${constants.system.user.id}`;
 const BOOT_CHECK_HOLD_MATCH = systemHoldMatch(BOOT_CHECK_HOLD_LABEL);
-
-/**
- * Place the boot-check hold for the app this on-site request belongs to, unless one is already
- * open on the app (a second failure does not stack holds). Run inside a transaction.
- */
-export async function placeBootCheckHold(
-  tx: RawClient,
-  input: { publishRequestId: string; reason: string }
-): Promise<'placed' | 'exists'> {
-  const [request] = await tx.$queryRaw<{ slug: string }[]>`
-    SELECT slug FROM app_block_publish_requests WHERE id = ${input.publishRequestId}`;
-  if (!request) throw new PublishRequestHoldInputError('Publish request not found');
-  // Taken before the existence check, so two failures racing for one app place one hold.
-  await lockApp(tx, request.slug);
-  const open = await tx.$queryRaw<{ id: number }[]>`
-    SELECT id FROM app_publish_request_holds
-    WHERE slug = ${request.slug} AND cleared_at IS NULL AND ${BOOT_CHECK_HOLD_MATCH}`;
-  if (open.length > 0) return 'exists';
-  await placeHold(tx, {
-    publishRequestId: input.publishRequestId,
-    kind: 'onsite',
-    actorUserId: constants.system.user.id,
-    reason: input.reason,
-    label: BOOT_CHECK_HOLD_LABEL,
-  });
-  return 'placed';
-}
 
 /**
  * Clear the open boot-check holds of the app this on-site request belongs to, and no other hold.
@@ -412,12 +393,13 @@ export async function checkHoldsBeforeApprove(db: RawClient, input: ApproveHoldI
 }
 
 /**
- * The on-site approve's first check: the app's review holds ({@link checkHoldsBeforeApprove}),
+ * The on-site approve's hold check: the app's review holds ({@link checkHoldsBeforeApprove}),
  * then the review boot check recorded on the request's CURRENT preview detail. An enforced failure
  * there refuses unless an override reason is given, the same reason that passes the holds, so it
- * is never a hard block. It covers a failed check whose hold write did not land; the hold covers
- * a teardown or rebuild, which replace the detail. Read on whatever client the caller passes (the
- * approve passes the primary). Returns whether the recorded failure was overridden.
+ * is never a hard block. A failure recorded now is `preview-build-failed`, which the build gate
+ * refuses before this runs; this covers a `preview-failed` row an enforced failure left before the
+ * gate took the failure over. Read on whatever client the caller passes (the approve passes the
+ * primary). Returns whether the recorded failure was overridden.
  */
 export async function checkReviewGatesBeforeApprove(
   db: RawClient,
@@ -450,6 +432,13 @@ export async function claimApprove(
   input: ApproveHoldInput & { publishRequestId: string; actorUserId: number }
 ): Promise<ApproveClaim> {
   await lockApp(tx, input.slug);
+  // Read under the lock a resubmit's replace takes ({@link replaceOwnPendingRequest}): a version
+  // replaced, withdrawn or decided since the approve read it is never approved. (A row that is gone
+  // altogether is refused by the approve's final compare-and-set, `finaliseOnsiteApprove`.)
+  const [request] = await tx.$queryRaw<{ status: string }[]>`
+    SELECT status FROM app_block_publish_requests WHERE id = ${input.publishRequestId}`;
+  if (request && request.status !== 'pending')
+    throw new PublishRequestHeldError(NO_LONGER_PENDING_REFUSAL, []);
   assertHoldsOverridable(await getOpenHoldsBySlug(tx, [input.slug]), input);
   if (await liveClaimExists(tx, input.slug))
     throw new PublishRequestHeldError(
@@ -468,6 +457,69 @@ export async function claimApprove(
 }
 
 export type ApproveClaim = { slug: string; token: string };
+
+/**
+ * Whether a moderator's approve of this app is running (a live {@link claimApprove}), read under
+ * the app lock, which is then held until the caller's transaction ends. The author's own moves on
+ * a pending version (a replace, a withdraw) refuse while it is: the approve has written outside
+ * its transaction, and its final compare-and-set would otherwise leave that half-applied. Run
+ * inside a transaction.
+ */
+export async function lockAppAndReadApproveRunning(tx: RawClient, slug: string): Promise<boolean> {
+  await lockApp(tx, slug);
+  return liveClaimExists(tx, slug);
+}
+
+/**
+ * Retire the submitter's own PENDING version because they are sending a newer one (`submitVersion`,
+ * after every check the new one must pass). Run inside a transaction: the app lock it takes orders
+ * it against an approve's {@link claimApprove}, so either the approve is running (a live claim, and
+ * this refuses with {@link ReplaceDuringApproveError}) or the approve's claim, coming after, finds
+ * the version no longer pending and refuses.
+ *
+ * The write is compare-and-set on the row still `pending` AND still the submitter's, so a version a
+ * moderator approved or rejected a moment earlier is never replaced, and another user's never is.
+ * The row goes to `withdrawn`; {@link markReplacedBy} names its replacement once that exists.
+ *
+ * Returns `true` when it replaced the version, `false` when the version left `pending` meanwhile
+ * (nothing to replace; the submit goes in). Throws when it is still pending and not the submitter's.
+ */
+export async function replaceOwnPendingRequest(
+  tx: RawClient,
+  input: { slug: string; publishRequestId: string; submittedByUserId: number }
+): Promise<boolean> {
+  if (await lockAppAndReadApproveRunning(tx, input.slug))
+    throw new ReplaceDuringApproveError(input.slug);
+  const replaced = await tx.$executeRaw`
+    UPDATE app_block_publish_requests SET status = 'withdrawn', updated_at = now()
+    WHERE id = ${input.publishRequestId} AND slug = ${input.slug} AND status = 'pending'
+      AND submitted_by_user_id = ${input.submittedByUserId}`;
+  if (replaced === 1) return true;
+  const [now] = await tx.$queryRaw<{ status: string }[]>`
+    SELECT status FROM app_block_publish_requests WHERE id = ${input.publishRequestId}`;
+  if (now?.status === 'pending')
+    throw new Error(
+      `slug ${input.slug} already has a pending submission from another user; wait for it to be reviewed before submitting a different bundle`
+    );
+  return false;
+}
+
+/**
+ * Mark a version {@link replaceOwnPendingRequest} retired with the submission that replaced it
+ * ({@link REPLACED_BY_KEY} on its `file_summary`), once that submission exists, so the marker never
+ * names one that failed. Only a row still `withdrawn`; returns whether it was marked.
+ */
+export async function markReplacedBy(
+  db: RawClient,
+  input: { publishRequestId: string; replacedBy: ReplacedBy }
+): Promise<boolean> {
+  const marker = JSON.stringify(input.replacedBy);
+  const marked = await db.$executeRaw`
+    UPDATE app_block_publish_requests
+    SET file_summary = file_summary || jsonb_build_object(${REPLACED_BY_KEY}::text, ${marker}::jsonb)
+    WHERE id = ${input.publishRequestId} AND status = 'withdrawn'`;
+  return marked === 1;
+}
 
 /** Releases only the claim this approve took, never one a concurrent approve holds. */
 export async function releaseApproveClaim(db: RawClient, claim: ApproveClaim) {

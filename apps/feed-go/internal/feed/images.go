@@ -269,7 +269,7 @@ type ImageResourcer interface {
 // profilePictures] (what the gallery handler always passes): every lookup of the page in one
 // Hydrator.Page call, then the Model3D visibility of the linked models.
 func Hydrate(ctx context.Context, h Hydrator, rows []RawImage, viewer Viewer, visibleEvents map[string]bool) (*Hydrated, error) {
-	return hydrateRows(ctx, h, rows, viewer, visibleEvents, includes{profilePictures: true, cosmetics: true})
+	return hydrateRows(ctx, h, rows, viewer, viewer.ID, visibleEvents, includes{profilePictures: true, cosmetics: true})
 }
 
 // includes is what an `include` list asks getAllImagesUncaptured to hydrate beyond the default: the
@@ -285,13 +285,15 @@ type includes struct {
 // hydrateRows is Hydrate for the include list inc: without 'profilePictures' every creator's
 // profilePicture is null, and its cache is not read; without 'cosmetics' every creator's cosmetics
 // are [] and every image's frame null, and neither cache is read; with 'tags' the votable tags (and
-// the viewer's votes on them) are read, without them every image's `tags` is undefined.
-func hydrateRows(ctx context.Context, h Hydrator, rows []RawImage, viewer Viewer, visibleEvents map[string]bool, inc includes) (*Hydrated, error) {
+// the viewer's votes on them) are read, without them every image's `tags` is undefined. sessionID is
+// getAllImages' `userId` (`user?.id`), whose reactions and tag votes are read: the viewer's own id,
+// or a key user's, who is no owner (viewer then zero, as getVisibleModel3DIds reads the owner id).
+func hydrateRows(ctx context.Context, h Hydrator, rows []RawImage, viewer Viewer, sessionID int, visibleEvents map[string]bool, inc includes) (*Hydrated, error) {
 	req := hydrate.PageRequest{
 		UserIDs:           make([]int, 0, len(rows)),
 		ImageIDs:          make([]int, 0, len(rows)),
 		VisibleEvents:     visibleEvents,
-		ViewerID:          viewer.ID,
+		ViewerID:          sessionID,
 		NoProfilePictures: !inc.profilePictures,
 		NoCosmetics:       !inc.cosmetics,
 		Tags:              inc.tags,

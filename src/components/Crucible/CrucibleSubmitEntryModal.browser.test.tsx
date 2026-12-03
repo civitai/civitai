@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { userEvent } from 'vitest/browser';
 import { PARTICIPATION_BANNED_MESSAGE } from '~/shared/constants/participation-ban.constants';
 import { CRUCIBLE_ENTRIES_CLOSED_MESSAGE } from '~/shared/constants/crucible.constants';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
@@ -377,6 +378,49 @@ describe('CrucibleSubmitEntryModal — base model requirement', () => {
 
     await vi.waitFor(() => expect(buzzButton()?.textContent).toContain('Submit 1 Entry'));
     expect(buzzButton()?.dataset.amount).toBe('50');
+  });
+});
+
+describe('CrucibleSubmitEntryModal — a draft post holding other media', () => {
+  test('marks the image and says why, rather than letting the server refuse it', async () => {
+    mocks.reasonsById = { 2: ['shares-draft-post'] };
+    renderWithProviders(
+      <CrucibleSubmitEntryModal
+        crucibleId={1}
+        crucibleName="Blind"
+        entryFee={50}
+        entryLimit={3}
+        nsfwLevel={1}
+        contentType={MediaType.image}
+        currentEntryCount={0}
+      />
+    );
+    await select(1, 2);
+
+    await vi.waitFor(() => expect(buzzButton()?.textContent).toContain('Submit 1 Entry'));
+    await userEvent.hover(
+      document
+        .querySelector<HTMLElement>('[data-testid="entry-media"][data-src="image-2"]')!
+        .closest<HTMLElement>('.group')!
+    );
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(
+        'Its post holds other media, which entering would publish too'
+      )
+    );
+    await userEvent.unhover(
+      document
+        .querySelector<HTMLElement>('[data-testid="entry-media"][data-src="image-2"]')!
+        .closest<HTMLElement>('.group')!
+    );
+    await userEvent.hover(
+      document
+        .querySelector<HTMLElement>('[data-testid="entry-media"][data-src="image-1"]')!
+        .closest<HTMLElement>('.group')!
+    );
+    await vi.waitFor(() =>
+      expect(document.body.textContent).not.toContain('Its post holds other media')
+    );
   });
 });
 

@@ -38,7 +38,13 @@ export type SpokeSignInReason = 'no-session' | 'invalid' | 'unavailable' | 'host
 
 export type SpokeGuardResult =
   /** Authenticated and authorized — render the request as `user`, adding `setCookies` to the response. */
-  | { status: 'ok'; user: SessionUser; setCookies: string[] }
+  | {
+      status: 'ok';
+      user: SessionUser;
+      setCookies: string[];
+      /** The session token that signed the request in, exactly as verified (never a dead cookie in the other slot). */
+      sessionToken: string;
+    }
   /** Sign-in needed (see `reason`) — redirect the browser to `redirect` (it returns to `returnUrl` after). */
   | { status: 'login'; redirect: string; reason: SpokeSignInReason }
   /** Sign-in needed on a non-navigation request — answer 401 (`spokeReauthResponse`). */
@@ -193,7 +199,7 @@ export function createSpokeGuard(config: SpokeGuardConfig): SpokeGuard {
       rollSlot(read, mode) === 'host'
         ? await roll(read.value, jar, readDeviceId(jar, { host: null }))
         : [];
-    return { status: 'ok', user, setCookies };
+    return { status: 'ok', user, setCookies, sessionToken: read.value };
   }
 
   return { check };

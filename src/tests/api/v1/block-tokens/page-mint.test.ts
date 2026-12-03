@@ -109,6 +109,13 @@ vi.mock('~/server/services/app-blocks-flag', () => ({
   // ship state: it is base-off in Flipt until PR 3 creates the row. A missing key
   // here does not fail open — it throws, which is how this was found.
   isAppBlocksPrivateRunEnabled: vi.fn(async () => false),
+  // The listing-level run gate's cohort floor. Reached only when the backing listing carries a
+  // level (the shared db mock's `$queryRaw` answers none by default). User 77 stands in for the
+  // tester cohort so the `testers` level can be exercised without a Flipt eval.
+  resolveViewerAudienceFloor: vi.fn(
+    async (opts?: { user?: { id?: number; isModerator?: boolean } }) =>
+      opts?.user?.isModerator ? 'moderators' : opts?.user?.id === 77 ? 'testers' : 'public'
+  ),
 }));
 
 function makeReq(opts: {
@@ -1465,5 +1472,132 @@ describe("POST /api/v1/block-tokens — page mint, R/X apps follow the viewer's 
   it('a PG-13 app still mints for a PG-only viewer (not gated by the level)', async () => {
     const res = await mintPage('pg13', viewer(1));
     expect(res._status).toBe(200);
+  });
+});
+
+/**
+ * 🔴 THE LISTING'S VISIBILITY LEVEL (`pageAppRunVisibleTo`), the same gate the run page applies.
+ * Before it the mint checked only the block's approved status, so a hand-built `page_<id>`
+ * request minted a token for an app whose listing was restricted to moderators, testers or
+ * its owner. A refused viewer gets the SAME bare 404 an unknown app gets.
+ */
+describe("POST /api/v1/block-tokens — page mint, the listing's visibility level", () => {
+  const OWNER_ID = 7401;
+  const as = (id: number, isModerator = false) =>
+    ({ user: { id, isModerator, bannedAt: null } } as any);
+
+  function listingLevel(visibility: string | null) {
+    mockDbWrite.$queryRaw.mockImplementation((async (query: { text?: string }) =>
+      query?.text?.includes('SELECT al."visibility" FROM "app_listings" al')
+        ? [{ visibility }]
+        : []) as never);
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockBlockRegistry.resolvePageBlock
+      .mockReset()
+      .mockResolvedValue(PAGE_BLOCK(['apps:storage:read', 'apps:storage:write']));
+    mockDbWrite.$queryRaw.mockReset();
+    mockDbWrite.appBlock.findUnique.mockReset().mockResolvedValue({
+      id: 'apb_page',
+      app: { userId: OWNER_ID },
+      appListing: null,
+    });
+    mockDbWrite.user.findUnique.mockResolvedValue({ deletedAt: null, bannedAt: null });
+    mockDbWrite.appUserScopeGrant.findUnique.mockResolvedValue({
+      grantedScopes: ['apps:storage:read', 'apps:storage:write'],
+      revokedAt: null,
+    });
+    mockRedis.incrBy.mockResolvedValue(1);
+    mockTokenService.checkRateLimit.mockResolvedValue(true);
+    (mockFlags.getFeatureFlags as any).mockImplementation(() => ({
+      appBlocks: true,
+      appBlocksPages: true,
+    }));
+  });
+
+  async function mint(session: unknown) {
+    mockSession.value = session as any;
+    const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
+    const res = makeRes();
+    await handler(makeReq({ origin: 'https://civitai.com', body: pageBody() }), res);
+    return res;
+  }
+
+  it.each([
+    ['moderators', 'another signed-in user', as(7402)],
+    ['moderators', 'a signed-out viewer', null],
+    ['private', 'another signed-in user', as(7402)],
+    ['private', 'a tester', as(77)],
+    ['testers', 'a regular signed-in user', as(7402)],
+  ])('🔴 a %s listing: no token for %s — the unknown-app 404', async (level, _who, session) => {
+    listingLevel(level);
+    const res = await mint(session);
+    expect(res._status).toBe(404);
+    expect(res._body).toEqual({ error: 'Page app not found' });
+    expect(mockTokenService.sign).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['private', 'its owner', as(OWNER_ID)],
+    ['private', 'a moderator', as(7403, true)],
+    ['moderators', 'a moderator', as(7403, true)],
+    ['testers', 'a tester', as(77)],
+    ['public', 'a regular signed-in user', as(7402)],
+  ])('a %s listing mints for %s', async (level, _who, session) => {
+    listingLevel(level);
+    const res = await mint(session);
+    expect(res._status).toBe(200);
+    expect(mockTokenService.sign).toHaveBeenCalledTimes(1);
+  });
+
+  it('an unset level, or no listing row, mints for a regular user as before', async () => {
+    listingLevel(null);
+    expect((await mint(as(7402)))._status).toBe(200);
+    mockDbWrite.$queryRaw.mockResolvedValue([] as never);
+    expect((await mint(as(7402)))._status).toBe(200);
+  });
+
+  it('🔴 a page_ id sent without entityType (the MODEL shape) gets no token — the gate cannot be routed around', async () => {
+    // The model branch's `resolveBlockInstance` also resolves `page_` ids, but with no level
+    // gate. Before this was refused, a stranger got a token for a private app this way.
+    listingLevel('private');
+    mockBlockRegistry.resolveBlockInstance.mockResolvedValue({
+      source: 'page',
+      modelId: 0,
+      slotId: 'app.page',
+      enabled: true,
+      settings: {},
+      installedByUserId: null,
+      appBlock: PAGE_BLOCK(['apps:storage:read', 'apps:storage:write']).appBlock,
+    });
+    mockSession.value = as(7402);
+    const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
+    const res = makeRes();
+    await handler(
+      makeReq({
+        origin: 'https://civitai.com',
+        body: { blockInstanceId: 'page_apb_page', slotContext: { modelId: 1, slotId: 'app.page' } },
+      }),
+      res
+    );
+    expect(res._status).toBe(404);
+    expect(res._body).toEqual({ error: 'Block install not found' });
+    expect(mockBlockRegistry.resolveBlockInstance).not.toHaveBeenCalled();
+    expect(mockTokenService.sign).not.toHaveBeenCalled();
+  });
+
+  it('reads the level for the requested app on the primary, like the resolve', async () => {
+    const seen: Array<{ text?: string; values?: unknown[] }> = [];
+    mockDbWrite.$queryRaw.mockImplementation((async (q: { text?: string; values?: unknown[] }) => {
+      seen.push(q);
+      return [];
+    }) as never);
+    await mint(as(7402));
+    const read = seen.find((q) =>
+      q.text?.includes('SELECT al."visibility" FROM "app_listings" al')
+    );
+    expect(read?.values).toEqual(['apb_page']);
   });
 });

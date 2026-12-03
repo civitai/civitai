@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import type * as RecipeRunner from '@civitai/db-queries/recipe-runner';
+
+// The account path revokes run authorizations through Kysely; this suite has no runner table.
+vi.mock('@civitai/db-queries/recipe-runner', async (importOriginal) => ({
+  ...(await importOriginal<typeof RecipeRunner>()),
+  revokeRunnerAuthorizations: vi.fn(async () => 0),
+}));
 
 // Any inline wipe would have to go through the maintenance object: make reaching it loud.
 const wipeAccount = vi.hoisted(() => vi.fn());

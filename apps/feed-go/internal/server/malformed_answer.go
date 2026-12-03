@@ -59,32 +59,48 @@ func envelopeFallback(r *http.Request, err error) error {
 	return malformedAnswer(fb, http.StatusBadRequest, "BAD_REQUEST", MalformedEnvelopeMessage)
 }
 
-// noInputAfterViewer is the answer to a GET with no `input` (fb, its `no-input` fallback) once the
-// viewer resolves, as the app answers it: every middleware ahead of the input validator runs first
-// (createContext's session, enforceTokenScope's key check, which Resolve mirrors with its own
-// fallbacks), then every z.object input schema refuses `undefined` with a 400 whose message is
-// infiniteNoInputError's. Only with TRPCAnswerMalformed on (Resolve is not run for it otherwise) and
-// the input read as the app reads it; a verified crawler or a viewer Resolve does not decide keeps the
-// plain fallback.
-func (s *Server) noInputAfterViewer(ctx context.Context, r *http.Request, fb error) error {
+// noInputAfterViewer is endpoint's answer to a GET with no `input` (fb, its `no-input` fallback) once
+// the viewer resolves, as the app answers it: every middleware ahead of the input validator runs first
+// (createContext's session, enforceTokenScope's key check: viewerAheadOfInput), then every z.object
+// input schema refuses `undefined` with a 400 whose message is infiniteNoInputError's. Only with
+// TRPCAnswerMalformed on (the viewer is not read for it otherwise) and the input read as the app reads
+// it; a verified crawler or a viewer not decided here keeps the plain fallback, and enforceTokenScope's
+// 403 (image.getInfinite and model.getAll with keyScopePaths) is the answer instead of the 400.
+func (s *Server) noInputAfterViewer(ctx context.Context, r *http.Request, endpoint string, fb error) error {
 	if !s.TRPCAnswerMalformed || s.Resolver == nil || !inputReadAsNode(r) {
 		return fb
 	}
 	if s.verifiedBotFallback(r) != nil {
 		return fb
 	}
-	if _, err := s.Resolver.Resolve(ctx, r); err != nil {
-		return fb
+	if err := s.viewerAheadOfInput(ctx, r, endpoint); err != nil {
+		return keyScopeOr(err, fb)
 	}
 	return malformedAnswer(fb, http.StatusBadRequest, "BAD_REQUEST", infiniteNoInputError.Message)
 }
 
-// inputEnvelopeError is a public tRPC route's answer to a ParseInput refusal err: an absent input
-// (noInputAfterViewer), any other refusal envelopeFallback's.
-func (s *Server) inputEnvelopeError(ctx context.Context, r *http.Request, err error) error {
+// keyScopeOr is err when it is keyScopeViewer's 403 to a key without the procedure's requiredScope
+// (isKeyScope: the app's answer ahead of the input validator), fb for any other viewer error.
+func keyScopeOr(err, fb error) error {
+	if isKeyScope(err) {
+		return err
+	}
+	return fb
+}
+
+// inputEnvelopeError is endpoint's answer to a ParseInput refusal err: an absent input
+// (noInputAfterViewer), a `json` that is not an object on a refused-Origin path with a scoped key
+// (image.getInfinite's and model.getAll's, keyScopePaths: originKeyEnvelope), any other refusal
+// envelopeFallback's.
+func (s *Server) inputEnvelopeError(ctx context.Context, r *http.Request, endpoint string, err error) error {
 	fb := envelopeFallback(r, err)
-	if branch, _ := trpc.EnvelopeBranch(err); branch == "no-input" {
-		return s.noInputAfterViewer(ctx, r, fb)
+	branch, _ := trpc.EnvelopeBranch(err)
+	switch {
+	case branch == "no-input":
+		return s.noInputAfterViewer(ctx, r, endpoint, fb)
+	case branch == "json-not-object" && s.keyScopePaths(endpoint) && refusedOriginKey(ctx) &&
+		isKind(fb, nodeanswer.TRPCMalformed):
+		return s.originKeyEnvelope(ctx, r, endpoint, fb)
 	}
 	return fb
 }
@@ -123,16 +139,16 @@ const InputSortMessage = "Invalid input: sort is not an image sort"
 // inputSortAfterViewer is image.getInfinite's answer to a `sort` its input schema refuses (fb, the
 // `input-sort` fallback feed.SortOutsideSchema marks), with InfiniteAnswerInputSort: the schema's
 // 400 BAD_REQUEST once everything ahead of the validator runs as the app runs it (createContext's
-// session and enforceTokenScope's key check, which Resolve mirrors with its own fallbacks), for an
-// input the app reads as ParseInput read it (inputReadAsNode) and no verified crawler, as
+// session and enforceTokenScope's key check: viewerAheadOfInput, whose 403 is the answer instead), for
+// an input the app reads as ParseInput read it (inputReadAsNode) and no verified crawler, as
 // noInputAfterViewer. Like the malformed envelope, the app's bulkhead 429 is not weighed (operator
 // decision 2026-12-01). Otherwise fb stands.
 func (s *Server) inputSortAfterViewer(ctx context.Context, r *http.Request, fb error) error {
 	if s.Resolver == nil || !inputReadAsNode(r) || s.verifiedBotFallback(r) != nil {
 		return fb
 	}
-	if _, err := s.Resolver.Resolve(ctx, r); err != nil {
-		return fb
+	if err := s.viewerAheadOfInput(ctx, r, EndpointInfinite); err != nil {
+		return keyScopeOr(err, fb)
 	}
 	return nodeanswer.Wrap(fb, nodeanswer.Answer{Kind: nodeanswer.InfiniteInputSort, Status: http.StatusBadRequest,
 		TRPCCode: "BAD_REQUEST", TRPCMessage: InputSortMessage})

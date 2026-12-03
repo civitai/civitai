@@ -7,7 +7,7 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { AppListingDetailBody } from '~/components/Apps/AppListingDetailBody';
 import { AppsPageLayout } from '~/components/Apps/AppsPageLayout';
 import { APPS_PAGE_MEASURES } from '~/components/Apps/appsPageWidths';
-import { resolveAppsPageAccess } from '~/components/Apps/resolveAppsPageAccess';
+import { resolveStorePageGate } from '~/components/Apps/resolveStorePageGate';
 import { Meta } from '~/components/Meta/Meta';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { ListingDetail } from '~/server/schema/blocks/app-listing-read.schema';
@@ -26,9 +26,9 @@ import { trpc } from '~/utils/trpc';
  * the pages router. The default-`/apps` cutover to a canonical `/apps/[slug]` is
  * a later PR (P2d).
  *
- * Gating (mirrors `store-preview.tsx`): `resolveAppsPageAccess` — the SAME
- * mod-segmented `appBlocks` flag gate as `/apps` (mod-only dark today →
- * `notFound` for non-mods/anon). NO SSR data leak: the listing is fetched
+ * Gating (mirrors `store-preview.tsx`): `resolveStorePageGate` — the SAME store gate
+ * as `/apps` (a viewer it refuses is sent to Request access, or sign-in first, before the
+ * slug is read, so the redirect is the same for every slug). NO SSR data leak: the listing is fetched
  * CLIENT-SIDE via `appListings.getAppDetail` (itself dark behind the same flag +
  * approved-only, public-allowlist DTO). `deIndex` stays on. A missing /
  * non-approved slug 404s server-side → `NotFound`.
@@ -48,8 +48,12 @@ type PageProps = { socialImage: ListingSocialImage | null };
 export const getServerSideProps = createServerSideProps<PageProps>({
   useSession: true,
   resolver: async (args) => {
-    const access = resolveAppsPageAccess({ features: args.features });
-    if ('notFound' in access) return access;
+    const access = resolveStorePageGate({
+      features: args.features,
+      user: args.session?.user,
+      resolvedUrl: args.ctx.resolvedUrl,
+    });
+    if (!('props' in access)) return access;
     const { resolveListingPageSocialImage } = await import(
       '~/server/services/blocks/listing-page-social-image'
     );

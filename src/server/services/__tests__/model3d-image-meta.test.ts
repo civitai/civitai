@@ -29,6 +29,7 @@ const image = (id: number) => ({
   userId: 5,
   url: `img-${id}`,
   hideMeta: true,
+  needsReview: null,
   meta: { prompt: 'a prompt its owner hid' },
 });
 const MODEL = {

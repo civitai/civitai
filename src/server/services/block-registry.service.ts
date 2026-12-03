@@ -1398,8 +1398,11 @@ export class BlockRegistry {
     // NOTE: this resolver path is read-only re-derivation for attribution. The
     // TOKEN MINT page path (block-tokens/index.ts) deliberately does NOT route
     // through here — it builds its own `resolved` from resolvePageBlock with
-    // the page-specific budget/scope gates. Both call resolvePageBlock, so they
-    // agree on which page apps exist.
+    // the page-specific budget/scope gates and the listing-level run gate
+    // (`pageAppRunVisibleTo`). Both call resolvePageBlock, so they agree on which
+    // APPROVED page apps exist — but only the mint's page branch decides who may
+    // RUN one, which is why the mint's model branch refuses a `page_` id rather
+    // than resolving it here. Do not use this branch to authorise a run.
     if (blockInstanceId.startsWith('page_')) {
       const appBlockId = blockInstanceId.slice('page_'.length);
       if (!appBlockId) return null;

@@ -32,7 +32,8 @@ import { numberWithCommas } from '~/utils/number-helpers';
 
 export type CrucibleEntryData = {
   id: number;
-  userId: number;
+  /** Withheld (null) on someone else's entry while judging is blind. */
+  userId: number | null;
   imageId: number;
   score: number | null;
   position: number | null;
@@ -43,7 +44,7 @@ export type CrucibleEntryData = {
     deletedAt: Date | null;
     image: string | null;
     profilePicture?: ProfileImage | null;
-  };
+  } | null;
   image: {
     id: number;
     name: string | null;
@@ -147,7 +148,7 @@ export function CrucibleEntryGrid({
     : rankedEntries;
   const gridOrder = [...userEntries, ...displayEntries];
   const opensImageDetail = (entry: CrucibleEntryData) =>
-    canSeeDetails(entry) && !blockRelations?.has(entry.userId);
+    canSeeDetails(entry) && (entry.userId === null || !blockRelations?.has(entry.userId));
   const openableImageIds = gridOrder.filter(opensImageDetail).map((entry) => entry.imageId);
   const hiddenEntries = gridOrder.filter((entry) => !opensImageDetail(entry));
   const hiddenMedia = hiddenEntries.map(({ id, image }) => toCrucibleEntryMedia(id, image));
@@ -270,7 +271,7 @@ function EntryCard({ entry, rank, isUserEntry, showDetails, onClick, onRemove }:
       {/* Image container with 4:5 aspect ratio */}
       <div className="relative" style={{ aspectRatio: '4 / 5' }}>
         <div className="absolute inset-0 bg-[#373a40]">
-          <ImageGuard2 image={{ ...entry.image, userId: entry.userId }}>
+          <ImageGuard2 image={{ ...entry.image, userId: entry.userId ?? undefined }}>
             {(safe) =>
               safe ? (
                 <EdgeMedia2
@@ -325,7 +326,7 @@ function EntryCard({ entry, rank, isUserEntry, showDetails, onClick, onRemove }:
         )}
 
         <div className="absolute inset-x-0 bottom-0 flex flex-col gap-1 p-3 text-white">
-          {showDetails && (
+          {showDetails && entry.user && (
             <CrucibleUserLink user={entry.user}>
               <span className="flex min-w-0 items-center gap-1.5">
                 <UserAvatar user={entry.user} size="xs" />

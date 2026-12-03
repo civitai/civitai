@@ -162,10 +162,10 @@ describe('the songs query', () => {
     await search({ user: { id: OWNER } });
     expect(h.reread[0].values).toContain(OWNER);
     // The review-hold clause is the one staff skip: present for the owner, absent for a moderator.
-    expect(h.reread[0].sql).toContain('needsReview');
+    expect(h.reread[0].sql).toContain('"needsReview" IS NULL');
 
     h.reread = [];
     await search({ user: { id: 99, isModerator: true } });
-    expect(h.reread[0].sql).not.toContain('needsReview');
+    expect(h.reread[0].sql).not.toContain('"needsReview" IS NULL');
   });
 });

@@ -86,6 +86,8 @@ export const FAIL_CLOSED_RATE_LIMIT_SCOPES: readonly string[] = [
   // Each upload is a scan and an embed paid by the site; its global daily cap must not degrade open.
   'imageSearchUpload',
   'training',
+  // Each watermark check is a workflow the site's system account pays Buzz for.
+  'isThisAi',
 ];
 
 /** Routers whose rate-limited procedures use the per-process fallback count. See above. */

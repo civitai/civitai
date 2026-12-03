@@ -111,6 +111,7 @@ func TestFixedAnswerSwitchesDefaultOff(t *testing.T) {
 		nodeanswer.SearchInvalid, nodeanswer.SearchUpstreamRejection, nodeanswer.SearchRateLimited,
 		nodeanswer.SearchBodyParser, nodeanswer.SearchBanned,
 		nodeanswer.InfiniteFeedRefused, nodeanswer.InfiniteUserNotFound, nodeanswer.InfiniteInputSort,
+		nodeanswer.InfiniteKeyScope,
 	} {
 		if s.fixedAnswerOn(k) {
 			t.Errorf("%s is on in a zero Server", k)

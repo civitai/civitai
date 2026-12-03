@@ -62,22 +62,46 @@ function applyAddonExclusions(
   }
 }
 
-async function loadBlockedBrowsingContext(input: AddonTarget, viewer: Viewer) {
-  const [blocked, addons] = await Promise.all([
-    getBlockedBrowsingTags(),
-    getBrowsingSettingAddons(),
-  ]);
+async function resolveAddons(input: AddonTarget, viewer: Viewer) {
+  const addons = await getBrowsingSettingAddons();
   // `||` (not `??`): a client-sent browsingLevel of 0 would intersect no addon
   // entry and silently disable every exclusion. Same guard for a Blocked-only
   // level collapsing to 0 after onlySelectableLevels.
   const level =
     onlySelectableLevels(input.browsingLevel || publicBrowsingLevelsFlag) ||
     publicBrowsingLevelsFlag;
-  const resolved = resolveBrowsingSettingsAddons(addons, level, {
+  return resolveBrowsingSettingsAddons(addons, level, {
     isModerator: viewer.isModerator,
     scope: input.newCreators ? 'newCreators' : undefined,
   });
+}
+
+async function loadBlockedBrowsingContext(input: AddonTarget, viewer: Viewer) {
+  const [blocked, resolved] = await Promise.all([
+    getBlockedBrowsingTags(),
+    resolveAddons(input, viewer),
+  ]);
   return { blocked, resolved };
+}
+
+/**
+ * The addon exclusions `enforceBlockedBrowsingTags` adds to an image feed with no owner filter, at
+ * `browsingLevel`, for a reader that has no tag filter of its own to strip.
+ */
+export async function resolveImageFeedAddonExclusions({
+  browsingLevel,
+  viewer = {},
+}: {
+  browsingLevel?: number;
+  viewer?: Viewer;
+}) {
+  const target: AddonTarget = { browsingLevel };
+  applyAddonExclusions(target, await resolveAddons(target, viewer), viewer);
+  return {
+    excludedTagIds: target.excludedTagIds ?? [],
+    disablePoi: !!target.disablePoi,
+    disableMinor: !!target.disableMinor,
+  };
 }
 
 /**

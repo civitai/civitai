@@ -118,7 +118,8 @@ export async function callRecipeRuns(call: RecipeRunsCall): Promise<RecipeRunsRe
       void logToAxiom({
         name: 'recipe-runs',
         type: 'warning',
-        message: 'recipe-runs calls skipped: RECIPE_RUNS_URL or the runner data client is not set',
+        message:
+          'recipe-runs calls skipped: RECIPE_RUNS_URL, the runner data client or AUTH_JWT_ISSUER is not set',
       });
     }
     return { kind: 'skipped' };

@@ -4,7 +4,6 @@ import {
   BOOT_CHECK_HOLD_CLEAR_REASON,
   BOOT_CHECK_HOLD_LABEL,
   BOOT_CHECK_NOT_RUN_NOTICE,
-  bootCheckHoldReason,
   bootCheckNotVerified,
   bootCheckFailed,
   bootCheckFailureError,
@@ -71,13 +70,8 @@ describe('bootCheckFailureError', () => {
       'The boot check found that this build never finishes loading (no BLOCK_READY), and placed a boot-check hold on the app. The hold stays until a build of this app passes the boot check; rebuilding or tearing down the preview does not remove it. To approve before that, override the hold with a written reason.'
     );
   });
-  it('the hold reason, with and without a first error, and the clear reason', () => {
-    expect(bootCheckHoldReason('TypeError: boom.')).toBe(
-      'The app loaded but never sent BLOCK_READY within 10s (first error: TypeError: boom). A build of this app that passes the boot check clears this hold'
-    );
-    expect(bootCheckHoldReason(null)).toBe(
-      'The app loaded but never sent BLOCK_READY within 10s. A build of this app that passes the boot check clears this hold'
-    );
+  // An enforced failure no longer places a hold (the build gate takes it); a pass still clears one.
+  it('the clear reason and label of the boot-check hold', () => {
     expect(BOOT_CHECK_HOLD_CLEAR_REASON).toBe('A later build of this app passed the boot check.');
     expect(BOOT_CHECK_HOLD_LABEL).toBe('Boot check');
   });

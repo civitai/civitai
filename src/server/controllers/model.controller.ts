@@ -212,6 +212,7 @@ import {
   hasCompleteSfwFace,
   modelFaceSite,
   resolveModelFace,
+  neutralVersionText,
   servedModelFace,
   servedModelText,
   showsSfwFace,
@@ -634,8 +635,9 @@ export const getModelHandler = async ({
       ...resolveModelFace(model, withSfwFace),
       ...servedModelText(model, servedFace, getDisplayName(model.type)),
       servedFace,
-      // Only meta text: a viewer whose own face differs must not get the preview pair's raw HTML.
-      linkPreview: previewFace === servedFace ? null : linkPreviewText(model, previewFace),
+      // Crawlers look signed out, so only a signed-out page carries the preview pair.
+      linkPreview:
+        ctx.user || previewFace === servedFace ? null : linkPreviewText(model, previewFace),
       hasSfwFace: hasCompleteSfwFace(model),
       sfwName: isOwner ? model.sfwName : null,
       sfwDescription: isOwner ? model.sfwDescription : null,
@@ -694,7 +696,10 @@ export const getModelHandler = async ({
               isCategory: modelCategories.some((c) => c.id === id),
             },
           })) ?? [],
-      modelVersions: mappedVersions,
+      modelVersions:
+        servedFace === 'neutral'
+          ? neutralVersionText(mappedVersions, getDisplayName(model.type))
+          : mappedVersions,
     };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
@@ -1218,6 +1223,8 @@ export const getModelsWithVersionsHandler = async ({
       user: ctx.user,
       browsingLevel: input.browsingLevel,
       pending: input.pending,
+      ownerSeesHeld: isSessionOrFullUserKey(ctx),
+      asModerator: actsAsModerator(ctx),
     });
     const modelIds = rawResults.items.map(({ id }) => id);
     const tagsOnModels = await modelTagCache.fetch(modelIds);
@@ -2219,6 +2226,8 @@ export const getAssociatedResourcesCardDataHandler = async ({
           excludedUserIds: modelInput.excludedUserIds,
           user,
           pending: modelInput.pending,
+          ownerSeesHeld: isSessionOrFullUserKey(ctx),
+          asModerator: actsAsModerator(ctx),
           browsingLevel: modelInput.browsingLevel,
         })
       : [];

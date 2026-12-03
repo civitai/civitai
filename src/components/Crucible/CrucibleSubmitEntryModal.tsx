@@ -666,6 +666,7 @@ export default function CrucibleSubmitEntryModal({
     const levelAllowedByModels = !ineligibleReasons?.includes('required-model-level');
     const levelAllowedByLicense = !ineligibleReasons?.includes('restricted-model');
     const hasNoResources = !!ineligibleReasons?.includes('no-resources');
+    const sharesDraftPost = !!ineligibleReasons?.includes('shares-draft-post');
     const usesRequiredModel =
       !hasNoResources && !ineligibleReasons?.includes('missing-required-resource');
     const usesAllowedBaseModel =
@@ -735,6 +736,15 @@ export default function CrucibleSubmitEntryModal({
           ? `${imageNsfwLabel} content (${RESTRICTED_IMAGE_REASON})`
           : `${imageNsfwLabel} content (a required model allows only PG and PG-13)`,
       },
+      ...(sharesDraftPost
+        ? [
+            {
+              label: 'Alone in its draft post',
+              passes: false,
+              failReason: 'Its post holds other media, which entering would publish too',
+            },
+          ]
+        : []),
       ...(maxClipSeconds
         ? [
             {
