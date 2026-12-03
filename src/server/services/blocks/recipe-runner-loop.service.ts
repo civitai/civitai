@@ -521,14 +521,24 @@ export async function readAttemptLink(
   return rows[0] ?? null;
 }
 
-/** Whether the run's pipe is still listed, enabled and in shadow. An incomplete read is a no. */
 async function liveStillShadow(runUrn: string): Promise<boolean> {
   const reader = recipeRunsReader();
-  if (!reader) return false;
+  return !!reader && stillShadow(runUrn, reader, pipeAuthorizationsFromEnv());
+}
+
+/**
+ * Whether the run's pipe is still listed, enabled and in shadow. A run or pipe the read did not
+ * return is a no.
+ */
+export async function stillShadow(
+  runUrn: string,
+  reader: RecipeRunsReader,
+  pipeAuthorizations: Record<string, string>
+): Promise<boolean> {
   const run = await reader.getRecords(RECIPE_RUNS_SCHEMAS.run, [runUrn]);
   const pipeUrn = String(run.records.get(runUrn)?.pipe ?? '');
   const slug = pipeUrn.startsWith(PIPE_PREFIX) ? pipeUrn.slice(PIPE_PREFIX.length) : '';
-  const authorizationId = pipeAuthorizationsFromEnv()[slug];
+  const authorizationId = pipeAuthorizations[slug];
   if (!authorizationId) return false;
   const read = await reader.getRecords(RECIPE_RUNS_SCHEMAS.pipe, [pipeUrn]);
   const pipe = readPipe(slug, authorizationId, read.records.get(pipeUrn));

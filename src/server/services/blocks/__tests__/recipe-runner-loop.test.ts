@@ -9,6 +9,7 @@ import {
   runKeyFor,
   runRecipeRunnerLoop,
   STUCK_SUBMITTING_MS,
+  stillShadow,
   verdictFromOutput,
   type RecipeRunnerLoopDeps,
   type SubmitResult,
@@ -798,5 +799,30 @@ describe('mirrorFinalAttempt', () => {
         on: async () => true,
       })
     ).resolves.toBeUndefined();
+  });
+});
+
+describe('stillShadow', () => {
+  const runUrn = `${RUN}a`;
+  const auths = { spam: 'auth_1' };
+
+  it.each([
+    ['in shadow', {}, auths, true],
+    ['live', { mode: 'live' }, auths, false],
+    ['disabled', { enabled: false }, auths, false],
+    ['unlisted', {}, { scam: 'auth_2' }, false],
+  ] as const)('is %s', async (_name, over, authorizations, expected) => {
+    const store: Store = { [`${P}spam`]: pipe(over), [runUrn]: run('spam', 'r0', 'settled') };
+    expect(await stillShadow(runUrn, fakeReader(store), authorizations)).toBe(expected);
+  });
+
+  it('is a no when the read does not return the pipe', async () => {
+    const store: Store = { [runUrn]: run('spam', 'r0', 'settled') };
+    expect(await stillShadow(runUrn, fakeReader(store), auths)).toBe(false);
+  });
+
+  it('is a no when the read does not return the run', async () => {
+    const store: Store = { [`${P}spam`]: pipe() };
+    expect(await stillShadow(runUrn, fakeReader(store), auths)).toBe(false);
   });
 });
