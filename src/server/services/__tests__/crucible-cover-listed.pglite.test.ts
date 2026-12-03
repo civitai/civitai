@@ -10,7 +10,7 @@ import {
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
-const { getCrucibles } = await import('~/server/services/crucible.service');
+const { getCrucibles, getFeaturedCrucible } = await import('~/server/services/crucible.service');
 
 const { PG, R, Blocked } = NsfwLevel;
 
@@ -62,7 +62,7 @@ beforeAll(async () => {
       id int PRIMARY KEY, "userId" int NOT NULL DEFAULT 1, "nsfwLevel" int NOT NULL,
       ingestion "ImageIngestionStatus" NOT NULL, "needsReview" text, "tosViolation" boolean NOT NULL,
       "blockedFor" text, minor boolean NOT NULL, "acceptableMinor" boolean NOT NULL,
-      poi boolean NOT NULL, "modelRestricted" boolean NOT NULL DEFAULT false
+      poi boolean NOT NULL, "modelRestricted" boolean NOT NULL DEFAULT false, url text
     );
     CREATE TABLE "Crucible" (
       id int PRIMARY KEY, "userId" int NOT NULL DEFAULT 1, "imageId" int REFERENCES "Image"(id),
@@ -72,8 +72,11 @@ beforeAll(async () => {
       "textNsfw" boolean NOT NULL DEFAULT false, "takenDownAt" timestamp(3),
       "startingImageNsfwLevel" int NOT NULL DEFAULT 0, "eventTags" text[] NOT NULL DEFAULT '{}',
       "prizePool" int NOT NULL DEFAULT 0, "endAt" timestamp(3),
-      "createdAt" timestamp(3) NOT NULL DEFAULT now()
+      "createdAt" timestamp(3) NOT NULL DEFAULT now(),
+      name text NOT NULL DEFAULT 'c', description text,
+      "entryFee" int NOT NULL DEFAULT 0, "seededPrizePool" int NOT NULL DEFAULT 0
     );
+    CREATE TABLE "CrucibleEntry" (id int PRIMARY KEY, "crucibleId" int, "buzzTransactionId" text);
   `);
   for (const { id, ...cover } of Object.values(COVERS)) {
     const c = { ...CLEAN, ...cover };
@@ -81,10 +84,15 @@ beforeAll(async () => {
       (id, "nsfwLevel", ingestion, "needsReview", "tosViolation", "blockedFor", minor, "acceptableMinor", poi)
       VALUES (${id}, ${c.nsfwLevel}, ${c.ingestion}::"ImageIngestionStatus", ${c.needsReview},
         ${c.tosViolation}, ${c.blockedFor}, ${c.minor}, ${c.acceptableMinor}, ${c.poi})`;
-    await h.prisma.$executeRaw`INSERT INTO "Crucible" (id, "imageId") VALUES (${id}, ${id})`;
+    // Each crucible its own creator; a hidden one outbids the clean one for the featured slot.
+    const prize = id === COVERS.clean.id ? 1 : 100;
+    await h.prisma.$executeRaw`INSERT INTO "Crucible" (id, "userId", "imageId", "seededPrizePool")
+      VALUES (${id}, ${id}, ${id}, ${prize})`;
   }
   dbMock.dbRead.crucible.findMany.mockImplementation(((args: Prisma.CrucibleFindManyArgs) =>
     h.prisma.crucible.findMany(args)) as never);
+  dbMock.dbRead.$queryRaw.mockImplementation(((...args: Parameters<typeof h.prisma.$queryRaw>) =>
+    h.prisma.$queryRaw(...args)) as never);
 });
 
 afterAll(async () => {
@@ -109,4 +117,15 @@ describe('crucible list covers', () => {
       WHERE ${crucibleScannedSql} AND ${crucibleCoverListedSql}`;
     expect(named(rows.map((r) => r.id))).toEqual([...LISTED].sort());
   });
+
+  it.each(Object.keys(COVERS).filter((name) => !LISTED.includes(name)))(
+    'the featured crucible passes over one whose cover is %s',
+    async (name) => {
+      const others = Object.values(COVERS)
+        .map(({ id }) => id)
+        .filter((id) => id !== COVERS[name].id && id !== COVERS.clean.id);
+      const featured = await getFeaturedCrucible({ excludedUserIds: others });
+      expect(featured?.id).toBe(COVERS.clean.id);
+    }
+  );
 });
