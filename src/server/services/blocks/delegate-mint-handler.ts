@@ -1,13 +1,14 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import * as z from 'zod';
 import { delegateGrantReads, type DelegateGrantReads } from '@civitai/db-queries/block-delegate';
-import { FLIPT_FEATURE_FLAGS, isFlipt, readFliptBoolean } from '~/server/flipt/client';
+import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { BlockTokenService } from '~/server/services/block-token.service';
 import {
   decideDelegateMint,
   DELEGATE_BLOCK_SCOPES,
   DELEGATE_TOKEN_SCOPE,
+  isDelegateFlagOn,
 } from '~/server/services/blocks/delegate-grant.service';
 import {
   FORCED_SFW_CEILING,
@@ -44,7 +45,7 @@ export function isDelegateMintRequest(body: unknown): boolean {
   return typeof body === 'object' && body !== null && Object.hasOwn(body, 'delegate');
 }
 
-/** Per (delegate client, user): a 15-minute token needs a few mints an hour at most. */
+/** Per (delegate client, user): a burst past this is a retry loop, not an agent renewing its token. */
 const PER_USER_LIMIT = { max: 10, windowSeconds: 60 };
 /** Per address, before the credential is known. */
 const PER_IP_LIMIT = { max: 120, windowSeconds: 60 };
@@ -69,8 +70,7 @@ export interface DelegateMintDeps {
 const liveDeps: DelegateMintDeps = {
   appBlocksOn: (user, req) => getFeatureFlags({ user, req }).appBlocks,
   offlineGrantOn: () => isFlipt(FLIPT_FEATURE_FLAGS.OAUTH_OFFLINE_GRANT),
-  delegateOn: async (userId) =>
-    (await readFliptBoolean(FLIPT_FEATURE_FLAGS.BLOCK_DELEGATE_MINT, String(userId))) === true,
+  delegateOn: isDelegateFlagOn,
   reads: async () => {
     const { kyselyWrite } = await import('~/server/db/kyselyDb');
     return delegateGrantReads(kyselyWrite);

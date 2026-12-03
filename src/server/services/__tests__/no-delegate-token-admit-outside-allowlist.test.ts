@@ -66,7 +66,10 @@ describe('delegate block tokens are admitted only where an agent driving one app
   });
 
   it('the shared-storage resolver refuses it', () => {
-    const src = readFileSync('src/server/routers/apps-shared.router.ts', 'utf8');
-    expect(src).toMatch(/admitDelegate: false/);
+    // Code only: a comment saying `admitDelegate: false` must not keep this green.
+    const code = readFileSync('src/server/routers/apps-shared.router.ts', 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '');
+    expect(code).toMatch(/admitDelegate: false/);
   });
 });

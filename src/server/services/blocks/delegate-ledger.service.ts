@@ -92,11 +92,7 @@ export async function reserveDelegateAttempt(
   return reserved ?? refuse('consent');
 }
 
-/**
- * Move an attempt from `from` to `to`, only if it is still in `from`. False: another writer moved
- * it first, and the caller must not act as if it had. Leaving `submitted` or `unknown` stamps
- * `settled_at`.
- */
+/** `moveAttempt` on the delegate ledger. */
 export async function transitionDelegateAttempt(
   db: Kysely<DB>,
   attemptId: string,

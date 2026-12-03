@@ -6,6 +6,7 @@ import {
   decideDelegateMint,
   DELEGATE_TOKEN_SCOPE,
   type DelegateLiveDeps,
+  type DelegateLiveRefusal,
 } from '~/server/services/blocks/delegate-grant.service';
 import { SYSTEM_CLIENT_OWNER_ID } from '~/server/services/blocks/runner-mint.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -31,9 +32,8 @@ const liveReads = (over: Partial<DelegateGrantReads> = {}) => ({
   ...over,
 });
 
-const deps = (
-  over: { flagOn?: DelegateLiveDeps['flagOn']; reads?: Partial<DelegateGrantReads> } = {}
-): DelegateLiveDeps => ({
+type DepsOver = { flagOn?: DelegateLiveDeps['flagOn']; reads?: Partial<DelegateGrantReads> };
+const deps = (over: DepsOver = {}): DelegateLiveDeps => ({
   flagOn: over.flagOn ?? (async (userId) => userId === USER),
   reads: async () => liveReads(over.reads) as never,
 });
@@ -46,7 +46,7 @@ describe('checkDelegateGrantLive', () => {
     expect(await checkDelegateGrantLive(claims, deps())).toBeNull();
   });
 
-  it.each([
+  it.each<[string, DepsOver, DelegateLiveRefusal]>([
     ['the flag is off for the user', { flagOn: async () => false }, 'flag'],
     [
       'the binding is suspended',
@@ -83,8 +83,8 @@ describe('checkDelegateGrantLive', () => {
       { flagOn: () => Promise.reject(new Error('flipt down')) },
       'unavailable',
     ],
-  ] as const)('refuses when %s', async (_, over, refusal) => {
-    expect(await checkDelegateGrantLive(claims, deps(over as never))).toBe(refusal);
+  ])('refuses when %s', async (_, over, refusal) => {
+    expect(await checkDelegateGrantLive(claims, deps(over))).toBe(refusal);
     expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
       expect.objectContaining({
         name: 'block-delegate-request',

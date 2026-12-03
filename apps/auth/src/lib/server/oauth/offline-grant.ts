@@ -158,7 +158,7 @@ export function offlineCapAfterApproval(opts: {
  * A bound runner or delegate agent, suspended or not, keeps its cap in the offline cap columns (the
  * delegate ledger reads them, as the runner ledger does).
  */
-const isRunnerForCap = async (clientId: string) =>
+const isOfflineAgentClient = async (clientId: string) =>
   (await readRunnerAdmission(clientId)) !== null ||
   (await readDelegateAdmission(clientId)) !== null;
 
@@ -181,7 +181,7 @@ export async function readConsentForOffline(
       .where('userId', '=', userId)
       .where('clientId', '=', clientId)
       .executeTakeFirst(),
-    runner ?? isRunnerForCap(clientId),
+    runner ?? isOfflineAgentClient(clientId),
   ]);
   if (!row) return undefined;
   const runnerCap =
@@ -217,7 +217,7 @@ export async function grantOffline(opts: {
   now?: Date;
 }): Promise<void> {
   const now = opts.now ?? new Date();
-  const runner = await isRunnerForCap(opts.clientId);
+  const runner = await isOfflineAgentClient(opts.clientId);
   const existing = await readConsentForOffline(opts.userId, opts.clientId, runner);
   const current = existing?.offlineCap ?? null;
   const cap = offlineCapAfterApproval({

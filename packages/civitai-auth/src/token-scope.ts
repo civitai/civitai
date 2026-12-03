@@ -152,6 +152,9 @@ export const RUNNER_ONLY_SCOPES: bigint = TokenScope.RunnerMint;
  */
 export const DELEGATE_ONLY_SCOPES: bigint = TokenScope.BlockDelegate;
 
+/** The exact scope a delegate agent client's access token carries: the auth hub issues it, the mint checks it. */
+export const DELEGATE_TOKEN_SCOPE: bigint = TokenScope.BlockDelegate | TokenScope.UserRead;
+
 /**
  * Scopes only the session token exchange mints. Inside `ALL_SCOPES`, so a client's allowed scopes can
  * name them, but every grant acting for a user refuses them (`isScopeGrantable`), and an opaque API

@@ -5,15 +5,14 @@ import { logToAxiom, safeError } from '~/server/logging/client';
 import { subjectUserIdOrNull } from '~/server/services/block-token-subject';
 import { decideOfflineGrant, periodStart } from '~/server/services/blocks/runner-mint.service';
 import type { SimpleBuzzLimit } from '@civitai/auth/buzz-limit';
-import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { DELEGATE_TOKEN_SCOPE } from '@civitai/auth/token-scope';
 
 // Delegated agent access to one App Block: an agent client, Civitai-owned and bound to one app by a
 // `block_delegate_bindings` row, holding a user's offline grant, mints a block token for that app
 // alone. The mint decides once; `checkDelegateGrantLive` re-decides the grant on every request the
 // token makes, so a disconnect, a suspended binding or the flag going off stops a live token.
 
-/** The exact scope a delegate client's access token carries. */
-export const DELEGATE_TOKEN_SCOPE = TokenScope.BlockDelegate | TokenScope.UserRead;
+export { DELEGATE_TOKEN_SCOPE };
 
 /**
  * The most a delegate block token may carry: storage, budgeted generation, and the viewer's own
@@ -64,7 +63,6 @@ export async function decideDelegateMint(
   const base = await decideOfflineGrant(
     { userId, clientId, tokenScope: input.tokenScope, expectedScope: DELEGATE_TOKEN_SCOPE },
     reads,
-    // One consent's offline cap is never metered by two ledgers.
     async () => ((await reads.hasRunnerBinding(clientId)) ? ('runner_bound' as const) : null)
   );
   if (!base.ok) return refuse(base.refusal);
@@ -76,6 +74,11 @@ export async function decideDelegateMint(
   return { ok: true, grant: { appBlock, cap, capPeriod, headroom } };
 }
 
+/** The per-user BLOCK_DELEGATE_MINT flag. Null from `readFliptBoolean` (unreadable) refuses too. */
+export async function isDelegateFlagOn(userId: number): Promise<boolean> {
+  return (await readFliptBoolean(FLIPT_FEATURE_FLAGS.BLOCK_DELEGATE_MINT, String(userId))) === true;
+}
+
 export type DelegateLiveRefusal = 'flag' | 'binding' | 'consent' | 'unavailable';
 
 export interface DelegateLiveDeps {
@@ -84,9 +87,7 @@ export interface DelegateLiveDeps {
 }
 
 const liveDeps: DelegateLiveDeps = {
-  // `readFliptBoolean` answers null when the flag cannot be read: that refuses too.
-  flagOn: async (userId) =>
-    (await readFliptBoolean(FLIPT_FEATURE_FLAGS.BLOCK_DELEGATE_MINT, String(userId))) === true,
+  flagOn: isDelegateFlagOn,
   reads: async () => {
     const { kyselyWrite } = await import('~/server/db/kyselyDb');
     return delegateGrantReads(kyselyWrite);
@@ -123,7 +124,7 @@ export async function checkDelegateGrantLive(
   return refusal;
 }
 
-/** The block-token claims the live check reads (`BlockTokenClaims`, not imported: the middleware imports this file). */
+/** Not `BlockTokenClaims`: the middleware imports this file. */
 interface DelegateLiveClaims {
   sub: string;
   appBlockId?: string;

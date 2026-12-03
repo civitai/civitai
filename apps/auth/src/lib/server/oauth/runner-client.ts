@@ -1,6 +1,6 @@
 import type { Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
-import { TokenScope } from '@civitai/auth/token-scope';
+import { DELEGATE_TOKEN_SCOPE, TokenScope } from '@civitai/auth/token-scope';
 import {
   isRunnerClient,
   readRunnerBindingStatus,
@@ -33,7 +33,7 @@ export async function readRunnerAdmission(
  * A delegate agent's token: the block-token mint for the one app its binding names, plus UserRead.
  * Nothing else.
  */
-export const DELEGATE_TOKEN_SCOPE = TokenScope.BlockDelegate | TokenScope.UserRead;
+export { DELEGATE_TOKEN_SCOPE };
 
 /**
  * Whether `clientId` is a delegate agent: runner-shaped (`isRunnerClient`) and bound to an app block

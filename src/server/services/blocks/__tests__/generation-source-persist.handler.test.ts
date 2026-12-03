@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import { handlePersistGenerationSource } from '~/server/services/blocks/generation-source-persist.handler';
+import {
+  handlePersistGenerationSource,
+  type PersistGenerationSourceDeps,
+} from '~/server/services/blocks/generation-source-persist.handler';
 
 async function call(blockClaims: Record<string, unknown> | undefined) {
-  const persist = vi.fn(async () => ({ id: 'src_1' }));
-  const json = vi.fn();
-  const res = { status: vi.fn(() => ({ json })), setHeader: vi.fn() };
+  const persist = vi.fn<PersistGenerationSourceDeps['persist']>(async () => ({ id: 'src_1' }));
+  const json = vi.fn<(body: unknown) => void>();
+  const res = { status: vi.fn((_code: number) => ({ json })), setHeader: vi.fn() };
   await handlePersistGenerationSource(
     {
       method: 'POST',
