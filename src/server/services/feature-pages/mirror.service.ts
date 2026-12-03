@@ -95,7 +95,9 @@ const FACTS_PAGE = 1_000;
 export const FP_DIRTY_BUDGET = 5_000;
 const DIRTY_STATE_KEY = 'feature-pages-dirty-pass';
 /** Covers app-to-database clock skew and writes that commit after the run read them. */
-const TOUCHED_OVERLAP_MS = 5 * 60_000;
+const TOUCHED_OVERLAP_MS = 2 * 60_000;
+/** With no stored window (the first run, or a lost KeyValue row), how far back the first run looks. */
+const TOUCHED_FALLBACK_MS = 60 * 60_000;
 const FP_SCAN_GRACE_MINUTES = 5;
 const FP_MAX_SCAN_ATTEMPTS = 5;
 const FP_ALERT_MINUTES = 15;
@@ -172,18 +174,24 @@ type DirtyPassState = { after: number; since: string };
 /**
  * The dirty pass. Rows whose author was banned or deleted, or whose comment was held, since the last
  * run are reread at once; every other row is reread `budget` rows a run from a stored cursor, so
- * any change (a rename, a write outside the comment services) lands within one cycle. No hook is
- * needed in the paths that cause changes. Runs while the mirror is braked too, so the alert clock
- * starts.
+ * any other change lands within one cycle (rows / budget minutes). A comment write that must reach
+ * the platform sooner marks its mirror row due itself, as the comment services' hide, delete and
+ * edit do. Runs while the mirror is braked too, so the alert clock starts.
  */
 export async function markChangedFpRows({ budget = FP_DIRTY_BUDGET } = {}) {
-  const nextSince = new Date(Date.now() - TOUCHED_OVERLAP_MS).toISOString();
+  const startedAt = Date.now();
   const state = await dbKV.get<DirtyPassState>(DIRTY_STATE_KEY);
+  let since = new Date(state?.since ?? startedAt - TOUCHED_FALLBACK_MS).toISOString();
   let marked = 0;
-  if (state?.since)
+  try {
     marked += await markFromFacts(
-      await readFpMirrorFactsTouchedSince(kyselyWrite, new Date(state.since))
+      await readFpMirrorFactsTouchedSince(kyselyWrite, new Date(since))
     );
+    since = new Date(startedAt - TOUCHED_OVERLAP_MS).toISOString();
+  } catch (error) {
+    // The window stays put to be read again; the cursor still moves, so the rest stays covered.
+    log('error', 'dirty pass touched read failed', { since, error: (error as Error).message });
+  }
   let after = state?.after ?? 0;
   for (let read = 0; read < budget; ) {
     const limit = Math.min(FACTS_PAGE, budget - read);
@@ -196,7 +204,7 @@ export async function markChangedFpRows({ budget = FP_DIRTY_BUDGET } = {}) {
     }
     after = page[page.length - 1].commentId;
   }
-  await dbKV.set<DirtyPassState>(DIRTY_STATE_KEY, { after, since: nextSince });
+  await dbKV.set<DirtyPassState>(DIRTY_STATE_KEY, { after, since });
   return marked;
 }
 

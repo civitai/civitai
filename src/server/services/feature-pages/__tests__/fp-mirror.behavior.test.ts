@@ -2288,6 +2288,22 @@ describe('the dirty pass on an old row', () => {
     expect((await mirrorRow(old)).pushedState).toBe(pushed);
   });
 
+  it('the next run reads back to the window the last one stored, and no further', async () => {
+    const old = (await seed('old')).comment.sourceId;
+    const newer = (await seed('newer', { userId: OTHER })).comment.sourceId;
+    await mirror.markChangedFpRows({ budget: 2 });
+    expect(kv.get('feature-pages-dirty-pass')).toMatchObject({ after: newer });
+    // Inside the overlap: written a minute before this run, after the stored window opened.
+    await q(`UPDATE "User" SET "deletedAt" = now() - interval '1 minute' WHERE id = $1`, [AUTHOR]);
+    // Before the window: a ban the last run could have seen, with its removal written outside the
+    // comment services.
+    await q(`UPDATE "User" SET "bannedAt" = now() - interval '10 minutes' WHERE id = $1`, [OTHER]);
+    await q(`UPDATE "CommentV3" SET "deletedAt" = now(), content = '' WHERE id = $1`, [newer]);
+    await mirror.markChangedFpRows({ budget: 1 });
+    expect(await isMarked(old)).toBe(true);
+    expect(await isMarked(newer)).toBe(false);
+  });
+
   it('a delete written outside the comment services is marked once the cursor comes round', async () => {
     const { old, newer } = await seedOld();
     await q(`UPDATE "CommentV3" SET "deletedAt" = now(), content = '' WHERE id = $1`, [old]);
