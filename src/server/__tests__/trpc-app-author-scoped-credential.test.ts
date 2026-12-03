@@ -220,7 +220,10 @@ describe('blocks router App Blocks flag gates', () => {
   type Blocks = Record<'startDevTunnel' | 'stopDevTunnel', (input: unknown) => Promise<unknown>> &
     Record<'devTunnelStatus' | 'devTunnelDnsReady', (input: unknown) => Promise<unknown>>;
 
-  async function blocksAs(user: Record<string, unknown>, credential = cliLogin) {
+  async function blocksAs(
+    user: Record<string, unknown>,
+    credential: Record<string, unknown> = cliLogin
+  ) {
     const { blocksRouter } = await import('~/server/routers/blocks.router');
     const ctx = await createContext(request({ user }, credential));
     const caller = createCallerFactory(router({ blocks: blocksRouter }) as never)(
