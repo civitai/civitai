@@ -1065,6 +1065,11 @@ const featureFlags = createFeatureFlags({
   // fail-closed `isAppBlocksForkEnabled`, so the two agree while the flag is absent. "Forked from …"
   // attribution is not behind it.
   appBlocksFork: { availability: [], fliptKey: 'app-blocks-fork' },
+  // "Work on this app" — the button that opens an app's own code in App Assistant for its owner
+  // and accepted editors, and the `?work=` arrival on /apps/build. `[]`: dark for everyone, mods
+  // included, until the Flipt flag exists — the client twin of the server's fail-closed
+  // `isAppBlocksWorkEnabled`.
+  appBlocksWorkOnApp: { availability: [], fliptKey: 'app-blocks-work-on-app' },
   // App Store sub-listings — RESPONSE-SHAPE flag for the store grid: when on for the viewer AND
   // the caller sets `includeSubListings`, `appListings.listAvailable` mixes approved sub-listing
   // cards into the page. `[]` so it is dark for everyone, mods included, until the Flipt flag

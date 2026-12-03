@@ -364,8 +364,14 @@ export async function submitWorkflow({
   body,
   query,
   source,
+  maxAttempts,
 }: Options<SubmitWorkflowData> & {
   token: string;
+  /**
+   * Total submit attempts, default 3. A ledger that counts one workflow per call passes 1: a retried
+   * 5xx could otherwise create a second workflow the ledger never sees.
+   */
+  maxAttempts?: number;
   /**
    * Which submit population this call belongs to, for `orchestrator_submit_duration_seconds{source}`.
    * Defaults to `other`, so a caller that does not opt in can never be silently counted as `generate`.
@@ -431,10 +437,11 @@ export async function submitWorkflow({
         query,
       },
       {
-        // KEEP the default 3 retries on BOTH paths (transient orchestrator blips still
-        // recover), but bound each attempt so a stuck orchestrator can't park the request and
+        // The default 3 retries on BOTH paths unless the caller caps them (transient orchestrator
+        // blips still recover), but bound each attempt so a stuck orchestrator can't park the request and
         // head-of-line-block the api pool; a real submit also gets one overall deadline.
         ...bounds,
+        ...(maxAttempts !== undefined && { maxAttempts }),
         // Declared source only. The whatIf coercion is NOT applied here: it lives in the wrapper, which
         // reads `options.query` itself, so a caller that goes DIRECT to the wrapper with a whatIf query
         // is classified the same way this one is. Keeping it here would have made the label's own
