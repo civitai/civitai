@@ -30,8 +30,10 @@ describe('APP_STORAGE_ENABLED_FEATURES', () => {
   // `viewerKeyedDocs` is on: the `@me` routes serve it (`doc-store-viewer-keyed.ts`), and each
   // collection's writes wait on the `app-blocks-storage-viewer-keyed-open` switch. `extensions` is
   // on: info names each extension's base for the SDK's `extended()`, and who may declare one is the
-  // `app-blocks-storage-extensions` cohort's to decide (`storage-extends.ts`).
-  it('ships with permission hooks, viewer-keyed documents and extensions on, and anyone-writes, owner writes, log collections, TTL, per-author write budgets and registry export switched off', () => {
+  // `app-blocks-storage-extensions` cohort's to decide (`storage-extends.ts`). `readHooks` is on:
+  // the site's viewer reads run them (`doc-store-read-hook.ts`), and who may declare one is the
+  // `app-blocks-storage-hooks` cohort's to decide (`storage-hooks.ts`).
+  it('ships with permission hooks, viewer-keyed documents, extensions and read hooks on, and anyone-writes, owner writes, log collections, TTL, per-author write budgets and registry export switched off', () => {
     expect(APP_STORAGE_ENABLED_FEATURES).toEqual({
       anyoneWrites: false,
       ownerWrites: false,
@@ -42,6 +44,7 @@ describe('APP_STORAGE_ENABLED_FEATURES', () => {
       registryExport: false,
       viewerKeyedDocs: true,
       extensions: true,
+      readHooks: true,
     });
     expect(Object.isFrozen(APP_STORAGE_ENABLED_FEATURES)).toBe(true);
   });
@@ -73,6 +76,11 @@ describe('APP_STORAGE_ENABLED_FEATURES', () => {
       'extensions',
       { visibility: 'private', extends: { from: 'notes-app', collection: 'records' } },
       EXTENDS_IMPORT,
+    ],
+    [
+      'readHooks',
+      { visibility: 'private', readHook: { file: 'hooks/read.js', sha256: 'a'.repeat(64) } },
+      null,
     ],
   ];
 
@@ -511,6 +519,184 @@ describe('storage hooks', () => {
     );
     expect(errors).toEqual([
       'storage.collections.b.hook pins "h.js" with a different sha256 than storage.collections.a.hook — one file has one sha256',
+    ]);
+  });
+});
+
+/**
+ * Read hooks (`readHook`). ON in production (the off/on control is in the ledger above); the shape
+ * rules are pinned with the feature on, plus the exact refusal text with it off.
+ */
+describe('storage read hooks', () => {
+  const READ_ON = { ...APP_STORAGE_ENABLED_FEATURES, readHooks: true };
+  const SHA = 'b'.repeat(64);
+  const OTHER_SHA = 'c'.repeat(64);
+  const parseRead = (
+    readHook: unknown,
+    extra: Record<string, unknown> = { visibility: 'private' },
+    manifest: Record<string, unknown> = {}
+  ) =>
+    parseManifestStorage(
+      { ...manifest, storage: { collections: { cards: { ...extra, readHook } } } },
+      READ_ON
+    );
+
+  it('while the feature is off, says the read hook is not available yet', () => {
+    expect(
+      parseManifestStorage(
+        {
+          storage: {
+            collections: {
+              cards: { visibility: 'private', readHook: { file: 'r.js', sha256: SHA } },
+            },
+          },
+        },
+        { ...APP_STORAGE_ENABLED_FEATURES, readHooks: false }
+      ).errors
+    ).toEqual([
+      'storage.collections.cards.readHook is not available yet — read hooks arrive in a later phase of App Storage; remove readHook',
+    ]);
+  });
+
+  it('normalises a valid read hook, filling timeoutMs with 50, beside a write hook', () => {
+    const parsed = parseManifestStorage(
+      {
+        storage: {
+          collections: {
+            cards: {
+              visibility: 'private',
+              hook: { file: 'hooks/write.js', sha256: OTHER_SHA, timeoutMs: 70 },
+              readHook: { file: 'hooks/read.js', sha256: SHA },
+            },
+            notes: {
+              visibility: 'shared',
+              write: 'own',
+              readHook: { file: 'src/notes-read.mjs', sha256: OTHER_SHA, timeoutMs: 500 },
+            },
+          },
+        },
+      },
+      READ_ON
+    );
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.collections.get('cards')?.readHook).toEqual({
+      file: 'hooks/read.js',
+      sha256: SHA,
+      timeoutMs: 50,
+    });
+    expect(parsed.collections.get('cards')?.hook).toEqual({
+      file: 'hooks/write.js',
+      sha256: OTHER_SHA,
+      timeoutMs: 70,
+    });
+    expect(parsed.collections.get('notes')?.readHook).toEqual({
+      file: 'src/notes-read.mjs',
+      sha256: OTHER_SHA,
+      timeoutMs: 500,
+    });
+    expect(parsed.collections.get('notes')).not.toHaveProperty('hook');
+  });
+
+  it('accepts timeoutMs 1, indexes, and a viewer-keyed collection', () => {
+    expect(parseRead({ file: 'r.js', sha256: SHA, timeoutMs: 1 }).errors).toEqual([]);
+    expect(
+      parseRead({ file: 'r.js', sha256: SHA }, { visibility: 'private', indexes: { s: 'string' } })
+        .errors
+    ).toEqual([]);
+    expect(
+      parseRead(
+        { file: 'r.js', sha256: SHA },
+        { visibility: 'shared', write: 'own', keyedBy: 'viewer' }
+      ).errors
+    ).toEqual([]);
+  });
+
+  const FILE_ERROR =
+    'storage.collections.cards.readHook.file is required and must be the relative path of a .js or .mjs file in the bundle: "/"-separated segments, each starting with a letter, digit, _ or - (no "." or ".." segment, no leading "/"), at most 200 characters';
+  const TIMEOUT_ERROR =
+    'storage.collections.cards.readHook.timeoutMs must be a whole number of milliseconds from 1 to 500 for the whole page of one read (omitted means 50)';
+
+  it.each<[string, unknown, string[]]>([
+    [
+      'not an object',
+      'hooks/read.js',
+      ['storage.collections.cards.readHook must be an object { file, sha256, timeoutMs? }'],
+    ],
+    ['leading slash', { file: '/hooks/read.js', sha256: SHA }, [FILE_ERROR]],
+    ['".." segment', { file: 'hooks/../read.js', sha256: SHA }, [FILE_ERROR]],
+    ['not .js', { file: 'hooks/read.ts', sha256: SHA }, [FILE_ERROR]],
+    ['201 characters', { file: `${'a'.repeat(198)}.js`, sha256: SHA }, [FILE_ERROR]],
+    [
+      'inside node_modules',
+      { file: 'node_modules/x/index.js', sha256: SHA },
+      [
+        'storage.collections.cards.readHook.file must not be inside node_modules — a hook is one self-contained module the app ships itself',
+      ],
+    ],
+    [
+      'sha256 uppercase',
+      { file: 'r.js', sha256: 'B'.repeat(64) },
+      [
+        'storage.collections.cards.readHook.sha256 is required and must be the SHA-256 of the file as 64 lowercase hex characters',
+      ],
+    ],
+    ['timeoutMs 0', { file: 'r.js', sha256: SHA, timeoutMs: 0 }, [TIMEOUT_ERROR]],
+    ['timeoutMs 501', { file: 'r.js', sha256: SHA, timeoutMs: 501 }, [TIMEOUT_ERROR]],
+    ['timeoutMs fractional', { file: 'r.js', sha256: SHA, timeoutMs: 10.5 }, [TIMEOUT_ERROR]],
+    [
+      'unknown key',
+      { file: 'r.js', sha256: SHA, decide: { allow: true } },
+      [
+        'storage.collections.cards.readHook.decide is not allowed (readHook takes only file, sha256, timeoutMs)',
+      ],
+    ],
+  ])('refuses %s', (_label, readHook, errors) => {
+    expect(parseRead(readHook).errors).toEqual(errors);
+  });
+
+  it('refuses a file inside outputDir', () => {
+    expect(
+      parseRead(
+        { file: 'dist/r.js', sha256: SHA },
+        { visibility: 'private' },
+        { outputDir: 'dist' }
+      ).errors
+    ).toEqual([
+      'storage.collections.cards.readHook.file "dist/r.js" is inside the build output (outputDir) — a hook must be a committed source file of the bundle, shipped verbatim, so its sha256 can be checked at submit',
+    ]);
+  });
+
+  it('refuses a read hook on a collection exported to the public registry', () => {
+    // Registry export switched on too, so the only refusal is the combination's.
+    const parse = (decl: Record<string, unknown>) =>
+      parseManifestStorage(
+        { storage: { collections: { cards: decl } } },
+        { ...READ_ON, registryExport: true }
+      ).errors;
+    const shared = { visibility: 'shared', write: 'own' };
+    const readHook = { file: 'r.js', sha256: SHA };
+    expect(parse({ ...shared, registry: 'public', readHook })).toEqual([
+      'storage.collections.cards.readHook cannot be combined with registry — the registry export is read with no viewer, so a read hook could not run for it; remove readHook or registry',
+    ]);
+    // Controls: each alone is accepted.
+    expect(parse({ ...shared, registry: 'public' })).toEqual([]);
+    expect(parse({ ...shared, readHook })).toEqual([]);
+  });
+
+  it('refuses one file pinned with two sha256s across a write hook and a read hook', () => {
+    const { errors } = parseManifestStorage(
+      {
+        storage: {
+          collections: {
+            a: { visibility: 'private', hook: { file: 'h.js', sha256: SHA } },
+            b: { visibility: 'private', readHook: { file: 'h.js', sha256: OTHER_SHA } },
+          },
+        },
+      },
+      READ_ON
+    );
+    expect(errors).toEqual([
+      'storage.collections.b.readHook pins "h.js" with a different sha256 than storage.collections.a.hook — one file has one sha256',
     ]);
   });
 });

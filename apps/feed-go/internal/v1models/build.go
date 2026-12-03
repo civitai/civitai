@@ -102,6 +102,11 @@ type Config struct {
 	// 404 (Answer.Absent) instead of falling back (`v1-models-not-found`). Any other not-found answer
 	// still falls back.
 	AnswerNotFound bool
+	// IDAnswerLagFlagged is FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED (default off; with AnswerNotFound):
+	// a model whose lag flag is set is answered with the same 404 (absentWhy) instead of handed back
+	// (`v1-models-not-found`, detail `lag-flagged`). Node's statement reads the replica without
+	// consulting the flag, so it answers that 404 from the same lagging replica.
+	IDAnswerLagFlagged bool
 	// ServeAllowCommercialUse is FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE (default off): a list
 	// request with `allowCommercialUse` is computed (getModelsRaw's `m."allowCommercialUse" && ARRAY[…]`
 	// clause) instead of falling back (`v1-models-allowCommercialUse`) on a
@@ -171,6 +176,64 @@ type Config struct {
 	// `v1-models-username-miss` fallback. With a text query that 404 falls back as
 	// `v1-models-username-miss-query`; without a primary every miss falls back as before.
 	ServeUsernameMiss bool
+	// ServeOwnUsername is FEED_GO_V1_MODELS_SERVE_OWN_USERNAME: a signed-in list request (ListViewer)
+	// whose `username` filter is the viewer's own (isViewerUsername) is answered as Node answers it,
+	// with the browsing-settings addons' excluded tags left out of the input (applyAddonExclusions'
+	// isOwnScoped; withVersionsInput.ownScoped), instead of handed back
+	// (`v1-models-signed-in-own-username`). A non-ASCII viewer username is compared as JS lowercases it
+	// (ownUsername).
+	ServeOwnUsername bool
+	// ServeOwnListRecent is FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT: a `favorites` list (ListRequest.OwnList)
+	// sorted `Recently Added` is answered with getModelsRaw's CollectionItem join, ordered and paged by the
+	// item id (RawQuery), instead of handed back (`v1-models-own-list-favorites-recently-added`).
+	ServeOwnListRecent bool
+	// ServeTagUnicode is FEED_GO_V1_MODELS_SERVE_TAG_UNICODE: the `tag` filter's blocked-name test is
+	// made with JS's own lowercasing (feed.BlockedTags.BlockedNameMatch), so a non-ASCII tag, or a
+	// blocked list holding a non-ASCII name, is answered instead of handed back (`v1-models-tag`). A tag
+	// or name whose lowercase this service does not decide (feed.JSLower) is still handed back.
+	ServeTagUnicode bool
+	// AnswerMalformed is FEED_GO_V1_MODELS_ANSWER_MALFORMED: a list query modelsEndpointSchema refuses,
+	// every issue of which is decided here (malformed.go), is answered with the handler's 400 and the
+	// app's own body instead of handed back under the reason it had (`v1-models-browsingLevel`,
+	// `v1-models-input-duplicate`, `v1-models-limit`, ...).
+	AnswerMalformed bool
+	// AnswerCursor is FEED_GO_V1_MODELS_ANSWER_CURSOR: a database-path cursor parseCursor certainly
+	// refuses (cursorRefusedMessage) is answered with its 400 under noStore and the app's message instead
+	// of handed back (`v1-models-cursor`). A cursor an earlier date token decides is handed back as
+	// before.
+	AnswerCursor bool
+	// ServeFilters is FEED_GO_V1_MODELS_SERVE_FILTERS: a list request with `hidePaid`, `onSale`,
+	// `checkpointType`, `fileFormats` (repeated), `modelVersionIds` or `rating` is computed as
+	// getModelsRaw computes it (filters.go) instead of falling back (`v1-models-<key>`) on a public
+	// request; a shadow sample always computes them (Deps.ParseList).
+	ServeFilters bool
+	// ServeAvailability is FEED_GO_V1_MODELS_SERVE_AVAILABILITY: a list request with `availability` is
+	// computed (the clause in place of `!= 'Private'`), and a Private listing that is not the viewer's
+	// own is answered with getModelsRaw's 401 (nodeanswer.V1ModelsAvailabilityPrivate), instead of
+	// falling back (`v1-models-availability`); a shadow sample always computes it.
+	ServeAvailability bool
+	// ServeUser is FEED_GO_V1_MODELS_SERVE_USER: a list request with `user` is computed (the
+	// user lookup of `username || user`, its 404 as the username's) instead of falling back
+	// (`v1-models-user`); a shadow sample always computes it.
+	ServeUser bool
+	// ServeIDsNumber is FEED_GO_V1_MODELS_SERVE_IDS_NUMBER: an `ids` part Number() reads as an integer
+	// within int4 in a spelling other than plain digits is that id (ListPorts.IDsNumber) instead of the
+	// `v1-models-ids-number` fallback, on a public request and a shadow sample alike.
+	ServeIDsNumber bool
+	// ServeQueryEncoding is FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING: a list query with a `%` not followed
+	// by two hex digits is read with the `%` kept, as Next reads it (ListPorts.QueryEncoding, ParseSearch),
+	// by every reader of the list query, instead of the `v1-models-query-encoding` fallback.
+	ServeQueryEncoding bool
+	// ServeQueryUTF8 is FEED_GO_V1_MODELS_SERVE_QUERY_UTF8 (with ServeQueryEncoding): escaped bytes in
+	// the list query that decode to invalid UTF-8 are read as URLSearchParams reads them, each maximal
+	// invalid subpart one U+FFFD (ListPorts.QueryUTF8, ParseSearch), by every reader of the list query,
+	// instead of the `v1-models-query-utf8` fallback.
+	ServeQueryUTF8 bool
+	// AnswerID is FEED_GO_V1_MODELS_ID_ANSWER_ID, `[id]` only: the path segment is read as the route's
+	// schema reads it (ParseIDAnswered): an integer in 1 .. INT4_MAX in any spelling Number() takes is
+	// served, and a segment the schema refuses is answered with the handler's 400 and zod's own body
+	// (nodeanswer.V1ModelsIDInvalid), instead of the `v1-models-id` fallback.
+	AnswerID bool
 }
 
 // listPorts are the list filters Config turns on for a public request (Deps.ParseList; a shadow sample
@@ -178,6 +241,7 @@ type Config struct {
 func (c Config) listPorts() ListPorts {
 	p := c.answerPorts()
 	p.AllowCommercialUse, p.PaidAccess, p.SupportsGeneration = c.ServeAllowCommercialUse, c.ServePaidAccess, c.ServeSupportsGeneration
+	p.Filters, p.Availability, p.User = c.ServeFilters, c.ServeAvailability, c.ServeUser
 	return p
 }
 
@@ -188,7 +252,8 @@ func (c Config) answerPorts() ListPorts {
 		PrototypeKeys:   c.PrototypeKeysFallBack,
 		AnswerInputEnum: c.AnswerInputEnum, AnswerSort: c.AnswerSort, AnswerSortRecentlyAdded: c.AnswerSortRecentlyAdded,
 		AnswerInputBool: c.AnswerInputBool, AnswerIDs: c.AnswerIDs, AnswerQuery: c.AnswerQuery,
-		ServeQueryCursor: c.ServeQueryCursor,
+		ServeQueryCursor: c.ServeQueryCursor, TagUnicode: c.ServeTagUnicode, AnswerMalformed: c.AnswerMalformed,
+		IDsNumber: c.ServeIDsNumber, QueryEncoding: c.ServeQueryEncoding, QueryUTF8: c.ServeQueryUTF8,
 	}
 }
 
@@ -306,6 +371,11 @@ type withVersionsInput struct {
 	// hidePrivate is getModelsRaw's hidePrivateModels (no ids, no username): non-Public versions
 	// are left out.
 	hidePrivate bool
+	// ownScoped is applyAddonExclusions' isOwnScoped (Config.ServeOwnUsername, ownUsername): the
+	// `username` filter is the viewer's own, so the addons' excluded tags are not added to the input,
+	// and so reach neither the statement's tag clause, nor the transform's excluded-tag drop, nor the
+	// showcase filter's input tags (getModelsWithVersions reads the input getModelsRaw mutated).
+	ownScoped bool
 }
 
 // creator is the getModelsRaw item's `user`, as far as the REST bodies read it.
@@ -382,7 +452,8 @@ func (d *Deps) getModelsWithVersions(ctx context.Context, in withVersionsInput) 
 	in.raw.DisablePoi = in.raw.DisablePoi || resolved.DisablePoi
 	if !in.ignoreAddons {
 		in.raw.DisableMinor = in.raw.DisableMinor || resolved.DisableMinor
-		if len(resolved.ExcludedTagIDs) > 0 {
+		// isOwnScoped (a `username` filter naming the viewer): the tag exclusions stay off.
+		if len(resolved.ExcludedTagIDs) > 0 && !in.ownScoped {
 			in.raw.ExcludedTagIDs = uniqueInts(append(append([]int{}, in.raw.ExcludedTagIDs...), resolved.ExcludedTagIDs...))
 		}
 	}
@@ -409,6 +480,7 @@ func (d *Deps) getModelsWithVersions(ctx context.Context, in withVersionsInput) 
 // filtered as getModelsRaw filters them), creator and paid-access gate. statementRows is how many
 // rows the statement returned (the lookahead row included), before the transform dropped any.
 func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool) ([]*rawItem, string, int, error) {
+	in.hidePrivate = hidePrivate
 	text, args, err := RawQuery(in)
 	if err != nil {
 		return nil, "", 0, err
@@ -448,7 +520,7 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 		users    map[int]hydrate.BasicUser
 		pictures map[int]superjson.Object
 		data     map[int]*modelData
-		gated    map[int]bool
+		gated    map[int][]int
 	)
 	g := d.group(ctx)
 	g.Go(func(ctx context.Context) (err error) { users, pictures, err = d.Sources.Users(ctx, userIDs); return })
@@ -493,6 +565,12 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 					continue
 				}
 			}
+			if in.HidePaid {
+				// Hide Paid: the card shows only the model's versions behind no live gate.
+				if id, _ := intOf(getVal(nv, "id")); containsInt(gated[r.ID], id) {
+					continue
+				}
+			}
 			versions = append(versions, nv)
 		}
 		allBaseModels := []any{}
@@ -508,6 +586,15 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 			kept := versions[:0:0]
 			for _, v := range versions {
 				if bm, _ := getVal(v, "baseModel").(string); containsString(in.BaseModels, bm) {
+					kept = append(kept, v)
+				}
+			}
+			versions = kept
+		}
+		if len(in.ModelVersionIDs) > 0 {
+			kept := versions[:0:0]
+			for _, v := range versions {
+				if id, _ := intOf(getVal(v, "id")); containsInt(in.ModelVersionIDs, id) {
 					kept = append(kept, v)
 				}
 			}
@@ -534,7 +621,8 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 			c.hidden = true
 		}
 		items = append(items, &rawItem{
-			row: r, versions: versions, allBaseModels: allBaseModels, tags: md.tags, gated: gated[r.ID], creator: c,
+			// Under Hide Paid the model-level chip is never set (the card shows free versions only).
+			row: r, versions: versions, allBaseModels: allBaseModels, tags: md.tags, gated: !in.HidePaid && gated[r.ID] != nil, creator: c,
 			sfwFace: showSfwFace,
 		})
 	}

@@ -57,6 +57,8 @@ type VideoProps = Omit<
   keepPlaying?: boolean;
   /** Never autoplays, whatever the viewport says: mounted for preloading, or another control owns playback. */
   standby?: boolean;
+  /** A click on the video plays it with sound, or pauses it. A silent preview counts as not started. */
+  tapToPlay?: boolean;
 };
 
 type WebkitVideoElement = HTMLVideoElement & { webkitEnterFullscreen?: () => void };
@@ -79,6 +81,9 @@ const IN_SAFARI =
   typeof navigator !== 'undefined' && /Version\/[\d.]+.*Safari/.test(navigator.userAgent);
 
 export const GLOBAL_VOLUME_KEY = 'global-volume';
+
+/** How long a silent preview has to stay in view before it starts. */
+export const PREVIEW_PLAY_DWELL_MS = 300;
 
 export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
   (
@@ -103,6 +108,7 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       hoverPlay = true,
       keepPlaying = false,
       standby = false,
+      tapToPlay = false,
       autoPlay,
       onLoad,
       onError,
@@ -237,6 +243,23 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       onMutedChange?.(nextMuted);
     }, [onMutedChange, setVolume, volume]);
 
+    // Set by the first tap: from then on the viewport never starts it; only the viewer does.
+    const [tapped, setTapped] = useState(false);
+    const handleTapToPlay = useCallback(() => {
+      const video = ref.current;
+      if (!video) return;
+      setTapped(true);
+      if (!video.paused && !video.muted) {
+        video.pause();
+        return;
+      }
+      // Taken over from a hover preview too, so the pointer leaving no longer stops it.
+      viewerStartedRef.current = true;
+      if (video.muted) handleToggleMuted();
+      // Some iOS Safari versions return undefined from play() instead of a promise.
+      if (video.paused) video.play()?.catch(() => setAutoplayFailed(true));
+    }, [handleToggleMuted]);
+
     const handleVolumeChange = useCallback(
       (value: number) => {
         const video = ref.current;
@@ -328,25 +351,39 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
     });
 
     const [canPlay, setCanPlay] = useState(false);
+    const isPreview = !controls && !html5Controls;
     useEffect(() => {
       const videoElem = ref.current;
       if (!videoElem || !options?.anim || autoPlay) return;
+      let dwell: ReturnType<typeof setTimeout> | undefined;
       const observer = new IntersectionObserver(
         ([{ intersectionRatio }]) => {
-          setCanPlay(intersectionRatio >= threshold);
+          clearTimeout(dwell);
+          const inView = intersectionRatio >= threshold;
+          if (!inView || !isPreview) return setCanPlay(inView);
+          // Every play() fetches the file and opens a decoder; a fast scroll through a feed of
+          // video covers would start each one it passes, so only one the viewer stops on plays.
+          dwell = setTimeout(() => setCanPlay(true), PREVIEW_PLAY_DWELL_MS);
         },
         { root: node?.current, threshold: [threshold, 1 - threshold] }
       );
       observer.observe(videoElem);
       return () => {
+        clearTimeout(dwell);
         observer.unobserve(videoElem);
         observer.disconnect();
       };
-    }, [threshold, options?.anim, loaded, autoPlay]);
+    }, [threshold, options?.anim, loaded, autoPlay, isPreview]);
 
     useEffect(() => {
       const videoElem = ref.current;
       if (!videoElem) return;
+      // Coming back into view must not restart a tapped video: it would start with sound.
+      // Leaving view pauses it through keepPlaying.
+      if (tapped) {
+        if (standby || !isCurrentStack) videoElem.pause();
+        return;
+      }
       if (!standby && isCurrentStack && (canPlay || autoPlay)) {
         // Coming back from the detail dialog, this element is still paused where it was left;
         // the other player kept the position moving.
@@ -365,7 +402,7 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
         // the video the moment it is maximized.
         videoElem.pause();
       }
-    }, [canPlay, isCurrentStack, standby, autoPlay, isSelfFullscreen, resumeId, videoUrl]);
+    }, [canPlay, isCurrentStack, standby, autoPlay, isSelfFullscreen, resumeId, videoUrl, tapped]);
 
     // A play the hover timer started is a preview; any other play is the viewer's.
     const hoverStartedRef = useRef(false);
@@ -464,7 +501,7 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
           onCanPlay={markVideoReady}
           onLoad={onLoad}
           controls={html5Controls}
-          onClick={handleTogglePlayPause}
+          onClick={tapToPlay ? handleTapToPlay : handleTogglePlayPause}
           onPlaying={() => {
             setIsPlaying(true);
             setAutoplayFailed(false);

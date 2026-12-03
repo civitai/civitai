@@ -13,6 +13,7 @@ import type { Sandbox } from '~/components/Apps/AppAssistant/sandboxClient';
 import { fakeSandboxFiles } from '~/components/Apps/AppAssistant/__tests__/fakeSandboxFiles';
 import type * as SandboxAppBuiltMod from '~/components/Apps/AppAssistant/sandboxAppBuilt';
 import { SandboxApiError } from '~/components/Apps/AppAssistant/sandboxClient';
+import { firstReplyLine } from '~/components/Apps/AppAssistant/useLatestReply';
 import type * as RemoteRunnerMod from '~/components/Apps/AppAssistant/remoteRunner';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
@@ -59,6 +60,7 @@ const m = vi.hoisted(() => ({
     ) => void;
     onReplyResume?: (trigger: 'retry' | 'visible' | 'online') => boolean;
     onChatChange?: (chatId: string | null) => void;
+    onReplyChange?: (reply: { chatId: string | null; running: boolean; text: string }) => void;
     onReady?: () => void;
     subagents?: unknown;
     composerTop?: ReactNode;
@@ -289,6 +291,8 @@ const m = vi.hoisted(() => ({
   exportAuth: [] as (string | null)[],
   /** Files the page handed the browser to save. */
   downloads: [] as { name: string; href: string }[],
+  /** How many times the chat stand-in mounted: once per page, as `<civitai-chat>` must be. */
+  mounts: 0,
 }));
 
 vi.mock('~/components/Apps/AppAssistant/AppAssistantChat', async () => {
@@ -312,6 +316,7 @@ vi.mock('~/components/Apps/AppAssistant/AppAssistantChat', async () => {
           draft: { get: () => m.box },
           dictating: { get: () => m.dictating },
           canSend: { get: () => m.canSend() },
+          replying: { get: () => m.running },
           giveBack: { value: m.giveBack },
           retryReply: { value: m.retryReply },
           askAgain: { value: m.askAgain },
@@ -321,6 +326,9 @@ vi.mock('~/components/Apps/AppAssistant/AppAssistantChat', async () => {
       });
       // As the real one, once it has started (`chatRef` set).
       useLayoutEffect(() => props.onReady?.(), []);
+      useLayoutEffect(() => {
+        m.mounts++;
+      }, []);
       // A new `holdReason` re-renders the element, which announces a change of `canSend`.
       useLayoutEffect(() => m.announce(), [props.holdReason]);
       // 0.14.0 starts listing a new server's tools in its next update: `canSend` reads true until then.
@@ -334,11 +342,23 @@ vi.mock('~/components/Apps/AppAssistant/AppAssistantChat', async () => {
           }, 0)
         );
       }, [props.mcpServers]);
-      // As the real one: the page's content in the chat element's named slots.
+      // As the real one: the page's content in the chat element's named slots, `thread-end` in the
+      // thread and `composer-top` right above the message box, whose Send sends what the box holds.
       return (
         <div data-testid="chat">
-          {props.composerTop ? <div slot="composer-top">{props.composerTop}</div> : null}
           {props.threadEnd ? <div slot="thread-end">{props.threadEnd}</div> : null}
+          {props.composerTop ? <div slot="composer-top">{props.composerTop}</div> : null}
+          <button
+            type="button"
+            data-testid="chat-send"
+            onClick={() => {
+              const text = m.box;
+              m.box = '';
+              void m.chatSend(text);
+            }}
+          >
+            Send (stand-in)
+          </button>
         </div>
       );
     },
@@ -798,6 +818,7 @@ beforeEach(() => {
   m.exportAnswers = [];
   m.exportAuth = [];
   m.downloads = [];
+  m.mounts = 0;
 });
 
 // Each test renders its own DialogProvider; the store is global, so empty it between tests.
@@ -2483,16 +2504,20 @@ describe('AppAssistantWorkspace tool gate', () => {
     await mount();
     expect(Object.keys(m.chat!.tools).sort()).toEqual([
       'app_activity',
+      'capture_app_screenshots',
       'create_app',
       'generate_app_cover',
       'get_review_feedback',
       'get_user_feedback',
+      'publish_app_source',
       'report_ready',
+      'set_app_icon',
       'set_checklist',
       'set_feedback_status',
       'start_preview',
       'stop_preview',
       'submit_for_review',
+      'update_listing_text',
       'use_open_app',
     ]);
     expect(m.chat!.beforeToolCall!('report_ready', {}, conv)).toHaveProperty('refuse');
@@ -2937,7 +2962,9 @@ describe('AppAssistantWorkspace on a phone, starting a paused app on the server 
 
     await page.getByText('Preview', { exact: true }).click();
     await expect.element(previewTab()).toBeChecked();
-    expect([shown(chatPane()), shown(previewPane())]).toEqual([false, true]);
+    // The preview, with the chat docked (collapsed) at its foot.
+    expect([shown(chatPane()), shown(previewPane())]).toEqual([true, true]);
+    expect(chatPane().element().getAttribute('data-docked')).toBe('collapsed');
     expect(m.previewSession).toMatchObject({ blockId: 'app-aaaa', host: HOST });
     expect(r.restart).toHaveBeenCalledTimes(1);
   });
@@ -3140,16 +3167,20 @@ describe('AppAssistantWorkspace preview on the server runner', () => {
     // The runner's host tools (its `RUNNER_PAGE_TOOLS`), the feedback tools' cards included.
     expect(Object.keys(m.chat!.tools).sort()).toEqual([
       'app_activity',
+      'capture_app_screenshots',
       'create_app',
       'generate_app_cover',
       'get_review_feedback',
       'get_user_feedback',
+      'publish_app_source',
       'report_ready',
+      'set_app_icon',
       'set_checklist',
       'set_feedback_status',
       'start_preview',
       'stop_preview',
       'submit_for_review',
+      'update_listing_text',
       'use_open_app',
     ]);
   });
@@ -4835,4 +4866,260 @@ describe('AppAssistantWorkspace app hibernate: a discarded empty app keeps the s
     );
     await expect.element(page.getByTestId('chat')).toBeInTheDocument();
   }
+});
+
+// On a phone the chat was only on the Chat tab: looking at the preview meant leaving the chat, so
+// dictating or sending while watching the app was impossible. The Preview tab now keeps the SAME chat
+// docked at its bottom: collapsed to its bar and message box, or opened over the preview.
+describe('AppAssistantWorkspace on a phone: the chat docked on the Preview tab', () => {
+  const HOST = 'dev-0123456789abcdef.civit.ai';
+  const RunnerWorkspace = () => (
+    <>
+      <AppAssistantWorkspace canPreview sandboxUrl={BASE} remoteRunner />
+      <DialogProvider />
+    </>
+  );
+  const chatPane = () => page.getByTestId('app-assistant-chat-pane');
+  const previewPane = () => page.getByTestId('app-assistant-preview-pane');
+  const toggle = () => page.getByTestId('docked-chat-toggle');
+  const status = () => page.getByTestId('docked-chat-status');
+  const dot = () => page.getByTestId('docked-chat-unread');
+  // This tier loads no CSS, so which pane shows is read from the class the layout hides it with.
+  const shown = (pane: ReturnType<typeof chatPane>) => !pane.element().classList.contains('hidden');
+  const chats = () => document.querySelectorAll('[data-testid="chat"]');
+
+  /** A visit at `width`, the first app open, with the preview the runner started (on Preview). */
+  async function visitWithPreview(width = 375) {
+    await page.viewport(width, 812);
+    renderWithProviders(<RunnerWorkspace />);
+    await expect.element(page.getByTestId('chat')).toBeInTheDocument();
+    await openFirst();
+    m.chat!.onToolResult!({
+      name: 'start_preview',
+      input: {},
+      output: { shown: true, blockId: 'app-aaaa', host: HOST },
+      isError: false,
+    });
+    await expect.element(previewPane()).toBeInTheDocument();
+  }
+
+  /** The chat's `reply-change` (components-chat 0.37), as `AppAssistantChat` hands it on. */
+  function replyChange(running: boolean, text: string, chatId = m.chatId) {
+    m.chat!.onReplyChange!({ chatId, running, text });
+  }
+  /** A reply starts in the open chat (the chat cannot send meanwhile), then ends with `text`. */
+  function replyRuns() {
+    m.running = true;
+    m.announce();
+    replyChange(true, '');
+  }
+  function replyEnds(text = REPLY) {
+    m.running = false;
+    m.announce();
+    replyChange(false, text);
+  }
+  // Markdown, as the chat holds a reply's words: the bar shows its first line as plain words.
+  const REPLY =
+    '## Added a **dark mode** toggle — see [the header](#top)\n\nIt follows the system theme.';
+  const REPLY_LINE = 'Added a dark mode toggle — see the header';
+
+  test('🔴 the Preview tab shows the chat docked: its bar and message box, collapsed', async () => {
+    await visitWithPreview();
+    await expect.element(page.getByRole('radio', { name: 'Preview' })).toBeChecked();
+    expect([shown(chatPane()), shown(previewPane())]).toEqual([true, true]);
+    expect(chatPane().element().getAttribute('data-docked')).toBe('collapsed');
+    await expect.element(toggle()).toHaveAccessibleName('Show chat');
+    await expect.element(toggle()).toHaveAttribute('aria-expanded', 'false');
+    // The bar is in the chat's composer-top slot, right above its message box.
+    expect(toggle().element().closest('[slot]')?.getAttribute('slot')).toBe('composer-top');
+    expect(chatPane().element().contains(page.getByTestId('chat-send').element())).toBe(true);
+  });
+
+  test('🔴 sending from the docked bar goes through the one chat: same element, never remounted', async () => {
+    await visitWithPreview();
+    // The chat as the page started it, before any switching.
+    const element = m.element;
+    const node = chats()[0];
+    expect(element).not.toBeNull();
+    // One chat on the page, docked here: never a second one for the Preview tab.
+    expect(chats(), 'a second chat is mounted').toHaveLength(1);
+    expect(m.mounts).toBe(1);
+
+    await page.getByRole('radio', { name: 'Chat' }).click();
+    await page.getByRole('radio', { name: 'Preview' }).click();
+    await toggle().click();
+    await toggle().click();
+    await expect.element(toggle()).toHaveAttribute('aria-expanded', 'false');
+
+    m.box = 'make the button blue';
+    await chatPane().getByTestId('chat-send').click();
+    await vi.waitFor(() => expect(m.delivered).toEqual(['make the button blue']));
+    expect(chats()).toHaveLength(1);
+    expect(chats()[0]).toBe(node);
+    expect(m.mounts).toBe(1);
+    expect(m.chat!.chatRef!.current).toBe(element);
+  });
+
+  test('🔴 the bar opens the chat over the preview and closes it again', async () => {
+    await visitWithPreview();
+    await toggle().click();
+    expect(chatPane().element().getAttribute('data-docked')).toBe('expanded');
+    await expect.element(toggle()).toHaveAccessibleName('Hide chat');
+    await expect.element(toggle()).toHaveAttribute('aria-expanded', 'true');
+    expect(shown(previewPane())).toBe(true);
+
+    await toggle().click();
+    expect(chatPane().element().getAttribute('data-docked')).toBe('collapsed');
+    await expect.element(toggle()).toHaveAccessibleName('Show chat');
+
+    // Opened, then away to Chat and back: the preview shows again with the chat collapsed.
+    await toggle().click();
+    await page.getByRole('radio', { name: 'Chat' }).click();
+    await page.getByRole('radio', { name: 'Preview' }).click();
+    expect(chatPane().element().getAttribute('data-docked')).toBe('collapsed');
+  });
+
+  test('🔴 a reply shows as replying in the bar, then its first line and a dot until the chat is opened', async () => {
+    await visitWithPreview();
+    await expect.element(status()).toHaveTextContent(/^Chat with the assistant$/);
+    m.box = 'add a dark mode';
+    await page.getByTestId('chat-send').click();
+    replyRuns();
+    await expect.element(status()).toHaveTextContent(/^Replying…$/);
+    expect(dot().query()).toBeNull();
+
+    replyEnds();
+    await expect.element(dot()).toBeInTheDocument();
+    await expect.element(status()).toHaveTextContent(new RegExp(`^${REPLY_LINE} · New reply$`));
+
+    // Opening the chat shows the reply: the dot goes, and stays gone once closed again.
+    await toggle().click();
+    await expect.element(dot()).not.toBeInTheDocument();
+    await toggle().click();
+    await settle();
+    expect(dot().query()).toBeNull();
+  });
+
+  test('🔴 the dot also goes when the user looks at the Chat tab', async () => {
+    await visitWithPreview();
+    m.box = 'add a dark mode';
+    await page.getByTestId('chat-send').click();
+    replyRuns();
+    replyEnds();
+    await expect.element(dot()).toBeInTheDocument();
+    await page.getByRole('radio', { name: 'Chat' }).click();
+    await page.getByRole('radio', { name: 'Preview' }).click();
+    await expect.element(toggle()).toBeInTheDocument();
+    expect(dot().query()).toBeNull();
+  });
+
+  test('a reply that lands while the chat is open over the preview leaves no dot', async () => {
+    await visitWithPreview();
+    await toggle().click();
+    m.box = 'add a dark mode';
+    await page.getByTestId('chat-send').click();
+    replyRuns();
+    await expect.element(status()).toHaveTextContent(/^Replying…$/);
+    replyEnds();
+    await expect.element(status()).toHaveTextContent(new RegExp(`^${REPLY_LINE}$`));
+    await toggle().click();
+    await settle();
+    expect(dot().query()).toBeNull();
+  });
+
+  test('NEGATIVE CONTROL: another chat opening shows its latest reply, and is no new reply', async () => {
+    await visitWithPreview();
+    // A reply left running in one chat, then another chat opens holding a finished reply.
+    replyChange(true, '', 'chat-one');
+    await expect.element(status()).toHaveTextContent(/^Replying…$/);
+    replyChange(false, 'Your **app** is ready.', 'chat-two');
+    await expect.element(status()).toHaveTextContent(/^Your app is ready\.$/);
+    await settle();
+    expect(dot().query()).toBeNull();
+  });
+
+  // INVARIANT GUARD, not regression coverage: nothing reads `canSend` for the bar since 0.37.
+  test('INVARIANT GUARD: the chat holding by itself, with no reply event, is not a reply', async () => {
+    await visitWithPreview();
+    // A saved chat opening: the chat cannot send for a moment, then can again.
+    m.opening = true;
+    m.announce();
+    await settle();
+    await expect.element(status()).toHaveTextContent(/^Chat with the assistant$/);
+    m.opening = false;
+    m.announce();
+    await settle();
+    expect(dot().query()).toBeNull();
+  });
+
+  test('the bar’s line is the reply’s first line as plain words', () => {
+    expect(
+      [
+        '```tsx\nconst x = 1;\n```\nDone.',
+        'Created `app_state.ts` and **wired** it up',
+        '> ## Title here',
+        '- first item\n- second',
+        '1. Step one',
+        '_emphasis_ and ~~gone~~ text',
+        '',
+      ].map(firstReplyLine)
+    ).toEqual([
+      'const x = 1;',
+      'Created app_state.ts and wired it up',
+      'Title here',
+      'first item',
+      'Step one',
+      'emphasis and gone text',
+      '',
+    ]);
+  });
+
+  test('🔴 the preview’s Tell the assistant puts its words in the docked box, staying on Preview', async () => {
+    await visitWithPreview();
+    const badge = page.getByRole('button', { name: `App activity: ${act.activity.summary}` });
+    await badge.click();
+    m.compose.mockClear();
+    // This tier has no layout to hit-test against (no Tailwind), so the press is the DOM's; the
+    // geometry tier presses it where it shows.
+    const tell = page.getByRole('button', { name: 'Tell the assistant' });
+    await expect.element(tell).toBeInTheDocument();
+    (tell.element() as HTMLElement).click();
+    await vi.waitFor(() => expect(m.compose).toHaveBeenCalledTimes(1));
+    expect(m.compose.mock.calls[0]![0]).toContain(act.activity.summary);
+    await expect.element(page.getByRole('radio', { name: 'Preview' })).toBeChecked();
+    expect(chatPane().element().getAttribute('data-docked')).toBe('collapsed');
+    expect(m.send).not.toHaveBeenCalled();
+  });
+
+  test('🔴 a new chat the page starts while docked does not keep the cursor in the docked box', async () => {
+    await visitWithPreview();
+    // As the real chat: a new chat puts the cursor in its message box once it has drawn (after
+    // the switcher hands focus back to its button, 10ms after closing).
+    m.newChat.mockImplementation(() => {
+      setTimeout(
+        () => document.querySelector<HTMLElement>('[data-testid="chat-send"]')?.focus(),
+        50
+      );
+    });
+    await openFromSwitcher('app-bbbb');
+    await vi.waitFor(() => expect(m.newChat).toHaveBeenCalled());
+    await settle(200);
+    expect(chatPane().element().contains(document.activeElement)).toBe(false);
+  });
+
+  test('CONTROL: the Chat tab shows the full chat, with no bar, as before', async () => {
+    await visitWithPreview();
+    await page.getByRole('radio', { name: 'Chat' }).click();
+    expect([shown(chatPane()), shown(previewPane())]).toEqual([true, false]);
+    expect(chatPane().element().hasAttribute('data-docked')).toBe(false);
+    expect(toggle().query()).toBeNull();
+  });
+
+  test('CONTROL: wide, the chat stays beside the preview with no bar', async () => {
+    await visitWithPreview(1440);
+    // Its classes as before the dock: shown beside the preview from md (the geometry tier measures it).
+    expect(chatPane().element().classList.contains('md:flex')).toBe(true);
+    expect(chatPane().element().hasAttribute('data-docked')).toBe(false);
+    expect(toggle().query()).toBeNull();
+  });
 });

@@ -13,7 +13,8 @@ import (
 )
 
 // Every `origin` hand-back names its branch in the safe detail, so what is left after the app's 401
-// is written (TRPCAnswerOrigin) can be split by shape. Only `no-credential` carries the 401.
+// is written (TRPCAnswerOrigin) can be split by shape. Only `no-credential` carries the TRPCOrigin 401;
+// a session cookie alone carries the TRPCMalformed one (FEED_GO_TRPC_ANSWER_MALFORMED).
 func TestErrOriginForNamesTheBranch(t *testing.T) {
 	const path = "/api/trpc/image.getImagesAsPostsInfinite?input=%7B%22json%22%3A%7B%7D%7D"
 	allowed := map[string]bool{"civitai.example.test": true}
@@ -50,8 +51,13 @@ func TestErrOriginForNamesTheBranch(t *testing.T) {
 			t.Errorf("%s: reason %q detail %q, want origin / %q", c.name, fallback.Reason(err), fallback.SafeDetail(err), c.want)
 		}
 		var ans *nodeanswer.Error
-		if got := errors.As(err, &ans); got != c.decided {
-			t.Errorf("%s: carries the app's 401 = %v, want %v", c.name, got, c.decided)
+		if got := errors.As(err, &ans) && ans.Answer.Kind == nodeanswer.TRPCOrigin; got != c.decided {
+			t.Errorf("%s: carries the app's no-credential 401 = %v, want %v", c.name, got, c.decided)
+		}
+		// A session cookie alone is certainly the app's 401 too (it resolves the session, then refuses
+		// the origin): marked for FEED_GO_TRPC_ANSWER_MALFORMED. No other branch is.
+		if got := isKind(err, nodeanswer.TRPCMalformed); got != (c.name == "a session cookie") {
+			t.Errorf("%s: carries the malformed-answer 401 = %v", c.name, got)
 		}
 	}
 }
@@ -61,7 +67,7 @@ func TestBearerOriginNamesTheBranch(t *testing.T) {
 	resolver, _ := bearerResolver(t)
 	s := &Server{Resolver: resolver}
 	computes := 0
-	fn := s.bearerOrigin(func(context.Context, *http.Request) (*computed, error) { computes++; return &computed{}, nil })
+	fn := s.bearerOrigin(EndpointAsPosts, func(context.Context, *http.Request) (*computed, error) { computes++; return &computed{}, nil })
 	r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/"+Procedure+"?input=%7B%7D", nil)
 	r.Header.Set("Authorization", "Bearer github:secret") // a download token: no session
 	_, err := fn(context.Background(), r)

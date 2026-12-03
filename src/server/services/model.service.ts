@@ -46,6 +46,7 @@ import {
   constants,
   FEATURED_MODEL_COLLECTION_ID,
   MODELS_SEARCH_INDEX,
+  nonCommercialBaseModels,
   normalizeMergePermissions,
 } from '~/server/common/constants';
 import {
@@ -248,6 +249,7 @@ import {
   publishModelVersionsWithEarlyAccess,
   purgePublicModelShowcaseEdgeCache,
 } from '~/server/services/model-version.service';
+import { availabilityToRestoreAfterPublish } from '~/server/services/model-version-availability';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { getHighestTierSubscription } from '~/server/services/subscriptions.service';
 import { getCategoryTags } from '~/server/services/system-cache';
@@ -356,6 +358,7 @@ import {
 import {
   freePublishedVersionExistsSql,
   paidAccessLiveSql,
+  paidAccessPriceSql,
 } from '~/server/services/paid-access-sql';
 import { prepareFile } from '~/utils/file-helpers';
 import { fromJson, toJson } from '~/utils/json-helpers';
@@ -646,8 +649,8 @@ export const getModelsRaw = async ({
    */
   coverage?: CoverageAudience;
   /**
-   * Keep taken-down models listed (the v1 API's documented behaviour). A sibling of `input` so
-   * it can never arrive from parsed query params.
+   * Keep taken-down models listed; only the v1 by-id route sets it. A sibling of `input` so it can
+   * never arrive from parsed query params.
    */
   includeWithheld?: boolean;
 }) => {
@@ -703,6 +706,8 @@ export const getModelsRaw = async ({
     paidAccess,
     hidePaid,
     onSale,
+    priceMin,
+    priceMax,
     supportsGeneration,
     fromPlatform,
     needsReview,
@@ -869,8 +874,8 @@ export const getModelsRaw = async ({
   }
   if (disableMinor) {
     AND.push(
-      userId
-        ? Prisma.sql`(${pSql}."minor" = false OR mm."userId" = ${userId})`
+      moderationOwnerId
+        ? Prisma.sql`(${pSql}."minor" = false OR mm."userId" = ${moderationOwnerId})`
         : Prisma.sql`${pSql}."minor" = false`
     );
   }
@@ -1055,11 +1060,32 @@ export const getModelsRaw = async ({
 
   // Filter by model permissions
   if (allowCommercialUse && allowCommercialUse.length > 0) {
+    // getEffectiveCommercialUse: a model whose card version is on a non-commercial base allows [None]
+    // whatever it stores. The card shows the first published version the version filters below keep
+    // (Public only, baseModels, modelVersionIds). Keep in sync with feed-go modelfeed/query.go and
+    // v1models/raw.go.
+    const stored = Prisma.sql`m."allowCommercialUse" && ARRAY[${Prisma.join(
+      allowCommercialUse,
+      ','
+    )}]::"CommercialUse"[]`;
+    const shownVersion = [
+      Prisma.sql`lv."modelId" = m.id AND lv.status = 'Published'::"ModelStatus"`,
+    ];
+    if (hidePrivateModels || publicVersionsOnly)
+      shownVersion.push(Prisma.sql`lv.availability = 'Public'::"Availability"`);
+    if (baseModels?.length)
+      shownVersion.push(Prisma.sql`lv."baseModel" IN (${Prisma.join(baseModels, ',')})`);
+    if (modelVersionIds?.length)
+      shownVersion.push(Prisma.sql`lv.id IN (${Prisma.join(modelVersionIds, ',')})`);
+    const nonCommercialBase = Prisma.sql`COALESCE((
+        SELECT lv."baseModel" FROM "ModelVersion" lv
+        WHERE ${Prisma.join(shownVersion, ' AND ')}
+        ORDER BY lv.index LIMIT 1
+      ) = ANY(ARRAY[${Prisma.join(nonCommercialBaseModels, ',')}]::text[]), false)`;
     AND.push(
-      Prisma.sql`m."allowCommercialUse" && ARRAY[${Prisma.join(
-        allowCommercialUse,
-        ','
-      )}]::"CommercialUse"[]`
+      allowCommercialUse.includes('None')
+        ? Prisma.sql`(${nonCommercialBase} OR ${stored})`
+        : Prisma.sql`(NOT ${nonCommercialBase} AND ${stored})`
     );
   }
 
@@ -1155,6 +1181,31 @@ export const getModelsRaw = async ({
           AND s."startsAt" <= NOW() AND s."endsAt" > NOW()
           AND (s."canceledAt" IS NULL OR s."canceledAt" > NOW())
       )`
+    );
+  }
+  if (priceMin || priceMax != null) {
+    // Any live gate, timed or permanent, on a published version priced in range (the paidAccess
+    // filter takes permanent gates only). List price: a sale is not applied. Without a minimum a free
+    // published version is a price of 0. Both arms see the versions the feed shows (publicOnly).
+    const publicOnly = hidePrivateModels || !!publicVersionsOnly;
+    const bounds = [
+      priceMin ? Prisma.sql`${paidAccessPriceSql} >= ${priceMin}` : undefined,
+      priceMax != null ? Prisma.sql`${paidAccessPriceSql} <= ${priceMax}` : undefined,
+    ].filter(isDefined);
+    const gatedInRange = Prisma.sql`EXISTS (
+        SELECT 1 FROM "PaidAccess" pa
+        JOIN "ModelVersion" mv ON mv.id = pa."entityId"
+        WHERE ${paidAccessLiveSql}
+          AND mv."modelId" = m.id
+          ${publicOnly ? Prisma.sql`AND mv.availability = 'Public'::"Availability"` : Prisma.empty}
+          AND ${Prisma.join(bounds, ' AND ')}
+      )`;
+    AND.push(
+      priceMin
+        ? gatedInRange
+        : Prisma.sql`(${freePublishedVersionExistsSql(Prisma.sql`m.id`, {
+            publicOnly,
+          })} OR ${gatedInRange})`
     );
   }
   if (availability) {
@@ -2080,6 +2131,9 @@ export const getModelsWithImagesAndModelVersions = async ({
         modelVersionIds,
         imagesPerVersion: 20,
         pending: input.pending,
+        // Mirrors `actsAsModerator(ctx)`: heldViewer is `isSessionOrFullUserKey(ctx)`.
+        ownerSeesHeld: !!heldViewer,
+        asModerator: !!heldViewer && !!user?.isModerator,
         browsingLevel: input.browsingLevel,
         user,
         include: excludedTagIds ? ['tags'] : undefined,
@@ -2093,7 +2147,7 @@ export const getModelsWithImagesAndModelVersions = async ({
         modelVersionImages[image.modelVersionId].images.push(image);
       }
     } else {
-      modelVersionImages = await getImagesForModelVersionCache(modelVersionIds);
+      modelVersionImages = await getImagesForModelVersionCache(modelVersionIds, user);
     }
     if (!holdExempt?.isModerator)
       modelVersionImages = await holdForViewer(modelVersionImages, items, holdExempt);
@@ -4315,7 +4369,17 @@ export const upsertModel = async (
   // Checked as it will be stored: a save carrying only one .com field, or only a cover (the step
   // that lists a mature model on .com), still has its whole face checked.
   const storedSfwName = data.sfwName !== undefined ? data.sfwName : beforeUpdate?.sfwName;
-  if (!isModerator && storedSfwName && (sfwFaceChanged || coverChanged)) {
+  // Emptying the .com description or dropping the .com cover adds nothing to check, so it is never
+  // refused; the re-check queued after the save still reads the face that stays.
+  const addsToFace =
+    (data.sfwName !== undefined && data.sfwName !== (beforeUpdate?.sfwName ?? null)) ||
+    (data.sfwDescription != null &&
+      data.sfwDescription !== (beforeUpdate?.sfwDescription ?? null)) ||
+    (data.coverImageId !== undefined &&
+      data.coverImageId !== (beforeUpdate?.coverImageId ?? null)) ||
+    (data.sfwCoverImageId != null &&
+      data.sfwCoverImageId !== (beforeUpdate?.sfwCoverImageId ?? null));
+  if (!isModerator && storedSfwName && addsToFace) {
     const storedSfwDescription =
       data.sfwDescription !== undefined ? data.sfwDescription : beforeUpdate?.sfwDescription;
     const { stamp } = await assertSfwFaceSafe({
@@ -5287,6 +5351,7 @@ const publishedModelSelect = {
   userId: true,
   modelVersions: { select: { id: true, baseModel: true } },
   status: true,
+  availability: true,
 } satisfies Prisma.ModelSelect;
 
 // Fails open like the check: a model that cannot be held is published.
@@ -5380,6 +5445,7 @@ export const publishModelById = async ({
   else publishedAt = new Date();
 
   let movedPostIds: number[] = [];
+  let leftPrivateIds: number[] = [];
   const model = await dbWrite.$transaction(
     async (tx) => {
       // The caller read the meta before this: a wipe, a moderator or a scan may have written the
@@ -5456,6 +5522,23 @@ export const publishModelById = async ({
 
       if (includeVersions) {
         if (status === ModelStatus.Published) {
+          // Read before the publish below writes availability = 'Public' over it.
+          const hiddenVersions = await tx.$queryRaw<
+            { id: number; status: ModelStatus; availability: Availability }[]
+          >`
+            SELECT id, status, availability FROM "ModelVersion"
+            WHERE id IN (${Prisma.join(versionIds)}) AND "modelId" = ${id}
+              AND availability IN ('Private', 'Unsearchable')
+            FOR NO KEY UPDATE
+          `;
+          const restores = hiddenVersions.map((v) => ({
+            id: v.id,
+            from: v.availability,
+            to: availabilityToRestoreAfterPublish(v, model.availability),
+          }));
+          leftPrivateIds = restores
+            .filter((v) => v.from === Availability.Private && !v.to)
+            .map((v) => v.id);
           // Publish model versions with early access check. Anti-bump guard
           // for ModelVersion.publishedAt lives inside this call.
           await publishModelVersionsWithEarlyAccess({
@@ -5464,6 +5547,14 @@ export const publishModelById = async ({
             publishedAt,
             tx,
           });
+          for (const availability of [Availability.Private, Availability.Unsearchable]) {
+            const ids = restores.filter((v) => v.to === availability).map((v) => v.id);
+            if (ids.length)
+              await tx.modelVersion.updateMany({
+                where: { id: { in: ids } },
+                data: { availability },
+              });
+          }
         } else if (status === ModelStatus.Scheduled) {
           // Schedule model versions. A version already live stays live: put back to Scheduled with
           // its past date, the job would re-release it at once and take the model with it.
@@ -5530,6 +5621,9 @@ export const publishModelById = async ({
     { timeout: 10000 }
   );
 
+  // First after the commit, so a later step that throws cannot drop it. The publish sweep reads posts by
+  // publishedAt and misses a post that was live before its version left Private.
+  if (leftPrivateIds.length) void queueLeftPrivateForKnights({ modelVersionIds: leftPrivateIds });
   // Flag replica-lag BEFORE any post-commit reader runs so lag-aware lookups
   // (dataForModelsCache.lookupFn, getDbWithoutLag) route to primary during the
   // replication window — otherwise a concurrent feed read can poison
@@ -6835,10 +6929,7 @@ export async function getHeldGalleryLevel(selector: ImageModelSelector) {
   if (!modelIds) return 0;
 
   const levels = await getShowcaseHeldLevels([...modelIds].map((modelId) => ({ modelId })));
-  let held: number | undefined;
-  for (const level of levels.values())
-    held = Flags.intersection(held ?? allBrowsingLevelsFlag, level);
-  return held;
+  return levels.size ? intersectLevels(levels.values()) : undefined;
 }
 
 /**
@@ -7407,6 +7498,8 @@ export async function getModelsWithVersions({
   ownerUserId,
   publicVersionsOnly,
   curate,
+  includeWithheld,
+  ownerView,
 }: {
   input: GetAllModelsOutput & { take?: number; skip?: number };
   user?: {
@@ -7423,15 +7516,20 @@ export async function getModelsWithVersions({
   publicVersionsOnly?: boolean;
   /** Puts each version's curated showcase in place of its default images. */
   curate?: typeof withCuratedShowcases;
+  /** See `getModelsRaw`. */
+  includeWithheld?: boolean;
+  /** See `getModelsRaw`. */
+  ownerView?: boolean;
 }) {
   const { items, nextCursor } = await getModelsRaw({
     input,
     user,
+    ownerView,
     include: ['details'],
     ignoreBrowsingAddons,
     ownerUserId,
     publicVersionsOnly,
-    includeWithheld: true,
+    includeWithheld,
   });
 
   const modelVersionIds = items.flatMap(({ modelVersions }) => modelVersions.map(({ id }) => id));
@@ -7440,7 +7538,8 @@ export async function getModelsWithVersions({
   curate ??= (await import('~/server/services/version-showcase.service')).withCuratedShowcases;
   const images = await holdShowcaseImages(
     await curate(
-      await getImagesForModelVersionCache(modelVersionIds),
+      // The flag reads only the fields this session-shaped viewer carries.
+      await getImagesForModelVersionCache(modelVersionIds, user as SessionUser | undefined),
       showcaseSiteForBrowsingLevel(input.browsingLevel ?? sfwBrowsingLevelsFlag)
     ),
     new Map(
@@ -8416,6 +8515,8 @@ export const privateModelFromTraining = async ({
                 ...(restoreCannotPromote && { [RESTORE_CANNOT_PROMOTE_KEY]: true }),
               },
               availability: Availability.Private,
+              // Model publishedAt stays NULL until publishPrivateModel publishes its versions;
+              // dated from then.
               status: ModelStatus.Published,
               sfwOnly: true, // Private models only allow sfw generation
             },
@@ -9263,14 +9364,26 @@ let candidatesRefreshing = false;
 const PERSONAL_LEAD_CANDIDATES_L1_MS = 60 * 1000;
 let candidatesL1: { data: PersonalLeadCandidate[]; at: number } | undefined;
 
-async function refreshPersonalLeadCandidates() {
+/**
+ * Rebuild the global candidate list (`packed:caches:personal-hot-lead-candidates`, `{ data, cachedAt }`
+ * for an hour) under its 60 s refresh lock. Two callers write it the same way: the background refresh a
+ * stale read starts (`getPersonalLeadCandidates`), and the `model-feed-cache-writers` job, which keeps
+ * it fresh for the Go feed service without a Node read. A lock held elsewhere is `lock_held` and writes
+ * nothing; a lock command that failed is `lock_failed` and writes nothing; a write the cluster refused
+ * is `write_failed`. The background refresh ignores the outcome.
+ */
+export async function refreshPersonalLeadCandidates(): Promise<
+  'wrote' | 'lock_held' | 'lock_failed' | 'write_failed'
+> {
   const key = REDIS_KEYS.CACHES.PERSONAL_HOT_LEAD_CANDIDATES;
   const gotLock = await clusterCacheGuard
     .call('personal hot lead candidates lock', () =>
       redis.setNxKeepTtlWithEx(`${REDIS_KEYS.CACHE_LOCKS}:${key}`, '1', 60)
     )
-    .catch(() => false);
-  if (!gotLock) return;
+    .catch(() => 'failed' as const);
+  // The lock command itself failing (the cluster, its guard's deadline or breaker) is not contention.
+  if (gotLock === 'failed') return 'lock_failed';
+  if (!gotLock) return 'lock_held';
   const { kyselyRead } = await loadKyselyDb();
   const data = await listRecentlyVersionedModels(kyselyRead, {
     since: new Date(Date.now() - PERSONAL_LEAD_WINDOW_MS),
@@ -9282,11 +9395,12 @@ async function refreshPersonalLeadCandidates() {
       name: 'personal-hot-lead-candidates-capped',
       payload: { count: data.length },
     });
-  await clusterCacheGuard.writeBestEffort('personal hot lead candidates set', () =>
+  const wrote = await clusterCacheGuard.writeBestEffort('personal hot lead candidates set', () =>
     redis.packed.set(key, { data, cachedAt: Date.now() } satisfies CandidatesEntry, {
       EX: PERSONAL_LEAD_CANDIDATES_TTL_S,
     })
   );
+  return wrote ? 'wrote' : 'write_failed';
 }
 
 /**

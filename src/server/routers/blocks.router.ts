@@ -437,7 +437,7 @@ import {
 } from '~/server/services/blocks/consent-revocation.service';
 import { getResourceGenerationSupport } from '~/shared/constants/basemodel.constants';
 import type { ModelType } from '~/shared/utils/prisma/enums';
-import { isAppReviewer } from '~/shared/utils/app-blocks-access';
+import { canMountModelSlot, isAppReviewer } from '~/shared/utils/app-blocks-access';
 import { redactDeployDetailForAuthor } from '~/shared/utils/review-boot-check';
 import { BuzzTypes, TransactionType } from '~/shared/constants/buzz.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -2255,21 +2255,16 @@ function isRedCapableRequest(ctx: { req?: { headers?: { host?: string } } }): bo
  * approved app in production declares `page.path`, so this gate ADMITS all of
  * them for a non-mod caller.
  *
- * That is currently harmless only because `enforceAppBlocksFlag` is mod-only —
- * the flag, not this function, is what keeps non-mods off the path. Neither
- * this gate nor `BlockRegistry.upsertSubscription` (which applies no slot check
- * at all) stops a `block_user_subscriptions` row being written against a PAGE
- * app, which is stateless by decision (`src/pages/apps/run/[slug]/
- * [[...path]].tsx` — "STATELESS (Decision 2): no `block_user_subscriptions`
- * row, no migration") and has no UI for managing one. So widening
- * `app-blocks-enabled` past moderators would start writing invisible
- * subscription rows for stateless apps unless a slot check is added first.
- *
- * Behaviour is deliberately UNCHANGED here — this is a comment correction plus
- * the test that pins what actually happens (`blocks.router.subscriptions.test.
- * ts`, "non-mod + PAGE app → ADMITTED"). If you intend to close the hole, the
- * fix is a `hasInstallSlot(manifest)` check on the subscription path, not an
- * edit to this doc block.
+ * This gate is therefore NOT what stops a `block_user_subscriptions` row being
+ * written against a PAGE-only app, which is stateless by decision
+ * (`src/pages/apps/run/[slug]/[[...path]].tsx` — "STATELESS (Decision 2): no
+ * `block_user_subscriptions` row, no migration"). That refusal lives in
+ * `BlockRegistry.upsertSubscription`, which rejects (BAD_REQUEST) any app with
+ * no install slot (`hasInstallSlot(manifest)`, the predicate the card and the
+ * detail page use for their Install CTA), for every caller including mods. It
+ * is pinned in `block-registry.subscriptions.write.test.ts`. The router test
+ * "non-mod + PAGE app → ADMITTED" pins only that THIS gate lets the call
+ * through to the service.
  */
 function assertLaunchAppForCaller(
   ctx: { user?: { id: number; isModerator?: boolean } },
@@ -2423,8 +2418,7 @@ async function createBlockTextToImageStep(opts: {
  *   3. Everyone else: the block's canonical listing must be visible to their audience floor
  *      under EXACTLY the predicate the store detail uses (`listingVisibleInStore`, the
  *      app-layer twin of `listingLevelVisibilityFilter`). So `private` is refused to every
- *      non-owner: "anyone with the link can still open it" is a promise about the RUN route,
- *      which never reads the level — the store detail 404s a private listing too.
+ *      non-owner, as the store detail and the run route (`pageAppRunVisibleTo`) refuse it.
  *   4. No listing at all → refused (fail closed: there is no level to admit anyone by).
  *
  * A refusal is surfaced by the caller as the SAME `NOT_FOUND` a missing app produces.
@@ -2632,17 +2626,16 @@ export const blocksRouter = router({
     )
     .query(async ({ input, ctx }) => {
       if ((ctx as { _appBlocksDisabled?: boolean })._appBlocksDisabled) return [];
-      // App Blocks visibility is gated by the `appBlocks` feature flag
-      // (availability ['mod'] in prod today, 'public' once GA'd / on the
-      // anon-conversion preview) — NOT a hardcoded moderator check. The old
-      // `!ctx.user?.isModerator` gate returned [] for every anon / non-mod
-      // viewer even when the flag was public, so the slot rendered but never
-      // received installs — the anonymous-conversion flow's blocks never
-      // appeared. ctx.features mirrors the client `useFeatureFlags()` gate and
-      // the block-token mint gate (getFeatureFlags(...).appBlocks), keeping all
-      // three consistent. In prod the flag is mod-only, so a direct tRPC call
-      // from a non-mod still gets [] (nothing leaks pre-GA).
-      if (!ctx.features.appBlocks) return [];
+      // Gated by feature flags, NOT a hardcoded moderator check: an
+      // `!ctx.user?.isModerator` gate would return [] to every anon / non-mod
+      // viewer even where the flags admit them, so the slot would render but
+      // never receive installs.
+      //
+      // The model-page slot has its OWN flag on top (`canMountModelSlot` =
+      // `appBlocks && appBlocksModelSlots`, the same predicate `BlockSlot` and the
+      // mint's model branch read), so widening the block runtime does not add this
+      // lookup to every model-page view. Off → [] before any registry read.
+      if (!canMountModelSlot(ctx.features)) return [];
       return BlockRegistry.listForModel({
         ...input,
         viewerUserId: ctx.user?.id ?? null,
@@ -2665,6 +2658,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       await assertCanManageBlocks(ctx, input.modelId);
       // PAGE-ONLY LAUNCH GATE: installOnModel only ever targets a MODEL slot
       // (KNOWN_SLOT_IDS is the 3 model slots; the page slot never flows here),
@@ -2996,7 +2990,12 @@ export const blocksRouter = router({
       const includeAgentReview = await isAppBlocksAgenticReviewEnabled({ user: ctx.user }).catch(
         () => false
       );
-      return listPendingRequests({ limit: input.limit, cursor: input.cursor, includeAgentReview });
+      return listPendingRequests({
+        limit: input.limit,
+        cursor: input.cursor,
+        includeAgentReview,
+        view: input.view,
+      });
     }),
 
   /**
@@ -3012,11 +3011,13 @@ export const blocksRouter = router({
       import('~/server/services/blocks/publish-request.service'),
       import('~/server/services/blocks/offsite-listing.service'),
     ]);
-    const [onsite, offsite] = await Promise.all([
+    const [onsite, offsite, onsiteUnverified] = await Promise.all([
       countPendingRequests(),
       countPendingOffsiteRequests(),
+      // Not in the badge (the build gate keeps them out of the queue): the queue's filter count.
+      countPendingRequests('unverified'),
     ]);
-    return { onsite, offsite, total: onsite + offsite };
+    return { onsite, offsite, total: onsite + offsite, onsiteUnverified };
   }),
 
   /**
@@ -3574,7 +3575,8 @@ export const blocksRouter = router({
       } catch (err) {
         throw new TRPCError({
           code:
-            (err as Error).name === 'PublishRequestHeldError'
+            (err as Error).name === 'PublishRequestHeldError' ||
+            (err as Error).name === 'ReviewBuildNotVerifiedError'
               ? 'PRECONDITION_FAILED'
               : 'BAD_REQUEST',
           message: (err as Error).message,
@@ -4324,6 +4326,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       if (!ctx.features.appBlocks) {
         throw new TRPCError({
           code: 'FORBIDDEN',
@@ -4598,6 +4601,7 @@ export const blocksRouter = router({
         })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       const userId = ctx.user!.id;
       const { isAppConfirmedStepWithinLimitEnabled } = await import(
         '~/server/services/app-blocks-flag'
@@ -4697,6 +4701,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       const userId = ctx.user!.id;
       const { isAppDailyLimitRaiseEnabled } = await import('~/server/services/app-blocks-flag');
       if (!ctx.features.appBlocks || !(await isAppDailyLimitRaiseEnabled({ user: ctx.user }))) {
@@ -5665,6 +5670,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       // Resolve the appBlock once for both status check and manifest-driven
       // settings validation. Need the manifest + approvedScopes here.
       const block = await dbRead.appBlock.findUnique({
@@ -5679,10 +5685,9 @@ export const blocksRouter = router({
       // manifest (declares a page) since the slot isn't an input here.
       // Moderators are grandfathered; a non-mod is rejected for a MODEL-slot
       // app. It does NOT reject a non-mod for a page app — see the 🔴 note on
-      // assertLaunchAppForCaller, and note that nothing below applies a slot
-      // check either, so a page app CAN take a subscription row today. What
-      // keeps non-mods off this path is `enforceAppBlocksFlag` (mod-only), not
-      // this call.
+      // assertLaunchAppForCaller. A page-only app (no install slot) is refused
+      // by `BlockRegistry.upsertSubscription` itself, so no row is written for
+      // a stateless app whoever the caller is.
       assertLaunchAppForCaller(ctx, block.manifest);
       // Manifest-driven settings validation. The 4KB cap from the router-
       // level settingsSchema has already fired; this pass enforces the
@@ -7896,6 +7901,7 @@ export const blocksRouter = router({
     .meta({ blockApiKeys: true })
     .input(blockQuoteGrantConsentInputSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
       return consentQuoteGrantFor(input.kind, ctx, ctx.user.id, input);
     }),
 
@@ -7909,6 +7915,7 @@ export const blocksRouter = router({
     .meta({ blockApiKeys: true })
     .input(blockStepQuoteStandingConsentInputSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
       return consentQuoteGrantStandingFor(ctx, ctx.user.id, input);
     }),
 
@@ -7949,6 +7956,7 @@ export const blocksRouter = router({
     .meta({ blockApiKeys: true })
     .input(blockOutputUnlockConfirmInputSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
       const auth = await authorizeOutputUnlockRequest(input.blockToken, ctx.user.id);
       const { deps, unlockService } = await outputUnlockDeps({
         ctx,
@@ -7995,6 +8003,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
       return consentQuoteGrantFor('training', ctx, ctx.user.id, input);
     }),
 
@@ -9837,15 +9846,15 @@ export const blocksRouter = router({
       })
     )
     .query(async ({ ctx, input }) => {
-      // Gated by the `appBlocks` feature flag (mirrors listForModel +
-      // getShowcaseImages + the block-token mint), NOT a hardcoded moderator
+      // Gated by the model-slot flags (`canMountModelSlot`, as listForModel and
+      // the block-token mint's model branch are), NOT a hardcoded moderator
       // check — otherwise anon / non-mod viewers' blocks FORBIDDEN on
       // checkpoint resolution even when the flag is public, breaking the
       // anonymous-conversion flow. Return a null checkpoint when the flag is
       // off (the block falls back to the platform per-ecosystem default).
       // getEffectiveCheckpoint already accepts userId: number | null, so anon
       // (no viewer override) resolves to the publisher/platform default.
-      if (!ctx.features.appBlocks) return { checkpoint: null };
+      if (!canMountModelSlot(ctx.features)) return { checkpoint: null };
       const checkpoint = await BlockRegistry.getEffectiveCheckpoint({
         blockInstanceId: input.blockInstanceId,
         modelId: input.modelId,
@@ -11820,7 +11829,9 @@ async function submitCustomComfyWorkflow(opts: {
     undefined,
     true
   );
-  // Every resource the graph loads must be a Civitai version; their base models decide the cap.
+  // Every resource the graph loads must be a Civitai version; their base models, and any
+  // `ecosystem` field in the graph, decide the cap. @stopgap: app-step-ecosystem-cap (the
+  // `ecosystem` clause)
   const { capOutput } = await checkAppStepResources(stepInput, userId);
 
   const token = await getOrchestratorToken(userId, ctx);
@@ -14081,13 +14092,15 @@ async function submitStepWorkflow(opts: {
 // copy, because four operator decisions stated twice disagree the first time one
 // of them changes.
 //
-// 🔴 THE SPEND SHAPE IS THE INLINE-COMFY ONE, REUSED RATHER THAN REINVENTED. The
-// app declares ONE number; the server derives `stepTimeoutSeconds = maxBuzz` and
-// stamps it as the step timeout, which is the physical per-job Buzz cap. The
-// reservation is `max(maxBuzz, whatIf quote)` — the quote is what makes a cap
-// counter honest when the orchestrator prices a `$type` above the declared
-// ceiling — and the whole post-paid belt (static gate, three reservations,
-// settle-to-actual at terminal) is the one `customComfy` already runs.
+// 🔴 THE SPEND SHAPE BORROWS THE INLINE-COMFY BELT, BUT `maxBuzz` IS NOT A CAP HERE.
+// The app declares ONE number. The reservation is `max(maxBuzz, whatIf quote)` —
+// the quote is what makes a cap counter honest when the orchestrator prices a
+// `$type` above the declared amount — and only an UNQUOTED step gets
+// `stepTimeoutSeconds = maxBuzz` stamped as its timeout (see `ceiling` in
+// `submitPassThroughStepWorkflow`: that bounds wall-clock time, not a per-unit
+// price). The per-call budget gate is what refuses a job. The post-paid belt
+// (static gate, three reservations, settle-to-actual at terminal) is the one
+// `customComfy` already runs.
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
@@ -14394,8 +14407,8 @@ async function submitPassThroughStepWorkflow(opts: {
   });
   const { quotedBuzz } = quote;
 
-  // 🔴 THE RESERVATION IS THE LARGER OF THE TWO, AND THE TIMEOUT IS STILL
-  // `maxBuzz`. The declared ceiling is the floor because the job may accrue up
+  // 🔴 THE RESERVATION IS THE LARGER OF THE TWO, AND ONLY AN UNQUOTED STEP GETS
+  // `maxBuzz` AS ITS TIMEOUT. The declared ceiling is the floor because the job may accrue up
   // to it; the quote raises the reservation when the orchestrator prices this
   // `$type` above it. Over-reserving only makes a cap stricter, and the terminal
   // settle refunds `ceiling - actual` back down.

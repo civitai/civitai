@@ -11,6 +11,7 @@ import type {
   ChatToolGate,
   ChatToolResult,
   CivitaiChat,
+  ReplyChangeDetail,
   ReplyResumeDetail,
 } from '@civitai/components-chat/civitai-chat';
 import {
@@ -54,10 +55,16 @@ export interface AppAssistantChatProps {
   /** Set to the chat element once it has started. */
   chatRef?: MutableRefObject<CivitaiChat | null>;
   /** Told before each message goes out; `queue()` keeps it waiting (see `listenBeforeSend`). */
-  onBeforeSend?: (text: string, queue: BeforeSendDetail['queue']) => void;
+  /** `edit`: the user edited their latest message (or the page asked it again), not a new one. */
+  onBeforeSend?: (text: string, queue: BeforeSendDetail['queue'], edit: boolean) => void;
   /** Asked before the chat asks again for a failed reply (no `before-send`); true keeps it from asking. */
   onReplyResume?: (trigger: ReplyResumeDetail['trigger']) => boolean;
   onChatChange?: (chatId: string | null) => void;
+  /**
+   * Each `reply-change` (the open chat's latest reply: running, its words). Listened to from before
+   * the chat starts, so the chat it opens on start is announced here too.
+   */
+  onReplyChange?: (reply: ReplyChangeDetail) => void;
   /** Read-only subagents, read once when the chat starts; unset keeps them off. */
   subagents?: ChatSubagents;
   /**
@@ -85,6 +92,7 @@ export function AppAssistantChat({
   onBeforeSend,
   onReplyResume,
   onChatChange,
+  onReplyChange,
   subagents,
   remoteRunner,
   onReady,
@@ -99,12 +107,15 @@ export function AppAssistantChat({
   const [error, setError] = useState<string | null>(null);
   const onReadyRef = useRef(onReady);
   onReadyRef.current = onReady;
+  const onReplyChangeRef = useRef(onReplyChange);
+  onReplyChangeRef.current = onReplyChange;
   useEffect(() => {
     if (ready) onReadyRef.current?.();
   }, [ready]);
 
   useEffect(() => {
     let cancelled = false;
+    let stopReplies: (() => void) | undefined;
     (async () => {
       // Client-only: the element and its SDK touch `customElements` and `window` at import.
       const [{ initialize }, { configureChat }] = await Promise.all([
@@ -123,6 +134,12 @@ export function AppAssistantChat({
       if (cancelled || !ref.current) return;
       // Set after upgrade: a property assigned before would shadow the element's accessor.
       const el = ref.current as CivitaiChat;
+      // Before `app`, which starts the chat: the chat it opens on start announces its latest reply
+      // before this component is ready, and that is the only time it is told.
+      const onReply = (event: Event) =>
+        onReplyChangeRef.current?.((event as CustomEvent<ReplyChangeDetail>).detail);
+      el.addEventListener('reply-change', onReply);
+      stopReplies = () => el.removeEventListener('reply-change', onReply);
       el.mcp = APP_ASSISTANT_MCP;
       // Never assigned while off, so the chat runs replies in the browser exactly as without it. Set
       // before `app`, which starts the chat on the runner it names.
@@ -143,6 +160,7 @@ export function AppAssistantChat({
     });
     return () => {
       cancelled = true;
+      stopReplies?.();
       if (chatRef) chatRef.current = null;
     };
   }, [tokens, chatRef]);

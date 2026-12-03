@@ -2,6 +2,7 @@ package modelfeed
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -265,7 +266,7 @@ const (
 func parseCursor(fields []sortField, cursor string) ([]any, error) {
 	toks := strings.Split(cursor, "|")
 	if len(toks) != len(fields) {
-		return nil, fallback.Safef("model-cursor", "%d tokens for %d fields", len(toks), len(fields))
+		return nil, schemaRefused(fallback.Safef("model-cursor", "%d tokens for %d fields", len(toks), len(fields)), "cursor")
 	}
 	out := make([]any, len(toks))
 	for i, tok := range toks {
@@ -279,6 +280,8 @@ func parseCursor(fields []sortField, cursor string) ([]any, error) {
 		}
 		n, ok := parseInt(tok)
 		if !ok || n < cursorMin || n > int4Max {
+			// Not marked: parseInt here reads a narrower set than JavaScript's (Unicode whitespace, long
+			// zero-padded tokens), so the app may read a token this refuses.
 			return nil, fallback.New("model-cursor")
 		}
 		out[i] = n
@@ -502,7 +505,24 @@ func (q *PageQuery) Build() (SQL, error) {
 	// `!sessionUser?.isModerator || !status?.length`: status is not ported, so always Published.
 	and = append(and, p+`."status" = 'Published'::"ModelStatus"`)
 	if len(q.AllowCommercialUse) > 0 {
-		and = append(and, `m."allowCommercialUse" && `+b.arg(q.AllowCommercialUse)+`::text[]::"CommercialUse"[]`)
+		// Keep in sync with getModelsRaw (model.service.ts): a card version on a non-commercial base
+		// allows [None] whatever is stored. The card shows the first published version the feed's
+		// version filters leave.
+		stored := `m."allowCommercialUse" && ` + b.arg(q.AllowCommercialUse) + `::text[]::"CommercialUse"[]`
+		shown := `lv."modelId" = m.id AND lv.status = 'Published'::"ModelStatus"`
+		if q.HidePrivate {
+			shown += ` AND lv.availability = 'Public'::"Availability"`
+		}
+		if len(q.BaseModels) > 0 {
+			shown += ` AND lv."baseModel" = ANY(` + b.arg(q.BaseModels) + `::text[])`
+		}
+		nonCommercialBase := `COALESCE((SELECT lv."baseModel" FROM "ModelVersion" lv WHERE ` + shown +
+			` ORDER BY lv.index LIMIT 1) = ANY(` + b.arg(table.NonCommercial) + `::text[]), false)`
+		if slices.Contains(q.AllowCommercialUse, "None") {
+			and = append(and, `(`+nonCommercialBase+` OR `+stored+`)`)
+		} else {
+			and = append(and, `(NOT `+nonCommercialBase+` AND `+stored+`)`)
+		}
 	}
 	if q.AllowDerivatives != nil {
 		and = append(and, `m."allowDerivatives" = `+b.arg(*q.AllowDerivatives))

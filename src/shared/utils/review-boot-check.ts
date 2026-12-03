@@ -13,17 +13,23 @@ import { HOLD_REASON_MIN } from '~/shared/constants/publish-request-holds.consta
  * The rollout flag decides what a result does (`FLIPT_FEATURE_FLAGS.APP_BLOCKS_REVIEW_BOOT_CHECK`, a variant flag):
  *   - `off` (or absent): no check runs, nothing is recorded.
  *   - `shadow`: the result is recorded with `mode: 'shadow'` and changes nothing.
- *   - `enforce`: `failed` fails the preview and places the boot-check REVIEW HOLD on the app
- *     (`BOOT_CHECK_HOLD_LABEL`); a later `passed` clears it. `unavailable` (the checker could not
- *     run) leaves the preview live and Approve enabled, with a notice to the moderator.
+ *   - `enforce`: `failed` is the APP's own build failure under the build gate
+ *     (`~/shared/constants/app-review-build-gate`): the request goes to `preview-build-failed`
+ *     (its earlier pass is dropped), leaves the moderator queue, and Approve is refused by the
+ *     gate; the author is shown the browser error as the failure's excerpt, which no moderator
+ *     read returns. `unavailable` (the checker could not run) leaves the preview live and Approve
+ *     enabled, with a notice to the moderator. A `passed` check clears a boot-check REVIEW HOLD
+ *     (`BOOT_CHECK_HOLD_LABEL`) that an earlier version of this code placed on a failure; a failure
+ *     places none now.
  *
- * 🔴 Approve is refused on EITHER of two records, and one written override reason passes both:
- *   - the HOLD, through the ordinary review-hold check of the approve path. It lives on the app,
- *     not on the preview, so a teardown or a rebuild does not remove it;
- *   - the RECORDED enforced failure on the request's current preview detail
- *     (`bootCheckOverrideMissing`), which covers a hold write that failed.
- * Neither is a hard block: the override reason is the escape hatch when the checker is wrong.
- * The predicates read the RECORDED mode, so a shadow result never refuses or shows as a failure.
+ * Every result, any mode, is also logged and stored as its own `KeyValue` row
+ * (`recordBootCheckResult` in `review-boot-check.service`), which no later writer of the detail
+ * (a rebuild, a teardown, the approve, a production deploy) reaches.
+ *
+ * Records written before the gate took over the failure (an enforced failure on a `preview-failed`
+ * row, and the hold) still refuse Approve until a moderator gives an override reason
+ * (`bootCheckOverrideMissing`, and the ordinary hold check). The predicates read the RECORDED
+ * mode, so a shadow result never refuses or shows as a failure.
  */
 
 export type ReviewBootCheckMode = 'off' | 'shadow' | 'enforce';
@@ -76,9 +82,10 @@ export function reviewBootCheckSummary(
 }
 
 /**
- * True when an ENFORCED boot check found that the build never reached `BLOCK_READY`: the review
- * action bar shows why the app is held. NOT the approve gate (the boot-check hold is): it reads
- * the preview's detail, which a teardown or rebuild replaces.
+ * True when an ENFORCED boot check found that the build never reached `BLOCK_READY`. Since the
+ * build gate took the failure over, such a row is `preview-build-failed` and the gate's refusal is
+ * what a moderator sees (`ReviewActionBar` shows boot-check notices only for a build the gate
+ * passed); a `preview-failed` row recorded before that still reads true here.
  */
 export function bootCheckFailed(summary: ReviewBootCheckSummary | null | undefined): boolean {
   return summary?.mode === 'enforce' && summary.result === 'failed';
@@ -106,20 +113,21 @@ export function bootCheckUnavailable(summary: ReviewBootCheckSummary | null | un
   return summary?.mode === 'enforce' && summary.result === 'unavailable';
 }
 
-const READY_WINDOW_SECONDS = Math.round(BLOCK_READY_TIMEOUT_MS / 1000);
+/** The host's BLOCK_READY window, in whole seconds, as every boot-check text states it. */
+export const BOOT_CHECK_READY_WINDOW_SECONDS = Math.round(BLOCK_READY_TIMEOUT_MS / 1000);
 
 const NO_ERROR_CAUSE =
   'No console error was reported: check that the app completes the SDK handshake when it loads.';
 
 /**
- * The `detail.error` of a preview an enforced boot check failed, as STORED and as moderators see
- * it. Authors never see this string (it quotes `firstError`): every author-facing exit replaces it
- * through `redactDeployDetailForAuthor`.
+ * The `detail.error` an enforced boot-check failure STORED before the build gate took the failure
+ * over (it quotes `firstError`). Nothing writes it now; rows that carry it are still recognised, so
+ * every author-facing exit replaces it through `redactDeployDetailForAuthor`.
  */
 export function bootCheckFailureError(firstError: string | null): string {
   // A browser error usually ends in its own full stop; drop it so the sentence ends in one.
   const cause = firstError ? `First error: ${firstError.replace(/[.\s]+$/, '')}.` : NO_ERROR_CAUSE;
-  return `Boot check: the app loaded but never sent BLOCK_READY within ${READY_WINDOW_SECONDS}s. ${cause} Fix and resubmit.`;
+  return `Boot check: the app loaded but never sent BLOCK_READY within ${BOOT_CHECK_READY_WINDOW_SECONDS}s. ${cause} Fix and resubmit.`;
 }
 
 /**
@@ -131,8 +139,9 @@ const BOOT_CHECK_FAILURE_ERROR_RE =
   /^Boot check: the app loaded but never sent BLOCK_READY within \d+s\. /;
 
 /**
- * What a moderator is told beside a failed enforced boot check. Approve is refused by the
- * boot-check hold this failure placed (shown in the holds panel), not by this text.
+ * What a moderator is told beside a failed enforced boot check recorded before the build gate took
+ * the failure over (such a failure placed the hold this names). Approve is refused by that hold
+ * (shown in the holds panel), not by this text.
  */
 export const BOOT_CHECK_APPROVE_REFUSAL =
   'The boot check found that this build never finishes loading (no BLOCK_READY), and placed a ' +
@@ -143,27 +152,18 @@ export const BOOT_CHECK_APPROVE_REFUSAL =
 /** The `placed_by_label` of the boot check's review hold (placed by the system user). */
 export const BOOT_CHECK_HOLD_LABEL = 'Boot check';
 
-/**
- * The reason the boot-check hold carries: what the check saw, and what lifts it. No trailing full
- * stop: the hold refusal appends its own (`<reason>. Clear them, …`), so one here would double it.
- */
-export function bootCheckHoldReason(firstError: string | null): string {
-  return (
-    `The app loaded but never sent BLOCK_READY within ${READY_WINDOW_SECONDS}s` +
-    (firstError ? ` (first error: ${firstError.replace(/[.\s]+$/, '')})` : '') +
-    '. A build of this app that passes the boot check clears this hold'
-  );
-}
-
 /** The clear reason recorded when a passed boot check lifts the hold. */
 export const BOOT_CHECK_HOLD_CLEAR_REASON = 'A later build of this app passed the boot check.';
 
 /**
  * 🔴 AUTHOR VIEW OF A BOOT CHECK. The stored record carries text the app itself produced while it
  * ran in the checker's browser (`messagesSeen`, `firstError`, and `firstError` quoted in the failed
- * preview's `error`). Authors should not see raw boot-check output, so an author is given only a
- * FIXED reason, derived from the recorded `result` and from whether an error was recorded at all;
- * moderators keep the full record. `ms` and `checkedAt` are dropped too, since the app can
+ * preview's `error`). The record itself is never shown raw: an author is given a FIXED reason,
+ * derived from the recorded `result` and from whether an error was recorded at all, and a
+ * moderator read drops `firstError` and `messagesSeen` (`reviewDetailForModerator`). The one place
+ * an author reads what the check saw is an ENFORCED failure's redacted excerpt
+ * (`buildFailure.excerpt`, cause `app`, written by `bootCheckFailureExcerpt`), which no moderator
+ * read returns. `ms` and `checkedAt` are dropped too, since the app can
  * influence how long the check takes. This does NOT remove every timing signal: the row's
  * `deployUpdatedAt`, returned beside the detail, still records when the result was written (out of
  * scope here).
@@ -220,7 +220,7 @@ export function bootCheckAuthorError(reason: 'no-ready-signal' | 'page-error'): 
     reason === 'page-error'
       ? 'An error was reported while it loaded (a console error, or a script served with a non-JavaScript type): open the app and check the browser console.'
       : NO_ERROR_CAUSE;
-  return `Boot check: the app loaded but never sent BLOCK_READY within ${READY_WINDOW_SECONDS}s. ${cause} Fix and resubmit.`;
+  return `Boot check: the app loaded but never sent BLOCK_READY within ${BOOT_CHECK_READY_WINDOW_SECONDS}s. ${cause} Fix and resubmit.`;
 }
 
 /**
@@ -243,7 +243,10 @@ function authorBootCheckErrorFor(error: string): string | null {
  * detail:
  *   - a `bootCheck` record is replaced by its author view (dropped when malformed);
  *   - an `error` produced by `bootCheckFailureError` is replaced by fixed text, whatever record (if
- *     any) sits beside it.
+ *     any) sits beside it;
+ *   - a review build's `buildFailure` keeps its build-log excerpt ONLY when the failure was the
+ *     app's own (`cause: 'app'`, the build gate): a platform build's log is not the author's to
+ *     read, and is not shown as if it were their problem.
  * Anything else (a plain-text build failure, a build or deploy `error`, the other preview fields)
  * is returned unchanged. Moderator reads never call this.
  */
@@ -263,6 +266,16 @@ export function redactDeployDetailForAuthor(deployDetail: string | null): string
     if (view) out.bootCheck = view;
     else delete out.bootCheck;
     changed = true;
+  }
+  const failure = out.buildFailure;
+  if (failure && typeof failure === 'object' && !Array.isArray(failure)) {
+    const f = failure as Record<string, unknown>;
+    if (f.cause !== 'app' && 'excerpt' in f) {
+      const rest = { ...f };
+      delete rest.excerpt;
+      out.buildFailure = rest;
+      changed = true;
+    }
   }
   if (typeof out.error === 'string') {
     const authorError = authorBootCheckErrorFor(out.error);

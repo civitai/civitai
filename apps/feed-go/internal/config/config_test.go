@@ -296,6 +296,10 @@ func TestLoadGetAllServeNewCreatorsPublishedRangeDefaultsOff(t *testing.T) {
 		{"FEED_GO_GETALL_SERVE_INPUT_PAGE", func(c *Config) bool { return c.GetAllServeInputPage }},
 		{"FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", func(c *Config) bool { return c.GetAllServeInputUnknownKey }},
 		{"FEED_GO_GETALL_SERVE_INPUT_PENDING", func(c *Config) bool { return c.GetAllServeInputPending }},
+		{"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CANDIDATES_MISS", func(c *Config) bool { return c.GetAllServePersonalLeadCandidatesMiss }},
+		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS needs the primary pool to load on:
+		// TestPersonalLeadHiddenMissNeedsThePrimaryPool.
+		{"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED", func(c *Config) bool { return c.GetAllServePersonalLeadFailed }},
 		{"FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", func(c *Config) bool { return c.GetAllServeInputPoiMinorOnly }},
 		{"FEED_GO_GETALL_SERVE_LEVEL_ABSENT", func(c *Config) bool { return c.GetAllServeLevelAbsent }},
 		{"FEED_GO_GETALL_NULL_PARITY", func(c *Config) bool { return c.GetAllNullParity }},
@@ -637,9 +641,17 @@ func TestLoadHandBackSwitchesDefaultOff(t *testing.T) {
 		"FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME",
 		"FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR",
 		"FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS",
+		"FEED_GO_INFINITE_ANSWER_FEED_REFUSED",
+		"FEED_GO_INFINITE_SERVE_USERNAME_MISS",
+		"FEED_GO_INFINITE_ANSWER_INPUT_SORT",
+		"FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT",
+		"FEED_GO_INFINITE_SERVE_CREDENTIAL",
+		"FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS",
 	}
 	read := func(c *Config) []bool {
-		return []bool{c.InfiniteAnswerFeedUnavailableNoTime, c.InfiniteServeCollectionContributor, c.V1ImagesIgnoreUnknownKeys}
+		return []bool{c.InfiniteAnswerFeedUnavailableNoTime, c.InfiniteServeCollectionContributor, c.V1ImagesIgnoreUnknownKeys,
+			c.InfiniteAnswerFeedRefused, c.InfiniteServeUsernameMiss, c.InfiniteAnswerInputSort,
+			c.InfiniteServeIncludeMetaSelect, c.InfiniteServeCredential, c.InfiniteServeCredentialPaths}
 	}
 	for _, n := range names {
 		t.Setenv(n, "")
@@ -781,6 +793,60 @@ func TestLoadInfinitePublishedOnlyPortDefaultOff(t *testing.T) {
 	t.Setenv("FEED_GO_SERVE_INFINITE", "")
 	if c, err := Load(); err != nil || !c.InfiniteServeInputPublishedOnly || c.ServeInfinite {
 		t.Fatalf("the port's switch alone: port=%v ServeInfinite=%v err=%v, want true, false", c.InfiniteServeInputPublishedOnly, c.ServeInfinite, err)
+	}
+}
+
+// Each image.getInfinite input port below is off unless set, and is its own: FEED_GO_SERVE_INFINITE
+// does not turn it on, it does not turn on FEED_GO_SERVE_INFINITE, and it turns on no other port.
+func TestLoadInfiniteInputPortsDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	ports := map[string]func(*Config) bool{
+		"FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED":      func(c *Config) bool { return c.InfiniteServeInputNotPublished },
+		"FEED_GO_INFINITE_SERVE_INPUT_SCHEDULED":          func(c *Config) bool { return c.InfiniteServeInputScheduled },
+		"FEED_GO_INFINITE_SERVE_INPUT_JUMP_TO":            func(c *Config) bool { return c.InfiniteServeInputJumpTo },
+		"FEED_GO_INFINITE_SERVE_INPUT_INCLUDE_BASE_MODEL": func(c *Config) bool { return c.InfiniteServeInputIncludeBaseModel },
+		"FEED_GO_INFINITE_SERVE_INPUT_HIDDEN":             func(c *Config) bool { return c.InfiniteServeInputHidden },
+		"FEED_GO_INFINITE_SERVE_INPUT_IMAGE_ID":           func(c *Config) bool { return c.InfiniteServeInputImageID },
+		"FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY":        func(c *Config) bool { return c.InfiniteServeInputUnknownKey },
+		"FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR":        func(c *Config) bool { return c.InfiniteServeInputNextCursor },
+		"FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS":          func(c *Config) bool { return c.InfiniteServeInputWithTags },
+		"FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS":        func(c *Config) bool { return c.InfiniteServeInputClientKeys },
+	}
+	if len(ports) != 10 {
+		t.Fatalf("%d ports, want 10", len(ports))
+	}
+	for name, get := range ports {
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			t.Setenv(name, in)
+			c, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if get(c) != want {
+				t.Errorf("%s=%q -> %v, want %v", name, in, get(c), want)
+			}
+			if c.ServeInfinite {
+				t.Errorf("%s=%q turned on FEED_GO_SERVE_INFINITE", name, in)
+			}
+			for other, otherGet := range ports {
+				if other != name && otherGet(c) {
+					t.Errorf("%s=%q turned on %s", name, in, other)
+				}
+			}
+		}
+		t.Setenv(name, "")
+	}
+	t.Setenv("FEED_GO_SERVE_INFINITE", "true")
+	c, err := Load()
+	if err != nil || !c.ServeInfinite {
+		t.Fatalf("FEED_GO_SERVE_INFINITE=true: ServeInfinite=%v err=%v", c.ServeInfinite, err)
+	}
+	for name, get := range ports {
+		if get(c) {
+			t.Errorf("FEED_GO_SERVE_INFINITE=true alone turned on %s", name)
+		}
 	}
 }
 
@@ -1698,6 +1764,201 @@ func TestLoadGalleryScheduledPortDefaultOff(t *testing.T) {
 		}
 		if c.GalleryServeInputScheduled != want {
 			t.Errorf("FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED=%q -> %v, want %v", in, c.GalleryServeInputScheduled, want)
+		}
+	}
+}
+
+// The gallery's empty-hydrate retry is off unless set.
+func TestLoadAsPostsFeedHydrateRetryDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.AsPostsFeedHydrateRetry != want {
+			t.Errorf("FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY=%q -> %v, want %v", in, c.AsPostsFeedHydrateRetry, want)
+		}
+	}
+}
+
+// The gallery's postId and stripped-keys ports are off unless set.
+func TestLoadGalleryPostIDAndStrippedKeysPortsDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GALLERY_SERVE_INPUT_POST_ID", in)
+		t.Setenv("FEED_GO_GALLERY_SERVE_STRIPPED_KEYS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GalleryServeInputPostID != want || c.GalleryServeStrippedKeys != want {
+			t.Errorf("%q -> postId %v, stripped keys %v, want %v", in, c.GalleryServeInputPostID, c.GalleryServeStrippedKeys, want)
+		}
+	}
+}
+
+// The gallery's hidden-view port is off unless set.
+func TestLoadGalleryHiddenPortDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GALLERY_SERVE_INPUT_HIDDEN", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GalleryServeInputHidden != want {
+			t.Errorf("FEED_GO_GALLERY_SERVE_INPUT_HIDDEN=%q -> %v, want %v", in, c.GalleryServeInputHidden, want)
+		}
+	}
+}
+
+// The gallery's creator-scope port is off unless set.
+func TestLoadGalleryUserPortDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GALLERY_SERVE_INPUT_USER", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GalleryServeInputUser != want {
+			t.Errorf("FEED_GO_GALLERY_SERVE_INPUT_USER=%q -> %v, want %v", in, c.GalleryServeInputUser, want)
+		}
+	}
+}
+
+// The gallery's gallery-settings-miss port is off unless set.
+func TestLoadGallerySettingsMissPortDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GalleryServeGallerySettingsMiss != want {
+			t.Errorf("FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS=%q -> %v, want %v", in, c.GalleryServeGallerySettingsMiss, want)
+		}
+	}
+}
+
+// The gallery's filter-store keys port is off unless set.
+func TestLoadGalleryFilterKeysPortDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GALLERY_SERVE_FILTER_KEYS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GalleryServeFilterKeys != want {
+			t.Errorf("FEED_GO_GALLERY_SERVE_FILTER_KEYS=%q -> %v, want %v", in, c.GalleryServeFilterKeys, want)
+		}
+	}
+}
+
+// The gallery's unmapped-sort answer is off unless set.
+func TestLoadGalleryUnmappedSortsDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GalleryAnswerUnmappedSorts != want {
+			t.Errorf("FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS=%q -> %v, want %v", in, c.GalleryAnswerUnmappedSorts, want)
+		}
+	}
+}
+
+// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS reads the block lists from the primary pool, the one
+// feed-go opens from DATABASE_URL (its read-only primary login) only for the primary-reading
+// write-back lookups (OpensPrimary). With that pool not opened, Load refuses the switch; with it, the
+// switch loads and the pool's URL is DATABASE_URL, not the API-key write login's.
+func TestPersonalLeadHiddenMissNeedsThePrimaryPool(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS", "true")
+	t.Setenv("FEED_GO_API_KEY_WRITE_DATABASE_URL", "x://apikey-write")
+	for name, env := range map[string]map[string]string{
+		"no write-back":                 {"FEED_GO_COMPUTE_MISSES": "true", "FEED_GO_CACHE_WRITEBACK": "", "DATABASE_URL": "x://primary"},
+		"write-back reading no primary": {"FEED_GO_COMPUTE_MISSES": "true", "FEED_GO_CACHE_WRITEBACK": "metrics", "DATABASE_URL": "x://primary"},
+		"misses not computed":           {"FEED_GO_COMPUTE_MISSES": "false", "FEED_GO_CACHE_WRITEBACK": "image-frames", "DATABASE_URL": "x://primary"},
+	} {
+		for k, v := range env {
+			t.Setenv(k, v)
+		}
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS needs the primary pool") {
+			t.Errorf("%s: %v, want the primary-pool refusal", name, err)
+		}
+	}
+	t.Setenv("FEED_GO_COMPUTE_MISSES", "true")
+	t.Setenv("FEED_GO_CACHE_WRITEBACK", "image-frames")
+	t.Setenv("DATABASE_URL", "x://primary")
+	c, err := Load()
+	if err != nil || !c.OpensPrimary() || c.PrimaryDatabaseURL != "x://primary" || !c.GetAllServePersonalLeadHiddenMiss {
+		t.Fatalf("with the primary pool: %v, opens %v, primary %q", err, c != nil && c.OpensPrimary(), c.PrimaryDatabaseURL)
+	}
+	// Control: the switch off loads without the pool.
+	t.Setenv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS", "")
+	t.Setenv("FEED_GO_CACHE_WRITEBACK", "")
+	if _, err := Load(); err != nil {
+		t.Fatalf("off: %v", err)
+	}
+}
+
+// FEED_GO_INFINITE_SERVE_USERNAME_MISS needs the primary open; off, nothing is refused.
+func TestValidateInfiniteUsernameMiss(t *testing.T) {
+	on := &Config{InfiniteServeUsernameMiss: true}
+	if on.ValidateInfiniteUsernameMiss(false) == nil || on.ValidateInfiniteUsernameMiss(true) != nil {
+		t.Fatal("on: want refused without the primary, accepted with it")
+	}
+	if (&Config{}).ValidateInfiniteUsernameMiss(false) != nil {
+		t.Fatal("off: want accepted")
+	}
+}
+
+// The empty-hydrate answers' switches: each off unless set, each its own.
+func TestLoadFeedHydrateEmptySwitches(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	read := func(c *Config) [2]bool {
+		return [2]bool{c.V1ImagesServeFeedHydrateEmpty, c.InfiniteServeFeedHydrateEmpty}
+	}
+	for env, want := range map[string][2]bool{
+		"": {false, false}, "FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY": {true, false},
+		"FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY": {false, true},
+	} {
+		t.Setenv("FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY", "")
+		t.Setenv("FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY", "")
+		if env != "" {
+			t.Setenv(env, "true")
+		}
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := read(c); got != want {
+			t.Errorf("%q on: %v, want %v", env, got, want)
 		}
 	}
 }

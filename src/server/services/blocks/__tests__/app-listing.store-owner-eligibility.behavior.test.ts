@@ -109,6 +109,7 @@ beforeAll(async () => {
       "bannedAt" timestamptz, "deletedAt" timestamptz, "profilePictureId" int);
     CREATE TABLE "Image" (
       "id" integer PRIMARY KEY, "url" text NOT NULL, "userId" integer NOT NULL,
+      "type" text NOT NULL DEFAULT 'image',
       "nsfwLevel" integer NOT NULL DEFAULT 0, "ingestion" text NOT NULL DEFAULT 'Scanned',
       "needsReview" text, "poi" boolean NOT NULL DEFAULT false, "minor" boolean NOT NULL DEFAULT false,
       "tosViolation" boolean NOT NULL DEFAULT false, "acceptableMinor" boolean NOT NULL DEFAULT false,

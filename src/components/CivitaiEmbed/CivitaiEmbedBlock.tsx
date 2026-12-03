@@ -1,5 +1,5 @@
 import { Button, Skeleton, Text } from '@mantine/core';
-import { IconArrowsDiagonal, IconEyeOff, IconLinkOff } from '@tabler/icons-react';
+import { IconEyeOff, IconLinkOff } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useEffect, useState } from 'react';
 import {
@@ -18,7 +18,7 @@ import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
 import { useImagesContext } from '~/components/Image/Providers/ImagesProvider';
 import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
-import { Tooltip } from '~/components/MantineOverlays';
+import { OpenInViewerLink } from '~/components/CardTemplates/OpenInViewerLink';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { useTrackImpression } from '~/components/TrackView/useTrackImpression';
 import { useInView } from '~/hooks/useInView';
@@ -36,7 +36,7 @@ function EntityCard({ item, data }: EntityProps) {
   return item.type === 'model' ? (
     <ModelCard data={data as EmbedModel} linkVersionId={item.versionId} />
   ) : (
-    <ImageCard data={data as EmbedImage} />
+    <ImageCard data={data as EmbedImage} playInPlace />
   );
 }
 
@@ -133,6 +133,7 @@ function EmbedCard({ item, full }: { item: CivitaiEmbedItem; full?: boolean }) {
 
 const FULL_WIDTH = 1200;
 const MAX_HEIGHT = '80vh';
+const MAX_COLUMN_RATIO = 4 / 3;
 
 /**
  * One image or video at the article's column width. Gated by the same ImageGuard2 the image card
@@ -145,12 +146,12 @@ export function FullWidthMedia({ data }: EntityProps) {
   const ref = useTrackImpression([{ entityType: 'Image', entityId: image.id }]);
   const isVideo = image.type === 'video';
   const sized = !!image.width && !!image.height;
-  // Column width, unless that would run taller than the screen: a portrait video would put its
-  // controls below the fold.
+  // Column width, unless that would run taller than the screen (a portrait video would put its
+  // controls below the fold) or taller than 4/3 of the column (on a tall screen it towers over the text).
   const box = sized
     ? {
         aspectRatio: `${image.width} / ${image.height}`,
-        width: `min(100%, calc(${MAX_HEIGHT} * ${image.width} / ${image.height}))`,
+        width: `min(100%, calc(${MAX_HEIGHT} * ${image.width} / ${image.height}), calc(100% * ${MAX_COLUMN_RATIO} * ${image.width} / ${image.height}))`,
       }
     : undefined;
   const routedDialog = {
@@ -185,8 +186,11 @@ export function FullWidthMedia({ data }: EntityProps) {
               sourceWidth={image.width}
               hiDpi={features.hiDpiPreviews}
               html5Controls={isVideo}
-              muted={isVideo || undefined}
-              videoProps={isVideo ? { keepPlaying: true } : undefined}
+              // A player, not a preview: it waits for a click and then plays with sound. A muted
+              // autoplay is all a browser allows without that click.
+              anim={isVideo ? false : undefined}
+              muted={isVideo ? false : undefined}
+              videoProps={isVideo ? { keepPlaying: true, hoverPlay: false } : undefined}
               placeholder="empty"
               // Overrides the article body's img max-height (80vh); the box above sizes this one.
               style={{
@@ -217,17 +221,7 @@ export function FullWidthMedia({ data }: EntityProps) {
                 <ImageGuard2.BlurToggle />
               </div>
               {isVideo && safe && (
-                <Tooltip label="Open in viewer" position="left">
-                  <div className="absolute right-2 top-2">
-                    <RoutedDialogLink
-                      {...routedDialog}
-                      aria-label="Open in viewer"
-                      className="flex size-11 items-center justify-center rounded-lg bg-black/60 text-white hover:bg-black/80 sm:size-9"
-                    >
-                      <IconArrowsDiagonal size={18} aria-hidden />
-                    </RoutedDialogLink>
-                  </div>
-                </Tooltip>
+                <OpenInViewerLink routedDialog={routedDialog} className="absolute right-2 top-2" />
               )}
             </>
           );

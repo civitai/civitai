@@ -47,11 +47,13 @@ import { getPagination, getPagingData } from '~/server/utils/pagination-helpers'
 import { tagNameQuerySql } from '~/server/utils/tag-name-query';
 import { Flags } from '~/shared/utils/flags';
 import { TagSource, TagTarget, TagType } from '~/shared/utils/prisma/enums';
+import { notSongGenreTagVote } from '~/shared/constants/song-genres';
 import { bustCacheTag, fetchThroughCache, queryCache } from '~/server/utils/cache-helpers';
 import { removeEmpty } from '~/utils/object-helpers';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { canViewerOpenModel } from '~/server/services/model-visibility.service';
+import { notWithheldImageSql } from '@civitai/shared/retracted-media-tier';
 import { assertMayLoosenImages } from '~/server/services/moderator-withheld.service';
 
 const alwaysIncludeTags = [...styleTags, ...subjectTags];
@@ -566,10 +568,12 @@ export const getVotableTags = async ({
   take = 100,
   isModerator = false,
   ownerSeesHeld = false,
+  music = false,
 }: GetVotableTagsSchema & {
   userId?: number;
   isModerator?: boolean;
   ownerSeesHeld?: boolean;
+  music?: boolean;
 }) => {
   let results: VotableTagModel[] = [];
   if (type === 'model') {
@@ -601,7 +605,7 @@ export const getVotableTags = async ({
     results = await stripUnlistedTags(results, isModerator);
   } else if (type === 'image') {
     // imageTagsCache is keyed by image id alone, so the viewer check runs first.
-    await assertImageVisibleToViewer({ id, userId, isModerator, ownerSeesHeld });
+    await assertImageVisibleToViewer({ id, userId, isModerator, ownerSeesHeld, music });
     const voteCutoff = new Date(Date.now() + constants.tagVoting.voteDuration);
 
     // Fetch from cache
@@ -740,7 +744,22 @@ const clearCache = async (userId: number, entityType: TagVotableEntityType) => {
   }
 };
 
-export const removeTagVotes = async ({ userId, type, id, tags }: TagVotingInput) => {
+/**
+ * Whether a moderator's image-tag vote can lower the tag's score: anything below a full upvote can
+ * replace a higher weighted vote, and a removal is a vote of 0. On a withheld image it needs the grant.
+ */
+const mayLowerTagScore = (vote: number) => vote < 1;
+
+export const removeTagVotes = async ({
+  userId,
+  type,
+  id,
+  tags,
+  isModerator,
+  csamReview = false,
+}: TagVotingInput & { csamReview?: boolean }) => {
+  const gated = isModerator && type === 'image' && mayLowerTagScore(0);
+  if (gated) await assertMayLoosenImages([id], { csamReview });
   const voteTable = type === 'model' ? 'TagsOnModelsVote' : 'TagsOnImageVote';
   const isTagIds = typeof tags[0] === 'number';
   const tagCondition = isTagIds
@@ -752,6 +771,11 @@ export const removeTagVotes = async ({ userId, type, id, tags }: TagVotingInput)
     WHERE "userId" = ${userId}
       AND "${Prisma.raw(type)}Id" = ${id}
       AND ${tagCondition}
+      ${
+        gated
+          ? Prisma.raw(`AND ${notWithheldImageSql('"TagsOnImageVote"."imageId"', { csamReview })}`)
+          : Prisma.empty
+      }
   `);
 
   await clearCache(userId, type);
@@ -775,8 +799,8 @@ export const addTagVotes = async ({
   vote,
   csamReview = false,
 }: TagVotingInput & { vote: number; csamReview?: boolean }) => {
-  if (isModerator && type === 'image' && vote < 0)
-    await assertMayLoosenImages([id], { csamReview });
+  const gated = isModerator && type === 'image' && mayLowerTagScore(vote);
+  if (gated) await assertMayLoosenImages([id], { csamReview });
   // Determine vote weight
   let isCreator = false;
   if (type === 'model') {
@@ -792,9 +816,17 @@ export const addTagVotes = async ({
 
   vote *= voteWeight;
   const isTagIds = typeof tags[0] === 'number';
-  const tagMatch = isTagIds
+  const named = isTagIds
     ? Prisma.sql`"id" = ANY(${tags as number[]}::int[])`
     : Prisma.sql`"name" = ANY(${tags as string[]}::text[])`;
+  const tagMatch =
+    type === 'image'
+      ? Prisma.sql`${named} AND ${notSongGenreTagVote(
+          Prisma.sql,
+          Prisma.sql`${id}`,
+          Prisma.raw('"Tag".id')
+        )}`
+      : named;
   const voteTable = type === 'model' ? 'TagsOnModelsVote' : 'TagsOnImageVote';
   await dbWrite.$executeRaw(Prisma.sql`
     INSERT INTO "${Prisma.raw(voteTable)}" ("userId", "tagId", "${Prisma.raw(type)}Id", "vote")
@@ -804,6 +836,7 @@ export const addTagVotes = async ({
            ${vote}
     FROM "Tag"
     WHERE ${tagMatch}
+      ${gated ? Prisma.raw(`AND ${notWithheldImageSql(id, { csamReview })}`) : Prisma.empty}
     ON CONFLICT ("userId", "tagId", "${Prisma.raw(type)}Id") DO UPDATE SET "vote"      = ${vote},
                                                                "createdAt" = NOW()
   `);
@@ -854,13 +887,13 @@ export async function voteImageTagsAsModerator({
   }
 
   await assertMayLoosenImages(
-    votes.filter((v) => v.vote < 0).map((v) => v.imageId),
+    votes.filter((v) => mayLowerTagScore(v.vote)).map((v) => v.imageId),
     { csamReview }
   );
 
   await Promise.all([
     ...Array.from(removals.entries()).map(([id, tagIds]) =>
-      removeTagVotes({ userId, type: 'image', id, tags: tagIds })
+      removeTagVotes({ userId, type: 'image', id, tags: tagIds, isModerator: true, csamReview })
     ),
     ...Array.from(additions.values()).map((group) =>
       addTagVotes({
@@ -1046,7 +1079,13 @@ export const disableTags = async ({
     `);
 
     await upsertTagsOnImageNew(
-      toUpdate.map(({ imageId, tagId }) => ({ imageId, tagId, disabled: true, needsReview: false }))
+      toUpdate.map(({ imageId, tagId }) => ({
+        imageId,
+        tagId,
+        disabled: true,
+        needsReview: false,
+      })),
+      { withheld: { csamReview, then: 'skip' } }
     );
   } else if (entityType === 'tag') {
     await dbWrite.$executeRaw(Prisma.sql`

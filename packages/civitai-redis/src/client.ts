@@ -2701,10 +2701,6 @@ export const REDIS_SYS_KEYS = {
     // process per TTL for all of them; `:<version>:lock` elects that process. See
     // src/server/prom/ingestion-gauge-store.ts.
     IMAGE_INGESTION_GAUGES: 'system:image-ingestion-gauges',
-    // Sorted set of imageIds whose upload prompt scan had no verdict, scored by when to scan them
-    // again; `:attempts` is a hash of imageId -> the attempt that entry is. See
-    // src/server/services/upload-prompt-retry.service.ts.
-    UPLOAD_PROMPT_SCAN_RETRY: 'system:upload-prompt-scan-retry',
   },
   INDEX_UPDATES: {
     IMAGE_METRIC: 'index-updates:image-metric',
@@ -3008,6 +3004,9 @@ export const REDIS_SYS_KEYS = {
   },
   RETOOL_ENDPOINT: {
     RATE_LIMIT: 'retool-endpoint:rate-limit',
+    // `moderator-endpoint:exchange-jti:${jti}` → set once when an exchanged token is used; a replay
+    // finds it. Outlives every such token (they live at most 60 s).
+    EXCHANGE_JTI: 'moderator-endpoint:exchange-jti',
   },
   HEADLESS_POST: {
     IDEMPOTENCY: 'headless-post:idempotency',
@@ -3179,6 +3178,14 @@ const REDIS_KEYS_UNPREFIXED = {
      * (`app-source-repo.service.ts`). Released by its holder; the TTL frees a dead holder's lock.
      */
     SOURCE_REPO_LOCK: 'system:blocks:source-repo-lock',
+    /**
+     * PUBLISHED SOURCE VIEW (`app-source-view.service.ts`), all with a TTL: the file tree of a
+     * published commit (`...:tree:${slug}:${sha}`) and a file's text by blob sha
+     * (`...:blob:${sha}`), both immutable for their key; and a one-minute, single-use zip download
+     * ticket (`SOURCE_ZIP_TICKET`).
+     */
+    SOURCE_VIEW: 'system:blocks:source-view',
+    SOURCE_ZIP_TICKET: 'system:blocks:source-zip-ticket',
     // Per app slug (`...:${slug}`): LOCK (SET NX EX) serialises the live pointer Jobs of one app;
     // DIRTY asks the lock holder to look at the app again before it lets go. The takedown mark
     // beside them is durable and stays in REDIS_SYS_KEYS.
@@ -3312,6 +3319,7 @@ const REDIS_KEYS_UNPREFIXED = {
     // cache cluster can evict a record before its TTL under memory pressure, so 30 days is a
     // maximum. A miss falls back to the upload request log, then the caller's own Image rows.
     UPLOAD_KEY_OWNER: 'system:upload-key-owner',
+    UPLOAD_BYTES_CHECKED: 'system:upload-bytes-checked',
     /** Per-user daily notification-email counters: `<prefix>:<userId>:<YYYY-MM-DD>`. */
     NOTIFICATION_EMAIL_USER_QUOTA: 'system:notification-email-user-quota',
     /** Per-type hourly notification-email counters: `<prefix>:<type>:<YYYY-MM-DDTHH>`. */
@@ -3401,6 +3409,12 @@ const REDIS_KEYS_UNPREFIXED = {
     PROVIDER_DOWNLOAD_TOKENS: 'packed:caches:provider-download-tokens',
     // `<prefix>:<userId>` — the account's standing ({ muted, banned, exists }). See account-standing.service.ts.
     ACCOUNT_STANDING: 'packed:caches:account-standing',
+    // The song ids with the most plays in the last 7 days, for /music's "Rising this week". See song-rising.service.ts.
+    RISING_SONGS: 'packed:caches:rising-songs',
+    // `<prefix>:<songId>` — the workflow id of a song's waveform measurement still running, and a
+    // marker after one failed. See song-peaks.service.ts.
+    SONG_PEAKS_RUNNING: 'packed:caches:song-peaks-running',
+    SONG_PEAKS_FAILED: 'packed:caches:song-peaks-failed',
     // `<prefix>:<blobId>` — an App Block media blob's scan verdict. See blobRatings.ts `readBlobState`.
     BLOCK_MEDIA_BLOB_STATE: 'packed:caches:block-media-blob-state',
     // `<prefix>:<blobId>` — set after a failed, timed-out or pending verdict read (see `BLOB_STATE_BACKOFF_SECONDS`).
@@ -3415,6 +3429,11 @@ const REDIS_KEYS_UNPREFIXED = {
     // `<prefix>:<userId>` — held while one of the viewer's upload searches runs, so the daily count is
     // never read and written by two at once.
     SEARCH_UPLOAD_SEARCHING: 'packed:caches:search-upload-searching',
+    // `<prefix>:<checkId>` — see is-this-ai-watermark.service.ts (CheckRecord, TTL).
+    IS_THIS_AI_CHECK: 'packed:caches:is-this-ai-check',
+    // `<prefix>:<userId>:<blobId>` — the viewer's latest check of that blob, reused by a repeat
+    // unless it could not answer.
+    IS_THIS_AI_CHECK_REF: 'packed:caches:is-this-ai-check-ref',
     FILES_FOR_MODEL_VERSION: 'packed:caches:files-for-model-version-2',
     MULTIPLIERS_FOR_USER: 'packed:caches:multipliers-for-user',
     TAG_IDS_FOR_IMAGES: 'packed:caches:tag-ids-for-images',
@@ -3431,7 +3450,15 @@ const REDIS_KEYS_UNPREFIXED = {
     USER_OWNED_STICKER: 'packed:caches:user-owned-sticker',
     COSMETICS_OLD: 'packed:caches:cosmetics',
     COSMETICS: 'packed:caches:cosmetics2',
-    PROFILE_PICTURES: 'packed:caches:profile-pictures:v4',
+    PROFILE_PICTURES: 'packed:caches:profile-pictures:v5',
+    // The version before PROFILE_PICTURES: the main and moderator apps clear it beside the new one
+    // until every app that reads it (main, moderator, feed-go) runs the new key. Feed-go may release
+    // in any order; moderator must release no later than main, as an older moderator build clears
+    // only this one. Remove a release after all three run the new key.
+    PROFILE_PICTURES_PREVIOUS: 'packed:caches:profile-pictures:v4',
+    // `<prefix>:<folderId>` — a profile folder's item counts and card items, as visitors see them.
+    // See profile-folder-reads.service.ts.
+    PROFILE_FOLDER_SUMMARIES: 'packed:caches:profile-folder-level-summaries',
     IMAGES_FOR_MODEL_VERSION: 'packed:caches:images-for-model-version-2',
     VERSION_SHOWCASE: 'packed:caches:version-showcase',
     EDGE_CACHED: 'packed:caches:edge-cache',
@@ -3613,6 +3640,9 @@ const REDIS_KEYS_UNPREFIXED = {
     // writes the map, counts, stamps and feed indexes together. No TTL: the every-5-minute
     // reconcile (reconcileAllTurf) rebuilds all of it from Postgres.
     TURF: 'event-turf',
+    // Holiday Tree Farm boards and goal; key shape and hash-tag rationale in boardKeys
+    // (src/server/events/tree-farm/boards.service.ts).
+    TREE_FARM_BOARDS: 'event-treefarm-boards',
   },
   COSMETICS: {
     IDS: 'cosmeticIds',
@@ -3647,6 +3677,10 @@ const REDIS_KEYS_UNPREFIXED = {
     // Must equal BIRTHDAY_2026_EVENT; birthday2026.event.ts fails to compile otherwise.
     '2026': { BASE: 'birthday2026' },
   },
+  TREE_FARM: {
+    // Must equal TREE_FARM_2026_EVENT; treefarm2026.event.ts fails to compile otherwise.
+    '2026': { BASE: 'treefarm2026' },
+  },
   BEEHIIV: {
     NEWSLETTER: 'newsletter',
   },
@@ -3657,6 +3691,8 @@ const REDIS_KEYS_UNPREFIXED = {
     // one integer per eligible collection, consumed from the front, with an hour's TTL.
     FEATURED_COLLECTIONS_CYCLE: 'home-blocks:featured-collections:cycle',
     FEATURED_COLLECTIONS_CYCLE_LOCK: 'home-blocks:featured-collections:cycle-lock',
+    // Consecutive live auto-feature runs where the curation selector removed every candidate.
+    AUTO_FEATURE_SELECTOR_ZERO_RUNS: 'home-blocks:auto-feature:selector-zero-runs',
   },
   CACHE_LOCKS: 'cache-lock',
   BUZZ: {
@@ -3780,11 +3816,12 @@ const REDIS_KEYS_UNPREFIXED = {
   },
   FEED_GO: {
     /*
-      Use: the Training Data listing rule sets (trainingDataListingRulesId) of the Node builds now
-      answering the public model API, read by feed-go before it serves a body listing a Training
-      Data file (src/server/services/feed-go-training-data-rules.ts).
+      Use: the Training Data listing rule set (trainingDataListingRulesId) of the build running the
+      `training-data-rules-live-writer` job (its only writer, every minute), read by feed-go before
+      it serves a public model API body listing a Training Data file
+      (src/server/services/feed-go-training-data-rules.ts).
       Structure: hash, field = rule set id, value '1'; each field expires
-      FEED_GO_TRAINING_DATA_RULES_TTL_MS after its last write (HPEXPIRE), so the hash holds only the builds still answering.
+      FEED_GO_TRAINING_DATA_RULES_TTL_MS after its last write (HPEXPIRE), so the hash holds only the builds whose job still runs.
      */
     TRAINING_DATA_RULES_LIVE: 'feed-go:training-data-rules-live',
   },

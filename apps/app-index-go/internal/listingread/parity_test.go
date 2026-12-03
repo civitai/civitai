@@ -44,6 +44,8 @@ type parityFixture struct {
 			NsfwLevel int64   `json:"nsfwLevel"`
 			Rating    string  `json:"rating"`
 			Caption   *string `json:"caption"`
+			// Type is "video" for a video cover, else absent (an image).
+			Type string `json:"type"`
 		} `json:"media"`
 	} `json:"listings"`
 	Expected map[string]map[string]*parityMedia `json:"expected"`
@@ -77,6 +79,8 @@ type parityMedia struct {
 	Icon        *string  `json:"icon"`
 	Cover       *string  `json:"cover"`
 	Screenshots []string `json:"screenshots"`
+	// CoverVideo is the key of the cover that plays, absent when none does.
+	CoverVideo *string `json:"coverVideo"`
 }
 
 type parityCard struct {
@@ -88,6 +92,10 @@ type parityCard struct {
 // The URLs the fixture's stream bodies carry for an item keyed k: a screenshot's cover rendition
 // is a different URL, so a cover taken from a screenshot is told apart from the screenshot.
 func coverRendition(k string) string { return k + "#cover" }
+
+// videoRendition is the playable URL the stream carries for a video cover keyed k (its videoUrl),
+// distinct from its still (url), so a card that played the still or another item is told apart.
+func videoRendition(k string) string { return k + "#video" }
 
 func loadParity(t *testing.T) (parityFixture, map[string]store.Listing) {
 	t.Helper()
@@ -107,6 +115,9 @@ func loadParity(t *testing.T) (parityFixture, map[string]store.Listing) {
 			if m.Slot == "screenshot" {
 				item["caption"] = m.Caption
 				item["coverUrl"] = coverRendition(m.Key)
+			}
+			if m.Type == "video" {
+				item["videoUrl"] = videoRendition(m.Key)
 			}
 			media = append(media, item)
 		}
@@ -156,7 +167,7 @@ func TestMediaParity(t *testing.T) {
 	if len(f.Viewers) < 7 || len(f.Listings) < 11 {
 		t.Fatalf("the fixture shrank: %d viewers, %d listings", len(f.Viewers), len(f.Listings))
 	}
-	shown := 0
+	shown, played := 0, 0
 	for _, fv := range f.Viewers {
 		v := Viewer{RedCapable: fv.RedCapable, BrowsingLevel: fv.BrowsingLevel, Scope: fv.Scope}
 		want, ok := f.Expected[fv.Name]
@@ -188,6 +199,14 @@ func TestMediaParity(t *testing.T) {
 			for _, s := range m.Screenshots {
 				got.Screenshots = append(got.Screenshots, s.URL)
 			}
+			if m.CoverVideoURL != nil {
+				played++
+				k := *m.CoverVideoURL
+				if w.CoverVideo != nil && k == videoRendition(*w.CoverVideo) {
+					k = *w.CoverVideo
+				}
+				got.CoverVideo = &k
+			}
 			if !reflect.DeepEqual(got, *w) {
 				t.Errorf("viewer %q, %s:\n got %s\nwant %s", fv.Name, slug, show(got), show(*w))
 			}
@@ -207,6 +226,10 @@ func TestMediaParity(t *testing.T) {
 	// Positive control: the matrix shows listings at all, so a gate that hid everything would fail.
 	if shown < 30 {
 		t.Fatalf("only %d listing views shown across the matrix", shown)
+	}
+	// Positive control: some view plays a cover, so a projection that never set one fails.
+	if played < 6 {
+		t.Fatalf("only %d listing views play a cover across the matrix", played)
 	}
 	for slug, l := range listings {
 		c, err := ProjectCard(l, Viewer{Scope: ScopeFull})

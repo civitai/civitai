@@ -436,6 +436,9 @@ export enum BlocklistType {
   // never a copy of them. What a match does is fixed in `semantic-query-guard.ts`.
   SemanticSearchPoiRefuse = 'SemanticSearchPoiRefuse',
   SemanticSearchMinorSafe = 'SemanticSearchMinorSafe',
+  // Read by the image scan's minor review routing (`readScanMinorReviewTags`). Edited at
+  // /moderator/blocklists.
+  ScanMinorReviewTag = 'ScanMinorReviewTag',
 }
 
 export enum ToolSort {

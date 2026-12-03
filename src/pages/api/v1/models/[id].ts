@@ -36,7 +36,6 @@ import {
   finishFeedGoShadow,
 } from '~/server/trpc/feed-go-shadow';
 import { blockCredentialDescriptor } from '~/server/trpc/feed-go-shadow-credential';
-import { publishTrainingDataRulesLive } from '~/server/services/feed-go-training-data-rules';
 
 const hashesAsObject = (hashes: { type: ModelHashType; hash: string }[]) =>
   hashes.reduce((acc, { type, hash }) => ({ ...acc, [type]: hash }), {});
@@ -85,6 +84,8 @@ async function buildPublicModelResponse(
     // they 404 minor-flagged and child-tagged models that /models/{id} serves at
     // the same id. POI still applies, matching the model page.
     ignoreBrowsingAddons: true,
+    // The direct route keeps serving a taken-down model, with its images dropped; list routes don't.
+    includeWithheld: true,
   });
   if (items.length === 0) return null;
 
@@ -232,7 +233,6 @@ const baseHandler = PublicEndpoint(async function handler(
   const shadow = beginFeedGoShadowV1Models(req, 'id', {
     credential: () => blockCredentialDescriptor(req),
   });
-  publishTrainingDataRulesLive();
   try {
     // Cache only when enabled (IS_DATAPACKET) AND this is the pure-public path.
     const shouldCache = PUBLIC_MODEL_RESPONSE_TTL > 0 && !isBlockScoped;

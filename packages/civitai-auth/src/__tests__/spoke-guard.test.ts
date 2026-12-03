@@ -70,6 +70,7 @@ describe('createSpokeGuard', () => {
       status: 'ok',
       user: normie,
       setCookies: [],
+      slot: 'shared',
     });
   });
 
@@ -179,9 +180,11 @@ describe('createSpokeGuard (cookie mode)', () => {
     h.resolveSessionUser.mockImplementation(async (t: string) =>
       t === 'own' ? { user: normie } : INVALID
     );
+    // `slot` names the cookie that signed them in, so a caller relaying the session sends that one, not the dead one.
     expect(await guardOf().check(`${SHARED}=dead; ${HOST}=own`, PAGE)).toMatchObject({
       status: 'ok',
       user: normie,
+      slot: 'host',
     });
   });
 
@@ -249,7 +252,7 @@ describe('createSpokeGuard (cookie mode)', () => {
       PAGE,
       { navigation: false }
     );
-    expect(r).toEqual({ status: 'ok', user: normie, setCookies: [] });
+    expect(r).toEqual({ status: 'ok', user: normie, setCookies: [], slot: 'shared' });
     expect(refresh).not.toHaveBeenCalled();
   });
 

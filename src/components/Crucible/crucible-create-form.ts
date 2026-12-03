@@ -1,7 +1,11 @@
 import { isEqual } from 'lodash-es';
 import * as z from 'zod';
 import { NsfwLevel } from '~/server/common/enums';
-import { crucibleImageSchema, type CrucibleImageSchema } from '~/server/schema/crucible.schema';
+import {
+  crucibleImageSchema,
+  startingImageInputSchema,
+  type CrucibleImageSchema,
+} from '~/server/schema/crucible.schema';
 import {
   nsfwBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
@@ -13,6 +17,8 @@ import {
   CRUCIBLE_DESCRIPTION_MAX_LENGTH,
   CRUCIBLE_DURATION_COSTS,
   CRUCIBLE_MAX_ENTRIES,
+  CRUCIBLE_MAX_STARTING_IMAGES,
+  CRUCIBLE_STARTING_IMAGE_MODES,
   CRUCIBLE_ENTRY_CUTOFF_PERCENT,
   CRUCIBLE_ENTRY_WARNING_PERCENT,
   CRUCIBLE_MAX_ENTRY_FEE,
@@ -28,9 +34,11 @@ import {
   isCustomPrizeDistribution,
   type CrucibleContentType,
 } from '~/shared/constants/crucible.constants';
+import { baseModelByName, imageBaseModelSelectData } from '~/shared/constants/basemodel.constants';
 import { Flags } from '~/shared/utils/flags';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import {
+  baseModelFitsCrucible,
   getCruciblePrizeAmount,
   getCrucibleTotalPrizePool,
   parsePrizePositions,
@@ -38,6 +46,26 @@ import {
 } from '~/utils/crucible-helpers';
 
 export const CRUCIBLE_CREATE_STEP_COUNT = 4;
+
+/**
+ * Hidden base models a Crucible may still require. Hidden keeps a base out of uploads, training and
+ * generation lists, but these have public checkpoints an entrant can use.
+ */
+const CRUCIBLE_HIDDEN_BASE_MODELS = new Set(['YuE2']);
+
+/**
+ * The base models a Crucible of this content type may require. Built from the list that keeps hidden
+ * bases (`imageBaseModelSelectData`), so an allowed one sits with its family; `baseModelSelectData`
+ * has already dropped them.
+ */
+export const getCrucibleBaseModelSelectData = (contentType: CrucibleContentType) =>
+  imageBaseModelSelectData.flatMap(({ items }) =>
+    items.filter(
+      ({ value }) =>
+        (!baseModelByName.get(value)?.hidden || CRUCIBLE_HIDDEN_BASE_MODELS.has(value)) &&
+        baseModelFitsCrucible(value, contentType)
+    )
+  );
 export const CRUCIBLE_CREATE_DRAFT_KEY = 'crucible_new';
 
 export const entryFeeRangeLabel = `${CRUCIBLE_MIN_ENTRY_FEE.toLocaleString()}–${CRUCIBLE_MAX_ENTRY_FEE.toLocaleString()} Buzz`;
@@ -94,6 +122,8 @@ export const crucibleCreateFormSchema = z.object({
   coverImage: crucibleImageSchema.nullish(),
   heroImage: crucibleImageSchema.nullish(),
   bannerAbove: z.boolean(),
+  startingImages: z.array(startingImageInputSchema).max(CRUCIBLE_MAX_STARTING_IMAGES),
+  startingImageMode: z.enum(CRUCIBLE_STARTING_IMAGE_MODES),
   step: z.number().int().min(1).max(CRUCIBLE_CREATE_STEP_COUNT),
 });
 export type CrucibleCreateFormValues = z.infer<typeof crucibleCreateFormSchema>;
@@ -116,6 +146,8 @@ export const crucibleCreateDefaultValues: CrucibleCreateFormValues = {
   coverImage: null,
   heroImage: null,
   bannerAbove: false,
+  startingImages: [],
+  startingImageMode: 'flag',
   step: 1,
 };
 
@@ -143,6 +175,8 @@ export const crucibleCreateDraftSchema = crucibleCreateFormSchema.extend({
   coverImage: shape.coverImage.catch(null),
   heroImage: shape.heroImage.catch(null),
   bannerAbove: shape.bannerAbove.catch(false),
+  startingImages: shape.startingImages.catch([]),
+  startingImageMode: shape.startingImageMode.catch(defaults.startingImageMode),
   step: shape.step.catch(1),
 });
 
@@ -251,6 +285,8 @@ export function toCrucibleSubmitValues(values: CrucibleCreateFormValues) {
     coverImage: values.coverImage ?? undefined,
     heroImage: values.heroImage ?? undefined,
     bannerAbove: values.bannerAbove,
+    startingImages: values.startingImages.length ? values.startingImages : undefined,
+    startingImageMode: values.startingImageMode,
     nsfwLevel: values.nsfwLevel,
     contentType: values.contentType,
     entryFee: values.entryFee,
@@ -341,6 +377,8 @@ export function crucibleToFormValues(crucible: CrucibleEditSource): CrucibleCrea
     coverImage: toFormImage(crucible.image),
     heroImage: toFormImage(crucible.heroImage),
     bannerAbove: crucible.bannerAbove,
+    startingImages: [],
+    startingImageMode: 'flag',
     step: 1,
   };
 }

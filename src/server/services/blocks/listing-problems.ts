@@ -123,6 +123,10 @@ export type ListingProblemInput = {
   issueTrackerUrl?: string | null;
 };
 
+/**
+ * App Assistant names a fix for every code (`LISTING_FIXES` in `@civitai/app-assistant`): a code added
+ * here fails the typecheck in `assistantSubmit.ts` until it has one there.
+ */
 export type ListingProblemCode =
   | 'missing-icon'
   | 'missing-cover'

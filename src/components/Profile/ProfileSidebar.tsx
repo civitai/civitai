@@ -50,6 +50,7 @@ import {
   isShowcaseHatShowing,
 } from '~/components/Cosmetics/EventDecoration/AvatarHat';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { constants } from '~/server/common/constants';
 import { formatDate } from '~/utils/date-helpers';
 import { trpc } from '~/utils/trpc';
 import { CopyButton } from '~/components/CopyButton/CopyButton';
@@ -100,6 +101,7 @@ const mapSize: Record<
     badgeCount: 7,
   },
   desktop: {
+    // The legacy sidebar; the redesign uses constants.profile.sidebarAvatarSize.
     avatar: 144,
     icons: 24,
     username: 'xl',
@@ -131,6 +133,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   const sizeOpts = mapSize[isMobile ? 'mobile' : 'desktop'];
   // Mobile renders this inside ProfileHeader with its own action row, so only desktop changes.
   const redesign = !!features.profileRedesign && !isMobile;
+  const avatarSize = redesign ? constants.profile.sidebarAvatarSize : sizeOpts.avatar;
   const [mainBuzzColor] = useAvailableBuzz();
   const buzzColorConfig = useBuzzCurrencyConfig(mainBuzzColor);
 
@@ -314,19 +317,20 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   // The sidebar scrolls, so it clips a showcase hat reaching above the avatar unless it makes room.
   const hatRoom =
     showEventCosmetics && isShowcaseHatShowing(user.showcaseHat)
-      ? avatarHatOverhang(user.showcaseHat, sizeOpts.avatar)
+      ? avatarHatOverhang(user.showcaseHat, avatarSize)
       : 0;
   // Redesign: a hat gets just enough room for itself and its drop shadow, never less than the
-  // no-hat padding.
+  // no-hat padding. Never undefined: dropping the inline padding-top beside a `var()` padding
+  // shorthand leaves padding-top at 0, clipping the avatar once the hat goes.
   const hatPaddingTop = !hatRoom
-    ? undefined
+    ? 'md'
     : redesign
     ? `max(var(--mantine-spacing-md), ${hatRoom + 4}px)`
     : `calc(var(--mantine-spacing-md) + ${hatRoom}px)`;
 
   const avatar = (
     <UserAvatar
-      avatarSize={sizeOpts.avatar}
+      avatarSize={avatarSize}
       user={{ ...user, cosmetics: equippedCosmetics }}
       size={sizeOpts.username}
       // Oversized radius to make it always a circle
@@ -404,14 +408,15 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       className={clsx(className, redesign && 'isolate')}
       gap={sizeOpts.spacing}
       p="md"
-      pt={hatPaddingTop}
+      pt={hatPaddingTop ?? constants.profile.sidebarAvatarTop}
       pos={redesign ? 'relative' : undefined}
       data-profile-redesign={redesign || undefined}
     >
       {sidebarBackground && (
         <SidebarBackgroundArt
           data={sidebarBackground.data as SidebarBackgroundCosmetic['data']}
-          className="absolute inset-x-0 top-0 -z-10 h-60"
+          className="absolute inset-x-0 top-0 -z-10"
+          style={{ height: constants.profile.sidebarArtHeight }}
         />
       )}
       {redesign ? (

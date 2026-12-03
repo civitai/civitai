@@ -113,7 +113,7 @@ const accessGated =
 
 /** A model's comments are for whoever may see the model: published, or its owner's; not `poi`. */
 async function assertModelCommentsVisible(modelId: number, ctx: CommentReadContext) {
-  if (!(await getModelVisibleToViewer(modelId, ctx.user)))
+  if (!(await getModelVisibleToViewer(modelId, ctx.user, { poi: ownerOrModeratorViewer(ctx) })))
     throw throwNotFoundError('Model not found');
 }
 
@@ -309,6 +309,7 @@ export const commentSurfaces: Record<CommentEntityType, CommentSurface> = {
         id: imageId,
         userId: ownerOrModeratorViewer(ctx)?.id,
         isModerator: ctx.user?.isModerator,
+        music: !!ctx.features?.music,
         ownerSeesHeld: view?.ownerSeesHeld ?? false,
       })),
     onCreated: (comment, ctx) => {

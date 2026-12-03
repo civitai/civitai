@@ -82,6 +82,8 @@ import { IntersectionObserverProvider } from '~/components/IntersectionObserver/
 import { renderWithProviders, LOADABLE_IMAGE_DATA_URI } from '../../../test/component-setup';
 import { cleanup } from 'vitest-browser-react';
 import { MediaType } from '~/shared/utils/prisma/enums';
+import { page, userEvent } from 'vitest/browser';
+import mantineLayerCss from '@mantine/core/styles.layer.css?raw';
 
 // The two column widths the featured/home grid lays out (HomeBlock.module.scss:
 // 336px, and 296px in the three narrower rules).
@@ -454,6 +456,7 @@ describe('ImageCard embedded in an article body', () => {
     };
     renderWithProviders(
       <IntersectionObserverProvider>
+        <div data-testid="pointer-rest" className="h-4 w-full" />
         {/* The same card at the same width, outside the article. */}
         <EmbedRow count={3}>
           <div data-testid="feed" className="w-full min-w-0">
@@ -477,10 +480,15 @@ describe('ImageCard embedded in an article body', () => {
       expect(document.querySelector('[data-testid="embed"] :is(video, img)')).not.toBeNull()
     );
     const embed = document.querySelector('[data-testid="embed"]')!;
-    const card = embed.firstElementChild!.getBoundingClientRect();
-    const media = embed.querySelector('video, img')!.getBoundingClientRect();
-
-    expect(Math.round(media.top - card.top)).toBe(0);
+    // The real pointer stays wherever earlier browser tests left it. Over this card, the hover
+    // zoom (scale 1.05) lifts the media's top 6.5px above the card's.
+    await userEvent.hover(page.getByTestId('pointer-rest'));
+    // Measured once the layout settles: the media and the badge load after the element mounts.
+    await vi.waitFor(() => {
+      const card = embed.firstElementChild!.getBoundingClientRect();
+      const media = embed.querySelector('video, img')!.getBoundingClientRect();
+      expect(Math.abs(media.top - card.top)).toBeLessThan(1);
+    });
     // The creator's badge is laid out as on a feed card: none of the article's image spacing.
     const badgeBox = (root: string) => {
       const style = getComputedStyle(
@@ -489,6 +497,101 @@ describe('ImageCard embedded in an article body', () => {
       return [style.marginTop, style.marginBottom, style.maxWidth];
     };
     expect(badgeBox('embed')).toEqual(badgeBox('feed'));
+  });
+});
+
+// getEdgeUrl rewrites a data: URL into an edge path that never loads; a blob: URL passes through.
+async function blobUrl(width: number, height: number) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext('2d')!.fillRect(0, 0, width, height);
+  const blob = await new Promise<Blob>((resolve) => canvas.toBlob((b) => resolve(b!)));
+  return URL.createObjectURL(blob);
+}
+
+describe('ImageCard creator line', () => {
+  test('a name with a badge sits level with one without', async () => {
+    const badge = await blobUrl(32, 32);
+    const badged = {
+      ...imageData(10),
+      id: 51,
+      user: {
+        id: 2,
+        username: 'badged',
+        cosmetics: [
+          { cosmetic: { id: 5, type: 'Badge', name: 'Gold badge', data: { url: badge } } },
+        ],
+      },
+    };
+    const plain = { ...imageData(10), id: 52, user: { id: 3, username: 'plain' } };
+    renderWithProviders(
+      <IntersectionObserverProvider>
+        <EmbedRow count={3}>
+          {[badged, plain].map((data) => (
+            <div key={data.id} data-testid={data.user.username} className="w-full min-w-0">
+              <ImageCard data={data} />
+            </div>
+          ))}
+        </EmbedRow>
+      </IntersectionObserverProvider>
+    );
+    const badgeImg = () =>
+      document.querySelector<HTMLImageElement>('[data-testid="badged"] img[alt="Gold badge"]');
+    await vi.waitFor(() => expect(badgeImg()?.complete && badgeImg()!.naturalWidth).toBe(32));
+    const nameFromBottom = (username: string) => {
+      const cell = document.querySelector(`[data-testid="${username}"]`)!;
+      const name = [...cell.querySelectorAll('p')].find((p) => p.textContent === username)!;
+      return cell.getBoundingClientRect().bottom - name.getBoundingClientRect().bottom;
+    };
+    // CONTROL: the badge is drawn at full size, taller than the name pill.
+    expect(badgeImg()!.getBoundingClientRect().height).toBe(28);
+    expect(nameFromBottom('badged')).toBe(nameFromBottom('plain'));
+  });
+});
+
+// A local font with an inflated ascent stands in for an emoji font that draws past its line box.
+describe('ImageCard reaction emoji', () => {
+  test('a glyph taller than its line box is not clipped inside the card', async () => {
+    // This tier loads no Mantine CSS, and the clip is Mantine's: Button and its label are
+    // overflow:hidden there. The layered sheet is the one the app ships (_app.tsx).
+    const style = document.createElement('style');
+    style.textContent = `${mantineLayerCss}
+      @font-face { font-family: 'TallAscent'; src: local('DejaVu Sans'), local('Liberation Sans'), local('Noto Sans'), local('Arial'), local('Helvetica'); ascent-override: 180%; descent-override: 20%; }`;
+    document.head.append(style);
+    try {
+      renderWithProviders(
+        <IntersectionObserverProvider>
+          <div data-testid="card" style={{ width: CARD_WIDTH, fontFamily: 'TallAscent' }}>
+            <ImageCard data={imageData(10)} />
+          </div>
+        </IntersectionObserverProvider>
+      );
+      await vi.waitFor(() =>
+        expect(document.querySelectorAll('[aria-label$="reaction"]').length).toBeGreaterThan(0)
+      );
+      await document.fonts.ready;
+      const button = document.querySelector('[aria-label="Like reaction"]')!;
+      const emoji = button.querySelector('p')!;
+      const range = document.createRange();
+      range.selectNodeContents(emoji);
+      const glyph = range.getBoundingClientRect();
+      // CONTROLS: Mantine's sheet applied (its label rule sets nowrap), and the stand-in font does
+      // overflow the emoji's line box.
+      expect(getComputedStyle(emoji.parentElement!).whiteSpace).toBe('nowrap');
+      expect(glyph.top).toBeLessThan(emoji.getBoundingClientRect().top - 2);
+      // Every clipping box between the glyph and the card: the button, its label, the reactions row.
+      const card = document.querySelector('[data-testid="card"]')!;
+      for (let el = emoji.parentElement; el && el !== card; el = el.parentElement) {
+        if (getComputedStyle(el).overflowY !== 'visible') {
+          const clip = el.getBoundingClientRect();
+          expect.soft(glyph.top, el.className).toBeGreaterThanOrEqual(clip.top - 0.5);
+          expect.soft(glyph.bottom, el.className).toBeLessThanOrEqual(clip.bottom + 0.5);
+        }
+      }
+    } finally {
+      style.remove();
+    }
   });
 });
 
@@ -559,5 +662,37 @@ describe('ImageCard text embedded in an article body', () => {
     const cardName = layout('feed').nameFont;
     expect(paragraph.fontSize).not.toBe(cardName);
     expect(parseFloat(paragraph.marginBottom)).toBeCloseTo(parseFloat(paragraph.fontSize) * 1.2, 1);
+  });
+});
+
+describe('ImageCard video in an article embed', () => {
+  const renderVideo = (playInPlace?: boolean) =>
+    renderWithProviders(
+      <IntersectionObserverProvider>
+        <div style={{ width: CARD_WIDTH }}>
+          <ImageCard
+            data={{
+              ...imageData(1),
+              type: MediaType.video,
+              url: '00000001-0000-4000-8000-000000000000',
+            }}
+            playInPlace={playInPlace}
+          />
+        </div>
+      </IntersectionObserverProvider>
+    );
+  const cardVideo = async () => {
+    await vi.waitFor(() => expect(document.querySelector('video')).toBeTruthy());
+    return document.querySelector('video')!;
+  };
+
+  test('plays where it sits, outside the viewer link', async () => {
+    renderVideo(true);
+    expect((await cardVideo()).closest('a')).toBeNull();
+  });
+
+  test('in a feed it still opens the viewer', async () => {
+    renderVideo();
+    expect((await cardVideo()).closest('a')).not.toBeNull();
   });
 });

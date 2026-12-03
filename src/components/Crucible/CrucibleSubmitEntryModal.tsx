@@ -20,6 +20,7 @@ import {
   IconCircleX,
   IconCloudUpload,
   IconCube,
+  IconInfoCircle,
   IconPhoto,
   IconRefresh,
   IconSend,
@@ -96,6 +97,8 @@ export interface CrucibleSubmitEntryModalProps {
   maxClipSeconds?: number | null;
   /** Whether entries must be made with one of the crucible's required models. */
   requiresResources?: boolean;
+  /** Entries are checked to edit one of the crucible's starting images. */
+  hasStartingImages?: boolean;
   /** Entries must be made with a checkpoint of one of these base models. */
   allowedBaseModels?: string[];
   startAt?: Date | null;
@@ -383,6 +386,7 @@ export default function CrucibleSubmitEntryModal({
   entriesSoFar = currentEntryCount,
   maxClipSeconds,
   requiresResources = false,
+  hasStartingImages = false,
   allowedBaseModels = [],
   allowedResourceNames,
   startAt = null,
@@ -662,6 +666,7 @@ export default function CrucibleSubmitEntryModal({
     const levelAllowedByModels = !ineligibleReasons?.includes('required-model-level');
     const levelAllowedByLicense = !ineligibleReasons?.includes('restricted-model');
     const hasNoResources = !!ineligibleReasons?.includes('no-resources');
+    const sharesDraftPost = !!ineligibleReasons?.includes('shares-draft-post');
     const usesRequiredModel =
       !hasNoResources && !ineligibleReasons?.includes('missing-required-resource');
     const usesAllowedBaseModel =
@@ -731,6 +736,15 @@ export default function CrucibleSubmitEntryModal({
           ? `${imageNsfwLabel} content (${RESTRICTED_IMAGE_REASON})`
           : `${imageNsfwLabel} content (a required model allows only PG and PG-13)`,
       },
+      ...(sharesDraftPost
+        ? [
+            {
+              label: 'Alone in its draft post',
+              passes: false,
+              failReason: 'Its post holds other media, which entering would publish too',
+            },
+          ]
+        : []),
       ...(maxClipSeconds
         ? [
             {
@@ -1069,6 +1083,11 @@ export default function CrucibleSubmitEntryModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-5 pb-5">
+          {hasStartingImages && (
+            <Alert color="blue" radius="md" mb="md" icon={<IconInfoCircle size={16} />}>
+              This Crucible checks that your entry edits one of its starting images.
+            </Alert>
+          )}
           {contestBanned && (
             <Alert color="red" radius="md" mb="md" icon={<IconAlertCircle size={16} />}>
               {PARTICIPATION_BANNED_MESSAGE}

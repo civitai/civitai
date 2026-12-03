@@ -289,6 +289,10 @@ export const eventEngine = {
       // Ignore events that aren't active yet
       if (eventDef.startDate > now) continue;
 
+      // The donor leaderboards below are per team; an event with no teams (the Tree Farm) has
+      // none, and building them from an empty contributor list is a SQL error every hour.
+      if (!eventDef.teams.length) continue;
+
       // If the event is over, don't update the leaderboard
       if (eventDef.endDate < now) continue;
 

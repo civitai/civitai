@@ -1,11 +1,12 @@
 import { z } from 'zod';
+import { DAY_MS } from '$lib/format';
 
 export const VOTES_PER_ITEM = 3;
 /** Block votes that make a block the majority; voting still runs to `VOTES_PER_ITEM`. */
 export const BLOCK_MAJORITY = 2;
 export const LEASE_MS = 2 * 60_000;
 /** Relative share of claims served from each source; an empty source passes its turn on. */
-export const QUEUE_MIX = { upload: 45, prompt: 45, control: 10 } as const;
+export const QUEUE_MIX = { upload: 90, control: 10 } as const;
 export type QueueSource = keyof typeof QUEUE_MIX;
 /** Mirrors the `ScanLabelQuota."dailyVotes"` default and floor in the migration. */
 export const DEFAULT_DAILY_QUOTA = 50;
@@ -77,6 +78,12 @@ export const CSAM_HOLD_REASON: BlockReason = 'csam-realistic';
 export const CSAM_HOLD_VOID_REASON = 'csam-hold';
 /** `voidReason` of an open item whose image was blocked outside the queue, or deleted. */
 export const BLOCKED_ELSEWHERE_VOID_REASON = 'blocked-elsewhere';
+/** `releaseReason` of a released claim. 'media-error' is the moderator's unchecked report that the
+ *  media failed to load; 'image-missing'/'withheld' are the server's drops. */
+export const RELEASE_REASONS = ['skip', 'media-error', 'image-missing', 'withheld'] as const;
+export type ReleaseReason = (typeof RELEASE_REASONS)[number];
+export type SkipReason = Extract<ReleaseReason, 'skip' | 'media-error'>;
+export const SKIP_REASONS: readonly SkipReason[] = ['skip', 'media-error'];
 /** The one reason that needs a comment. */
 export const REASON_NEEDING_COMMENT: BlockReason = 'other';
 export const REASON_COMMENT_MAX = 500;
@@ -98,7 +105,7 @@ export const toFilters = (q: z.infer<typeof scanLabelFiltersSchema>): ScanLabelF
   flaggerVersion: q.version,
 });
 
-export const DAY_MS = 86_400_000;
+export { DAY_MS };
 
 /** `YYYY-MM-DD` of a UTC instant. */
 export const isoDay = (d: Date) => d.toISOString().slice(0, 10);

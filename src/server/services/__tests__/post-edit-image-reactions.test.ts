@@ -163,11 +163,16 @@ describe('getPostEditDetail', () => {
 });
 
 // post.getEdit through the router, with getPostEditImages' real `where` on an in-process Postgres:
-// the owner's own held image is in their editor on a session, not on a MediaRead-scoped key.
-describe("post.getEdit and the owner's held image", () => {
+// the owner's own held images are in their editor on a session, not on a MediaRead-scoped key; a
+// moderator on a session sees every review but csam, and on a scoped key none of the holds.
+describe('post.getEdit and images held for review', () => {
   const OWNER = 7;
+  const MODERATOR = 99;
   const CLEAN = 1;
   const HELD = 2;
+  const MINOR = 3;
+  const POI = 4;
+  const APPEAL = 5;
   let harness: Awaited<ReturnType<typeof startPglitePrisma>>;
 
   beforeAll(async () => {
@@ -182,7 +187,9 @@ describe("post.getEdit and the owner's held image", () => {
     `);
     await harness.pg.exec(`
       INSERT INTO "Image" (id, "userId", "postId", "needsReview") VALUES
-        (${CLEAN}, ${OWNER}, 1, NULL), (${HELD}, ${OWNER}, 1, 'csam');
+        (${CLEAN}, ${OWNER}, 1, NULL), (${HELD}, ${OWNER}, 1, 'csam'),
+        (${MINOR}, ${OWNER}, 1, 'minor'), (${POI}, ${OWNER}, 1, 'poi'),
+        (${APPEAL}, ${OWNER}, 1, 'appeal');
     `);
   }, 60_000);
   afterAll(() => harness.stop());
@@ -217,10 +224,21 @@ describe("post.getEdit and the owner's held image", () => {
     subject: { type: 'apiKey', id: 7 },
     tokenScope: TokenScope.MediaRead,
   };
-  const editorImageIds = async (scoped: boolean) => {
+  const editorImageIds = async (scoped: boolean, viewer: 'owner' | 'moderator' = 'owner') => {
     const { postRouter } = await import('~/server/routers/post.router');
+    const user =
+      viewer === 'owner'
+        ? { id: OWNER, tier: 'free', username: 'owner', muted: false, onboarding: 0xff }
+        : {
+            id: MODERATOR,
+            tier: 'free',
+            username: 'mod',
+            muted: false,
+            onboarding: 0xff,
+            isModerator: true,
+          };
     const caller = postRouter.createCaller({
-      user: { id: OWNER, tier: 'free', username: 'owner', muted: false, onboarding: 0xff },
+      user,
       acceptableOrigin: true,
       tokenScope: TokenScope.Full,
       apiKeyId: null,
@@ -236,7 +254,15 @@ describe("post.getEdit and the owner's held image", () => {
   };
 
   it('shows it to the owner on a session', async () => {
-    expect(await editorImageIds(false)).toEqual([CLEAN, HELD]);
+    expect(await editorImageIds(false)).toEqual([CLEAN, HELD, MINOR, POI, APPEAL]);
+  }, 60_000);
+
+  it('shows a moderator on a session every held image but the csam one', async () => {
+    expect(await editorImageIds(false, 'moderator')).toEqual([CLEAN, MINOR, POI, APPEAL]);
+  }, 60_000);
+
+  it('shows a moderator on a MediaRead-scoped key neither the minor nor the csam hold', async () => {
+    expect(await editorImageIds(true, 'moderator')).toEqual([CLEAN, POI, APPEAL]);
   }, 60_000);
 
   // A narrow-scope key gets no author view of the post at all, so the editor refuses it.

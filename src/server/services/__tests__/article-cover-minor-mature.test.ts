@@ -145,6 +145,7 @@ async function listArticle(image: ReturnType<typeof cover>, viewer: Viewer) {
     period: MetricTimeframe.AllTime,
     sort: ArticleSort.Newest,
     sessionUser: viewer,
+    asModerator: !!viewer?.isModerator,
   } as Parameters<typeof getArticles>[0]);
   return items[0];
 }

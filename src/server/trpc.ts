@@ -20,8 +20,10 @@ import { recordSsrPrefetchCall } from '~/server/prom/ssr-prefetch-calls.metrics'
 import {
   recordTrpcCaller,
   safeClassifyTrpcCaller,
+  trpcRequestShape,
   TRPC_CALLER_METRICS_ENABLED,
   type TrpcCallerClass,
+  type TrpcRequestShape,
 } from '~/server/prom/trpc-caller.metrics';
 import { canDecodeDevalueResponse, isWebClient } from '~/server/utils/client-version-saturation';
 import { maybeLogTrpcSlow } from '~/server/logging/trpc-slow-log';
@@ -271,6 +273,8 @@ function runRecordProcedureDuration<T>(
   type: string,
   userId: number | undefined,
   caller: TrpcCallerClass | undefined,
+  /** The request-shape labels for `caller` (set only for the feed procedures). */
+  shape: Readonly<TrpcRequestShape> | undefined,
   next: () => Promise<T>,
   /** False for a feed-go parity replay: the procedure metrics count real callers only. */
   metrics = true
@@ -289,7 +293,7 @@ function runRecordProcedureDuration<T>(
       // Object.assign per procedure. Same histogram semantics (wall-clock seconds).
       if (metrics && TRPC_PROCEDURE_METRICS)
         trpcProcedureDuration.observe({ path }, durationMs / 1000);
-      if (metrics && caller) recordTrpcCaller(path, caller, durationMs / 1000);
+      if (metrics && caller) recordTrpcCaller(path, caller, durationMs / 1000, shape);
       maybeLogTrpcSlow({ path, type, durationMs, ok, errorCode, userId });
       return result;
     },
@@ -297,7 +301,7 @@ function runRecordProcedureDuration<T>(
       const durationMs = performance.now() - startedAt;
       if (metrics && TRPC_PROCEDURE_METRICS)
         trpcProcedureDuration.observe({ path }, durationMs / 1000);
-      if (metrics && caller) recordTrpcCaller(path, caller, durationMs / 1000);
+      if (metrics && caller) recordTrpcCaller(path, caller, durationMs / 1000, shape);
       maybeLogTrpcSlow({
         path,
         type,
@@ -332,6 +336,7 @@ const recordProcedureDuration = t.middleware(({ path, type, ctx, next }) => {
           userAgent: ctx.req?.headers?.['user-agent'],
         })
       : undefined;
+  const shape = caller ? trpcRequestShape(path, caller, ctx.req) : undefined;
   // When the long-task LABELS tier is armed, wrap the procedure in an ALS store
   // tagged with its path so a detected synchronous block can be attributed to the
   // running procedure. This costs one AsyncLocalStorage.run() per request — the
@@ -342,7 +347,7 @@ const recordProcedureDuration = t.middleware(({ path, type, ctx, next }) => {
   // The result is remembered under the same route so its serialize, which a batch runs later in
   // its response stream, carries it too (the transformer above).
   if (longTaskLabelsArmed || pyroscopeArmed) {
-    const run = () => runRecordProcedureDuration(path, type, userId, caller, next, metrics);
+    const run = () => runRecordProcedureDuration(path, type, userId, caller, shape, next, metrics);
     const route = `trpc:${path}`;
     const profiled = pyroscopeArmed
       ? () =>
@@ -353,7 +358,7 @@ const recordProcedureDuration = t.middleware(({ path, type, ctx, next }) => {
       : run;
     return longTaskLabelsArmed ? runWithLongTaskLabel(`trpc:${path}`, profiled) : profiled();
   }
-  return runRecordProcedureDuration(path, type, userId, caller, next, metrics);
+  return runRecordProcedureDuration(path, type, userId, caller, shape, next, metrics);
 });
 
 // An unreachable database (or no pooled connection in time) answers a retryable 503 with a generic

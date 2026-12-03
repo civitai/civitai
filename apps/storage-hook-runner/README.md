@@ -4,6 +4,9 @@ Evaluates App Storage **permission hooks**: a small, author-written JavaScript m
 declares per collection and that decides whether a write may proceed. The civitai write path calls
 this service once per hooked write; the hook never runs inside the civitai web process.
 
+It also evaluates **read hooks** (`RUNNER_MODE=read`, `POST /v1/read`): a module that transforms
+or hides each stored document of a page before a viewer sees it.
+
 The runner is a pure function service. It holds no data, opens no connections and needs no
 network egress: civitai sends the hook source with every call and the runner checks it against
 the sha256 the approved manifest pinned.
@@ -15,16 +18,16 @@ the sha256 the approved manifest pinned.
 Header `x-storage-hook-sig: hex(HMAC-SHA256(secret, rawBody))`. Body (JSON, strict: unknown or
 missing fields are a 400):
 
-| field        | type                                                               | notes                                                                                                                     |
-| ------------ | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| `ts`         | integer                                                            | unix seconds, inside the signed body; must be within ±60 s of the runner's clock                                          |
-| `appId`      | string                                                             | the app's blockId                                                                                                         |
-| `collection` | string                                                             |                                                                                                                           |
-| `op`         | `create` \| `put` \| `delete`                                       |                                                                                                                           |
-| `sha256`     | 64 lowercase hex                                                   | must equal sha256 of the UTF-8 bytes of `source`                                                                          |
-| `source`     | string                                                             | the hook module, at most 64 KiB (UTF-8)                                                                                   |
-| `timeoutMs`  | number, optional                                                   | clamped to [1, 500]; default 50                                                                                           |
-| `input`      | object                                                             | the hook's argument, below; `input.op`, `input.collection` and `input.app.blockId` must match `op`, `collection`, `appId` |
+| field        | type                          | notes                                                                                                                     |
+| ------------ | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `ts`         | integer                       | unix seconds, inside the signed body; must be within ±60 s of the runner's clock                                          |
+| `appId`      | string                        | the app's blockId                                                                                                         |
+| `collection` | string                        |                                                                                                                           |
+| `op`         | `create` \| `put` \| `delete` |                                                                                                                           |
+| `sha256`     | 64 lowercase hex              | must equal sha256 of the UTF-8 bytes of `source`                                                                          |
+| `source`     | string                        | the hook module, at most 64 KiB (UTF-8)                                                                                   |
+| `timeoutMs`  | number, optional              | clamped to [1, 500]; default 50                                                                                           |
+| `input`      | object                        | the hook's argument, below; `input.op`, `input.collection` and `input.app.blockId` must match `op`, `collection`, `appId` |
 
 `input` (every key present but `parent`, which only a viewer-keyed collection sends; `null` where
 there is nothing). The tally ops (`increment`, `mark`, `unmark`) were removed from App Storage, so
@@ -107,8 +110,8 @@ transport failure or unverifiable response, to `hook_unavailable` (fail closed):
 | ------ | ------------------------------------------------- |
 | 400    | `bad_request`, `source_too_large`, `sha_mismatch` |
 | 401    | `bad_signature`, `stale_timestamp`                |
-| 413    | `body_too_large` (256 KiB)                        |
-| 423    | `quarantined` (remix only: below)                 |
+| 413    | `body_too_large` (256 KiB; read mode 8 MiB)       |
+| 423    | `quarantined` (remix and read only: below)        |
 | 500    | `worker_crashed`, `worker_terminated`             |
 | 503    | `overloaded`, `shutting_down`                     |
 
@@ -132,13 +135,13 @@ also terminated); a caller counting faults counts only trips. A call the backsto
 after its worker used less CPU than the call's budget was starved by other work on the pod, not
 stopped by its own code: it answers 500 `worker_terminated` and quarantines nothing. Body (strict):
 
-| field       | type             | notes                                                                                            |
-| ----------- | ---------------- | ------------------------------------------------------------------------------------------------ |
-| `ts`        | integer          | as `/v1/check`                                                                                   |
-| `appId`     | string           | the remix row's blockId                                                                          |
-| `sha256`    | 64 lowercase hex | of `source`                                                                                      |
-| `source`    | string           | the app module, at most 32 KiB (UTF-8)                                                           |
-| `input`     | object           | `{ source: { imageId, url, width, height }, base: Log, branches?: Log[], autoAnswer?: 'first' }` |
+| field    | type             | notes                                                                                            |
+| -------- | ---------------- | ------------------------------------------------------------------------------------------------ |
+| `ts`     | integer          | as `/v1/check`                                                                                   |
+| `appId`  | string           | the remix row's blockId                                                                          |
+| `sha256` | 64 lowercase hex | of `source`                                                                                      |
+| `source` | string           | the app module, at most 32 KiB (UTF-8)                                                           |
+| `input`  | object           | `{ source: { imageId, url, width, height }, base: Log, branches?: Log[], autoAnswer?: 'first' }` |
 
 A `Log` is up to 16 entries, each `{ type: 'workflow', result: { workflowId, images: [{ url, width?, height? }] } }`
 (`workflowId` at most 128 characters, at most 16 images, URLs at most 2048 characters, sizes positive
@@ -151,11 +154,11 @@ a non-negative safe integer, the replay is the app's `invalid_result`.
 
 `200` answers `{ ts, req, elapsedMs, results }`, one result per replay in order:
 
-| result                         | meaning                                                                                                                                       |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `{ effects }`                  | the app's calls up to the one the log has no entry for (the last); an auto-answered ask carries its `answer`; at most 17, the 17th past the limit |
-| `{ effects, done: { outputs } }` | `run` returned `outputs` after using the whole log                                                                                            |
-| `{ cause, detail }`            | the app's fault, as for hooks: `error`, `timeout`, `oom`, `stack_overflow`, or `invalid_result` (a `run` that never settles, one that returns before using its log, or a result nested deeper than 16 or longer than 32 KiB) |
+| result                           | meaning                                                                                                                                                                                                                      |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{ effects }`                    | the app's calls up to the one the log has no entry for (the last); an auto-answered ask carries its `answer`; at most 17, the 17th past the limit                                                                            |
+| `{ effects, done: { outputs } }` | `run` returned `outputs` after using the whole log                                                                                                                                                                           |
+| `{ cause, detail }`              | the app's fault, as for hooks: `error`, `timeout`, `oom`, `stack_overflow`, or `invalid_result` (a `run` that never settles, one that returns before using its log, or a result nested deeper than 16 or longer than 32 KiB) |
 
 The loop is set up before the app's module runs and uses only intrinsics it captured then, so the
 common ways around it (catching a stop and going on, `toJSON`, a setter or getter on
@@ -164,6 +167,161 @@ each. It is still the app's own interpreter, though, and the answer is the app's
 the caller checks every effect and output against its own log before acting on any of it. A call the
 log disagrees with (a workflow where the log has an answer) is returned as the last effect, for the
 caller to refuse.
+
+### Read hooks: `POST /v1/read`
+
+Runs an app's read hook over ONE page of stored documents: a get is a page of one, a list page up
+to 100. The site applies a `readHook` stored in an approved manifest regardless of its `readHooks`
+storage switch (that switch only gates declaring one at submit), and fails closed when no read
+runner is configured: every read of a present document of that collection answers 503
+`hook_unavailable`, never the unhooked document.
+
+Signed, timestamped and answered exactly as `/v1/check` is (same header, same `ts` and `req`, same
+non-2xx codes), except that a call the backstop terminates answers 423 `quarantined`
+and quarantines its `appId` and `sha256` for 10 minutes, as a remix call does (below). Body
+(strict: unknown or missing fields are a 400):
+
+| field        | type             | notes                                                                              |
+| ------------ | ---------------- | ---------------------------------------------------------------------------------- |
+| `ts`         | integer          | as `/v1/check`                                                                     |
+| `appId`      | string           | the app's blockId                                                                  |
+| `collection` | string           |                                                                                    |
+| `sha256`     | 64 lowercase hex | of `source`                                                                        |
+| `source`     | string           | the read hook module, at most 64 KiB (UTF-8)                                       |
+| `timeoutMs`  | number, optional | clamped to [1, 500]; default 50; for the whole PAGE (below)                        |
+| `input`      | object           | below; `input.collection` and `input.app.blockId` must match `collection`, `appId` |
+
+```ts
+{
+  op: 'read',
+  collection,
+  app: { blockId: string },
+  from: string | null,              // importing app's blockId on an imported read
+  viewer: { userId: number | null }, // null: signed out
+  docs: [                            // 1..100, in the order the caller will show them
+    {
+      key: string,                   // 1..200 characters
+      body: Record<string, unknown>, // the stored document's data
+      version: number,               // non-negative integer
+      createdAt: string,             // ISO 8601 (Date.prototype.toISOString)
+      updatedAt: string,
+      author: { kind: 'user', isViewer: boolean } | { kind: 'app' },
+      parent?: string | null,        // viewer-keyed collections only, as on a write
+    },
+  ],
+}
+```
+
+The hook's default export is called **once per document**, with
+`{ op, collection, app, from, viewer, key, body, version, createdAt, updatedAt, author, parent? }`
+(`parent` only when the document carried one), and returns exactly one of:
+
+- `{ body }`: the document as this viewer sees it. Any plain object: a full transform. The runner
+  checks only the shape; the civitai site validates the body against the collection's schema.
+- `{ hide: true }`: the viewer does not see the document.
+
+```js
+export default function read({ body, author, viewer }) {
+  if (body.private && !(author.kind === 'user' && author.isViewer)) return { hide: true };
+  const { email, ...rest } = body;
+  return { body: viewer.userId === null ? rest : body };
+}
+```
+
+`200` answers `{ ts, req, elapsedMs, result }`:
+
+| `result`                           | meaning                                                                                                                                                          |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{ kind: 'docs', docs }`           | one entry per input document, in order, each echoing its `key`: `{ key, body }`, `{ key, hide: true }` (the hook hid it) or `{ key, hide: true, cause }` (below) |
+| `{ kind: 'fault', cause, detail }` | the PAGE faulted: the caller hides every document of it. `cause` is `timeout`, `oom`, `stack_overflow`, or `error` (the module did not load: below)              |
+
+A document's own fault hides that document and the page goes on: `cause: 'error'` when the call
+threw on it, `cause: 'invalid_result'` when its output is not exactly `{ body: <a plain object> }`
+or `{ hide: true }` (an array, `null` or a string body, `hide: false`, another key next to either,
+a Promise, a `toJSON` that throws), or when its body serialises to more than 64 KiB of UTF-8
+(`MAX_READ_OUTPUT_BYTES`: first as UTF-16 units inside the VM, which bounds the copy out, then as
+UTF-8 bytes on the copy; a stored body returned unchanged always fits). A whole `200` answer is at
+most 8 MiB (`MAX_READ_RESPONSE_BYTES`): not checked at runtime, it follows from 100 results of a
+200-character key and a 64 KiB body each, and a test pins that arithmetic and measures the largest
+answer. As in check mode, a body key named `__proto__` in the request is dropped by validation
+(zod's record), so the hook never sees it. A fault that spends the
+page (its deadline, its heap or its stack) or a module that does not load (a syntax error, a throw
+at module level, an `import`, top-level await, no default export function) is a page fault, so no
+document of a page that faulted is ever served. Fail closed: the caller hides the whole page on
+any page fault, refuses the whole read (503 `hook_unavailable`, retryable) on any non-2xx answer
+or an answer it cannot verify, and pairs results with its documents by position (the runner
+answers 500 `worker_crashed` rather than return a page whose keys do not echo in order).
+
+**One runtime per page, one deadline per page.** Each page gets a fresh QuickJS runtime and
+context: the module is compiled once, and every document is called in that context, so module
+state carries from one document to the next WITHIN a page and never to another page. Each
+document's input is parsed and its output serialised inside the VM, and its handles are disposed
+before the next document, so a page never holds more than one document in the 16 MiB heap at once.
+
+**Three clocks** (all in `src/limits.ts`):
+
+1. **The author's: `timeoutMs`** (plus the compile allowance, as for a hook), ONE deadline for the
+   whole page. It counts the module's evaluation and, for every document, everything from the
+   call of the default export to the end of that document: the call, serialising its output
+   (whether or not that runs author code), copying the output out, parsing and validating it, and
+   disposing the document's handles. Two credits push it back, together at most the page's
+   allowance `readHostAllowanceMs` = 0.25 ms per document + 0.1 ms per KiB of the request:
+2. **The runner's credits.**
+
+   - **Input, measured.** Building a document's input, copying it into the VM and parsing it
+     there (the author does not choose the stored document) is measured per document as it
+     happens and credited in full (about 0.04 ms per KiB for the costliest shape, below).
+   - **Output, a fixed rate per KiB produced.** Each document is credited 0.1 ms
+     (`READ_OUTPUT_MS_PER_KIB`) per KiB of output text it actually produced (UTF-8 bytes copied
+     out, at most 64 KiB). Its output side (serialising to disposing) is measured only to cap
+     that: the credit is never more than the measurement, and never earned from it. An output
+     that is slow to serialise but small earns nothing: 200,000 `undefined` keys (serialise to
+     `{}`), an object nested 3,000 deep, or a `toJSON` doing one heavy native call each ran ~720
+     ms at `timeoutMs` 50 when serialisation was credited by measurement, and now end as `timeout`
+     near their deadline. An output over the cap in UTF-16 units is never copied and earns
+     nothing. The author's own call is never credited. The rate is ~5x the measured realistic
+     output side (0.019-0.022 ms per KiB for identity, key-loop redact and deep clone, 62.7 KiB
+     many-key documents, dev box; the worst single document 4.4 ms). The price of that headroom:
+     an output cheap to serialise (one long string) earns up to 6.4 ms per document it did not
+     spend, inside the page's allowance.
+
+   Past the allowance the runner's work spends the author's time, so a much slower host ends a
+   large page as a clean `timeout`, never at the backstop.
+
+3. **The backstop**, from dispatch: `readBudgetMs` = `timeoutMs` + the allowance + 0.1 ms per KiB
+   for copying the page into the worker and the answer out (structured clone, outside the VM;
+   measured 0.012-0.06 ms per KiB, warm vs cold) + 30 ms (runtime setup, the compile-only pass and
+   allowance, disposal), plus 100 ms. It is above the latest the deadline can reach plus the work
+   outside it, so a page whose hook polls the interrupt, or ends between documents, never reaches
+   it.
+
+**Between documents the page checks the deadline itself**, not only whether the interrupt fired:
+a hook whose per-document work is one native call (which never polls the interrupt, e.g. a large
+`indexOf`) ends as `timeout` at most one document past its deadline instead of running on to the
+backstop and getting its source quarantined. Only a single native call that outruns the backstop
+on its own (e.g. `a.length = 2 ** 32 - 1; a.includes(1)`) still answers 423.
+
+**Large documents and `timeoutMs`.** `timeoutMs` bounds the author's CPU honestly, so what fits a
+page depends on what the hook does per document. Measured (one dev-box run, over HTTP, pool of 1,
+default 50 ms) on the costliest realistic shape, 62.7 KiB documents of ~1,350 small keys each:
+the largest page served was 100 documents (the contract's largest) for an identity hook
+(`{ body: d.body }`) and for a key-loop redact (copy every key, null some), and ~35 for a deep
+clone (`JSON.parse(JSON.stringify(d.body))`, ~1.5 ms of the author's own call per document; 37 by
+bisection, but served only 2/20 there). A caller reading pages of large documents through a hook
+that does real per-key work should send a larger `timeoutMs` (up to 500). The benchmark
+(`RUNNER_BENCH=1`) measures these sizes and times.
+
+Measured (one dev-box run, `RUNNER_BENCH=1`, pool of 1, p50 / p99): small documents over HTTP, a
+1 KiB hook 0.53 / 3.01 ms for 1 document, 0.96 / 1.53 ms for 25, 2.12 / 3.89 ms for 100; a 64 KiB
+hook 2.78 / 5.75, 2.99 / 5.36 and 3.86 / 6.39 ms. 100 documents of one ~63 KiB string each, 64 KiB
+hook, default `timeoutMs`: 64 / 84 ms in the worker, 98 / 121 ms over HTTP (n=50). The realistic
+shape (100 documents of 62.7 KiB, ~1,350 keys each, 6.4 MB request), n=20, with the per-KiB
+output credit: identity 241 / 296 ms in the worker and 609 / 694 ms over HTTP; key-loop redact
+274 / 303 and 634 / 715 ms; both served 20/20 against a deadline that can reach 703 ms and a
+backstop of 1,461 ms. Dispatch to answer (the backstop's span) for those pages measured, in an
+earlier run, 343-807 ms (identity) and 395-444 ms (redact). The rest of the HTTP time is the
+request thread parsing, validating and hashing the 6.4 MB body and signing the answer, outside
+any worker.
 
 ### The hook
 
@@ -188,15 +346,16 @@ state, prototype changes, heap objects) carries over from one call to the next.
 
 All bounds live in `src/limits.ts`.
 
-| bound    | value                                              | enforced by                                                                                                     |
-| -------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| heap     | 16 MiB                                             | `runtime.setMemoryLimit`                                                                                        |
-| stack    | 256 KiB                                            | `runtime.setMaxStackSize` (see below)                                                                           |
-| time     | `timeoutMs`, [1, 500], default 50, evaluation only (a remix replay: 50, its awaits included) | interrupt handler (uncatchable; `catch`/`finally` cannot resume; a swallowed interrupt still ends as `timeout`) |
-| backstop | `timeoutMs` + 100 ms (a remix call: (50 + 30) ms per replay + 50 ms + 100 ms) | the pool terminates and replaces the worker; answered 500 (a remix call: 423 `quarantined`, and that app's source is refused for 10 minutes, unless the worker used less CPU than the call's budget: then 500 and no quarantine) |
-| per app  | ⌈`MAX_QUEUE` / 4⌉ calls queued plus in flight (remix mode: 4) | the pool; past it that app gets 503 while others proceed                                                        |
-| source   | 64 KiB (a remix app 32 KiB)                        | request validation                                                                                              |
-| body     | 256 KiB                                            | Fastify `bodyLimit`                                                                                             |
+| bound     | value                                                                                                                                                                                                                                                                                                         | enforced by                                                                                                                                                                                                                      |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| heap      | 16 MiB                                                                                                                                                                                                                                                                                                        | `runtime.setMemoryLimit`                                                                                                                                                                                                         |
+| stack     | 256 KiB                                                                                                                                                                                                                                                                                                       | `runtime.setMaxStackSize` (see below)                                                                                                                                                                                            |
+| time      | `timeoutMs`, [1, 500], default 50, evaluation only (a remix replay: 50, its awaits included; a read page: `timeoutMs` of the author's time for the whole page; each document's measured input work, and 0.1 ms per KiB of output produced, added back up to 0.25 ms per document + 0.1 ms per KiB of request) | interrupt handler (uncatchable; `catch`/`finally` cannot resume; a swallowed interrupt still ends as `timeout`)                                                                                                                  |
+| backstop  | `timeoutMs` + 100 ms (a remix call: (50 + 30) ms per replay + 50 ms + 100 ms; a read page: `timeoutMs` + 0.25 ms per document + 0.2 ms per KiB of request + 30 ms + 100 ms, 423 and quarantined like remix)                                                                                                   | the pool terminates and replaces the worker; answered 500 (a remix call: 423 `quarantined`, and that app's source is refused for 10 minutes, unless the worker used less CPU than the call's budget: then 500 and no quarantine) |
+| per app   | ⌈`MAX_QUEUE` / 4⌉ calls queued plus in flight (remix mode: 4; read mode: half of `POOL_SIZE`, at least 1)                                                                                                                                                                                                     | the pool; past it that app gets 503 while others proceed                                                                                                                                                                         |
+| source    | 64 KiB (a remix app 32 KiB)                                                                                                                                                                                                                                                                                   | request validation                                                                                                                                                                                                               |
+| body      | 256 KiB (read mode: 8 MiB)                                                                                                                                                                                                                                                                                    | Fastify `bodyLimit`                                                                                                                                                                                                              |
+| read page | 1..100 documents; an output body at most 64 KiB of UTF-8; an answer at most 8 MiB (derived)                                                                                                                                                                                                                   | request validation; UTF-16 units inside the VM, then UTF-8 bytes on the copy                                                                                                                                                     |
 
 - **A fresh QuickJS runtime per call, inside one shared WebAssembly instance per worker.** The
   QuickJS WASM is compiled once per worker and instantiated once; each call creates and disposes
@@ -252,7 +411,15 @@ All bounds live in `src/limits.ts`.
   (cgroup v2 `/sys/fs/cgroup/cpu.max`, rounded up, capped at the cores Node sees), else
   `availableParallelism()`: that alone reports the node's cores, which would start one worker
   per node core in a 1-CPU pod. One app may hold at most `MAX_PER_APP` (default ⌈`MAX_QUEUE` /
-  4⌉ in check mode, 4 in remix mode) calls queued plus in flight.
+  4⌉ in check mode, 4 in remix mode, half of `POOL_SIZE` (at least 1) in read mode: a large
+  read page can hold a worker for over a second, so one app never holds every worker) calls
+  queued plus in flight.
+- **Known limit: a read body is parsed on the request thread, before dispatch.** Fastify's JSON
+  parse, the HMAC check and the request's validation of a read body (up to 8 MiB) run on the main
+  event loop, outside any worker and unbounded by the backstop: 54-96 ms for a 6.4 MB page of 100
+  62.7 KiB many-key documents (dev box, 8 runs), so about 100 ms per maximum page, during which
+  the process serves nothing else. Concurrent large pages queue on it. A later change may cap
+  concurrent large-body parses or move the parse into the worker.
 - Worker replacement: a worker that dies while serving, or is terminated by the backstop, is
   replaced at once. A replacement that fails to start is retried with exponential backoff (100 ms
   doubling to 30 s). A worker that fails during the initial start fails startup instead.
@@ -260,25 +427,32 @@ All bounds live in `src/limits.ts`.
 ## Operations
 
 A process serves ONE signed route, set by the required `RUNNER_MODE`: `check` serves only
-`POST /v1/check`, `remix` only `POST /v1/remix/replay`; the other answers 404. Without it, or with
-any other value, the runner refuses to start (`RUNNER_MODE must be check or remix`). Remix code is
-unreviewed, so it runs in its own deployment, with its own URL and secret, never on the pool that
-answers permission checks.
+`POST /v1/check`, `remix` only `POST /v1/remix/replay`, `read` only `POST /v1/read`; the others
+answer 404. Without it, or with any other value, the runner refuses to start (`RUNNER_MODE must be
+check, remix or read`). Remix code is unreviewed, so it runs in its own deployment, with its own
+URL and secret, never on the pool that answers permission checks. Read hooks run on a pool of
+their own too, so a read page never queues ahead of a permission check.
 
-| route            | port                  | meaning                                                                                                                                                                                                                                                                                                        |
-| ---------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/check` | `PORT` (8080)         | evaluate (mode `check`)                                                                                                                                                                                                                                                                                        |
-| `POST /v1/remix/replay` | `PORT`         | replay (mode `remix`)                                                                                                                                                                                                                                                                                          |
-| `GET /healthz`   | `PORT`                | liveness: 503 once the pool has had no ready worker for 30 s (replacements keep failing), so the pod is restarted                                                                                                                                                                                              |
-| `GET /readyz`    | `PORT`                | at least one worker is ready, and the served route's built-in self-test answers correctly: in check mode the hooks allow, deny and an infinite loop stopped by the interrupt handler; in remix mode an app that finishes over its log and one whose loop the interrupt stops, through the same replay code. The self-test runs on a worker thread of its own, not through the pool and not on the request thread, so a saturated pool is still ready and a self-test never holds up a request; a self-test that has not answered in 5 s (`SELF_TEST_DEADLINE_MS`) reports not ready and the next one starts a new worker; its result is reused for 5 s |
-| `GET /metrics`   | `METRICS_PORT` (9091) | Prometheus                                                                                                                                                                                                                                                                                                     |
+| route                   | port                  | meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ----------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /v1/check`        | `PORT` (8080)         | evaluate (mode `check`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `POST /v1/remix/replay` | `PORT`                | replay (mode `remix`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `POST /v1/read`         | `PORT`                | read page (mode `read`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `GET /healthz`          | `PORT`                | liveness: 503 once the pool has had no ready worker for 30 s (replacements keep failing), so the pod is restarted                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `GET /readyz`           | `PORT`                | at least one worker is ready, and the served route's built-in self-test answers correctly: in check mode the hooks allow, deny and an infinite loop stopped by the interrupt handler; in remix mode an app that finishes over its log and one whose loop the interrupt stops, through the same replay code; in read mode a page with one document transformed and one hidden, and a page whose loop the interrupt stops. The self-test runs on a worker thread of its own, not through the pool and not on the request thread, so a saturated pool is still ready and a self-test never holds up a request; a self-test that has not answered in 5 s (`SELF_TEST_DEADLINE_MS`) reports not ready and the next one starts a new worker; its result is reused for 5 s |
+| `GET /metrics`          | `METRICS_PORT` (9091) | Prometheus                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 Metrics:
 
 - `storage_hook_runner_calls_total{app,collection,op,outcome}`: outcome is `allow`, `deny` or a
   fault cause. A remix replay counts once, as `collection="remix"`, `op="replay"`, with outcome
-  `effect`, `done` or a fault cause.
-- `storage_hook_runner_call_duration_seconds{outcome}`: evaluation time inside the worker (hooks only).
+  `effect`, `done` or a fault cause. A read page counts once, as `op="read"`, with outcome `docs`
+  or its page-fault cause.
+- `storage_hook_runner_read_docs_total{app,collection,outcome}`: the documents of a read page that
+  answered `docs`: `served`, `hidden` (the hook hid it), `error` or `invalid_result`. A page fault
+  counts no documents.
+- `storage_hook_runner_call_duration_seconds{op,outcome}`: evaluation time inside the worker (hooks
+  and read pages; `op` is the write op, or `read`).
 - `storage_hook_runner_sig_rejected_total{reason}`: `bad_signature`, `stale_timestamp`.
 - `storage_hook_runner_requests_refused_total{reason,app}`: other non-2xx answers. `app` is empty
   until the request is authenticated and validated.
@@ -286,7 +460,7 @@ Metrics:
 - `storage_hook_runner_pool_workers{state}`, `storage_hook_runner_queue_depth`.
 
 Environment: see `.env.example`. `STORAGE_HOOK_RUNNER_SECRET` (at least 32 characters) and
-`RUNNER_MODE` (`check` or `remix`) are required; the secret signs requests (caller side) and
+`RUNNER_MODE` (`check`, `remix` or `read`) are required; the secret signs requests (caller side) and
 responses (here).
 
 The service needs no egress at all. Deployment manifests are kept outside this repository.
@@ -324,4 +498,7 @@ RUNNER_BENCH=1 pnpm --filter @civitai/storage-hook-runner-app exec vitest run sr
 ```
 
 It prints `BENCH` lines with per-call p50/p99 (runtime-per-call as the runner does it, a fresh
-instance per call for comparison, and end to end over HTTP) and asserts only correctness.
+instance per call for comparison, end to end over HTTP, and read pages of 1, 25 and 100 documents
+with 1 KiB and 64 KiB hooks, and the largest page of realistic 62.7 KiB many-key documents each
+of three hooks is served at) and asserts only correctness. Add `--reporter=verbose --silent=false`
+if your reporter hides passing tests' output.

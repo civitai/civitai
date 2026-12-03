@@ -62,6 +62,7 @@ import { getWithheldCosmeticIds } from '~/server/services/creator-shop-withheld'
 import { visibleReviewSql } from '~/server/services/resourceReview.visibility';
 import type { CachedObject } from '~/server/utils/cache-helpers';
 import { createCachedObject } from '~/server/utils/cache-helpers';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { getImageTagRows } from '~/server/redis/image-tag-rows';
 import { getImageTagGateIds } from '~/server/redis/image-tag-gate-ids';
 import { L1_CACHE_BYTE_BUDGETS } from '~/server/redis/l1-cache-budget';
@@ -88,6 +89,7 @@ import {
   TagSource,
   TagType,
 } from '~/shared/utils/prisma/enums';
+import { isOrnamentData } from '~/shared/utils/ornament';
 import { isDefined } from '~/utils/type-guards';
 import { styleTags, subjectTags } from '~/libs/tags';
 
@@ -256,10 +258,12 @@ export const lookupOwnedSticker = async (ids: number[], fromWrite?: boolean) => 
   const db = fromWrite ? dbWrite : dbRead;
   const owned = await db.userCosmetic.findMany({
     where: { userId: { in: goodIds }, cosmetic: { type: CosmeticType.Sticker } },
-    select: { userId: true, cosmeticId: true },
+    select: { userId: true, cosmeticId: true, cosmetic: { select: { data: true } } },
   });
-  return owned.reduce((acc, { userId, cosmeticId }) => {
+  // Tree Farm ornaments hang on trees only, so the chat send and the sticker pickers never see them.
+  return owned.reduce((acc, { userId, cosmeticId, cosmetic }) => {
     acc[userId] ??= { userId, cosmeticIds: [] };
+    if (isOrnamentData(cosmetic?.data)) return acc;
     if (!acc[userId].cosmeticIds.includes(cosmeticId)) acc[userId].cosmeticIds.push(cosmeticId);
     return acc;
   }, {} as Record<number, UserOwnedStickerLookup>);
@@ -345,16 +349,60 @@ export async function lookupProfilePictures(ids: (number | undefined)[], fromWri
     WHERE u.id IN (${Prisma.join(goodIds)})
       AND ${servableProfilePictureSql}
   `;
-  return Object.fromEntries(profilePictures.map((x) => [x.userId, x]));
+  return Object.fromEntries(profilePictures.map((x) => [x.userId, imageForViewer(x, false)]));
 }
 
-export const profilePictureCache = createCachedObject<ProfileImage>({
-  key: REDIS_KEYS.CACHES.PROFILE_PICTURES,
-  idKey: 'userId',
-  staleWhileRevalidate: false, // To avoid delay in creator seeing their new profile picture
-  lookupFn: (ids, fromWrite) => lookupProfilePictures(ids as (number | undefined)[], fromWrite),
-  ttl: CacheTTL.day,
-});
+/**
+ * `cache`, whose bust, refresh and update also delete the ids' entries under `previousKey`: the key
+ * version an app released before the bump still reads and fills (`REDIS_KEYS.CACHES.*_PREVIOUS`).
+ */
+function clearingPreviousKey<T extends object>(
+  cache: CachedObject<T>,
+  previousKey: string
+): CachedObject<T> {
+  // Best-effort: an entry it misses expires with its TTL.
+  const clearPrevious = async (id: number | number[]) => {
+    const ids = (Array.isArray(id) ? id : [id]).filter(isDefined);
+    if (!ids.length) return;
+    await redis
+      .del(ids.map((x) => `${previousKey}:${x}` as RedisKeyTemplateCache))
+      .catch(() => undefined);
+  };
+  return {
+    ...cache,
+    bust: async (id, options) => {
+      await Promise.all([cache.bust(id, options), clearPrevious(id)]);
+    },
+    refresh: async (id) => {
+      await Promise.all([cache.refresh(id), clearPrevious(id)]);
+    },
+    update: async (id, updater) => {
+      const [updated] = await Promise.all([cache.update(id, updater), clearPrevious(id)]);
+      return updated;
+    },
+  };
+}
+
+const profilePictureRawCache = clearingPreviousKey(
+  createCachedObject<ProfileImage>({
+    key: REDIS_KEYS.CACHES.PROFILE_PICTURES,
+    idKey: 'userId',
+    staleWhileRevalidate: false, // To avoid delay in creator seeing their new profile picture
+    lookupFn: (ids, fromWrite) => lookupProfilePictures(ids as (number | undefined)[], fromWrite),
+    ttl: CacheTTL.day,
+  }),
+  REDIS_KEYS.CACHES.PROFILE_PICTURES_PREVIOUS
+);
+/** Strips on read as well as on fill, so what it serves does not depend on how the entry was filled. */
+export const profilePictureCache = {
+  ...profilePictureRawCache,
+  fetch: async (...args: Parameters<typeof profilePictureRawCache.fetch>) => {
+    const pictures = await profilePictureRawCache.fetch(...args);
+    return Object.fromEntries(
+      Object.entries(pictures).map(([id, picture]) => [id, imageForViewer(picture, false)])
+    ) as typeof pictures;
+  },
+};
 
 type EntityCosmeticLookupRaw = {
   equippedToId: number;
@@ -1005,7 +1053,13 @@ export const userModel3DCountPublicCache = createUserContentCountCache<UserModel
   `
 );
 
-type UserImageVideoCount = { id: number; imageCount: number; videoCount: number };
+type UserImageVideoCount = {
+  id: number;
+  imageCount: number;
+  videoCount: number;
+  /** Absent on an entry cached before songs were counted. */
+  audioCount?: number;
+};
 export const userImageVideoCountCache = createUserContentCountCache<UserImageVideoCount>(
   'imageVideoCount',
   async (userIds, fromWrite) =>
@@ -1172,6 +1226,7 @@ export const userCollectionCountCache = createUserContentCountCache<UserCollecti
     WHERE "userId" IN (${Prisma.join(userIds)})
       AND "read" = 'Public'
       AND availability != 'Private'
+      AND "type" IS DISTINCT FROM 'Music'
     GROUP BY "userId"
   `
 );
@@ -1185,6 +1240,7 @@ export const userCollectionCountSfwCache = createUserContentCountCache<UserColle
     WHERE "userId" IN (${Prisma.join(userIds)})
       AND "read" = 'Public'
       AND availability != 'Private'
+      AND "type" IS DISTINCT FROM 'Music'
       AND ("nsfwLevel" & ${sfwBrowsingLevelsFlag}) != 0
     GROUP BY "userId"
   `
@@ -1199,6 +1255,7 @@ export const userCollectionCountPublicCache = createUserContentCountCache<UserCo
     WHERE "userId" IN (${Prisma.join(userIds)})
       AND "read" = 'Public'
       AND availability != 'Private'
+      AND "type" IS DISTINCT FROM 'Music'
       AND ("nsfwLevel" & ${publicBrowsingLevelsFlag}) != 0
     GROUP BY "userId"
   `
@@ -1285,6 +1342,7 @@ type UserContentOverview = {
   modelCount: number;
   imageCount: number;
   videoCount: number;
+  audioCount: number;
   postCount: number;
   articleCount: number;
   bountyCount: number;
@@ -1317,6 +1375,7 @@ function mergeOverviewResults(
         postCount: postCounts[id]?.postCount ?? 0,
         imageCount: imageVideoCounts[id]?.imageCount ?? 0,
         videoCount: imageVideoCounts[id]?.videoCount ?? 0,
+        audioCount: imageVideoCounts[id]?.audioCount ?? 0,
         articleCount: articleCounts[id]?.articleCount ?? 0,
         bountyCount: bountyCounts[id]?.bountyCount ?? 0,
         bountyEntryCount: bountyEntryCounts[id]?.bountyEntryCount ?? 0,

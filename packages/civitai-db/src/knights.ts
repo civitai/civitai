@@ -1,8 +1,9 @@
 import { sql, type ExpressionBuilder, type Kysely, type SqlBool, type Transaction } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
+import { utc } from './kysely';
 import * as shared from '@civitai/shared';
 import {
-  CSAM_REPORT_LISTED_IMAGE_IDS_SQL,
+  notCsamReportListedImageSql,
   heldImageKnownSql,
   sharedFileHeldImageSql,
 } from '@civitai/shared/held-media';
@@ -78,6 +79,29 @@ type Joined = DB & { img: DB['Image']; p: DB['Post'] };
 export const SERVABLE_IMAGE_CONTENT_MARKER = '/* servable-image-content */';
 
 /**
+ * No minor or real-person flag on the image row. Also read by `label_store.training_examples`, through the SQL
+ * `labelStoreImageFlagsSql` (apps/knights) generates from this, written into the label store's migration;
+ * `label-store-flags.test.ts` fails if that copy differs.
+ */
+export const imageNotPersonFlagged = (eb: ExpressionBuilder<Joined, 'img' | 'p'>) => [
+  eb('img.acceptableMinor', '=', false),
+  eb('img.poi', '=', false),
+  eb('img.minor', '=', false),
+];
+
+/**
+ * Not CSAM-held: not held by its own row or its owner (`heldImageKnownSql`), not listed on a CSAM report, and no other
+ * row on the same file held or listed (`sharedFileHeldImageSql`). Never NULL. Also read by
+ * `label_store.training_examples`, through `labelStoreHeldSql` (apps/knights).
+ */
+export const imageNotCsamHeld = () => [
+  // A clean image's nullable columns make the held check NULL, not false.
+  sql<SqlBool>`NOT ${sql.raw(heldImageKnownSql('img'))}`,
+  sql.raw<SqlBool>(notCsamReportListedImageSql('img')),
+  sql<SqlBool>`NOT ${sql.raw(sharedFileHeldImageSql('img'))}`,
+];
+
+/**
  * The content half of `servableImage`, independent of the post's publish state and privacy: a rated still image with
  * no block marker, no review hold, no real-person or minor flag (those go to the moderators' own queues), no CSAM flag or
  * held owner (`heldImageSql`), no listing on a CSAM report, no other image row or moderator-deleted row on the same file
@@ -95,16 +119,11 @@ export const servableImageContent = (eb: ExpressionBuilder<Joined, 'img' | 'p'>)
     eb('img.ingestion', '!=', 'Blocked'),
     eb('img.blockedFor', 'is', null),
     eb('img.needsReview', 'is', null),
-    eb('img.acceptableMinor', '=', false),
-    eb('img.poi', '=', false),
-    eb('img.minor', '=', false),
+    ...imageNotPersonFlagged(eb),
     eb('img.tosViolation', '=', false),
     // Marks the read for the test harnesses' JIT check (`readWithoutJit`); always true.
     sql<SqlBool>`${sql.raw(SERVABLE_IMAGE_CONTENT_MARKER)} true`,
-    // A clean image's nullable columns make the held check NULL, not false.
-    sql<SqlBool>`NOT ${sql.raw(heldImageKnownSql('img'))}`,
-    sql<SqlBool>`(img.id)::text NOT IN (${sql.raw(CSAM_REPORT_LISTED_IMAGE_IDS_SQL)})`,
-    sql<SqlBool>`NOT ${sql.raw(sharedFileHeldImageSql('img'))}`,
+    ...imageNotCsamHeld(),
     eb.not(
       eb.exists(
         eb
@@ -464,4 +483,24 @@ export function tallyByAnswer(
       stages: vote.stages.sort((a, b) => stageOrder(a.stage) - stageOrder(b.stage)),
     }))
     .sort((a, b) => b.weight - a.weight || a.answer.localeCompare(b.answer));
+}
+
+/** Closes items with no outcome: no label and nothing written back. Their pending votes are set aside (`setVotesAside`). */
+export async function closeItems(trx: Transaction<DB>, itemIds: number[], now: Date, reason?: string) {
+  await trx
+    .updateTable('KnightsQueueItem')
+    .set({ status: 'Closed', updatedAt: utc(now), ...(reason ? { reason } : {}) })
+    .where('id', 'in', itemIds)
+    .execute();
+  await setVotesAside(trx, itemIds);
+}
+
+/** Pending votes on the items become `inconclusive`: they never grade or pay beyond their XP at cast. */
+export async function setVotesAside(trx: Transaction<DB>, itemIds: number[]) {
+  await trx
+    .updateTable('KnightsVote')
+    .set({ verdict: 'inconclusive' })
+    .where('itemId', 'in', itemIds)
+    .where('verdict', '=', 'pending')
+    .execute();
 }

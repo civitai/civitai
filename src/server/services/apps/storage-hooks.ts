@@ -24,12 +24,18 @@
  *      content-addressed and append-only: an existing row for a sha is the same bytes by
  *      definition, so the insert is `ON CONFLICT DO NOTHING`.
  *
+ * READ HOOKS (`readHook`, `kind: 'read'`) go through every step above exactly as permission hooks
+ * (`hook`, `kind: 'write'`) do, under their own feature switch (`readHooks`, on): the
+ * same cohort, the same byte pin, the same file summary check and the same source table. A
+ * collection may declare both; each is its own entry, so a write hook unchanged and a read hook
+ * added is a CHANGED declaration (the read hook needs the cohort).
+ *
  * Refusals are a {@link StorageHookRefusal} carrying the structured list; both submit routes return
  * it as `storageHookErrors` beside the message, as they return `storageBreakingChanges`.
  *
  * WHICH APP / VERSION / COLLECTION USES WHICH SHA is the approved manifest itself
- * (`app_blocks.manifest` → `storage.collections.<c>.hook.sha256`): no second mapping is kept that
- * could disagree with it.
+ * (`app_blocks.manifest` → `storage.collections.<c>.hook.sha256` / `.readHook.sha256`): no second
+ * mapping is kept that could disagree with it.
  */
 
 import { createHash } from 'crypto';
@@ -41,7 +47,10 @@ import {
   APP_STORAGE_HOOK_MAX_BYTES,
   isStorageHookFileUnderOutputDir,
   parseManifestStorage,
+  STORAGE_HOOK_KEY_OF,
+  type AppStorageFeature,
   type DeclaredStorageHook,
+  type StorageHookKind,
 } from '~/shared/constants/block-storage.constants';
 import type { SessionUser } from '~/types/session';
 
@@ -58,9 +67,19 @@ export const STORAGE_HOOK_PROBLEM_REASONS = [
 ] as const;
 export type StorageHookProblemReason = (typeof STORAGE_HOOK_PROBLEM_REASONS)[number];
 
+export type { StorageHookKind };
+
+/** The storage feature switch that gates each hook kind. */
+const FEATURE_OF: Readonly<Record<StorageHookKind, AppStorageFeature>> = {
+  write: 'hooks',
+  read: 'readHooks',
+};
+
 /** One refused hook. `expected` / `actual` are sha256 digests (or byte counts for `too_large`). */
 export type StorageHookProblem = {
   collection: string;
+  /** Which of the collection's hooks: `hook` (`write`) or `readHook` (`read`). */
+  kind: StorageHookKind;
   /** The declared file, or null when the declaration has none that parses. */
   file: string | null;
   reason: StorageHookProblemReason;
@@ -74,13 +93,19 @@ export type StorageHookFileMeta = { path: string; sha256: string; sizeBytes: num
 const MAX_LISTED = 20;
 
 function describeProblem(p: StorageHookProblem): string {
-  const at = `storage.collections.${p.collection}.hook`;
+  const key = STORAGE_HOOK_KEY_OF[p.kind];
+  const at = `storage.collections.${p.collection}.${key}`;
   const file = p.file === null ? '' : ` ${JSON.stringify(p.file)}`;
+  const read = p.kind === 'read';
   switch (p.reason) {
     case 'not_available':
-      return `${at} is not available yet — permission hooks arrive in a later phase of App Storage; remove hook (the collection schema still applies)`;
+      return read
+        ? `${at} is not available yet — read hooks arrive in a later phase of App Storage; remove readHook`
+        : `${at} is not available yet — permission hooks arrive in a later phase of App Storage; remove hook (the collection schema still applies)`;
     case 'not_in_cohort':
-      return `${at} is new or changed since the approved version, and adding or changing a permission hook is not enabled for this account yet — permission hooks are in a limited rollout; keep the approved hook or remove hook (the collection schema still applies)`;
+      return read
+        ? `${at} is new or changed since the approved version, and adding or changing a read hook is not enabled for this account yet — read hooks are in a limited rollout; keep the approved readHook or remove readHook`
+        : `${at} is new or changed since the approved version, and adding or changing a permission hook is not enabled for this account yet — permission hooks are in a limited rollout; keep the approved hook or remove hook (the collection schema still applies)`;
     case 'invalid':
       return `${at} is not a valid hook declaration`;
     case 'under_output_dir':
@@ -118,23 +143,32 @@ function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+/** One RAW hook declaration: the collection, which of its hooks, and the value as written. */
+export type DeclaredStorageHookEntry = { collection: string; kind: StorageHookKind; raw: unknown };
+
 /**
- * The collections whose RAW declaration has a `hook` key, valid or not, in manifest order. Read
- * from the raw manifest on purpose: a malformed hook is still a hook declaration, and must be
- * refused "not available" while the gate is closed rather than slip through as a shape error.
+ * The hook declarations in the RAW manifest, valid or not, in manifest order: per collection its
+ * `hook` (`kind: 'write'`), then its `readHook` (`kind: 'read'`). Read from the raw manifest on
+ * purpose: a malformed hook is still a hook declaration, and must be refused "not available" while
+ * the gate is closed rather than slip through as a shape error.
  */
-export function declaredStorageHookCollections(
-  manifest: unknown
-): { collection: string; raw: unknown }[] {
+export function declaredStorageHookCollections(manifest: unknown): DeclaredStorageHookEntry[] {
   if (!isObj(manifest) || !isObj(manifest.storage)) return [];
   const collections = manifest.storage.collections;
   if (!isObj(collections)) return [];
-  const out: { collection: string; raw: unknown }[] = [];
+  const out: DeclaredStorageHookEntry[] = [];
   for (const [collection, decl] of Object.entries(collections)) {
-    if (isObj(decl) && Object.hasOwn(decl, 'hook')) out.push({ collection, raw: decl.hook });
+    if (!isObj(decl)) continue;
+    for (const kind of ['write', 'read'] as const) {
+      const key = STORAGE_HOOK_KEY_OF[kind];
+      if (Object.hasOwn(decl, key)) out.push({ collection, kind, raw: decl[key] });
+    }
   }
   return out;
 }
+
+/** The key one declaration is compared under against the approved manifest. */
+const pinKey = (collection: string, kind: StorageHookKind) => `${kind}\u0000${collection}`;
 
 export function declaresStorageHooks(manifest: unknown): boolean {
   return declaredStorageHookCollections(manifest).length > 0;
@@ -176,9 +210,10 @@ export async function isInStorageHookCohort(userId: number | null | undefined): 
 }
 
 /**
- * The `(file, sha256)` each collection's hook is pinned to in the app's approved manifest, as
- * strings straight from its raw declaration (the parser does not normalise either). Fails closed:
- * a manifest that cannot be read, or has no hooks, is an empty map, so every hook counts as new.
+ * The `(file, sha256)` each collection's hook (by kind, {@link pinKey}) is pinned to in the app's
+ * approved manifest, as strings straight from its raw declaration (the parser does not normalise
+ * either). Fails closed: a manifest that cannot be read, or has no hooks, is an empty map, so every
+ * hook counts as new.
  */
 async function readApprovedHookPins(
   readApprovedManifest: () => Promise<unknown>
@@ -190,15 +225,22 @@ async function readApprovedHookPins(
   } catch {
     return pins;
   }
-  for (const { collection, raw } of declaredStorageHookCollections(approved)) {
+  for (const { collection, kind, raw } of declaredStorageHookCollections(approved)) {
     if (isObj(raw) && typeof raw.file === 'string' && typeof raw.sha256 === 'string')
-      pins.set(collection, { file: raw.file, sha256: raw.sha256 });
+      pins.set(pinKey(collection, kind), { file: raw.file, sha256: raw.sha256 });
   }
   return pins;
 }
 
+/** One parsed hook to pin: a write `hook` or a `readHook` (the same shape). */
+export type PinnedStorageHook = {
+  collection: string;
+  kind: StorageHookKind;
+  hook: DeclaredStorageHook;
+};
+
 type ResolvedHooks =
-  | { kind: 'hooks'; hooks: Map<string, DeclaredStorageHook> }
+  | { kind: 'hooks'; hooks: PinnedStorageHook[] }
   | { kind: 'invalid'; problems: StorageHookProblem[]; details: string[] }
   /** `storage` has errors that are not about a hook: the manifest validator reports them. */
   | { kind: 'unparsed' };
@@ -206,26 +248,32 @@ type ResolvedHooks =
 /** The declared hooks, by collection, read for their SHAPE (every phased feature on). */
 function resolveDeclaredHooks(
   manifest: unknown,
-  declared: { collection: string; raw: unknown }[]
+  declared: DeclaredStorageHookEntry[]
 ): ResolvedHooks {
   const parsed = parseManifestStorage(manifest, APP_STORAGE_ALL_FEATURES_ON);
   if (parsed.errors.length === 0) {
-    const hooks = new Map<string, DeclaredStorageHook>();
+    const hooks: PinnedStorageHook[] = [];
     for (const [name, collection] of parsed.collections) {
-      if (collection.hook) hooks.set(name, collection.hook);
+      if (collection.hook) hooks.push({ collection: name, kind: 'write', hook: collection.hook });
+      if (collection.readHook)
+        hooks.push({ collection: name, kind: 'read', hook: collection.readHook });
     }
     return { kind: 'hooks', hooks };
   }
   const outputDir = isObj(manifest) ? manifest.outputDir : undefined;
   const problems: StorageHookProblem[] = [];
   const details: string[] = [];
-  for (const { collection, raw } of declared) {
-    const prefix = `storage.collections.${collection}.hook`;
-    const mine = parsed.errors.filter((e) => e.startsWith(prefix));
+  for (const { collection, kind, raw } of declared) {
+    const prefix = `storage.collections.${collection}.${STORAGE_HOOK_KEY_OF[kind]}`;
+    // The prefix ends where the key does: `.hook` must not also claim a `.hookX` error.
+    const mine = parsed.errors.filter(
+      (e) => e.startsWith(prefix) && /^[ .]/.test(e.slice(prefix.length))
+    );
     if (mine.length === 0) continue;
     const file = isObj(raw) && typeof raw.file === 'string' ? raw.file : null;
     problems.push({
       collection,
+      kind,
       file,
       reason:
         file !== null && isStorageHookFileUnderOutputDir(file, outputDir)
@@ -258,14 +306,14 @@ export type VerifiedStorageHookSource = { sha256: string; source: string; sizeBy
  * files that verified, their sources by sha256.
  */
 export function verifyStorageHookFiles(
-  hooks: ReadonlyMap<string, DeclaredStorageHook>,
+  hooks: readonly PinnedStorageHook[],
   contents: ReadonlyMap<string, Buffer>
 ): { problems: StorageHookProblem[]; sources: Map<string, VerifiedStorageHookSource> } {
   const problems: StorageHookProblem[] = [];
   const sources = new Map<string, VerifiedStorageHookSource>();
-  for (const [collection, hook] of hooks) {
+  for (const { collection, kind, hook } of hooks) {
     const bytes = contents.get(hook.file);
-    const base = { collection, file: hook.file };
+    const base = { collection, kind, file: hook.file };
     if (!bytes) {
       problems.push({ ...base, reason: 'missing' });
       continue;
@@ -300,19 +348,26 @@ export function verifyStorageHookFiles(
  * have been filled in yet) — the bytes check already decides whether the file ships.
  */
 export function checkStorageHookFileSummary(
-  hooks: ReadonlyMap<string, DeclaredStorageHook>,
+  hooks: readonly PinnedStorageHook[],
   contents: ReadonlyMap<string, Buffer>,
   files: readonly StorageHookFileMeta[]
 ): StorageHookProblem[] {
   const listed = new Map(files.map((f) => [f.path, f.sha256]));
   const problems: StorageHookProblem[] = [];
-  for (const [collection, hook] of hooks) {
+  for (const { collection, kind, hook } of hooks) {
     const expected = listed.get(hook.file);
     const bytes = contents.get(hook.file);
     if (expected === undefined || !bytes) continue;
     const actual = createHash('sha256').update(bytes).digest('hex');
     if (expected !== actual) {
-      problems.push({ collection, file: hook.file, reason: 'summary_mismatch', expected, actual });
+      problems.push({
+        collection,
+        kind,
+        file: hook.file,
+        reason: 'summary_mismatch',
+        expected,
+        actual,
+      });
     }
   }
   return problems;
@@ -360,8 +415,9 @@ export async function recordStorageHookSources(
 
 /**
  * THE check, shared by submit, the git-push path and approve. A no-op for a manifest that declares
- * no hook (neither reader is called). Otherwise gates the declaration (the feature switch, then,
- * for each hook new or changed against `readApprovedManifest`, the cohort of `actorUserId`), reads
+ * no hook (neither reader is called). Otherwise gates the declaration (each kind's feature switch —
+ * `hooks` for `hook`, `readHooks` for `readHook` — then, for each hook new or changed against
+ * `readApprovedManifest`, the cohort of `actorUserId`), reads
  * the hook files through `readFiles`, verifies every one of them (and, at approve, the reviewed
  * file list), and records their sources. Throws {@link StorageHookRefusal} on any problem, before
  * recording.
@@ -385,23 +441,28 @@ export async function pinStorageHooks(args: {
   if (declared.length === 0) return { pinned: 0 };
 
   const refuseAll = (
-    hooks: { collection: string; raw: unknown }[],
+    hooks: DeclaredStorageHookEntry[],
     reason: 'not_available' | 'not_in_cohort'
   ) =>
     new StorageHookRefusal(
-      hooks.map(({ collection, raw }) => ({
+      hooks.map(({ collection, kind, raw }) => ({
         collection,
+        kind,
         file: isObj(raw) && typeof raw.file === 'string' ? raw.file : null,
         reason,
       }))
     );
 
-  if (!APP_STORAGE_ENABLED_FEATURES.hooks) throw refuseAll(declared, 'not_available');
+  const unavailable = declared.filter(
+    ({ kind }) => !APP_STORAGE_ENABLED_FEATURES[FEATURE_OF[kind]]
+  );
+  if (unavailable.length > 0) throw refuseAll(unavailable, 'not_available');
 
-  // Only a hook the approved version does not already pin identically needs the cohort.
+  // Only a hook the approved version does not already pin identically (same collection, same kind)
+  // needs the cohort.
   const approvedPins = await readApprovedHookPins(args.readApprovedManifest);
-  const introduced = declared.filter(({ collection, raw }) => {
-    const pin = approvedPins.get(collection);
+  const introduced = declared.filter(({ collection, kind, raw }) => {
+    const pin = approvedPins.get(pinKey(collection, kind));
     return !(pin && isObj(raw) && raw.file === pin.file && raw.sha256 === pin.sha256);
   });
   if (introduced.length > 0 && !(await isInStorageHookCohort(args.actorUserId))) {
@@ -413,7 +474,7 @@ export async function pinStorageHooks(args: {
     throw new StorageHookRefusal(resolved.problems, resolved.details);
   if (resolved.kind === 'unparsed') return { pinned: 0 };
 
-  const paths = [...new Set([...resolved.hooks.values()].map((h) => h.file))];
+  const paths = [...new Set(resolved.hooks.map((h) => h.hook.file))];
   const contents = await args.readFiles(paths);
   const { problems, sources } = verifyStorageHookFiles(resolved.hooks, contents);
   if (args.fileSummary) {
@@ -422,5 +483,5 @@ export async function pinStorageHooks(args: {
   if (problems.length > 0) throw new StorageHookRefusal(problems);
 
   await recordStorageHookSources(sources);
-  return { pinned: resolved.hooks.size };
+  return { pinned: resolved.hooks.length };
 }

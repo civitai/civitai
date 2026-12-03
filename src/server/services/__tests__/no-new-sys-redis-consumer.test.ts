@@ -46,6 +46,8 @@ const BASELINE: string[] = [
   'src/pages/api/v1/blocks/withdraw.ts',
   'src/pages/api/webhooks/freshdesk.ts',
   'src/pages/api/webhooks/scanner-policy-result.ts',
+  // A used exchanged token's jti: an evicted marker would let the token be replayed.
+  'src/server/auth/moderator-exchange-token.ts',
   'src/server/auth/session-invalidation.ts',
   'src/server/auth/session-verifier.ts',
   'src/server/controllers/buzz-withdrawal-request.controller.ts',
@@ -166,7 +168,6 @@ const BASELINE: string[] = [
   'src/server/services/text-scan/mode.ts',
   'src/server/services/text-scan/prompt.ts',
   'src/server/services/training.service.ts',
-  'src/server/services/upload-prompt-retry.service.ts',
   'src/server/utils/apps-catalog-rate-limit.ts',
   'src/server/utils/block-gen-idempotency.ts',
   'src/server/utils/block-goods-rate-limit.ts',

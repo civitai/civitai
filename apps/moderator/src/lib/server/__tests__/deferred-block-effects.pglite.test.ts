@@ -1,7 +1,10 @@
 import type { PGlite } from '@electric-sql/pglite';
 import { FEEDBACK_CAPTURE_OWNER_ID } from '@civitai/shared/feedback-capture';
 import { freshPglite } from '../../../test/pglite';
-import { DEFERRED_BLOCK_EFFECT_TABLE_SQL } from '../../../test/held-image-tables';
+import {
+  DEFERRED_BLOCK_EFFECT_TABLE_SQL,
+  TEXT_SCAN_HOLD_TABLE_SQL,
+} from '../../../test/held-image-tables';
 import { Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -80,6 +83,7 @@ const { clearUserCsamFlags } = await import('../csam-flag-clear');
 const { DEFERRED_NOTICE_LOG } = await import('../deferred-block-effects');
 
 const SCHEMA = `
+${TEXT_SCAN_HOLD_TABLE_SQL}
 CREATE TYPE "EntityType" AS ENUM ('Image', 'Post', 'Model');
 CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
 CREATE DOMAIN "ImageIngestionStatus" AS TEXT;
@@ -441,6 +445,22 @@ describe('an image listed in a CSAM report', () => {
     expect(actioned().map((a) => a.id)).toEqual([report(OTHER)]);
     expect(logged('deferred-effect-skipped')).toEqual([FLAGGED]);
     expect(await deferredRows()).toEqual([]);
+  });
+
+  it.each([
+    ['a bare id', (id: number) => `[${id}]`],
+    ['a bare string id', (id: number) => `["${id}"]`],
+  ])('fires nothing for an image listed as %s', async (_form, listing) => {
+    await block(FLAGGED);
+    await block(OTHER);
+    await db.exec(
+      `INSERT INTO "CsamReport" ("userId", "images") VALUES (999, '${listing(FLAGGED)}')`
+    );
+    await dismiss(FLAGGED);
+    await dismiss(OTHER);
+
+    expect(notices().map((n) => n.url)).toEqual([`/images/${OTHER}`]);
+    expect(logged('deferred-effect-skipped')).toEqual([FLAGGED]);
   });
 
   it.each(['CSAM', 'TOS,csam'])(

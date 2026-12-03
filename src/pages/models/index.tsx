@@ -1,4 +1,5 @@
 import { Title } from '@mantine/core';
+import { Announcements } from '~/components/Announcements/Announcements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { CategoryTags } from '~/components/CategoryTags/CategoryTags';
@@ -12,6 +13,8 @@ import {
 } from '~/components/Model/model.utils';
 import type { PeriodMode } from '~/server/schema/base.schema';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { ModelFeedFilters } from '~/components/Filters/FeedFilters/ModelFeedFilters';
+import { SubNav2 } from '~/components/AppLayout/SubNav';
 
 function ModelsPage() {
   const { set, view: queryView, ...queryParams } = useModelQueryParams();
@@ -45,4 +48,8 @@ function ModelsPage() {
   );
 }
 
-export default Page(ModelsPage, { InnerLayout: FeedLayout, announcements: true });
+export default Page(ModelsPage, {
+  InnerLayout: FeedLayout,
+  announcements: <Announcements className="mb-3" />,
+  subNav: <SubNav2 filters={<ModelFeedFilters ml="auto" />} />,
+});

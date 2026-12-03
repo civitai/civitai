@@ -31,8 +31,9 @@ export const RUNNER_VIEWER_TTL_SECONDS = 5 * 60;
  * are not, `NPM_INSTALL_CALL_TIMEOUT_MS`; and maybe starting its dev server, `DEV_SERVER_WAIT_MS`)
  * plus `TUNNEL_START_BUDGET_MS`, which owns the arithmetic of everything from the start on (all in
  * apps/assistant-runner, `preview-restart.ts`, `preview.ts` and `npm-install.ts`). A grant that
- * runs out mid-restart leaves a tunnel open that nothing connects to. `CLOCK_SKEW_SECONDS` is for
- * clocks, not part of this.
+ * runs out mid-restart leaves a tunnel open that nothing connects to. The dev server's warm-up
+ * before the start (`RunnerPreview.warmUp`) is not in this sum: it takes only the time the grant
+ * still leaves before `TUNNEL_START_BUDGET_MS`. `CLOCK_SKEW_SECONDS` is for clocks, not part of this.
  */
 export const PREVIEW_GRANT_TTL_SECONDS = 9 * 60;
 const ALGORITHM = 'ES256';

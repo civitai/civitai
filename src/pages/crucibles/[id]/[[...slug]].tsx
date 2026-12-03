@@ -59,6 +59,8 @@ import { openCrucibleOwnerRemoveEntryModal } from '~/components/Crucible/Crucibl
 import { PrizeClaimBanner } from '~/components/Prize/PrizeClaimBanner';
 import { CrucibleLeaderboard } from '~/components/Crucible/CrucibleLeaderboard';
 import { CrucibleRulesPanel } from '~/components/Crucible/CrucibleRulesPanel';
+import { CrucibleStartingImagesEditor } from '~/components/Crucible/CrucibleStartingImagesEditor';
+import { CrucibleStartingImagesStrip } from '~/components/Crucible/CrucibleStartingImagesStrip';
 import { CrucibleDiscussion } from '~/components/Crucible/CrucibleDiscussion';
 import { CrucibleEventTagsPanel } from '~/components/Crucible/CrucibleEventTagsPanel';
 import { CrucibleTakeDownPanel } from '~/components/Crucible/CrucibleTakeDownPanel';
@@ -73,6 +75,8 @@ import { EligibleModelsList } from '~/components/EligibleModels/EligibleModelsLi
 import {
   CRUCIBLE_ENTRIES_CLOSED_MESSAGE,
   crucibleRankingsAreFinal,
+  hasCrucibleStarted,
+  type CrucibleStartingImageMode,
 } from '~/shared/constants/crucible.constants';
 import {
   CrucibleIngestionStatus,
@@ -304,7 +308,7 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
   // A winner the page can't show (image deleted, hidden, outside the viewer's level) still holds
   // their prize place on the leaderboard.
   const leaderboardEntries = [
-    ...loadedEntries.filter(hasScore),
+    ...loadedEntries.filter(isRanked),
     ...podiumEntries.filter(({ id }) => !loadedEntries.some((entry) => entry.id === id)),
   ];
   const userEntries = crucible.viewerEntries;
@@ -366,7 +370,7 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
       openCrucibleOwnerRemoveEntryModal({
         crucibleId: crucible.id,
         entryId: entry.id,
-        entrantName: entry.user.username,
+        entrantName: entry.user?.username,
         entryFee: crucible.entryFee,
         removalsLeft: crucible.ownerRemovalsLeft ?? 0,
       });
@@ -376,7 +380,7 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
       title: 'Remove entry',
       message: (
         <Text size="sm">
-          Remove {entry.user.username ? `${entry.user.username}'s` : 'this'} entry? Any entry fee
+          Remove {entry.user?.username ? `${entry.user.username}'s` : 'this'} entry? Any entry fee
           they paid is refunded, and they&apos;re told a moderator removed it. This can&apos;t be
           undone.
         </Text>
@@ -393,7 +397,9 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
       message: (
         <Stack gap="sm">
           <Text size="sm">
-            Remove this entry from the crucible? It leaves judging and its slot opens up again.
+            Remove this entry from the crucible? It leaves judging and its slot opens up again. If
+            its post is waiting for the crucible to end, it goes back to your drafts, so it stays
+            private and you can enter the image again.
           </Text>
           <Text size="sm" fw={600}>
             {crucible.entryFee > 0
@@ -745,7 +751,33 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
                   },
                   { label: 'Ties', value: 'The earlier entry ranks higher' },
                 ]}
-              />
+              >
+                {crucible.startingImageMode && (
+                  <CrucibleStartingImagesStrip
+                    crucibleId={crucible.id}
+                    canEdit={
+                      canSubmitEntries &&
+                      !entriesClosed &&
+                      !isCreator &&
+                      !allEntriesUsed &&
+                      !currentUser?.muted
+                    }
+                    requiredVersionIds={allowedResources}
+                  />
+                )}
+              </CrucibleRulesPanel>
+
+              {features.crucibleStartingImages && canEdit && crucible.managedStartingImages && (
+                <CrucibleStartingImagesEditor
+                  // Remount on a saved change so the draft starts from what the server holds.
+                  key={crucible.managedStartingImages.map((image) => image.id).join(',')}
+                  crucibleId={crucible.id}
+                  images={crucible.managedStartingImages}
+                  mode={crucible.startingImageMode as CrucibleStartingImageMode | null}
+                  started={hasCrucibleStarted(crucible)}
+                  isModerator={isModerator}
+                />
+              )}
 
               {isModerator && <CrucibleEventTagsPanel crucibleId={crucible.id} />}
 
@@ -831,6 +863,7 @@ const getSubmitEntryProps = (crucible: CrucibleDetail, entryBuzzType: CrucibleBu
   maxClipSeconds: crucible.maxClipSeconds,
   requiresResources:
     Array.isArray(crucible.allowedResources) && crucible.allowedResources.length > 0,
+  hasStartingImages: !!crucible.startingImageMode,
   allowedBaseModels: crucible.allowedBaseModels,
   startAt: crucible.startAt,
   endAt: crucible.endAt,
@@ -952,11 +985,17 @@ function GenerateEntryButton({
 const toGridEntry = (entry: CrucibleEntry) => ({
   ...entry,
   image: { ...entry.image, metadata: (entry.image.metadata as MixedObject) ?? null },
-  user: { ...entry.user, deletedAt: null },
+  user: entry.user && { ...entry.user, deletedAt: null },
 });
 
 const hasScore = (entry: CrucibleEntry): entry is CrucibleEntry & { score: number } =>
   entry.score !== null;
+
+/** Final rankings carry every entrant; the leaderboard needs one on each row. */
+const isRanked = <E extends CrucibleEntry>(
+  entry: E
+): entry is E & { score: number; userId: number; user: NonNullable<E['user']> } =>
+  entry.score !== null && entry.userId !== null && entry.user !== null;
 
 // Helper components
 

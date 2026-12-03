@@ -1,3 +1,8 @@
+import { execFile } from 'node:child_process';
+import { createServer, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { promisify } from 'node:util';
+
 import { PREVIEW_NOT_ENABLED, REMOTE_PREVIEW } from '@civitai/app-assistant';
 import type { ChatToolResult } from '@civitai/components-chat/runner-protocol';
 import type { ToolSet } from 'ai';
@@ -16,7 +21,8 @@ import {
   type PreviewOpenAnswer,
   type PreviewOpenInput,
 } from '../app-assistant/dev-tunnel';
-import { PREVIEW_KEEPALIVE_MS, publicKeyOf } from '../app-assistant/preview';
+import { PREVIEW_KEEPALIVE_MS, devServerWarmUp, publicKeyOf } from '../app-assistant/preview';
+import { AppSandbox } from '../app-assistant/sandbox';
 import {
   AUTO_PREVIEW_SHOWN,
   AppAssistantTools,
@@ -1161,6 +1167,95 @@ describe('the preview opens by itself once the dev server starts', () => {
     expect(tunnels.kept).toHaveLength(2);
   });
 
+  describe('the warm-up: the new dev server is asked for its first page before the frame loads', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+    const WARM_UP = `run_command: ${devServerWarmUp()}`;
+    /** Every sandbox call, as `tool` or `run_command: <command>`, in order. */
+    const steps = () =>
+      fake.calls.map((c) =>
+        c.tool === 'run_command' ? `run_command: ${String(c.args.command)}` : c.tool
+      );
+
+    it('asks once, after the dev server started and before the preview opens', async () => {
+      fake.add('my-app');
+      const { tools } = await open();
+      await startDevServer(tools.tools);
+      const order = steps();
+      expect(order.filter((step) => step === WARM_UP)).toHaveLength(1);
+      expect(order.indexOf(WARM_UP)).toBeGreaterThan(order.indexOf('dev_server_start'));
+      expect(order.indexOf(WARM_UP)).toBeLessThan(order.indexOf('tunnel_key'));
+    });
+
+    it('is bounded: 47 s in the sandbox (45 s of its own, 2 s to exit), 57 s for the answer', async () => {
+      const spy = vi.spyOn(AppSandbox.prototype, 'call');
+      fake.add('my-app');
+      const { tools } = await open();
+      await startDevServer(tools.tools);
+      const warmUps = spy.mock.calls.filter(
+        (args) => args[0] === 'run_command' && args[1]?.command === devServerWarmUp()
+      );
+      expect(warmUps).toHaveLength(1);
+      expect(warmUps[0]![1]).toEqual({ command: devServerWarmUp(), timeout_ms: 47_000 });
+      expect(warmUps[0]![3]).toEqual({ timeoutMs: 57_000 });
+      // The script's own bounds, as passed to it: 45 s in all, 20 s of it waiting for the port.
+      // …and 400 modules at most, 6 at a time.
+      expect(devServerWarmUp()).toMatch(/' 5173 45000 20000 400 6$/);
+    });
+
+    it.each([
+      ['exits non-zero (out of time)', () => 'exit_code: 4\ntimed_out: false\n---\nout of time'],
+      ['is killed at its bound', () => 'exit_code: -1\ntimed_out: true\n---\n'],
+      [
+        'answers a tool error',
+        () => {
+          throw new Error('the warm-up failed');
+        },
+      ],
+    ])('opens the preview all the same when the warm-up %s', async (_, warmUp) => {
+      const fallback = fake.tools.get('run_command')!;
+      fake.tools.set('run_command', (args, signal, sandbox) =>
+        args.command === devServerWarmUp() ? warmUp() : fallback(args, signal, sandbox)
+      );
+      fake.add('my-app');
+      const { tools, reported } = await open();
+      const result = await startDevServer(tools.tools);
+      expect(fake.calls.filter((c) => c.args.command === devServerWarmUp())).toHaveLength(1);
+      expect(result).toBe(`${RUNNING}\n\n${AUTO_PREVIEW_SHOWN}`);
+      expect(tunnels.started).toHaveLength(1);
+      expect(shownReports(reported)).toHaveLength(1);
+    });
+
+    // The call itself throws (its answer did not come within its timeout): the
+    // sandbox's own tool error above comes back as an answer, never as a throw.
+    it('opens the preview all the same when the warm-up call gets no answer (throws)', async () => {
+      const real = AppSandbox.prototype.call;
+      vi.spyOn(AppSandbox.prototype, 'call').mockImplementation(function (
+        this: AppSandbox,
+        ...args: Parameters<AppSandbox['call']>
+      ) {
+        if (args[0] === 'run_command' && args[1]?.command === devServerWarmUp())
+          return Promise.reject(new Error('no answer within 57000 ms'));
+        return real.apply(this, args);
+      });
+      fake.add('my-app');
+      const { tools, reported } = await open();
+      const result = await startDevServer(tools.tools);
+      expect(result).toBe(`${RUNNING}\n\n${AUTO_PREVIEW_SHOWN}`);
+      expect(tunnels.started).toHaveLength(1);
+      expect(shownReports(reported)).toHaveLength(1);
+    });
+
+    it('asks nothing when the preview was already opened by itself this run', async () => {
+      fake.add('my-app');
+      const { tools } = await open();
+      await startDevServer(tools.tools);
+      await startDevServer(tools.tools);
+      expect(steps().filter((step) => step === WARM_UP)).toHaveLength(1);
+    });
+  });
+
   it('opens nothing by itself where the preview is not set up', async () => {
     fake.add('my-app');
     const tools = await new AppAssistantTools({
@@ -1795,5 +1890,189 @@ describe('CivitaiDevTunnels: direct preview calls', () => {
       status: 404,
       code: 'NOT_FOUND',
     });
+  });
+});
+
+/**
+ * `devServerWarmUp` run for real (`sh -c`, as the sandbox runs a command) against a local server
+ * standing in for the dev server, on a port of its own.
+ */
+describe('devServerWarmUp, run', () => {
+  const run = promisify(execFile);
+  let server: Server | undefined;
+  afterEach(async () => {
+    await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
+    server = undefined;
+  });
+
+  /** Serves `handler`; the port it listens on, and every path it was asked for. */
+  async function serve(handler: (path: string, res: ServerResponse) => void) {
+    const asked: string[] = [];
+    server = createServer((req, res) => {
+      asked.push(req.url ?? '');
+      handler(req.url ?? '', res);
+    });
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+    return { port: (server.address() as AddressInfo).port, asked };
+  }
+
+  async function warmUp(
+    port: number,
+    budgetMs: number,
+    listenMs: number,
+    maxModules = 400,
+    concurrency = 6
+  ) {
+    const started = Date.now();
+    try {
+      const { stdout } = await run('sh', [
+        '-c',
+        devServerWarmUp(port, budgetMs, listenMs, maxModules, concurrency),
+      ]);
+      return { code: 0, stdout: stdout.trim(), ms: Date.now() - started };
+    } catch (error) {
+      const e = error as { code?: number; stdout?: string };
+      return {
+        code: e.code ?? null,
+        stdout: String(e.stdout ?? '').trim(),
+        ms: Date.now() - started,
+      };
+    }
+  }
+
+  /**
+   * A small module graph as Vite answers it: the page names its own client and the app's entry;
+   * modules import by absolute path (`/src/…`, `/node_modules/.vite/deps/…?v=…`, `/@fs/…`), a
+   * pre-bundled dependency imports its chunk relatively, one import is dynamic, one is CSS, and
+   * the HMR runtime is named but must never be asked for. `/src/util.js` is imported three times.
+   */
+  const GRAPH: Record<string, string> = {
+    '/':
+      '<!doctype html><html><head><script type="module" src="/@vite/client"></script>' +
+      '<script type="module">import RefreshRuntime from "/@react-refresh"</script></head>' +
+      '<body><script type="module" src="/src/main.js"></script></body></html>',
+    '/src/main.js':
+      'import RefreshRuntime from "/@react-refresh";\n' +
+      'import { createRoot } from "/node_modules/.vite/deps/react-dom_client.js?v=4c1e";\n' +
+      'import App from "/src/App.js";\n' +
+      'import "/src/index.css";\n' +
+      'import { u } from "./util.js";\n' +
+      'const Lazy = () => import("/src/Lazy.js");',
+    '/node_modules/.vite/deps/react-dom_client.js?v=4c1e':
+      'import{a as b}from"./chunk-Q7.js?v=4c1e";export{b as createRoot};',
+    '/node_modules/.vite/deps/chunk-Q7.js?v=4c1e': 'export const a = 1;',
+    '/src/App.js':
+      'import { u } from "/src/util.js";\nimport icon from "/@fs/opt/shared/icon.js";\nexport default 1;',
+    '/src/index.css': 'const __vite__css = "body{}";\nexport default __vite__css;',
+    '/src/util.js': 'export const u = 1;',
+    '/src/Lazy.js': 'import { u } from "../src/util.js";\nexport default 2;',
+    '/@fs/opt/shared/icon.js': 'export default "icon";',
+  };
+  const MODULES = Object.keys(GRAPH).filter((path) => path !== '/');
+
+  it('crawls the whole module graph from the page, asking for each module exactly once', async () => {
+    const { port, asked } = await serve((path, res) => {
+      const body = GRAPH[path];
+      res.statusCode = body === undefined ? 404 : 200;
+      res.end(body ?? 'not found');
+    });
+    const result = await warmUp(port, 10_000, 5_000);
+    expect(result).toMatchObject({ code: 0, stdout: `/ 200, ${MODULES.length} modules` });
+    expect(MODULES).toHaveLength(8);
+    // The page first, then every module of the graph once: no 404, no client, no HMR runtime.
+    expect(asked[0]).toBe('/');
+    expect([...asked.slice(1)].sort()).toEqual([...MODULES].sort());
+  });
+
+  it('asks for at most the cap of modules, and says it stopped there', async () => {
+    // A page whose entry imports 30 modules, each of which imports one more.
+    const fan = Array.from({ length: 30 }, (_, i) => `/src/m${i}.js`);
+    const { port, asked } = await serve((path, res) => {
+      if (path === '/') return res.end('<script type="module" src="/src/main.js"></script>');
+      if (path === '/src/main.js') return res.end(fan.map((m) => `import "${m}";`).join('\n'));
+      res.end(`import "${path.replace('.js', '-leaf.js')}";`);
+    });
+    const result = await warmUp(port, 10_000, 5_000, 12, 6);
+    expect(result).toMatchObject({ code: 0, stdout: '/ 200, 12 modules, capped' });
+    expect(asked).toHaveLength(1 + 12);
+    expect(new Set(asked).size).toBe(asked.length);
+  });
+
+  it('asks for no more modules at once than its concurrency', async () => {
+    const fan = Array.from({ length: 12 }, (_, i) => `/src/m${i}.js`);
+    let inFlight = 0;
+    let most = 0;
+    const { port } = await serve((path, res) => {
+      if (path === '/') return res.end('<script type="module" src="/src/main.js"></script>');
+      if (path === '/src/main.js') return res.end(fan.map((m) => `import "${m}";`).join('\n'));
+      inFlight++;
+      most = Math.max(most, inFlight);
+      setTimeout(() => {
+        inFlight--;
+        res.end('export {}');
+      }, 60);
+    });
+    expect(await warmUp(port, 10_000, 5_000, 400, 3)).toMatchObject({
+      code: 0,
+      stdout: '/ 200, 13 modules',
+    });
+    // Positive control: the fan really was asked for in parallel.
+    expect(most).toBe(3);
+  });
+
+  it('asks for the page only when it names no module entry of its own', async () => {
+    const { port, asked } = await serve((_path, res) => {
+      res.statusCode = 404;
+      res.end(
+        '<script type="module" src="/@vite/client"></script><script src="/plain.js"></script>'
+      );
+    });
+    expect(await warmUp(port, 10_000, 5_000)).toMatchObject({
+      code: 0,
+      stdout: '/ 404, 0 modules',
+    });
+    expect(asked).toEqual(['/']);
+  });
+
+  it('waits for a port that is not listening yet, then asks', async () => {
+    const free = await serve(() => undefined);
+    const { port } = free;
+    await new Promise<void>((resolve) => server!.close(() => resolve()));
+    const asked: string[] = [];
+    const late = setTimeout(() => {
+      server = createServer((req, res) => {
+        asked.push(req.url ?? '');
+        res.end('<p>no scripts</p>');
+      });
+      server.listen(port, '127.0.0.1');
+    }, 700);
+    try {
+      expect(await warmUp(port, 10_000, 5_000)).toMatchObject({
+        code: 0,
+        stdout: '/ 200, 0 modules',
+      });
+      expect(asked).toEqual(['/']);
+    } finally {
+      clearTimeout(late);
+    }
+  });
+
+  it('gives up, exit 4, when nothing listens within its wait for the port', async () => {
+    const { port } = await serve(() => undefined);
+    await new Promise<void>((resolve) => server!.close(() => resolve()));
+    server = undefined;
+    const result = await warmUp(port, 10_000, 600);
+    expect(result).toMatchObject({ code: 4, stdout: 'not listening' });
+    expect(result.ms).toBeLessThan(5_000);
+  });
+
+  it('is bounded: a dev server that never answers the page is given up on at the budget, exit 4', async () => {
+    // Accepts the request and never answers it, as a dev server stuck compiling would.
+    const { port, asked } = await serve(() => undefined);
+    const result = await warmUp(port, 1_500, 1_000);
+    expect(result).toMatchObject({ code: 4, stdout: 'out of time, 0 modules' });
+    expect(result.ms).toBeGreaterThanOrEqual(1_400);
+    expect(result.ms).toBeLessThan(6_000);
+    expect(asked).toEqual(['/']);
   });
 });

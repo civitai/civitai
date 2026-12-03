@@ -21,7 +21,7 @@ import {
   sendAppRateLimited,
 } from '~/server/utils/app-rate-limit';
 
-const runnerRequestSchema = z.object({
+export const runnerRequestSchema = z.object({
   runner: z.object({
     authorizationId: z.string().min(1).max(64),
     runKey: z

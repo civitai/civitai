@@ -1037,6 +1037,90 @@ fx('fallback-list-favorites', list('favorites=false'), baseWorld(), {
 
 // --- writing -------------------------------------------------------------------------------------
 
+// 17. The list filters served behind FEED_GO_V1_MODELS_SERVE_FILTERS, _SERVE_AVAILABILITY and
+// _SERVE_USER. Every model here is an existing fixture's, byte for byte (5401 of fixture 10, 5801 of
+// fixture 14), so the cache records it packs add nothing to the corpus the msgpack benchmarks decode.
+const userModel = (w) =>
+  addModel(
+    w,
+    modelRow(5401, { type: 'Checkpoint', userId: 1002, cursorId: '1|1|5401' }),
+    [version(6401), version(6402, { index: 1, availability: 'EarlyAccess' })],
+    {
+      files: {
+        6401: [
+          file(7401, 6401, {
+            name: 'model.safetensors',
+            metadata: { format: 'SafeTensor', size: 'full', fp: 'fp16' },
+          }),
+          file(7402, 6401, {
+            name: 'model.safetensors',
+            metadata: { format: 'SafeTensor', size: 'pruned', fp: 'fp16' },
+          }),
+        ],
+        6402: [file(7403, 6402)],
+      },
+    }
+  );
+const tagModel = (w) =>
+  addModel(w, modelRow(5801, { cursorId: '1|1|5801' }), [version(6801)], {
+    files: { 6801: [file(7801, 6801)] },
+  });
+// `user` (not slugified) with `hidePaid`: the user lookup of `username || user`, hidePrivateModels off
+// (the EarlyAccess version stays, and Hide Paid's free version is not held to Public), the gated
+// version left off the card (`world.paidAccessGateVersions`: getModelPaidAccessGates' versionIds) and
+// the paid chip unset.
+{
+  const w = baseWorld();
+  userModel(w);
+  w.paidAccessGates = [5401];
+  w.paidAccessGateVersions = { 5401: [6401] };
+  w.usernames['Artist Two'] = 1002;
+  fx('list-filter-user-hide-paid', list('user=Artist%20Two&hidePaid=true&limit=5'), w);
+}
+// `checkpointType` with other types (its OR of literal types), `onSale`, a repeated `fileFormats`
+// (interpolated), and a `rating` (parsed, never read by getModelsRaw).
+{
+  const w = baseWorld();
+  tagModel(w);
+  fx(
+    'list-filter-checkpoint-onsale-formats',
+    list(
+      'checkpointType=Trained&types=Checkpoint&types=LORA&onSale=true&fileFormats=SafeTensor&fileFormats=GGUF&rating=3&limit=5'
+    ),
+    w
+  );
+}
+// `allowCommercialUse`: the stored array, overridden by a non-commercial base on the version the
+// card shows ([None] adds those models; any other value drops them).
+for (const [name, query] of [
+  ['list-filter-commercial-use', 'allowCommercialUse=Image&allowCommercialUse=Sell&limit=5'],
+  ['list-filter-commercial-use-none', 'allowCommercialUse=None&limit=5'],
+  // The version filters narrow which version's base counts.
+  [
+    'list-filter-commercial-use-versions',
+    'allowCommercialUse=Sell&baseModels=SDXL%201.0&baseModels=Pony&modelVersionIds=6402,6403&limit=5',
+  ],
+]) {
+  const w = baseWorld();
+  tagModel(w);
+  fx(name, list(query), w);
+}
+// `modelVersionIds`: the EXISTS clause and the card's versions narrowed to the listed ones (an empty
+// part is Number('') = 0); `user` keeps both versions visible otherwise.
+{
+  const w = baseWorld();
+  userModel(w);
+  w.usernames['Artist Two'] = 1002;
+  fx('list-filter-model-version-ids', list('user=Artist%20Two&modelVersionIds=6402,,99&limit=5'), w);
+}
+// `availability` other than Private: its clause in place of `!= 'Private'`.
+{
+  const w = baseWorld();
+  tagModel(w);
+  fx('list-filter-availability', list('availability=Unsearchable&limit=5'), w);
+}
+
+
 /** The world's cache values under their real keys, as the Node app writes them. */
 function redisEntries(w) {
   const out = {};
@@ -1063,7 +1147,7 @@ function redisEntries(w) {
   }
   for (const [id, v] of Object.entries(w.users)) record('packed:caches:basic-users', id, v);
   for (const [id, v] of Object.entries(w.profilePictures))
-    record('packed:caches:profile-pictures:v4', id, v);
+    record('packed:caches:profile-pictures:v5', id, v);
   for (const [id, v] of Object.entries(w.paidAccess))
     record('packed:caches:paid-access:ModelVersion', id, v);
   for (const [id, v] of Object.entries(w.images))

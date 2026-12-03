@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/inputschema"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 )
 
 // Sort values (ModelSort in src/server/common/enums.ts).
@@ -245,10 +247,10 @@ var unsupportedKeys = []string{
 	// Meilisearch (`query`, ported behind Ports.Query), the viewer's engagements (`hidden`, behind
 	// Ports.Hidden) and follows, the new-creators board, id lists,
 	// moderator filters, drafts and pending images, the coverage filter, the featured list, a
-	// published-date range, an availability filter, page-based paging.
+	// published-date range, an availability filter, page-based paging, a price range.
 	"query", "hidden", "followed", "newCreators", "ids", "modelVersionIds", "status",
 	"needsReview", "pending", "supportsGeneration", "isFeatured", "availability", "publishedFrom",
-	"publishedTo", "poiOnly", "minorOnly", "page",
+	"publishedTo", "poiOnly", "minorOnly", "page", "priceMin", "priceMax",
 }
 
 // UnsupportedInputKeys are the keys ParseWith falls back on (with every port off) as `input-<key>` (a copy; `ids` among them).
@@ -283,14 +285,20 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 			(k == "pending" && p.Pending) || ((k == "poiOnly" || k == "minorOnly") && p.PoiMinorOnly) {
 			continue
 		}
-		if v, ok := m[k]; ok && !isEmpty(v) {
+		// priceMax: 0 is a filter (free models only), and "" coerces to it, so any non-null priceMax
+		// falls back; priceMin: 0 filters nothing in getModelsRaw.
+		if v, ok := m[k]; ok && (!isEmpty(v) || (k == "priceMax" && v != nil)) {
+			if k == "page" {
+				// `page: z.never()`: any value is the validator's 400.
+				return nil, schemaRefused(fallback.New("input-page"), "page")
+			}
 			return nil, fallback.New("input-" + k)
 		}
 	}
 	// `page: z.never().optional()` (getAllModelsInputSchema): any value present, a falsy one included,
 	// is Node's 400. A falsy one is not computed either.
 	if _, ok := m["page"]; ok {
-		return nil, fallback.New("input-page")
+		return nil, schemaRefused(fallback.New("input-page"), "page")
 	}
 	// After unsupported keys so the reason names the parity gap.
 	if err := unknownKeys(m, p.UnknownKeys); err != nil {
@@ -335,7 +343,7 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 			// collection item, ported only behind p.RecentlyAdded.
 			return nil, fallback.New("model-sort-recently-added")
 		case !knownSorts[s]:
-			return nil, fallback.NewfSafe("input-invalid", "sort", "sort %v", v)
+			return nil, schemaRefused(fallback.NewfSafe("input-invalid", "sort", "sort %v", v), "sort")
 		}
 		in.Sort = s
 	}
@@ -355,14 +363,14 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	if v, ok := m["period"]; ok && v != nil {
 		s, _ := v.(string)
 		if !knownPeriods[s] {
-			return nil, fallback.NewfSafe("input-invalid", "period", "period %v", v)
+			return nil, schemaRefused(fallback.NewfSafe("input-invalid", "period", "period %v", v), "period")
 		}
 		in.Period = s
 	}
 	if v, ok := m["periodMode"]; ok && v != nil {
 		s, _ := v.(string)
 		if s != "published" && s != "stats" {
-			return nil, fallback.NewfSafe("input-invalid", "periodMode", "periodMode %v", v)
+			return nil, schemaRefused(fallback.NewfSafe("input-invalid", "periodMode", "periodMode %v", v), "periodMode")
 		}
 		in.PeriodMode = s
 	}
@@ -395,16 +403,17 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	if in.User, _, err = optString(m, "user"); err != nil {
 		return nil, err
 	}
+	// `types` / `baseModels`: z.union of the member (an enum / a string) and its array.
 	if in.Types, err = oneOrMany(m["types"], func(s string) bool { return modelTypes[s] }); err != nil {
-		return nil, err
+		return nil, schemaRefused(err, "types")
 	}
 	if in.BaseModels, err = oneOrMany(m["baseModels"], func(string) bool { return true }); err != nil {
-		return nil, err
+		return nil, schemaRefused(err, "baseModels")
 	}
 	if v, ok := m["checkpointType"]; ok && v != nil {
 		s, _ := v.(string)
 		if !checkpointTypes[s] {
-			return nil, fallback.NewfSafe("input-invalid", "checkpointType", "checkpointType %v", v)
+			return nil, schemaRefused(fallback.NewfSafe("input-invalid", "checkpointType", "checkpointType %v", v), "checkpointType")
 		}
 		in.CheckpointType = s
 	}
@@ -419,7 +428,7 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		if v, ok := m[key]; ok && v != nil {
 			b, isBool := v.(bool)
 			if !isBool {
-				return nil, fallback.NewfSafe("input-invalid", fallback.Token(key), "%s %v", key, v)
+				return nil, schemaRefused(fallback.NewfSafe("input-invalid", fallback.Token(key), "%s %v", key, v), key)
 			}
 			*dst = &b
 		}
@@ -436,12 +445,12 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	if v, ok := m["fileFormats"]; ok && v != nil {
 		list, isList := v.([]any)
 		if !isList {
-			return nil, fallback.New("input-invalid")
+			return nil, schemaRefused(fallback.New("input-invalid"), "fileFormats")
 		}
 		for _, e := range list {
 			s, _ := e.(string)
 			if !fileFormats[s] {
-				return nil, fallback.NewfSafe("input-invalid", "fileFormats", "fileFormats %v", e)
+				return nil, schemaRefused(fallback.NewfSafe("input-invalid", "fileFormats", "fileFormats %v", e), "fileFormats")
 			}
 			in.FileFormats = append(in.FileFormats, s)
 		}
@@ -450,7 +459,7 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		if v, ok := m[key]; ok && v != nil {
 			b, isBool := v.(bool)
 			if !isBool {
-				return nil, fallback.NewfSafe("input-invalid", fallback.Token(key), "%s %v", key, v)
+				return nil, schemaRefused(fallback.NewfSafe("input-invalid", fallback.Token(key), "%s %v", key, v), key)
 			}
 			*dst = b
 		}
@@ -491,7 +500,7 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	if v, ok := m["query"]; ok && p.Query {
 		s, isStr := v.(string)
 		if !isStr {
-			return nil, fallback.NewfSafe("input-invalid", "query", "query %T", v)
+			return nil, schemaRefused(fallback.NewfSafe("input-invalid", "query", "query %T", v), "query")
 		}
 		if strings.ContainsRune(s, utf8.RuneError) {
 			return nil, fallback.New("input-query")
@@ -517,7 +526,7 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	if v, ok := m["isFeatured"]; ok && p.IsFeatured {
 		b, isBool := v.(bool)
 		if !isBool {
-			return nil, fallback.NewfSafe("input-invalid", "isFeatured", "isFeatured %T", v)
+			return nil, schemaRefused(fallback.NewfSafe("input-invalid", "isFeatured", "isFeatured %T", v), "isFeatured")
 		}
 		in.IsFeatured = b
 	}
@@ -525,7 +534,7 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	if v, ok := m["pending"]; ok && p.Pending {
 		b, isBool := v.(bool)
 		if !isBool {
-			return nil, fallback.NewfSafe("input-invalid", "pending", "pending %T", v)
+			return nil, schemaRefused(fallback.NewfSafe("input-invalid", "pending", "pending %T", v), "pending")
 		}
 		in.Pending = b
 	}
@@ -539,7 +548,7 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 			if v, ok := m[f.key]; ok {
 				b, isBool := v.(bool)
 				if !isBool {
-					return nil, fallback.NewfSafe("input-invalid", fallback.Token(f.key), "%s %T", f.key, v)
+					return nil, schemaRefused(fallback.NewfSafe("input-invalid", fallback.Token(f.key), "%s %T", f.key, v), f.key)
 				}
 				*f.dst = b
 			}
@@ -550,7 +559,7 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	if v, ok := m["availability"]; ok && p.Availability {
 		s, _ := v.(string)
 		if !availabilities[s] {
-			return nil, fallback.NewfSafe("input-invalid", "availability", "availability %T", v)
+			return nil, schemaRefused(fallback.NewfSafe("input-invalid", "availability", "availability %T", v), "availability")
 		}
 		in.Availability = s
 	}
@@ -758,7 +767,7 @@ func optString(m map[string]any, key string) (string, bool, error) {
 	}
 	s, isStr := v.(string)
 	if !isStr {
-		return "", false, fallback.NewfSafe("input-invalid", fallback.Token(key), "%s %v", key, v)
+		return "", false, schemaRefused(fallback.NewfSafe("input-invalid", fallback.Token(key), "%s %v", key, v), key)
 	}
 	return s, true, nil
 }
@@ -865,4 +874,18 @@ func ints(v any) ([]int, error) {
 		out = append(out, n)
 	}
 	return out, nil
+}
+
+// schemaRefused marks fb, the fallback for a value getAllModelsInputSchema itself refuses (the
+// validator's BAD_REQUEST, after every middleware: the public route answers it only once the viewer
+// resolved, as page and null answers), with a TRPCMalformed 400 whose message names key, a schema key
+// (never request text). The server answers it with FEED_GO_TRPC_ANSWER_MALFORMED; off, fb is handed back
+// as before. Only sites where this parser refuses exactly what zod refuses carry it (DESIGN.md §6.3.1):
+// not `limit` (Number() preprocess), `browsingLevel` (applyDomainFeature rewrites it first), the int
+// lists (zod takes any number), the booleanString keys, the dates or the collection ids.
+func schemaRefused(fb error, key string) error {
+	return nodeanswer.Wrap(fb, nodeanswer.Answer{
+		Kind: nodeanswer.TRPCMalformed, Status: http.StatusBadRequest, TRPCCode: "BAD_REQUEST",
+		TRPCMessage: "Invalid input: " + key,
+	})
 }

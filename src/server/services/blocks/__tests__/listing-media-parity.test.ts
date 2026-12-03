@@ -21,6 +21,7 @@ import {
   LISTING_COVER_WIDTH,
   LISTING_SCREENSHOT_WIDTH,
   listingCoverUrl,
+  listingCoverVideoUrl,
   listingIconUrl,
   listingMediaEdgeUrl,
 } from '~/server/services/blocks/listing-media-url';
@@ -52,6 +53,8 @@ type FixtureItem = {
   nsfwLevel: number;
   rating: string;
   caption?: string | null;
+  /** `video` for a video cover; absent, an image. */
+  type?: 'video';
 };
 type FixtureListing = {
   slug: string;
@@ -70,7 +73,13 @@ type FixtureViewer = {
   browsingLevel: number;
   scope: string;
 };
-type Expected = { icon: string | null; cover: string | null; screenshots: string[] } | null;
+type Expected = {
+  icon: string | null;
+  cover: string | null;
+  screenshots: string[];
+  /** The key of the cover that plays; absent when none does. */
+  coverVideo?: string;
+} | null;
 type Fixture = {
   viewers: FixtureViewer[];
   listings: FixtureListing[];
@@ -85,8 +94,13 @@ const FIXTURE: Fixture = JSON.parse(
 );
 
 /** A scanned, unflagged, unrestricted image stored at `url`: one the adapter publishes. */
-const image = (url: string, nsfwLevel: number): ListingMediaImage => ({
+const image = (
+  url: string,
+  nsfwLevel: number,
+  type: 'image' | 'video' = 'image'
+): ListingMediaImage => ({
   url,
+  type,
   nsfwLevel,
   ingestion: 'Scanned',
   needsReview: null,
@@ -104,9 +118,9 @@ function rowOf(l: FixtureListing) {
     l.media.find((m) => m.host === 'any' && m.slot === slot) ?? null;
   const red = (slot: 'icon' | 'cover') =>
     l.media.find((m) => m.host === 'red' && m.slot === slot) ?? null;
-  const asImage = (m: FixtureItem | null) => (m ? image(m.key, m.nsfwLevel) : null);
+  const asImage = (m: FixtureItem | null) => (m ? image(m.key, m.nsfwLevel, m.type) : null);
   const asRedImage = (m: FixtureItem | null, id: number) =>
-    m ? { ...image(m.key, m.nsfwLevel), id } : null;
+    m ? { ...image(m.key, m.nsfwLevel, m.type), id } : null;
   const redIcon = red('icon');
   const redCover = red('cover');
   const overrides: ListingRedMediaImages | null =
@@ -125,6 +139,15 @@ function rowOf(l: FixtureListing) {
 const bySlug = new Map(FIXTURE.listings.map((l) => [l.slug, l] as const));
 
 describe('listing media parity (media-parity.json): the site side', () => {
+  it('the fixture carries a cover that plays and one that does not for the same listing', () => {
+    // Positive control for coverVideo: a rule that never plays, or always does, fails a view.
+    const views = Object.values(FIXTURE.expected).flatMap((byListing) =>
+      Object.entries(byListing).filter(([slug]) => bySlug.get(slug)!.media.some((m) => m.type))
+    );
+    expect(views.some(([, w]) => w?.coverVideo)).toBe(true);
+    expect(views.some(([, w]) => w && !w.coverVideo)).toBe(true);
+  });
+
   it('the fixture carries the case the gating rating matters for', () => {
     // The row the gating rating matters for: no listing rating, a block rating above PG.
     expect(
@@ -151,7 +174,7 @@ describe('listing media parity (media-parity.json): the site side', () => {
           m.slot === 'icon'
             ? listingIconUrl({ url: m.key })
             : m.slot === 'cover'
-            ? listingCoverUrl({ url: m.key }, null)
+            ? listingCoverUrl({ url: m.key, type: m.type ?? 'image' }, null)
             : listingMediaEdgeUrl(m.key, LISTING_SCREENSHOT_WIDTH),
         nsfwLevel: m.nsfwLevel,
         rating: m.rating,
@@ -161,8 +184,13 @@ describe('listing media parity (media-parity.json): the site side', () => {
               coverUrl: listingMediaEdgeUrl(m.key, LISTING_COVER_WIDTH),
             }
           : {}),
+        // A video cover's playable rendition; no other item has the key.
+        ...(m.type === 'video'
+          ? { videoUrl: listingCoverVideoUrl({ url: m.key, type: 'video' }) }
+          : {}),
       }));
-      expect(published).toEqual(want);
+      // Strict: an item that gained `videoUrl: undefined`, or an image that gained one, fails.
+      expect(published).toStrictEqual(want);
     }
   );
 
@@ -258,10 +286,14 @@ describe('listing media parity (media-parity.json): the site side', () => {
           ? null
           : item(want.cover).slot === 'screenshot'
           ? listingMediaEdgeUrl(want.cover, LISTING_COVER_WIDTH)
-          : listingCoverUrl({ url: want.cover }, null);
+          : listingCoverUrl({ url: want.cover, type: item(want.cover).type ?? 'image' }, null);
       expect(got).toEqual({
         iconUrl: want.icon === null ? null : listingIconUrl({ url: want.icon }),
         coverUrl: coverWant,
+        coverVideoUrl:
+          want.coverVideo === undefined
+            ? null
+            : listingCoverVideoUrl({ url: want.coverVideo, type: 'video' }),
         screenshots: want.screenshots.map((key) => ({
           url: listingMediaEdgeUrl(key, LISTING_SCREENSHOT_WIDTH),
           caption: item(key).caption ?? null,
@@ -422,7 +454,7 @@ describe('sub-listing card parity (media-parity.json subListings): the site side
           ? null
           : want.cover === it.image?.key
           ? listingMediaEdgeUrl(want.cover, LISTING_COVER_WIDTH)
-          : listingCoverUrl({ url: want.cover }, null);
+          : listingCoverUrl({ url: want.cover, type: 'image' }, null);
       expect({
         contentRating: card?.contentRating,
         coverUrl: card?.coverUrl,

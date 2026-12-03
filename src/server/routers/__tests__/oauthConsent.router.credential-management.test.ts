@@ -88,3 +88,20 @@ describe.each(procedures)('oauthConsent.$name credential requirements', (procedu
     expect(dbMock.dbWrite.oauthConsent.findUnique).not.toHaveBeenCalled();
   });
 });
+
+// A spend limit is the user's own money control: a moderator impersonating them changes none.
+describe('oauthConsent.setBuzzLimit while impersonating', () => {
+  it('refuses before reading or writing the consent', async () => {
+    await expect(
+      createCaller(ctx({ impersonatedBy: 5 })).setBuzzLimit({
+        clientId: 'target-client',
+        buzzLimit: null,
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: "Spend limits can't be changed while impersonating",
+    });
+    expect(dbMock.dbWrite.oauthConsent.findUnique).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.oauthConsent.update).not.toHaveBeenCalled();
+  });
+});

@@ -267,7 +267,15 @@ vi.mock('~/server/services/paid-access.service', async (importOriginal) => ({
       new Map(
         (state.world.paidAccessGates as number[])
           .filter((id) => ids.includes(id))
-          .map((id) => [id, { earlyAccessDeadline: null, gated: true }])
+          .map((id) => [
+            id,
+            {
+              earlyAccessDeadline: null,
+              gated: true,
+              // getModelPaidAccessGates' gated versions (Hide Paid drops them from the card).
+              versionIds: (state.world.paidAccessGateVersions?.[id] ?? []) as number[],
+            },
+          ])
       )
   ),
   bustPaidAccessCache: vi.fn(),
@@ -662,5 +670,14 @@ describe('feed-go v1models constants', () => {
         .map((n) => n.toLowerCase())
         .sort()
     );
+  });
+
+  it('lists exactly nonCommercialBaseModels, in order', async () => {
+    const { nonCommercialBaseModels } = await import('~/server/common/constants');
+    const src = readFileSync(GO_CONSTANTS, 'utf8');
+    const start = src.indexOf('var nonCommercialBaseModels');
+    const block = src.slice(start, src.indexOf('\n}\n', start));
+    const goNames = [...block.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    expect(goNames).toEqual([...nonCommercialBaseModels]);
   });
 });

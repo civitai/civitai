@@ -2,6 +2,8 @@ import { blockLeavesMedia } from '~/server/common/image-block-marker';
 import {
   imageRestrictionSelect,
   isImageServable,
+  servableView,
+  withReviewForViewer,
   withServableImage,
   type RestrictableImage,
 } from '~/server/common/image-visibility';
@@ -47,16 +49,39 @@ export const coverBlockSelect = { ingestion: true, blockedFor: true } as const;
 
 export { blockLeavesMedia };
 
-/** `withServableImage` for a cover or hero image, also withheld where `blockLeavesMedia` is false. */
+/** Whether a comics read withholds `image` from `viewerId` (`withholdRestrictedPanelImages`'s rule). */
+export const isComicImageWithheld = (
+  image: RestrictableImage,
+  viewerId?: number | null,
+  actsAsModerator = false,
+  ownerSeesHeld = false
+) =>
+  !isImageServable(
+    image,
+    viewerId,
+    servableView({ asOwner: ownerSeesHeld, asModerator: actsAsModerator })
+  );
+
+/** `withServableImage` for a cover or hero image, also withheld where `blockLeavesMedia` is false,
+ *  carrying only the review state `withReviewForViewer` gives the viewer. */
 export function withServableCover<
   K extends PropertyKey,
   T extends { [P in K]: PanelImage | null | undefined }
->(row: T, key: K, viewerId?: number | null, actsAsModerator = false) {
-  const servable = withServableImage(row, key, viewerId);
+>(row: T, key: K, viewerId?: number | null, actsAsModerator = false, ownerSeesHeld = false) {
+  const servable = withServableImage(
+    row,
+    key,
+    viewerId,
+    servableView({ asOwner: ownerSeesHeld, asModerator: actsAsModerator })
+  );
   const image = servable[key];
-  return image && !blockLeavesMedia(image, viewerId, actsAsModerator)
-    ? { ...servable, [key]: null }
-    : servable;
+  if (!image) return servable;
+  return {
+    ...servable,
+    [key]: blockLeavesMedia(image, viewerId, actsAsModerator)
+      ? withReviewForViewer(image, viewerId, actsAsModerator)
+      : null,
+  };
 }
 
 /**
@@ -69,18 +94,23 @@ export function withServableCover<
 export function withholdRestrictedPanelImages<I extends PanelImage & { hash?: string | null }>(
   chapters: { panels: { imageUrl: string | null; image: I | null }[] }[],
   viewerId?: number,
-  actsAsModerator = false
+  actsAsModerator = false,
+  ownerSeesHeld = false
 ) {
   for (const { panels } of chapters) {
     for (const panel of panels) {
       if (!panel.image) continue;
-      if (!isImageServable(panel.image, viewerId)) {
+      if (isComicImageWithheld(panel.image, viewerId, actsAsModerator, ownerSeesHeld)) {
         panel.imageUrl = null;
         panel.image = null;
-      } else if (!blockLeavesMedia(panel.image, viewerId, actsAsModerator)) {
+        continue;
+      }
+      if (!blockLeavesMedia(panel.image, viewerId, actsAsModerator)) {
         panel.imageUrl = null;
         if (panel.image.hash != null) panel.image = { ...panel.image, hash: null };
       }
+      // withReviewForViewer makes needsReview optional; the cast restores I's shape.
+      panel.image = withReviewForViewer(panel.image, viewerId, actsAsModerator) as I;
     }
   }
 }

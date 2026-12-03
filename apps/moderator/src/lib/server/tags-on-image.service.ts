@@ -4,6 +4,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { REDIS_KEYS } from '@civitai/redis';
 import type { TagSource } from '@civitai/db-schema/enums';
 import { NsfwLevel } from '@civitai/shared';
+import { notWithheldImage } from './withheld-write';
 import { dbRead, dbWrite } from './db';
 import { getRedis } from './redis';
 import { syncSearchIndexBulk } from './search-index';
@@ -71,10 +72,19 @@ function applyTagRules(args: TagOnImageArgs[], rules: TagRule[]): TagOnImageArgs
   return [...seen.values()];
 }
 
-export async function upsertTagsOnImageNew(args: TagOnImageArgs[]): Promise<void> {
+export type WithheldFor = { csamReview: boolean };
+
+/**
+ * With `withheldFor`, each row re-checks inside the write that its image is not withheld from that
+ * moderator, so an image withheld after the caller's check keeps its tags as they were.
+ */
+export async function upsertTagsOnImageNew(
+  args: TagOnImageArgs[],
+  { withheldFor }: { withheldFor?: WithheldFor } = {}
+): Promise<void> {
   if (!args.length) return;
   const items = await withTagRules(args);
-  await writeTagRows(dbWrite, items);
+  await writeTagRows(dbWrite, items, { withheldFor });
   await afterTagWrite(items);
 }
 
@@ -87,7 +97,8 @@ export async function withTagRules(args: TagOnImageArgs[]): Promise<TagOnImageAr
 // preserve existing bits. `db` may be a transaction; the side effects (`afterTagWrite`) run after it commits.
 export async function writeTagRows(
   db: Kysely<DB> | Transaction<DB>,
-  items: TagOnImageArgs[]
+  items: TagOnImageArgs[],
+  { withheldFor }: { withheldFor?: WithheldFor } = {}
 ): Promise<void> {
   if (!items.length) return;
   const values = sql.join(
@@ -105,6 +116,7 @@ export async function writeTagRows(
       t."imageId", t."tagId", t."source", t."confidence", t."automated", t."disabled", t."needsReview"
     )
     FROM (VALUES ${values}) AS t("imageId", "tagId", "source", "confidence", "automated", "disabled", "needsReview")
+    ${withheldFor ? sql`WHERE ${notWithheldImage('t."imageId"', withheldFor.csamReview)}` : sql``}
   `.execute(db);
 }
 
@@ -115,9 +127,10 @@ export async function afterTagWrite(items: TagOnImageArgs[]): Promise<void> {
   // Bust after the recompute (busting first lets a reader refill the thumbnail entry with the old
   // level), and even when it throws, since the tag rows are already written.
   try {
-    await sql`SELECT update_nsfw_levels_new(ARRAY[${sql.join(
+    // A song is rated only by its own scans, never recomputed from its tags.
+    await sql`SELECT update_nsfw_levels_new(ARRAY(SELECT id FROM "Image" WHERE id = ANY(ARRAY[${sql.join(
       imageIds.map((id) => sql`${id}::int`)
-    )}])`.execute(dbWrite);
+    )}]) AND type <> 'audio'))`.execute(dbWrite);
   } finally {
     // Non-throwing, or a Redis failure here would skip the thumbnail and avatar refreshes below.
     await bustAfterWrite('tag-write-cache-bust', () => bustImageTagCaches(imageIds));

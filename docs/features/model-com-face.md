@@ -13,24 +13,37 @@ The editor presents the two faces as the model's civitai.red card and its civita
 The face follows the viewer's browsing level, not only the site:
 
 - A viewer whose browsing level has no mature levels sees the .com face: everyone on civitai.com,
-  anyone signed out, and a civitai.red viewer who has mature content turned off.
+  anyone signed out, and a civitai.red viewer who has mature content turned off. On civitai.red
+  such a viewer sees a mature model that has no .com title, or one the listing re-check took off
+  .com, under a neutral name instead.
 - Everyone else sees the .red listing.
+- Link previews (the og card and the page's og:/twitter: tags) on civitai.red show a mature model's
+  .red listing, as built meta text only: the title and a description cut to 155 characters, never
+  the raw description, so a viewer whose own face is .com is never sent the .red HTML. A signed-out
+  page carries that preview pair for crawlers, which cannot be told apart from a signed-out visitor;
+  a signed-in viewer's page carries only their own face.
+- Under a neutral name the versions carry no stored text either: they are numbered in display
+  order, and files and linked components are named by type.
+- On civitai.com a mature model never shows its .red text outside the editor read below: it shows
+  its .com face only while that face lists it there, and otherwise a neutral name
+  (`servedModelFace`).
 - The owner and moderators see the same face as anyone else on the model page. The model editor
   asks `model.getById` with `forEditor: true`, and only then do they get both.
 
-`showsSfwFace(browsingLevel)` in `src/shared/utils/model-sfw-face.ts` is the rule. A server caller
+`servedModelFace` in `src/shared/utils/model-sfw-face.ts` is the rule, from the host, the viewer's
+`showsSfwFace(browsingLevel)` and whether it is an editor read or a link preview. A server caller
 with no viewer (no browsing level) keeps the .red face.
 
 ## Storage
 
 Four nullable columns on `Model`:
 
-| Column | Meaning |
-|---|---|
-| `sfwName` | The .com title. Set means the face is on; `NULL` means off. |
-| `sfwDescription` | The .com description. `NULL` while the face is on means .com shows none; the .red description is never shown in its place. |
-| `coverImageId` | The creator's pick for the .red cover. |
-| `sfwCoverImageId` | The .com cover: one of the creator's own images rated PG or PG-13. |
+| Column            | Meaning                                                                                                                    |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `sfwName`         | The .com title. Set means the face is on; `NULL` means off.                                                                |
+| `sfwDescription`  | The .com description. `NULL` while the face is on means .com shows none; the .red description is never shown in its place. |
+| `coverImageId`    | The creator's pick for the .red cover.                                                                                     |
+| `sfwCoverImageId` | The .com cover: one of the creator's own images rated PG or PG-13.                                                         |
 
 The `sfw*` names follow `UserProfile.sfwBio` / `sfwCoverImageId`. They are unrelated to
 `Model.sfwOnly`, which restricts what a resource may generate.
@@ -127,7 +140,8 @@ When the owner saves the face, edits the .red title, description, version names 
 or adds a version to a model with a .com face, a job (`model-com-face-recheck.service.ts`) checks it again. The version names and
 trigger words, which .com shows unchanged, are rated as the .com title is; a mature rating takes the
 face off .com: the .com cover is cleared, the .com title and description stay, and
-`meta.comFaceRemoved` records it. The editor shows the owner a notice on both tabs; for a non-mature model, which stays
+`meta.comFaceRemoved` records it. A civitai.red viewer with no mature levels then gets the neutral name
+too, as on .com. The editor shows the owner a notice on both tabs; for a non-mature model, which stays
 on .com, it says only that the .com cover was removed.
 
 The marker goes when the owner sets a .com cover again (through the save checks), turns the face

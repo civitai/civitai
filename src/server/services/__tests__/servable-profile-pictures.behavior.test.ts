@@ -152,14 +152,21 @@ describe('servable profile pictures', () => {
       130,
     ]);
 
-    // Unscanned (Pending, Error), unrated, blocked, csam- and minor-held pictures are left out; a moderator's rating stands in
-    // for a scan.
-    expect(pictureUrls(pictures)).toEqual([
-      'clean',
-      'other-review',
-      'pending-mod-rated',
-      'restricted-pg',
-    ]);
+    // Unscanned (Pending, Error), unrated, blocked and held (any review) pictures are left out; a
+    // moderator's rating stands in for a scan.
+    expect(pictureUrls(pictures)).toEqual(['clean', 'pending-mod-rated', 'restricted-pg']);
+  });
+
+  it('serves a picture without the rule keys in its metadata', async () => {
+    await pg.exec(`INSERT INTO "Image" (id, url, "userId", metadata) VALUES
+      (140, 'ruled', 14, '{"width": 1, "ruleId": "rule-csam-1", "ruleReason": "csam hold", "blockPublishedAppId": 7}')`);
+    try {
+      const pictures = await getServableProfilePictures(pgClient, [140]);
+      expect(pictures.find((p) => p.url === 'ruled')).toMatchObject({ metadata: { width: 1 } });
+      expect(JSON.stringify(pictures)).not.toMatch(/csam|ruleId|ruleReason|blockPublishedAppId/i);
+    } finally {
+      await pg.exec(`DELETE FROM "Image" WHERE id = 140`);
+    }
   });
 
   it('bounty search docs carry no author picture that may not be served', async () => {

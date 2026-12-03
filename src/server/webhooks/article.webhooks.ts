@@ -10,6 +10,7 @@ import {
   articleDetailSelect,
 } from '~/server/selectors/article.selector';
 import { connectionImageExists, imageSelect } from '~/server/selectors/image.selector';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { readerArticleBody } from '~/server/utils/article-body-media';
 import { getArticleImageHolds, getBodyUrlsWithRows } from '~/server/services/article-image-holds';
 import { getCategoryTags } from '~/server/services/system-cache';
@@ -98,7 +99,7 @@ export const articleWebhooks = createWebhookProcessor({
         return {
           ...article,
           content: publicBody(article.id, user.id, article.content),
-          coverImage: shownCover && withoutMinorFlag(shownCover),
+          coverImage: shownCover && imageForViewer(withoutMinorFlag(shownCover), false),
           type: categories[0] ?? 'article',
           tags,
           cover: coverAllowed && cover ? getEdgeUrl(cover, { width: 450 }) : null,

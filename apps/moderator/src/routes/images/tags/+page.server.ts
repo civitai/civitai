@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Actions, PageServerLoad } from './$types';
 import { parseIdList, parseQuery } from '$lib/server/query';
 import { getImageTagReviewQueue, moderateImageTags } from '$lib/server/image-tags.service';
+import { holdsCsamReview } from '$lib/server/held-media';
 import { withheldRefusal, withheldRow, withheldRows } from '$lib/server/retracted-media';
 
 const querySchema = z.object({
@@ -43,6 +44,7 @@ export const actions: Actions = {
       tagIds: tagId !== undefined ? [tagId] : undefined,
       disable,
       userId: locals.user.id,
+      withheldFor: { csamReview: holdsCsamReview(locals.user) },
     });
     return { success: true, imageId, tagIds, disable };
   },
@@ -55,8 +57,11 @@ export const actions: Actions = {
     const withheld = await withheldRefusal(locals.user, imageIds);
     if (withheld) return fail(403, { error: withheld });
 
+    const withheldFor = { csamReview: holdsCsamReview(locals.user) };
     await Promise.all(
-      imageIds.map((imageId) => moderateImageTags({ imageId, disable, userId: locals.user.id }))
+      imageIds.map((imageId) =>
+        moderateImageTags({ imageId, disable, userId: locals.user.id, withheldFor })
+      )
     );
     return { success: true };
   },

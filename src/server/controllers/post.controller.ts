@@ -524,6 +524,7 @@ export const updatePostHandler = async ({
               isModerator: ctx.user.isModerator,
               csamReview: !!ctx.features?.csamReports,
               canAccessUserChallenges: ctx.features.userChallenges,
+              canUseMusic: ctx.features.music,
               ownerView: credentialViews(ctx).asOwner,
             },
             permissions,
@@ -825,6 +826,7 @@ export const reorderPostImagesHandler = async ({
       user: ctx.user,
       servableLevels: requestServableLevels(ctx),
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
+      asModerator: actsAsModerator(ctx),
     });
   } catch (error) {
     if (error instanceof TRPCError) throw error;

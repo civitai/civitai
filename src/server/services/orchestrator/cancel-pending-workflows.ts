@@ -3,6 +3,7 @@ import pLimit from 'p-limit';
 import { env } from '~/env/server';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { createOrchestratorClient } from '~/server/services/orchestrator/client';
+import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
 import { WORKFLOW_TAGS } from '~/shared/constants/generation.constants';
 
@@ -69,8 +70,8 @@ async function cancelOne(token: string, userId: number, workflowId: string) {
 
 async function cancelAll(userId: number) {
   // The service credential, which may list and cancel any account's workflows.
-  const token = env.ORCHESTRATOR_ACCESS_TOKEN;
-  if (!env.ORCHESTRATOR_ENDPOINT || !token) throw new Error('The orchestrator is not configured');
+  if (!env.ORCHESTRATOR_ENDPOINT) throw new Error('The orchestrator is not configured');
+  const token = await getSystemOrchestratorToken();
   const fromDate = new Date(Date.now() - LOOKBACK_MS);
   const limit = pLimit(CANCEL_CONCURRENCY);
   const cancels: Promise<void>[] = [];

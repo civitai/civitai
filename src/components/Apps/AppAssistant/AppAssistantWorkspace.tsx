@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { createPortal, flushSync } from 'react-dom';
+import { createPortal } from 'react-dom';
 import {
   Alert,
   Button,
@@ -17,6 +17,7 @@ import {
 import { Popover } from '~/components/MantineOverlays';
 import { IconLayoutList, IconSelector } from '@tabler/icons-react';
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMediaQuery } from '@mantine/hooks';
 import clsx from 'clsx';
 import Link from 'next/link';
 import type {
@@ -41,10 +42,14 @@ import {
   exportFileName,
   saveBlob,
 } from '~/components/Apps/AppAssistant/appExport';
-import type { PreparedSubmit } from '~/components/Apps/AppAssistant/assistantSubmit';
+import type { HeldSubmit, PreparedSubmit } from '~/components/Apps/AppAssistant/assistantSubmit';
 import {
+  LISTING_FOLLOW_UP_MESSAGE,
+  heldSubmitAfterSend,
+  sendAsUser,
   sendForReview,
   submitBundleFromExport,
+  submittedListingFrom,
 } from '~/components/Apps/AppAssistant/assistantSubmit';
 import { setFeedbackStatusVia } from '~/components/Apps/AppAssistant/assistantFeedback';
 import {
@@ -59,6 +64,7 @@ import {
   safeOldest,
   sleepingNotLive,
   startOrWakeApp,
+  type SubmittedListing,
   type WakeResult,
 } from '@civitai/app-assistant';
 import { saveAppSource } from '~/components/Apps/AppAssistant/appSourceSave';
@@ -77,6 +83,9 @@ import {
   createAssistantGate,
 } from '~/components/Apps/AppAssistant/assistantGate';
 import { useFillScrollParent } from '~/components/Apps/AppAssistant/useFillScrollParent';
+import { useChatDock } from '~/components/Apps/AppAssistant/useChatDock';
+import { useLatestReply } from '~/components/Apps/AppAssistant/useLatestReply';
+import { DockedChatBar } from '~/components/Apps/AppAssistant/DockedChatBar';
 import { useAppsHeaderSlot } from '~/components/Apps/appsHeaderSlot';
 import { buildAssistantInstructions } from '~/components/Apps/AppAssistant/assistantInstructions';
 import { APP_ASSISTANT_SUBAGENTS } from '~/components/Apps/AppAssistant/assistantSubagents';
@@ -89,6 +98,8 @@ import {
   createBrowserCoverDeps,
 } from '~/components/Apps/AppAssistant/coverArt';
 import { FreeUpSlotCard } from '~/components/Apps/AppAssistant/FreeUpSlotCard';
+import { createBrowserListingMediaDeps } from '~/components/Apps/AppAssistant/listingMedia';
+import { useCFImageUpload } from '~/hooks/useCFImageUpload';
 import { lineageOf, rememberLineage } from '~/components/Apps/AppAssistant/sleepLineage';
 import {
   AppActionError,
@@ -108,6 +119,11 @@ import {
   fetchSandboxDevServerStatus,
   fetchSandboxTunnelStatus,
 } from '~/components/Apps/AppAssistant/previewTunnelStatus';
+import {
+  sandboxManifestFiles,
+  versionInReviewOf,
+  type ManifestFiles,
+} from '~/components/Apps/AppAssistant/assistantListingText';
 import {
   RESTART_PREVIEW_FAILED,
   appAssistantRemoteRunnerFor,
@@ -140,6 +156,7 @@ import { showErrorNotification, showSuccessNotification } from '~/utils/notifica
 import { FORK_SETUP_MESSAGE } from '~/shared/constants/app-fork.constants';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { trpc, trpcVanilla } from '~/utils/trpc';
+import { breakpoints } from '~/utils/tailwind';
 import classes from './AppAssistant.module.scss';
 
 const NO_MCP_SERVERS: ChatMcpServer[] = [];
@@ -151,6 +168,14 @@ export const HELD_RECORD_MS = 3 * 60_000;
 
 /** No Restart preview in progress, and none failed. */
 const IDLE_RESTART = { pending: false, error: null } as const;
+
+/** The held submit (`submittedRef`), while it is `app`'s: a submit of another app is told to no reply. */
+function openAppSubmit(
+  held: { listing: SubmittedListing } | null,
+  app: string | null | undefined
+): SubmittedListing | null {
+  return held && held.listing.app === app ? held.listing : null;
+}
 
 function EnableCard({
   onEnable,
@@ -204,6 +229,8 @@ export const RESUME_ASK_TIMEOUT_MS = 3 * 60_000;
 export const APP_START_POLL_MS = 3_000;
 /** How often the lists are read while an app the user put to sleep is being archived. */
 const GOING_TO_SLEEP_POLL_MS = 5_000;
+/** How long after the page starts a new chat its own focus of the message box is undone (docked). */
+const NEW_CHAT_FOCUS_MS = 1_000;
 /** How long the page keeps asking before it says the start is taking long and offers Check again. */
 export const APP_START_TIMEOUT_MS = 5 * 60_000;
 
@@ -349,6 +376,10 @@ export function AppAssistantWorkspace({
   );
   // Apps the user woke on this page: their dependencies need installing again (the instructions).
   const wokenApps = useRef(new Set<string>());
+  // The last submit the user's press sent, for the reply to the next message they send (the one
+  // after that no longer hears of it: `onSend`), and only while it is the open app's (in whichever
+  // of its chats that message is sent).
+  const submittedRef = useRef<HeldSubmit | null>(null);
 
   const [activeName, setActiveName] = useState<string | null>(null);
   const active = apps.find((s) => s.name === activeName) ?? null;
@@ -397,6 +428,29 @@ export function AppAssistantWorkspace({
   // FORKABLE APPS — `?fork=<slug>`: the fork's app is created with its files (or, if it exists,
   // opened), and a fresh one gets a new chat once the chat has started. See `AppAssistantFork`.
   const [chatReady, setChatReady] = useState(false);
+  // The latest reply (running, its first line, each one that lands), for the chat docked on the
+  // Preview tab (`DockedChatBar`).
+  const replies = useLatestReply();
+  // The chat is docked on the Preview tab (set below, where the layout is known).
+  const dockedRef = useRef(false);
+  const dockPaneRef = useRef<HTMLDivElement | null>(null);
+  /**
+   * A new chat the PAGE starts (not the user): the chat then puts the cursor in its message box. Docked
+   * on the Preview tab that box is on screen, and on a phone the focus opens the keyboard over the
+   * preview the user is looking at, so that one focus is undone (the hidden box of the Chat tab never
+   * took it).
+   */
+  const newChatQuietly = useCallback(() => {
+    const chat = chatRef.current;
+    if (!chat) return;
+    const pane = dockPaneRef.current;
+    const quiet = dockedRef.current && pane && !pane.contains(document.activeElement);
+    chat.newChat();
+    if (!quiet) return;
+    const blur = (event: FocusEvent) => (event.target as HTMLElement | null)?.blur?.();
+    pane.addEventListener('focusin', blur, { once: true });
+    setTimeout(() => pane.removeEventListener('focusin', blur), NEW_CHAT_FOCUS_MS);
+  }, []);
   const newChatFor = useRef<string | null>(null);
   const fork = useAppFork({
     sandboxes,
@@ -409,8 +463,8 @@ export function AppAssistantWorkspace({
   useEffect(() => {
     if (!chatReady || !newChatFor.current || newChatFor.current !== activeName) return;
     newChatFor.current = null;
-    chatRef.current?.newChat();
-  }, [chatReady, activeName]);
+    newChatQuietly();
+  }, [chatReady, activeName, newChatQuietly]);
   const dismissForkSetup = fork.dismissSetup;
 
   // On a visit the chat has already opened the chat used last before the app is picked, so the app's
@@ -419,22 +473,28 @@ export function AppAssistantWorkspace({
   userIdRef.current = userId;
   const chatOnReady = useRef<string | null>(null);
   const chatCheckFor = useRef<string | null>(null);
-  const followChat = useCallback((app: string, leavingApp: boolean) => {
-    chatOnReady.current = null;
-    chatCheckFor.current = null;
-    const chat = chatRef.current;
-    if (!chat) return;
-    const own = appChatOf(userIdRef.current, app);
-    if (own) chat.conversationId = own;
-    else if (leavingApp || appOfChat(userIdRef.current, chat.chatId) !== null) chat.newChat();
-  }, []);
-  const checkOpenedChat = useCallback((id: string | null) => {
-    const app = chatCheckFor.current;
-    if (!app || !id) return;
-    chatCheckFor.current = null;
-    const owner = appOfChat(userIdRef.current, id);
-    if (owner !== null && owner !== app) chatRef.current?.newChat();
-  }, []);
+  const followChat = useCallback(
+    (app: string, leavingApp: boolean) => {
+      chatOnReady.current = null;
+      chatCheckFor.current = null;
+      const chat = chatRef.current;
+      if (!chat) return;
+      const own = appChatOf(userIdRef.current, app);
+      if (own) chat.conversationId = own;
+      else if (leavingApp || appOfChat(userIdRef.current, chat.chatId) !== null) newChatQuietly();
+    },
+    [newChatQuietly]
+  );
+  const checkOpenedChat = useCallback(
+    (id: string | null) => {
+      const app = chatCheckFor.current;
+      if (!app || !id) return;
+      chatCheckFor.current = null;
+      const owner = appOfChat(userIdRef.current, id);
+      if (owner !== null && owner !== app) newChatQuietly();
+    },
+    [newChatQuietly]
+  );
   useEffect(() => {
     const own = chatOnReady.current;
     if (!chatReady || !own || !chatRef.current) return;
@@ -610,60 +670,143 @@ export function AppAssistantWorkspace({
   const remoteRunnerRef = useRef(remoteRunner);
   remoteRunnerRef.current = remoteRunner;
   const sourceSaves = useMemo(() => createSourceSaveScheduler({ save: saveAppSource }), []);
+  // The listing editor's own upload (store screenshots and icons from the App Assistant's cards).
+  const { uploadToCF, resetFiles } = useCFImageUpload();
+  const uploadRef = useRef({ uploadToCF, resetFiles });
+  uploadRef.current = { uploadToCF, resetFiles };
+  // The open app's sandbox endpoint, read by the media cards when they capture (set below).
+  const mcpUrlRef = useRef<string | null>(null);
   useEffect(
     () => () => {
       void sourceSaves.flush();
     },
     [sourceSaves]
   );
-  const gate = useMemo(
-    () =>
-      createAssistantGate({
-        refuse: (name) =>
-          // Features are planned for an app, so not before one exists.
-          name === SET_CHECKLIST && !live.current.active ? NO_APP_REFUSAL : appTools.refusal(name),
-        onReply: appTools.newReply,
-        currentApp: () => live.current.active?.name ?? null,
-        // Submit for review: the user's press sends the app's export to the review queue as them.
-        submit: {
-          prepare: (name) => prepareSubmitRef.current(name),
-          send: (prepared) => sendForReview(prepared),
+  // One client for the cover and the icon: both are paid on the user's chat token.
+  const orchestration = useMemo(() => chatTokenOrchestration(tokens), [tokens]);
+  // The open app's block.manifest.json through its sandbox, as the user: what a listing-text card
+  // reads and what its press writes. Null while no app runs (set below, once `mcpUrl` is known).
+  const manifestFilesRef = useRef<ManifestFiles | null>(null);
+  const gate = useMemo(() => {
+    // The open app's review and user feedback, through My builds' own reads as the user.
+    const feedbackSource = createAppFeedbackSource({
+      listMine: () => trpcVanilla.appListings.listMine.query(),
+      listingHistory: (appListingId) =>
+        trpcVanilla.appListings.listingHistory.query({ appListingId }),
+      listFeedback: (input) => trpcVanilla.appFeedback.listForListing.query(input),
+    });
+    return createAssistantGate({
+      refuse: (name) =>
+        // Features are planned for an app, so not before one exists.
+        name === SET_CHECKLIST && !live.current.active ? NO_APP_REFUSAL : appTools.refusal(name),
+      onReply: appTools.newReply,
+      currentApp: () => live.current.active?.name ?? null,
+      // Submit for review: the user's press sends the app's export to the review queue as them.
+      submit: {
+        prepare: (name) => prepareSubmitRef.current(name),
+        send: (prepared) => sendForReview(prepared),
+        // The next reply is told what the store listing still needs, and offers to fix it.
+        sent: (receipt, app) => {
+          const listing = submittedListingFrom(receipt, app);
+          submittedRef.current = listing ? { listing, seen: false } : null;
         },
-        // A chat changes only the app it made or chose: a new chat never builds over the open one.
+        followUp: () => sendAsUser(chatRef.current, LISTING_FOLLOW_UP_MESSAGE),
+      },
+      // A chat changes only the app it made or chose: a new chat never builds over the open one.
+      openApp: () => live.current.active?.app ?? null,
+      onAppChanged: (app) => {
+        if (!remoteRunnerRef.current) sourceSaves.changed(app);
+      },
+      // The open app's review and user feedback, through My builds' own reads as the user; a status
+      // changes only when the user presses its card. (On the server runner the runner reads it.)
+      feedback: {
+        source: feedbackSource,
+        setStatus: setFeedbackStatusVia((input) =>
+          trpcVanilla.appFeedback.setOwnerStatus.mutate(input)
+        ),
+      },
+      // Making the open app's source public: only the user's press on its card, as them.
+      sourcePublish: {
+        setPublic: async ({ app, public: makePublic }) => {
+          const listing = await trpcVanilla.appListings.getMyListingForApp.query({ slug: app });
+          return trpcVanilla.appListings.setSourcePublic.mutate({
+            appListingId: listing.appListingId,
+            public: makePublic,
+          });
+        },
+      },
+      // The listing text: only the user's press on its card writes block.manifest.json; then the
+      // chat tells the assistant, as the user, which offers submit for review.
+      listingText: {
         openApp: () => live.current.active?.app ?? null,
-        onAppChanged: (app) => {
-          if (!remoteRunnerRef.current) sourceSaves.changed(app);
+        files: {
+          read: (app) =>
+            manifestFilesRef.current
+              ? manifestFilesRef.current.read(app)
+              : Promise.reject(new Error('the app is not running')),
+          write: (app, text) =>
+            manifestFilesRef.current
+              ? manifestFilesRef.current.write(app, text)
+              : Promise.reject(new Error('the app is not running')),
         },
-        // The open app's review and user feedback, through My builds' own reads as the user; a status
-        // changes only when the user presses its card. (On the server runner the runner reads it.)
-        feedback: {
-          source: createAppFeedbackSource({
-            listMine: () => trpcVanilla.appListings.listMine.query(),
-            listingHistory: (appListingId) =>
-              trpcVanilla.appListings.listingHistory.query({ appListingId }),
-            listFeedback: (input) => trpcVanilla.appFeedback.listForListing.query(input),
-          }),
-          setStatus: setFeedbackStatusVia((input) =>
-            trpcVanilla.appFeedback.setOwnerStatus.mutate(input)
-          ),
+        // A version waiting for review means no submit now (the card and the message say so).
+        versionInReview: async (app) => versionInReviewOf(await feedbackSource.review(app)),
+        onSaved: (app) => {
+          // Saved from the page in both modes: the runner saves only after its own tool calls, so it
+          // never hears of this write. A save commits the whole app as the sandbox holds it.
+          sourceSaves.changed(app);
         },
-        cover: createBrowserCoverDeps({
-          currentApp: () => {
-            const app = live.current.active?.app;
-            return app && isAppBlockId(app) ? app : null;
-          },
-          api: {
-            getMyListingForApp: (input, opts) =>
-              trpcVanilla.appListings.getMyListingForApp.query(input, opts),
-            ingestAssetFromUrl: (input) => trpcVanilla.appListings.ingestAssetFromUrl.mutate(input),
-            setCover: (input) => trpcVanilla.appListings.setCover.mutate(input),
-          },
-          orchestration: chatTokenOrchestration(tokens),
-          onAttached: () => void trpcUtils.current.appListings.getMyListingForApp.invalidate(),
-        }),
+      },
+      // A press on a listing-text, screenshot or icon card that did its thing says so in the chat,
+      // as the user, so App Assistant replies with the next step (a submit, the next listing gap).
+      tell: (text) => void chatRef.current?.send(text),
+      cover: createBrowserCoverDeps({
+        currentApp: () => {
+          const app = live.current.active?.app;
+          return app && isAppBlockId(app) ? app : null;
+        },
+        api: {
+          getMyListingForApp: (input, opts) =>
+            trpcVanilla.appListings.getMyListingForApp.query(input, opts),
+          ingestAssetFromUrl: (input) => trpcVanilla.appListings.ingestAssetFromUrl.mutate(input),
+          setCover: (input) => trpcVanilla.appListings.setCover.mutate(input),
+        },
+        orchestration,
+        onAttached: () => void trpcUtils.current.appListings.getMyListingForApp.invalidate(),
       }),
-    [appTools, tokens, sourceSaves]
-  );
+      // Store screenshots (captured from the open app's sandbox) and the icon (a crop of the
+      // cover, or generated): only the user's press on a card puts one on the listing, as them,
+      // through the listing editor's own upload and attach.
+      listingMedia: createBrowserListingMediaDeps({
+        currentApp: () => {
+          const app = live.current.active?.app;
+          return app && isAppBlockId(app) ? app : null;
+        },
+        api: {
+          getMyListingForApp: (input, opts) =>
+            trpcVanilla.appListings.getMyListingForApp.query(input, opts),
+          addScreenshot: (input) => trpcVanilla.appListings.addScreenshot.mutate(input),
+          setIcon: (input) => trpcVanilla.appListings.setIcon.mutate(input),
+          ingestAssetFromUrl: (input) => trpcVanilla.appListings.ingestAssetFromUrl.mutate(input),
+        },
+        upload: {
+          // The hook keeps each upload's file until reset: the cards show their own previews.
+          uploadToCF: async (file) => {
+            try {
+              return await uploadRef.current.uploadToCF(file);
+            } finally {
+              uploadRef.current.resetFiles();
+            }
+          },
+          persistAssetImage: (input) => trpcVanilla.appListings.persistAssetImage.mutate(input),
+        },
+        orchestration,
+        mcpUrl: () => mcpUrlRef.current,
+        sandboxToken: (opts) => tokens.getToken({ ...opts, purpose: 'sandbox' }),
+        onAttached: () => void trpcUtils.current.appListings.getMyListingForApp.invalidate(),
+      }),
+    });
+  }, [appTools, tokens, sourceSaves, orchestration]);
   // What was verified belongs to the sandbox it was verified in, and so does a Submit for review offer.
   useEffect(() => {
     gate.reset();
@@ -705,6 +848,7 @@ export function AppAssistantWorkspace({
         canPreview: live.current.canPreview,
         previewHost: live.current.session?.host ?? null,
         ...(remoteRunner ? { runner: 'remote' as const } : {}),
+        submitted: openAppSubmit(submittedRef.current, live.current.active?.app),
         ...(hibernate
           ? {
               sleeping: sleepingNotLive(live.current.apps ?? [], live.current.sleeping ?? []).map(
@@ -726,7 +870,12 @@ export function AppAssistantWorkspace({
         remoteRunner,
         () => {
           const app = live.current.active?.app ?? null;
-          return hibernate && app && wokenApps.current.has(app) ? { app, woken: true } : { app };
+          const submitted = openAppSubmit(submittedRef.current, app);
+          return {
+            app,
+            ...(hibernate && app && wokenApps.current.has(app) ? { woken: true as const } : {}),
+            ...(submitted ? { submitted } : {}),
+          };
         },
         () => runnerCredentials
       ),
@@ -792,6 +941,7 @@ export function AppAssistantWorkspace({
     active?.state === 'running' && sandboxUrl && isSandboxServiceUrl(active.mcpUrl, sandboxUrl)
       ? active.mcpUrl
       : null;
+  mcpUrlRef.current = mcpUrl;
   const mcpServers = useMemo<ChatMcpServer[]>(
     () =>
       mcpUrl
@@ -818,6 +968,9 @@ export function AppAssistantWorkspace({
     [mcpUrl, tokens]
   );
   usePreviewKeepAlive(previewPane, keepAwake);
+  manifestFilesRef.current = mcpUrl
+    ? sandboxManifestFiles(mcpUrl, (opts) => tokens.getToken({ ...opts, purpose: 'sandbox' }))
+    : null;
   // The open app's sandbox says whether the app is built (server runner): read by the look for a preview.
   const appBuiltRef = useRef<((app: string) => Promise<boolean | null>) | null>(null);
   appBuiltRef.current =
@@ -1304,7 +1457,7 @@ export function AppAssistantWorkspace({
   // A failed reply waiting on its app is not asked for after a message of the user's, nor in another
   // chat: at once, as the chat can say it can send before the next render.
   const onSend = useCallback(
-    (text: string, queue: BeforeSendDetail['queue']) => {
+    (text: string, queue: BeforeSendDetail['queue'], edit = false) => {
       // Before the message may be kept back: a resume ask and a waiting message never both act.
       endResumeAsk();
       lastSent.current = text;
@@ -1312,6 +1465,8 @@ export function AppAssistantWorkspace({
       setSlot(null);
       // A message of the user's (or Set up itself) answers the fork's Set up card.
       dismissForkSetup();
+      // A sent submit is told to the reply to this message, and to an edit of it, not after.
+      submittedRef.current = heldSubmitAfterSend(submittedRef.current, edit);
       // A new turn: the chat's own asks for a reply after it start afresh.
       const chat = `\n${chatIdRef.current}`;
       for (const keys of [autoGaveUp.current, autoWoke.current])
@@ -1635,6 +1790,33 @@ export function AppAssistantWorkspace({
   };
 
   const fillRef = useFillScrollParent<HTMLDivElement>();
+  /**
+   * On the narrow layout the Preview tab keeps the chat at its bottom: the SAME chat pane (one
+   * `<civitai-chat>`, never a second one or a copy), docked over the preview's foot (`.dock`).
+   * Collapsed, it shows its bar and message box (dictation, send, the paused-app notice); open, about
+   * half the screen of it, over the preview. Wide, the chat is beside the preview anyway.
+   */
+  const wide = useMediaQuery(`(min-width: ${breakpoints.md})`, false, {
+    getInitialValueInEffect: false,
+  });
+  const docked = paneShown && shownTab === 'preview' && !wide;
+  dockedRef.current = docked;
+  const [dockOpen, setDockOpen] = useState(false);
+  const [unread, setUnread] = useState(false);
+  const dock = useChatDock(docked, dockPaneRef);
+  const seenLanded = useRef(replies.landed);
+  useEffect(() => {
+    if (replies.landed === seenLanded.current) return;
+    seenLanded.current = replies.landed;
+    // A reply landed that the user could not see: only its bar showed.
+    if (docked && !dockOpen) setUnread(true);
+  }, [replies.landed, docked, dockOpen]);
+  useEffect(() => {
+    // Seen once the chat is open, here or on the Chat tab (or beside the preview, wide).
+    if (!docked || dockOpen) setUnread(false);
+    // Back on Preview, the chat starts collapsed again.
+    if (!docked) setDockOpen(false);
+  }, [docked, dockOpen]);
   // Inside `AppsPageLayout` with `workspace`, the switcher sits on the page title's row.
   const headerSlot = useAppsHeaderSlot();
   const inHeader = (node: ReactNode) => (headerSlot ? createPortal(node, headerSlot) : node);
@@ -1868,15 +2050,18 @@ export function AppAssistantWorkspace({
       )}
       {!headerSlot && tabs}
 
-      <div className="flex min-h-0 flex-1 gap-3">
+      <div className="relative flex min-h-0 flex-1 gap-3">
         <Paper
           withBorder
           radius="md"
+          ref={dock.paneRef}
           data-testid="app-assistant-chat-pane"
+          data-docked={docked ? (dockOpen ? 'expanded' : 'collapsed') : undefined}
           className={clsx(
             'min-h-0 flex-col overflow-hidden',
             paneShown ? 'md:flex md:w-5/12 md:shrink-0' : 'w-full',
-            shownTab === 'chat' ? 'flex w-full' : 'hidden'
+            shownTab === 'chat' || docked ? 'flex w-full' : 'hidden',
+            docked && classes.dock
           )}
         >
           <AppAssistantChat
@@ -1891,23 +2076,38 @@ export function AppAssistantWorkspace({
             onBeforeSend={onSend}
             onReplyResume={onReplyResume}
             onChatChange={onChatOpened}
+            onReplyChange={replies.onReplyChange}
             subagents={subagents ? APP_ASSISTANT_SUBAGENTS : undefined}
             remoteRunner={runner}
             composerTop={
-              showNotice && active ? (
-                <PausedAppNotice
-                  app={active.app}
-                  starting={starting || active.state === 'starting'}
-                  canStart={
-                    active.state === 'suspended' && (!starting || startingApp === active.app)
-                  }
-                  pending={startingApp === active.app}
-                  pauses={runningOtherApp(apps, active)?.app ?? null}
-                  error={noticeError}
-                  slow={slow}
-                  onCheckAgain={checkAgain}
-                  onStart={() => startByHand(active)}
-                />
+              docked || (showNotice && active) ? (
+                <>
+                  {docked && (
+                    <DockedChatBar
+                      ref={dock.barRef}
+                      expanded={dockOpen}
+                      replying={replies.replying}
+                      latest={replies.line}
+                      unread={unread}
+                      onToggle={() => setDockOpen((open) => !open)}
+                    />
+                  )}
+                  {showNotice && active ? (
+                    <PausedAppNotice
+                      app={active.app}
+                      starting={starting || active.state === 'starting'}
+                      canStart={
+                        active.state === 'suspended' && (!starting || startingApp === active.app)
+                      }
+                      pending={startingApp === active.app}
+                      pauses={runningOtherApp(apps, active)?.app ?? null}
+                      error={noticeError}
+                      slow={slow}
+                      onCheckAgain={checkAgain}
+                      onStart={() => startByHand(active)}
+                    />
+                  ) : null}
+                </>
               ) : null
             }
             threadEnd={
@@ -1941,7 +2141,8 @@ export function AppAssistantWorkspace({
             data-testid="app-assistant-preview-pane"
             className={clsx(
               'min-h-0 flex-1 flex-col overflow-hidden md:flex',
-              shownTab === 'preview' ? 'flex' : 'hidden'
+              shownTab === 'preview' ? 'flex' : 'hidden',
+              docked && classes.dockedPreview
             )}
           >
             <AppAssistantPreview
@@ -1957,9 +2158,8 @@ export function AppAssistantWorkspace({
                   <AppActivityBadge
                     blockId={session.blockId}
                     onTellAssistant={(text) => {
-                      // On a phone the message box is on the Chat tab: show it FIRST, committed
-                      // now, because `compose` focuses the box and a hidden one takes no focus.
-                      flushSync(() => setTab('chat'));
+                      // The message box is on screen with the preview: docked under it on a phone,
+                      // beside it when wide. So the user stays on the preview.
                       void chatRef.current?.compose(text);
                     }}
                   />

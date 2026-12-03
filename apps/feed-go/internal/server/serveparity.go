@@ -332,13 +332,18 @@ func (s *Server) sampledParity(r *http.Request, endpoint string, c *computed, vi
 // V1ListSignedIn): the replay is Node's search as that same user, which the answer is held to. (A
 // session cookie is no API credential: a signed-in session's answer is replayed with the request's
 // own cookies, like every cookie answer.) `[id]`'s answers to a `?token=` with no Authorization line are replayed too (parityReplaysQueryToken).
+// On the images route the same two classes cover a `?token=` key FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN
+// answered (only a principal-cache hit is answered for its user): the replay's URL is the request's own
+// (rep.url), its `?token=` included, so Node reads the same value through readRequestBearerToken, and a
+// body or header that differs is a mismatch like any other replay's.
 // Every other credentialed answer is still skipped_credential.
 func parityReplaysCredential(endpoint string, r *http.Request, c *computed) bool {
 	if c == nil {
 		return false
 	}
 	if endpoint == EndpointV1Models {
-		return c.viewerClass == V1ModelsViewerAPIKeySignedOut || c.viewerClass == V1ModelsViewerFullKey
+		return c.viewerClass == V1ModelsViewerAPIKeySignedOut || c.viewerClass == V1ModelsViewerFullKey ||
+			c.viewerClass == V1ModelsViewerScopedKeyOwnList
 	}
 	if endpoint == EndpointV1ModelsID {
 		return parityReplaysQueryToken(r, c)

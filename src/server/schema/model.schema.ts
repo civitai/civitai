@@ -36,7 +36,7 @@ import {
   metricVisibilityMetaFromChoices,
   type MetricVisibilitySettings,
 } from '~/server/utils/model-metric-privacy';
-import { booleanString, commaDelimitedNumberArray } from '~/utils/zod-helpers';
+import { booleanString, commaDelimitedNumberArray, numericString } from '~/utils/zod-helpers';
 import type { ProfanityEvaluation } from '~/libs/profanity-simple';
 import type { MatureLockAttribution } from '~/shared/constants/mature-lock-reason.constants';
 import { MODEL_NAME_MAX_LENGTH } from '~/shared/constants/model-name.constants';
@@ -45,6 +45,9 @@ import {
   SFW_DESCRIPTION_TOO_LONG_MESSAGE,
   SFW_NAME_TOO_LONG_MESSAGE,
 } from '~/shared/utils/model-sfw-face';
+
+/** Above any price a gate can hold; bounds the price filter's inputs. */
+const MAX_PRICE_FILTER = 10_000_000;
 
 const licensingSchema = z.object({
   allowNoCredit: z.boolean().optional(),
@@ -126,6 +129,12 @@ export const getAllModelsSchema = z.object({
   hidePaid: booleanString().optional(),
   /** Models with a live scheduled sale on a permanent paid-access version. */
   onSale: booleanString().optional(),
+  /**
+   * Buzz list price of any live gate on a published version, both inclusive. Without a minimum, a
+   * free published version counts as 0; a minimum of 1 is paid only.
+   */
+  priceMin: numericString(z.number().int().min(0).max(MAX_PRICE_FILTER)).optional(),
+  priceMax: numericString(z.number().int().min(0).max(MAX_PRICE_FILTER)).optional(),
   ids: commaDelimitedNumberArray().optional(),
   modelVersionIds: commaDelimitedNumberArray().optional(),
   supportsGeneration: booleanString().optional(),

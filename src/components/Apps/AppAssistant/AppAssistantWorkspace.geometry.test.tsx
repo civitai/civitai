@@ -32,33 +32,41 @@ vi.mock('~/components/Apps/AppAssistant/AppAssistantChat', () => ({
     tools: Record<string, ChatTool>;
     beforeToolCall: NonNullable<typeof m.beforeToolCall>;
     chatRef: { current: unknown };
+    composerTop?: ReactNode;
   }) => {
     m.tools = props.tools;
     m.beforeToolCall = props.beforeToolCall;
     // A chat that takes no message, with something typed in its box.
     const composer = () => document.querySelector<HTMLTextAreaElement>('[data-testid="composer"]');
-    props.chatRef.current = {
-      send: vi.fn(),
-      // As `<civitai-chat>`'s own: after a turn of the event loop, it puts the text in the message
-      // box and focuses the box.
-      compose: async (text: string) => {
-        await Promise.resolve();
-        const box = composer();
-        if (!box) return;
-        box.value = text;
-        box.focus();
-      },
-      get draft() {
-        return composer()?.value || 'my words';
-      },
-      dictating: false,
-    };
+    // An element, as the real chat is: the page listens on it (`can-send-change`).
+    props.chatRef.current = Object.defineProperties(
+      new EventTarget(),
+      Object.getOwnPropertyDescriptors({
+        send: vi.fn(),
+        // As `<civitai-chat>`'s own: after a turn of the event loop, it puts the text in the message
+        // box and focuses the box.
+        compose: async (text: string) => {
+          await Promise.resolve();
+          const box = composer();
+          if (!box) return;
+          box.value = text;
+          box.focus();
+        },
+        get draft() {
+          return composer()?.value || 'my words';
+        },
+        dictating: false,
+        canSend: true,
+      })
+    );
     // The stand-in carries the real `AppAssistantChat`'s flex contract: the composer is pinned to
     // the bottom of the box it is given (the greeting and the thread scroll inside it). So these
     // tests measure the layout's box, not the chat's internals.
     return (
       <div data-testid="chat" className="flex min-h-0 flex-1 flex-col">
-        <div className="min-h-0 flex-1" />
+        <div className="min-h-0 flex-1" data-testid="chat-thread" />
+        {/* The page's content right above the message box, as the chat's `composer-top` slot. */}
+        {props.composerTop ? <div slot="composer-top">{props.composerTop}</div> : null}
         <textarea data-testid="composer" aria-label="Message" className="h-14 shrink-0" />
       </div>
     );
@@ -250,6 +258,49 @@ const buttonStartingWith = (text: string) =>
     b.textContent?.startsWith(text)
   );
 
+const dockToggle = () => document.querySelector<HTMLElement>('[data-testid="docked-chat-toggle"]');
+/** What a tap at `point` lands on, in the pane it belongs to (the chat's pane, or the element). */
+function hits({ x, y }: { x: number; y: number }) {
+  const el = document.elementFromPoint(x, y);
+  return el?.closest('[data-testid="app-assistant-chat-pane"]') ?? el;
+}
+/** A point across the middle of `rect`, `down` of the way from its top. */
+const pointIn = (rect: ReturnType<typeof box>, down: number) => ({
+  x: rect.left + rect.width / 2,
+  y: rect.top + rect.height * down,
+});
+/** Lets the dock re-measure and its clip finish moving (160 ms). */
+async function settleDock() {
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  await nextLayout();
+}
+
+/**
+ * The Preview tab on the narrow layout: the preview, and under it the chat docked collapsed, its bar
+ * and message box on screen and taking taps, the preview ending above the bar, so none of it is under
+ * the chat, and the chat taking no taps above its bar.
+ */
+function expectDockedUnderPreview() {
+  expect(shown(pane('preview'))).toBe(true);
+  expect(shown(pane('chat'))).toBe(true);
+  expect(pane('chat')!.getAttribute('data-docked')).toBe('collapsed');
+  const toggle = dockToggle()!;
+  const composer = document.querySelector<HTMLElement>('[data-testid="composer"]')!;
+  const bar = box(toggle);
+  expect(bar.height).toBeGreaterThanOrEqual(44);
+  expect(
+    document.elementFromPoint(bar.left + bar.width / 2, bar.top + bar.height / 2)?.closest('button')
+  ).toBe(toggle);
+  const c = box(composer);
+  expect(document.elementFromPoint(c.left + c.width / 2, c.top + c.height / 2)).toBe(composer);
+  expect(box(pane('preview')!).bottom).toBeLessThanOrEqual(bar.top);
+  const chat = box(pane('chat')!);
+  expect(chat.bottom - bar.top, 'collapsed, the chat is its bar and message box').toBeLessThan(
+    chat.height * 0.75
+  );
+  expect(hits({ x: bar.left + bar.width / 2, y: bar.top - 8 })).not.toBe(pane('chat'));
+}
+
 /** Both panes, wherever shown, have height and end inside the window. */
 function expectPanesOnScreen(viewport: { height: number }) {
   for (const el of [pane('chat'), pane('preview')]) {
@@ -327,32 +378,73 @@ describe.each(NARROW)('App Assistant at $width px (narrow)', (viewport) => {
     expect(box(pane('chat')!).width).toBe(box(pane('chat')!.parentElement!).width);
   });
 
-  test('a started preview brings the switch on Preview; Chat and Preview then switch, one pane at a time, on 44 px targets', async () => {
+  test('a started preview brings the switch on Preview; Chat shows the chat alone, Preview the preview with the chat docked, on 44 px targets', async () => {
     await mount(viewport);
     await createApp();
     await startPreview();
     expect(shown(tabs())).toBe(true);
-    expect(shown(pane('chat'))).toBe(false);
-    expect(shown(pane('preview'))).toBe(true);
+    expectDockedUnderPreview();
 
     clickTab('Chat');
     await nextLayout();
     expect(shown(pane('chat'))).toBe(true);
     expect(shown(pane('preview'))).toBe(false);
+    expect(dockToggle()).toBeNull();
+    // The whole chat again, top to bottom of its pane.
+    expect(hits(pointIn(box(pane('chat')!), 0.05))).toBe(pane('chat'));
 
     clickTab('Preview');
     await nextLayout();
-    expect(shown(pane('chat'))).toBe(false);
-    expect(shown(pane('preview'))).toBe(true);
+    expectDockedUnderPreview();
 
     expectPanesOnScreen(viewport);
     expectTapTargets(
       [
         ...document.querySelectorAll<HTMLElement>('.mantine-SegmentedControl-label'),
         document.querySelector<HTMLElement>('[aria-label^="Switch app"]'),
+        dockToggle(),
       ],
-      3
+      4
     );
+  });
+
+  test('🔴 opened, the docked chat takes about half the screen over the preview, which keeps its size', async () => {
+    await mount(viewport);
+    await createApp();
+    await startPreview();
+    expectDockedUnderPreview();
+    const preview = box(pane('preview')!);
+    const above = pointIn(box(pane('chat')!), 0.1);
+    expect(hits(above), 'collapsed, the preview takes taps above the bar').not.toBe(pane('chat'));
+
+    dockToggle()!.click();
+    await settleDock();
+    const chat = box(pane('chat')!);
+    expect(chat.height).toBeGreaterThanOrEqual(Math.floor(viewport.height * 0.3));
+    expect(chat.height).toBeLessThanOrEqual(Math.ceil(viewport.height * 0.5));
+    expect(chat.bottom).toBeLessThanOrEqual(viewport.height);
+    expect(hits(above), 'opened, the chat takes taps over the preview').toBe(pane('chat'));
+    expect(box(pane('preview')!)).toEqual(preview);
+
+    dockToggle()!.click();
+    await settleDock();
+    expect(hits(above)).not.toBe(pane('chat'));
+    expectDockedUnderPreview();
+  });
+
+  test('🔴 as the message box grows, the bar moves up with it and the preview ends above it', async () => {
+    await mount(viewport);
+    await createApp();
+    await startPreview();
+    expectDockedUnderPreview();
+    const before = box(dockToggle()!).top;
+    const composer = document.querySelector<HTMLTextAreaElement>('[data-testid="composer"]')!;
+    // Three lines typed: the box grows, as the real one does.
+    composer.style.height = '7.5rem';
+    composer.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true }));
+    await settleDock();
+    expect(box(dockToggle()!).top).toBeLessThan(before - 40);
+    expectDockedUnderPreview();
   });
 
   test('the app switcher and its list are 44 px targets', async () => {
@@ -401,6 +493,9 @@ describe.each(WIDE)('App Assistant at $width px (wide)', (viewport) => {
   /** The chat takes 5/12 of the row and the preview the rest, both on screen. */
   function expectSideBySide() {
     expect(shown(tabs())).toBe(false);
+    // No docked bar: the chat is beside the preview, whole.
+    expect(dockToggle()).toBeNull();
+    expect(pane('chat')!.hasAttribute('data-docked')).toBe(false);
     expect(shown(pane('chat'))).toBe(true);
     expect(shown(pane('preview'))).toBe(true);
     const row = box(pane('chat')!.parentElement!);
@@ -465,12 +560,15 @@ describe.each([
       ];
       // The site's own theme, whose popovers render in place (no portal), as on civitai.com.
       await renderAtViewport(
-        <MantineThemeProvider theme={siteTheme}>
-          <>
-            <AppAssistantWorkspace canPreview sandboxUrl={BASE} />
-            <DialogProvider />
-          </>
-        </MantineThemeProvider>,
+        // A viewer, as on the page: the workspace reads the session (the listing upload's hook).
+        <FixedSessionProvider user={{ id: 7, username: 'Zacx', isModerator: false }}>
+          <MantineThemeProvider theme={siteTheme}>
+            <>
+              <AppAssistantWorkspace canPreview sandboxUrl={BASE} />
+              <DialogProvider />
+            </>
+          </MantineThemeProvider>
+        </FixedSessionProvider>,
         viewport
       );
       await vi.waitFor(() =>
@@ -900,11 +998,12 @@ describe('/apps/build at 640 x 360 (a phone in landscape), on the Preview tab', 
 });
 
 /**
- * 🔴 "TELL THE ASSISTANT" ON A PHONE: the message box is on the Chat tab, so telling the assistant
- * from the Preview tab must show that tab, with the activity in the box and the box focused.
+ * 🔴 "TELL THE ASSISTANT" ON A PHONE: the message box is docked under the preview, so telling the
+ * assistant from the Preview tab keeps the user on the preview, with the activity in the docked box
+ * and the box focused.
  */
 describe('/apps/build at 360 x 740 (phone): Tell the assistant from the Preview tab', () => {
-  test('selects the Chat tab, puts the activity in the message box and focuses it', async () => {
+  test('stays on Preview, puts the activity in the docked message box and focuses it', async () => {
     const viewport = { width: 360, height: 740 };
     await mountPage(viewport);
     await startPagePreview();
@@ -920,6 +1019,11 @@ describe('/apps/build at 360 x 740 (phone): Tell the assistant from the Preview 
       expect(button?.disabled).toBe(false);
       return button!;
     });
+    // Pressed where it shows: the docked chat is not over it.
+    const at = box(tell);
+    expect(
+      document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2)?.closest('button')
+    ).toBe(tell);
     tell.click();
 
     const composer = document.querySelector<HTMLTextAreaElement>('[data-testid="composer"]')!;
@@ -927,9 +1031,9 @@ describe('/apps/build at 360 x 740 (phone): Tell the assistant from the Preview 
     const checked = document.querySelector<HTMLInputElement>(
       '.mantine-SegmentedControl-root input:checked'
     );
-    expect(checked?.value, 'the Chat tab is not selected').toBe('chat');
-    expect(shown(pane('chat'))).toBe(true);
-    expect(shown(pane('preview'))).toBe(false);
+    expect(checked?.value, 'the user was moved off the preview').toBe('preview');
+    expect(shown(pane('preview'))).toBe(true);
+    expect(pane('chat')!.getAttribute('data-docked')).toBe('collapsed');
     // Past Mantine's 10ms focus return, with room to spare: focus stays in the message box.
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(document.activeElement, 'the message box does not have focus').toBe(composer);

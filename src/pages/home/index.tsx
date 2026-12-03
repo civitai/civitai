@@ -1,8 +1,9 @@
 import { Box, Button, Group, Text, Title } from '@mantine/core';
+import { Announcements } from '~/components/Announcements/Announcements';
 import { Popover } from '~/components/MantineOverlays';
 import { IconArrowRight, IconInfoCircle } from '@tabler/icons-react';
 import React, { useEffect, useState } from 'react';
-import { AdUnitTop } from '~/components/Ads/AdUnit';
+import { AdBanner } from '~/components/Ads/AdPlacements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { BrowsingLevelProvider } from '~/components/BrowsingLevel/BrowsingLevelProvider';
@@ -118,7 +119,7 @@ export function Home() {
                       blockIndex={i}
                     />
                   )}
-                  {showAds && <AdUnitTop className="py-3" />}
+                  {showAds && <AdBanner />}
                 </React.Fragment>
               );
             })}
@@ -258,7 +259,7 @@ export function Home() {
 }
 
 export default Page(Home, {
-  announcements: true,
+  announcements: <Announcements className="mb-3" />,
   InnerLayout: FeedLayout,
   browsingLevel: publicBrowsingLevelsFlag,
 });

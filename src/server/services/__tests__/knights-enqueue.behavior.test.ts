@@ -519,6 +519,18 @@ describe('enqueueKnightsItems', () => {
     expect((await items()).map((i) => i.imageId)).toEqual([4]);
   });
 
+  // Priority 0 is the restricted-review tier, served before 1-3 (docs/features/knights-sources.md).
+  it('stores priority 0, which only the restricted-review intake sends', async () => {
+    const outcomes = await enqueueKnightsItems(
+      db,
+      { source: 'restricted-review', questionKey: Q, items: [{ imageId: 1, priority: 0 }] },
+      NOW
+    );
+
+    expect(outcomes).toMatchObject([{ imageId: 1, outcome: 'enqueued' }]);
+    expect(await items()).toMatchObject([{ imageId: 1, priority: 0 }]);
+  });
+
   it('refuses every item of a question that is missing or switched off', async () => {
     await pg.query(
       `INSERT INTO "KnightsQuestion" ("key","kind","prompt","options","active") VALUES ('off.q','choice','p','[]'::jsonb,false)`

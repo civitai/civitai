@@ -487,6 +487,10 @@ const deleted = (text: string) =>
   [...text.matchAll(/^event: delete\n(?:id:.*\n)?data: (.*)$/gm)].map(
     (m) => (JSON.parse(m[1]) as { urn: string }).urn
   );
+const upserted = (text: string) =>
+  [...text.matchAll(/^event: upsert\n(?:id:.*\n)?data: (.*)$/gm)].map(
+    (m) => (JSON.parse(m[1]) as { entity: { urn: string; schemas: string[] } }).entity
+  );
 
 describe('🔴 the catalog’s app and release streams carry an app only to a token that may read its rating', () => {
   it.each([
@@ -533,9 +537,19 @@ describe('🔴 the catalog’s app and release streams carry an app only to a to
     const port = await httpServer(source({ rating: 'x' }).adapter);
     const anon = await get(port, q(SERVICES));
     const x = await get(port, q(SERVICES), bearer('x-token'));
-    expect(events(anon.text)).toEqual(['upsert', 'live']);
-    expect(anon.text).toContain('urn:apps.civitai.com:runtime/iframe@1');
+    // The runtime record and the site's app API services: none belongs to an app.
     expect(events(x.text)).toEqual(events(anon.text));
+    expect(events(anon.text).at(-1)).toBe('live');
+    const entities = upserted(anon.text);
+    expect(entities.length).toBeGreaterThan(0);
+    expect(entities.length).toBe(events(anon.text).length - 1);
+    for (const { urn, schemas } of entities) {
+      expect(schemas).toEqual([SERVICES]);
+      expect(urn).toMatch(/^urn:apps\.civitai\.com:(service|runtime)\/[a-z0-9-]+@\d+$/);
+    }
+    const urns = entities.map((e) => e.urn);
+    expect(urns).toContain('urn:apps.civitai.com:runtime/iframe@1');
+    expect(urns).toContain('urn:apps.civitai.com:service/app-storage@1');
   });
 
   it.each([

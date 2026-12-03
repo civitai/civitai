@@ -4,6 +4,7 @@ import { freshPglite } from '../../../test/pglite';
 import {
   DEFERRED_BLOCK_EFFECT_TABLE_SQL,
   SET_ASIDE_TABLE_SQL,
+  TEXT_SCAN_HOLD_TABLE_SQL,
 } from '../../../test/held-image-tables';
 import { Kysely } from 'kysely';
 import { REDIS_KEYS } from '@civitai/redis';
@@ -89,6 +90,7 @@ CREATE TABLE "Image" (
   "modelRestricted" BOOLEAN NOT NULL DEFAULT FALSE
 );
 ${SET_ASIDE_TABLE_SQL}
+${TEXT_SCAN_HOLD_TABLE_SQL}
 ${DEFERRED_BLOCK_EFFECT_TABLE_SQL}
 CREATE TABLE "CollectionItem" ("imageId" INTEGER);
 CREATE TABLE "CsamReport" (
@@ -221,6 +223,19 @@ describe('moderator writes to an image that is a profile picture', () => {
 
     expect((await ownerRow()).image).toBe('https://cdn.example/avatar-key/width=96');
     expect(bustedKeys()).toContain(`${REDIS_KEYS.USER.SESSION}:${AVATAR_OWNER}`);
+  });
+
+  // 🔴 An app still on the previous key version reads it until it is released
+  // (REDIS_KEYS.CACHES.PROFILE_PICTURES_PREVIOUS).
+  it('🔴 a re-rate evicts the cached profile picture under both key versions', async () => {
+    await updateImageNsfwLevel({ csamReview: true, id: AVATAR_ID, nsfwLevel: 16, userId: 1 });
+
+    expect(bustedKeys()).toEqual(
+      expect.arrayContaining([
+        avatarKey,
+        `${REDIS_KEYS.CACHES.PROFILE_PICTURES_PREVIOUS}:${AVATAR_OWNER}`,
+      ])
+    );
   });
 
   it('a re-rate of an image that is nobody’s picture evicts no session', async () => {

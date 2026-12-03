@@ -37,3 +37,10 @@ export const APP_ACCESS_REQUESTS_REVIEW_HREF = '/apps/review?tab=access-requests
  * needed). Linked from outside the site (the CLI README), so the name is a public contract: keep it.
  */
 export const REQUEST_ACCESS_PARAM = 'request-access';
+
+/**
+ * `/apps/build?request-access=1&returnTo=<path>`: where an instant approval sends the viewer. Set by
+ * the `/apps` pages that send a viewer without store access to Request access
+ * (`resolveStorePageGate`), and read only through `safeAppsReturnTo`.
+ */
+export const REQUEST_ACCESS_RETURN_TO_PARAM = 'returnTo';

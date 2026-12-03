@@ -58,7 +58,9 @@ const searchDecorationGate = middleware(async ({ ctx, input, next }) => {
   const { entityType } = input as GetSearchEventDecorationsInput;
   const decorationEvents = await getVisibleDecorationEvents(entityType, eventViewerOf(ctx));
   if (!ctx.cache) return next({ ctx: { decorationEvents } });
-  if (await isEveryonesDecorationAnswer(entityType, decorationEvents, ctx.user)) {
+  if (
+    await isEveryonesDecorationAnswer(entityType, decorationEvents, ctx.user && eventViewerOf(ctx))
+  ) {
     const result = await next({ ctx: { decorationEvents } });
     ctx.cache.staleWhileRevalidate = 0;
     return result;

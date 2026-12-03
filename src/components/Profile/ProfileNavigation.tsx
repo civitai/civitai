@@ -10,6 +10,7 @@ import {
   IconFolder,
   IconId,
   IconLayoutList,
+  IconMusic,
   IconPencilMinus,
   IconPhoto,
   IconSettings,
@@ -22,7 +23,7 @@ import { useRouter } from 'next/router';
 import { useProfileAchievements } from '~/components/CreatorJourney/useProfileAchievements';
 import { openDialog } from '~/components/Dialog/openDialog';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
-import { canShowProfileAppsTab } from '~/components/Profile/profile-apps-tab';
+import { canOpenProfileApps, canShowProfileAppsTab } from '~/components/Profile/profile-apps-tab';
 import {
   applyHiddenProfileTabs,
   isProfileHideableTab,
@@ -63,6 +64,13 @@ export const ProfileNavigation = ({ username }: ProfileNavigationProps) => {
   } = trpc.userProfile.overview.useQuery({ username });
   const { data: user, isLoading: userLoading } = trpc.userProfile.get.useQuery({ username });
   const { count: achievementCount } = useProfileAchievements(user?.id);
+  // The Apps tab shows only on a profile with an app this viewer could find in the store. The
+  // count is the listing page's track-record read (cached server-side, shared React Query key),
+  // and it is asked only when the tab could show at all: store access and an unbanned profile.
+  const { data: appsTrackRecord } = trpc.appListings.getDeveloperTrackRecord.useQuery(
+    { userId: user?.id ?? 0 },
+    { enabled: !!user?.id && canOpenProfileApps(features, user) }
+  );
 
   // A folder's own page sits under the Folders tab.
   const activePath = router.pathname.includes('/folders')
@@ -112,6 +120,12 @@ export const ProfileNavigation = ({ username }: ProfileNavigationProps) => {
       count: userOverview?.videoCount ?? 0,
       disabled: !!user?.bannedAt,
     },
+    music: {
+      url: `${baseUrl}/music`,
+      icon: (props) => <IconMusic {...props} />,
+      count: userOverview?.audioCount ?? 0,
+      disabled: !features.music || !!user?.bannedAt,
+    },
     '3d-models': {
       url: `${baseUrl}/3d-models`,
       icon: (props) => <IconCube {...props} />,
@@ -140,8 +154,9 @@ export const ProfileNavigation = ({ username }: ProfileNavigationProps) => {
       url: `${baseUrl}/apps`,
       icon: (props) => <IconApps {...props} />,
       label: 'Apps',
-      // No count: the store-visible set depends on the viewer, so there is no one number.
-      disabled: !canShowProfileAppsTab(features, user),
+      // Only on a profile with an app this viewer could find in the store. No count is rendered:
+      // the store-visible set depends on the viewer.
+      disabled: !canShowProfileAppsTab(features, user, appsTrackRecord?.appCount),
     },
     achievements: {
       url: `${baseUrl}/achievements`,

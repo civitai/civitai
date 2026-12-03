@@ -301,7 +301,7 @@ image(8007, 7007);
 image(8008, 7009, { minor: true });
 image(8009, 7010, {
   type: 'video',
-  metadata: { width: 1280, height: 720, duration: 45, thumbnailId: 8909 },
+  metadata: { width: 1280, height: 720, duration: 75, thumbnailId: 8909 },
 });
 // Three videos whose cached thumbnails are not servable: one marked under a block that refuses its
 // owner the media, one cached before either field existed, one marked under a hold that leaves its
@@ -616,6 +616,15 @@ const IMAGE_TAGS = {
 };
 // TagsOnImageVote rows: what the handler merges as `vote` for a signed-in viewer. 1003's vote on 8007
 // names a tag 8007 does not carry; 1001's are another viewer's.
+// ImageEngagement rows (`hidden`: dbRead.imageEngagement.findMany({ where: { userId, type: 'Hide' } })):
+// the viewer 1003's Hide of two images, a Favorite (not a hide), and another user's Hide.
+const IMAGE_ENGAGEMENTS = [
+  { userId: 1003, imageId: 8007, type: 'Hide' },
+  { userId: 1003, imageId: 8004, type: 'Hide' },
+  { userId: 1003, imageId: 8001, type: 'Favorite' },
+  { userId: 1002, imageId: 8003, type: 'Hide' },
+];
+
 const TAG_VOTES = [
   { imageId: 8001, tagId: 531, userId: 1003, vote: 1 },
   { imageId: 8001, tagId: 532, userId: 1003, vote: -1 },
@@ -658,7 +667,7 @@ const K = {
   basic: 'packed:caches:basic-users',
   userCosmetics: 'packed:caches:user-cosmetics',
   cosmetics: 'packed:caches:cosmetics2',
-  profile: 'packed:caches:profile-pictures:v4',
+  profile: 'packed:caches:profile-pictures:v5',
   frames: 'packed:caches:cosmetics2:Image',
   events: 'packed:caches:cosmetics2:event:v2:Image',
   thumbs: 'packed:caches:thumbnails',
@@ -766,6 +775,7 @@ class Trace {
     this.systemPostReads = new Set(); // versions whose system-user post Node looked up (hasSystemPosts)
     this.newCreatorBoards = undefined; // a fixture's own board entries (spec.newCreatorBoards), by board id
     this.hubIds = new Set(); // hubs a request reads (`hubId`): their rows and sources are in the tables
+    this.hiddenRead = false; // the viewer's Hide engagements were read (`hidden`, signed in)
   }
 }
 let T; // the fixture being traced
@@ -1109,6 +1119,8 @@ function mapSearchInputToFeedQuery(input, mode, caller) {
   if (present(input.modelVersionId)) versionIds = [Number(input.modelVersionId)];
   else if (present(input.modelId)) return skip('modelId');
   const userId = present(input.userId) ? Number(input.userId) : undefined;
+  const visibility = input.notPublished === true ? 'unpublished' : input.scheduled === true ? 'scheduled' : undefined;
+  if (visibility && !userId) return skip(`flag:${visibility}:no-user`);
   let offset = 0;
   let before;
   const cursor = input.cursor;
@@ -1124,7 +1136,14 @@ function mapSearchInputToFeedQuery(input, mode, caller) {
   else if (cursor) return skip('cursor:unparsed');
   if (typeof input.offset === 'number' && input.offset > 0) offset = Math.max(offset, input.offset);
   if (offset > 20_000) return skip('offset>20000');
-  const keyset = feedCursor;
+  // A jump is the feed's own keyset cursor placed at the month edge (resolveJumpTo).
+  let keyset = feedCursor;
+  const jump = resolveJumpTo({ jumpTo: input.jumpTo, sort: input.sort, userId });
+  if (jump && !feedCursor) {
+    if (mode !== 'primary') return skip('jumpTo:shadow');
+    if (offset) return skip('jumpTo:offset');
+    keyset = jump.direction === 'before' ? `${jump.endMs - 1}|2147483647` : `${jump.startMs}|0`;
+  }
 
   const params = new URLSearchParams();
   params.set('levels', levels.join(','));
@@ -1156,6 +1175,7 @@ function mapSearchInputToFeedQuery(input, mode, caller) {
   if (techniques.length) params.set('techniques', techniques.join(','));
   if (postIds.length) params.set('postIds', [...new Set(postIds)].join(','));
   if (present(input.model3dId)) params.set('model3dIds', String(input.model3dId));
+  if (visibility) params.set('visibility', visibility);
   params.set('sort', sort);
   const days = PERIOD_DAYS[period];
   if (days) params.set('periodDays', String(days));
@@ -1165,6 +1185,16 @@ function mapSearchInputToFeedQuery(input, mode, caller) {
   else if (offset) params.set('offset', String(offset));
   if (before && sort === 'newest') params.set('before', String(before));
   return { ok: true, query: params.toString() };
+}
+
+/** resolveJumpTo / jumpToMonthBounds (src/shared/utils/jump-to-month.ts). */
+function resolveJumpTo({ jumpTo, sort, userId }) {
+  if (!jumpTo || !userId || (sort !== 'Newest' && sort !== 'Oldest')) return undefined;
+  const m = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(jumpTo);
+  if (!m) throw new Error(`Invalid jump-to month: ${jumpTo}`);
+  const startMs = Date.UTC(Number(m[1]), Number(m[2]) - 1, 1);
+  const endMs = Date.UTC(Number(m[1]), Number(m[2]), 1);
+  return sort === 'Oldest' ? { direction: 'after', startMs, endMs } : { direction: 'before', startMs, endMs };
 }
 
 /** fetchFeedPrimary: the fixture's answer for this exact query. */
@@ -1243,6 +1273,7 @@ function imageSql(q) {
   if (q.baseModels?.length) T.baseModelsRead = true;
   const isModerator = !!q.user?.isModerator;
   const userId = q.user?.id;
+  if (resolveJumpTo({ jumpTo: q.jumpTo, sort: q.sort, userId: q.userId })) throw new Error('a jump on the Postgres page is not modelled');
   // getAllImagesUncaptured's prefetch: `userId && followed ? getUserFollows(userId) : undefined`, and
   // the clause only for a non-empty list.
   const follows = userId && q.followed ? getUserFollows(userId) : undefined;
@@ -1299,9 +1330,16 @@ function imageSql(q) {
     const p = POSTS[i.postId];
     if (without !== 'ids' && q.ids?.length && !q.ids.includes(i.id)) return false;
     if (q.types?.length && !q.types.includes(i.type)) return false;
-    // `(p."publishedAt" < now())`: the owner's scheduled carve-out needs `scheduled` (and no
-    // `publishedOnly`), which no fixture sends, so `publishedOnly` changes nothing here.
-    if (!(p.publishedAt < NOW)) return false;
+    if (without !== 'hidden' && q.hiddenImageIds && !q.hiddenImageIds.includes(i.id)) return false;
+    // The publish clause: `notPublished` a moderator or the creator's own scope may ask for is
+    // `p."publishedAt" IS NULL`; a signed-in viewer's `scheduled` (without `publishedOnly`) adds their
+    // own scheduled posts; anything else `(p."publishedAt" < now())`. (`pending` is not mirrored here:
+    // its fixtures hold only published posts.)
+    if (q.notPublished && (isModerator || (!!userId && !!q.userId && q.userId === userId))) {
+      if (p.publishedAt != null) return false;
+    } else if (userId && !q.publishedOnly && q.scheduled) {
+      if (!(p.publishedAt < NOW || (p.userId === userId && p.publishedAt > NOW))) return false;
+    } else if (!(p.publishedAt < NOW)) return false;
     if (!isModerator) {
       if (!((i.availability !== 'Private' && i.ingestion !== 'Blocked') || p.userId === userId)) return false;
       // blockedMediaListConditions({ userId: ownerId }) (src/server/common/image-visibility.ts): an
@@ -1392,7 +1430,8 @@ function imageSql(q) {
     ['newCreators', !!board],
     ['reactions', reactionsOn],
     ['prioritized', prioritized && !iifOrder],
-    ['imageId', !!q.imageId && T.v1Candidates],
+    ['imageId', !!q.imageId && (T.v1Candidates || T.imageIdCandidates)],
+    ['hidden', !!q.hiddenImageIds],
     ['model', !prioritized && !q.modelVersionId && !!q.modelId && T.v1Candidates],
     ['requiringMeta', !!q.requiringMeta],
     ['metaGates', !!q.requiringMeta],
@@ -1482,6 +1521,14 @@ function getAllImagesUncaptured(input) {
   const viewer = { id: input.user?.id, username: input.user?.username, isModerator: input.user?.isModerator };
   if (enforceBlockedBrowsingTags(input, viewer).emptyResult) return { nextCursor: undefined, items: [] };
   applyHideChallengesExclusion(input);
+  // `hidden`: the viewer's Hide engagements (signed out, a 401); none is an empty page.
+  if (input.hidden) {
+    if (!input.user?.id) throw new NodeError(401, 'hidden');
+    T.hiddenRead = true;
+    const hiddenIds = IMAGE_ENGAGEMENTS.filter((e) => e.userId === input.user.id && e.type === 'Hide').map((e) => e.imageId);
+    if (!hiddenIds.length) return { items: [], nextCursor: undefined };
+    input.hiddenImageIds = hiddenIds;
+  }
   if (input.username && !input.userId) {
     // dbRead, then dbWrite; an unknown name is a 404 (the fixtures name known users only).
     const u = Object.values(USERS).find((x) => x.username === input.username);
@@ -1517,6 +1564,12 @@ function getAllImagesUncaptured(input) {
       }, {})
     : undefined;
   const tagIdsVar = include.includes('tagIds') ? cacheFetch(K.tagIds, ids) : undefined;
+  // getMetaForImages ('metaSelect'): imageMetaCache.fetch, the whole fetched value per image.
+  let imageMeta;
+  if (include.includes('metaSelect') && ids.length > 0) {
+    T.metaRead = true;
+    imageMeta = cacheFetch(K.meta, ids, { lookup: lookupImageMeta, idKey: 'id', ttl: 5 * HOUR });
+  }
   // getImageTagsForImages: imageTagsCache.fetch, each tag `{...tag, imageId, id: tagId, type: tagType,
   // nsfwLevel: tagNsfwLevel, name: tagName}`, flattened in image order.
   let tagsVar;
@@ -1611,7 +1664,7 @@ function getAllImagesUncaptured(input) {
     return {
       ...i,
       model3dId: null,
-      meta: null,
+      meta: imageMeta?.[i.id] ?? null,
       // ...feedThumbnailFields(...): `nsfwLevel` overrides in place, `thumbnailUrl` is added here. The
       // creator gets a block-marked thumbnail only where `ownerMediaAllowed` is true (an entry cached
       // without the field counts as false).
@@ -2342,8 +2395,10 @@ const isScopedImageFeed = (input) =>
 
 /** requiresImageDbPath (src/server/schema/image.schema.ts), for the inputs these fixtures send. */
 const requiresImageDbPath = (input) =>
+  !!input.hidden ||
   // The feed service has no filter for images blocked until their metadata is verified.
   (!!input.requiringMeta && !!input.userId) ||
+  !!input.imageId ||
   !!input.postId ||
   !!input.postIds?.length ||
   !!input.collectionId ||
@@ -2448,7 +2503,9 @@ function runInfinite(spec) {
   const isAuthorized = !!user || (crawler && canViewNsfw);
   const cap = !isAuthorized ? publicBrowsingLevelsFlag : !canViewNsfw ? sfwBrowsingLevelsFlag : undefined;
   // zod strips the keys getInfiniteImagesSchema lacks (the legacy clients' `useIndex` and `search`).
-  const { useIndex: _useIndex, search: _search, ...raw } = structuredClone(spec.input);
+  // And any key a fixture sends outside the schema (`spec.unknownKeys`).
+  const { useIndex: _useIndex, search: _search, ...stripped } = structuredClone(spec.input);
+  const raw = Object.fromEntries(Object.entries(stripped).filter(([k]) => !(spec.unknownKeys ?? []).includes(k)));
   if (cap !== undefined) raw.browsingLevel = ((raw.browsingLevel ?? 0) & cap) || cap;
   const input = {
     browsingLevel: allBrowsingLevelsFlag,
@@ -2460,6 +2517,8 @@ function runInfinite(spec) {
     include: ['cosmetics'],
     ...raw,
   };
+  // getInfiniteImagesSchema's transform: a true `withTags` adds 'tags' to `include` (after its default).
+  if (input.withTags && !input.include.includes('tags')) input.include = [...input.include, 'tags'];
   const features = { imageIndexFeed: spec.nodeFlags.imageIndexFeed, userHubs: !!spec.nodeFlags.userHubs };
   // createContext's policy (cacheable without a session and without a verified crawler), lowered by
   // noEdgeCacheWhen when the answer depends on the viewer.
@@ -2500,7 +2559,7 @@ const getStillUrl = (src, options) => getEdgeUrl(src, { ...options, original: fa
 function getSkipValue({ type, metadata }) {
   if (!metadata || typeof metadata.height !== 'number' || typeof metadata.width !== 'number') return undefined;
   if (type !== 'video' || !metadata.duration) return undefined;
-  return metadata.duration > 30 ? metadata.thumbnailFrame ?? 4 : undefined;
+  return metadata.duration > 60 ? metadata.thumbnailFrame ?? 4 : undefined;
 }
 function getPublicVideoThumbnail({ image, customThumbnail, browsingLevel }) {
   if (image.type !== 'video') return null;
@@ -3802,6 +3861,25 @@ const INFINITE = [
     input: { collectionId: 9102, sort: 'Newest', browsingLevel: 31, limit: 10 },
   },
   {
+    name: 'include-meta-select-served',
+    description: 'FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT on: `include` holding `metaSelect` on a post (7001): each image’s `meta` is imageMetaCache.fetch’s whole value, `{ id, meta }` less cachedAt (8001 compressed, 8002 written before compression).',
+    goConfig: { serveIncludeMetaSelect: true },
+    viewer: null,
+    host: HOST.blue,
+    input: { postId: 7001, browsingLevel: 31, limit: 5, include: ['cosmetics', 'metaSelect'] },
+    replies: {},
+  },
+  {
+    name: 'include-meta-select-cold-lookup',
+    description: 'FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT on: a cold image-meta key (8001) is looked up on the database, `{ id, meta }`, beside a cached one (8002).',
+    goConfig: { serveIncludeMetaSelect: true },
+    viewer: 1003,
+    host: HOST.blue,
+    input: { postId: 7001, browsingLevel: 31, limit: 5, include: ['cosmetics', 'metaSelect'] },
+    replies: {},
+    cold: ['packed:caches:image-meta:8001'],
+  },
+  {
     name: 'collection-private-other-viewer',
     description: 'A private collection (9102) read by 1003, whose contributor row holds no VIEW: no read, Node’s empty page; no page query.',
     viewer: 1003,
@@ -3821,6 +3899,118 @@ const INFINITE = [
     viewer: null,
     host: HOST.green,
     input: { collectionId: 88, browsingLevel: 1, limit: 10 },
+  },
+  // The input ports of FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED / _SCHEDULED / _JUMP_TO /
+  // _INCLUDE_BASE_MODEL / _HIDDEN / _IMAGE_ID / _UNKNOWN_KEY.
+  {
+    name: 'not-published-signed-out-creator',
+    description: '`notPublished` beside a creator signed out: the mapper sends visibility=unpublished; the hydrate may not ask for drafts (canRequestUnpublished), so it keeps the publish clause and answers the published rows the feed named.',
+    goConfig: { serveNotPublished: true },
+    viewer: null,
+    host: HOST.green,
+    input: { userId: 1001, notPublished: true, sort: 'Newest', browsingLevel: 1, limit: 3 },
+    replies: {
+      'levels=1&excludedTags=9901&userIds=1001&excludePoi=1&visibility=unpublished&sort=newest&limit=3': { body: { items: [8007, 8004, 8001] } },
+    },
+  },
+  {
+    name: 'scheduled-signed-out-creator',
+    description: '`scheduled` beside a creator signed out: the mapper sends visibility=scheduled; signed out there is no owner carve-out, so the hydrate keeps the strict publish clause.',
+    goConfig: { serveScheduled: true },
+    viewer: null,
+    host: HOST.green,
+    input: { userId: 1001, scheduled: true, sort: 'Newest', browsingLevel: 1, limit: 3 },
+    replies: {
+      'levels=1&excludedTags=9901&userIds=1001&excludePoi=1&visibility=scheduled&sort=newest&limit=3': { body: { items: [8007, 8001] } },
+    },
+  },
+  {
+    name: 'jump-to-creator-newest',
+    description: '`jumpTo` on a creator\u2019s Newest feed: the feed\u2019s keyset cursor at the end of the month (end - 1 | MAX_FEED_ID); the hydrate drops the jump.',
+    goConfig: { serveJumpTo: true },
+    viewer: null,
+    host: HOST.green,
+    input: { userId: 1001, jumpTo: '2026-05', sort: 'Newest', browsingLevel: 1, limit: 3 },
+    replies: {
+      'levels=1&excludedTags=9901&userIds=1001&excludePoi=1&sort=newest&limit=3&cursor=1780271999999%7C2147483647': { body: { items: [8007, 8001], ...fc('1717000000000', '8001') } },
+    },
+  },
+  {
+    name: 'include-base-model-global',
+    description: '`includeBaseModel` on the global feed: imageResourcesCache read for the page; each image\u2019s detected and uploader-asserted version ids and the first Checkpoint\u2019s base model.',
+    goConfig: { serveIncludeBaseModel: true },
+    viewer: null,
+    host: HOST.green,
+    input: { includeBaseModel: true, sort: 'Newest', browsingLevel: 1, limit: 2 },
+    replies: {
+      'levels=1&excludedTags=9901&excludePoi=1&sort=newest&limit=2': { body: { items: [8001, 8007] } },
+    },
+  },
+  {
+    name: 'hidden-signed-in',
+    description: '`hidden` signed in: always the Postgres path; only the images the viewer hid (their Hide engagements, not a Favorite, not another user\u2019s hide), Newest.',
+    goConfig: { serveHidden: true },
+    viewer: 1003,
+    host: HOST.blue,
+    input: { hidden: true, sort: 'Newest', browsingLevel: 31, limit: 5 },
+  },
+  {
+    name: 'image-id-signed-out',
+    description: '`imageId` signed out: always the Postgres path, `i.id = <imageId>`, held by its own post\u2019s model.',
+    goConfig: { serveImageId: true },
+    viewer: null,
+    host: HOST.green,
+    input: { imageId: 8001, sort: 'Newest', browsingLevel: 1, limit: 2 },
+  },
+  {
+    name: 'unknown-keys-ignored',
+    description: 'Keys outside getInfiniteImagesSchema (`deleted`, `nsfw`): zod strips them, so the answer is the one without them.',
+    goConfig: { serveUnknownKey: true },
+    viewer: null,
+    host: HOST.green,
+    input: { sort: 'Newest', browsingLevel: 1, limit: 2, deleted: false, nsfw: true },
+    unknownKeys: ['deleted', 'nsfw'],
+    replies: {
+      'levels=1&excludedTags=9901&excludePoi=1&sort=newest&limit=2': { body: { items: [8007, 8006], ...fc('1717000000000', '8006') } },
+    },
+  },
+  // `nextCursor` (FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR): a client echoing the previous page's field.
+  {
+    name: 'next-cursor-ignored',
+    description: 'A `nextCursor` key (outside getInfiniteImagesSchema, a client echoing the previous page’s field): zod strips it, so the answer is the first page without it, whatever it holds.',
+    goConfig: { serveNextCursor: true },
+    viewer: null,
+    host: HOST.green,
+    input: { sort: 'Newest', browsingLevel: 1, limit: 2, nextCursor: 'feed:1717000000000:8006' },
+    unknownKeys: ['nextCursor'],
+    replies: {
+      'levels=1&excludedTags=9901&excludePoi=1&sort=newest&limit=2': { body: { items: [8007, 8006], ...fc('1717000000000', '8006') } },
+    },
+  },
+  // `accept_types` / `deletedUser` (FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS): a client outside this repo.
+  {
+    name: 'client-keys-ignored',
+    description: 'The `accept_types` and `deletedUser` keys (outside getInfiniteImagesSchema, sent by a client outside this repo): zod strips them, so the answer is the first page without them, whatever they hold.',
+    goConfig: { serveClientKeys: true },
+    viewer: null,
+    host: HOST.green,
+    input: { sort: 'Newest', browsingLevel: 1, limit: 2, accept_types: ['image', 'video'], deletedUser: true },
+    unknownKeys: ['accept_types', 'deletedUser'],
+    replies: {
+      'levels=1&excludedTags=9901&excludePoi=1&sort=newest&limit=2': { body: { items: [8007, 8006], ...fc('1717000000000', '8006') } },
+    },
+  },
+  // `withTags` (FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS): the schema's transform adds 'tags' to `include`.
+  {
+    name: 'with-tags-signed-out',
+    description: '`withTags: true` signed out: the schema’s transform adds `tags` to the default `include`, so each image’s votable tags, as `include-tags-signed-out` answers them.',
+    goConfig: { serveWithTags: true },
+    viewer: null,
+    host: HOST.green,
+    input: { withTags: true, sort: 'Most Reactions', period: 'AllTime', browsingLevel: 31, limit: 4 },
+    replies: {
+      'levels=1&excludedTags=9901&excludePoi=1&sort=reactions&limit=4': { body: { items: [8005, 8001, 8003, 8007], ...fc('1718000000000', '8007') } },
+    },
   },
   // `publishedOnly` (FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY): the own-content submit pickers.
   {
@@ -5016,6 +5206,8 @@ function dbTables({ tags = false, meta = false } = {}) {
           collectionItems,
         }
       : {}),
+    // The ImageEngagement rows, only in a fixture whose request read the viewer's hidden images.
+    ...(T.hiddenRead ? { imageEngagements: IMAGE_ENGAGEMENTS } : {}),
     // The UserHub rows (with their source rows) a `hubId` request read, only in such a fixture.
     ...(T.hubIds.size ? { hubs: [...T.hubIds].filter((id) => HUBS[id]).map((id) => HUBS[id]) } : {}),
   };
@@ -5202,6 +5394,9 @@ function emitInfinite() {
     // image.getInfinite's own `ids` (the REST endpoint's legacy ids fixtures predate this, and keep
     // their tables).
     T.idsCandidates = true;
+    // image.getInfinite's own `imageId` (FEED_GO_INFINITE_SERVE_INPUT_IMAGE_ID): the rows its clause
+    // alone decides on are in the tables too.
+    T.imageIdCandidates = true;
     if (spec.fallback) {
       if (spec.viewer) T.packed.set(`${K.session}:${spec.viewer}`, SESSIONS[spec.viewer]);
       // The board entries a fallback fixture's reason is decided on (an expired one).
@@ -5245,7 +5440,7 @@ function emitInfinite() {
         ...(spec.randomSeed !== undefined ? { 'collection:random-seed': { raw: spec.randomSeed } } : {}),
       },
       db: {
-        ...dbTables({ tags: true }),
+        ...dbTables({ tags: true, meta: T.metaRead }),
         usernames: [...T.usernames],
         // The system user's posts on each version Node looked one up for (hasSystemPosts).
         ...(T.systemPostReads.size

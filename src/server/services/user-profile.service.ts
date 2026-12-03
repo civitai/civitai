@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import type { EventViewer } from '~/server/events/event-access';
 import { withoutHiddenEventDecorations } from '~/server/events/event-decoration-access';
@@ -49,7 +50,7 @@ import type { UserMeta } from '~/server/schema/user.schema';
 import { getUserBanDetails } from '~/utils/user-helpers';
 import { publicMemorial } from '~/server/services/memorial.service';
 import { sanitizeProvenance } from '~/server/services/orchestrator/remix-provenance';
-import { pickClientImageColumns } from '~/server/utils/image-columns';
+import { pickClientStillImageColumns } from '~/server/utils/image-columns';
 import {
   assertClientImageUrlsUsable,
   assertClientKeysIssuedToCaller,
@@ -154,10 +155,11 @@ export const getUserWithProfile = async ({
   const readRow = (db: typeof dbRead | typeof dbWrite) =>
     viaKysely
       ? readUserWithProfileAndPictureGateViaKysely(kyselyMatching(db), { id, username })
-      : // No blockedFor on the Prisma read: the servable-profile-picture extension already gated it.
+      : // No gate fields on the Prisma read: the servable-profile-picture extension already gated it.
         readUserWithProfileViaPrisma(db, { id, username }).then((user) => ({
           user,
           pictureBlockedFor: null,
+          pictureNeedsReview: null,
         }));
 
   const ownView =
@@ -182,7 +184,11 @@ export const getUserWithProfile = async ({
     return row;
   };
 
-  const getUser = async ({ user, pictureBlockedFor }: Awaited<ReturnType<typeof readRow>>) => {
+  const getUser = async ({
+    user,
+    pictureBlockedFor,
+    pictureNeedsReview,
+  }: Awaited<ReturnType<typeof readRow>>) => {
     // Becuase this is a view, it might be slow and we prefer to get the stats in a separate query
     // Ideally, using dbRead.
     const stats = await dbRead.userStat.findFirst({
@@ -212,12 +218,16 @@ export const getUserWithProfile = async ({
       if (!sameUser && hidden) return null;
       if (sameUser && !isModerator && !ownerMediaAllowed(coverImage)) return null;
 
-      return {
-        ...coverImage,
-        meta: coverImage.meta as ImageMetaProps | null,
-        metadata: coverImage.metadata as MixedObject,
-        tags: coverImage.tags.map((t) => t.tag),
-      };
+      // The header's review badge moderates from the raw state.
+      return imageForViewer(
+        {
+          ...coverImage,
+          meta: coverImage.meta as ImageMetaProps | null,
+          metadata: coverImage.metadata as MixedObject,
+          tags: coverImage.tags.map((t) => t.tag),
+        },
+        !!isModerator
+      );
     };
 
     const defaultCoverImage = shapeCoverImage(profile?.coverImage ?? null);
@@ -249,21 +259,21 @@ export const getUserWithProfile = async ({
             .map((section) => customShowcaseKey(section.id))
     );
 
+    const profilePicture = canEdit
+      ? await withoutRestrictedPictureFor(
+          sameUser,
+          user.profilePicture ??
+            (viaKysely ? null : await getProfilePictureOfUser(dbWrite, user.id))
+        )
+      : servableProfilePicture(
+          user.profilePicture,
+          pictureNeedsReview,
+          await isPictureModelRestricted(user.profilePicture),
+          pictureBlockedFor
+        );
     return {
       ...user,
-      profilePicture: canEdit
-        ? await withoutRestrictedPictureFor(
-            sameUser,
-            user.profilePicture ??
-              (viaKysely ? null : await getProfilePictureOfUser(dbWrite, user.id))
-          )
-        : // A held picture is already dropped upstream for every viewer.
-          servableProfilePicture(
-            user.profilePicture,
-            null,
-            await isPictureModelRestricted(user.profilePicture),
-            pictureBlockedFor
-          ),
+      profilePicture: profilePicture && imageForViewer(profilePicture, false),
       // Claim keys are owner-only; withheld from every other viewer, moderators included.
       cosmetics: (await withoutHiddenEventDecorations(user.cosmetics, eventViewer)).map((c) => ({
         ...c,
@@ -678,8 +688,9 @@ export const updateUserProfile = async ({
   const newCoverUrls = [coverImage, sfwCoverImage, backgroundImage, sfwBackgroundImage].map(
     (image) => (image && !image.id ? image.url : null)
   );
-  await assertClientImageUrlsUsable({ urls: newCoverUrls, userId });
+  await assertClientImageUrlsUsable({ urls: newCoverUrls, userId, site: 'profile-cover' });
   await assertClientKeysIssuedToCaller({
+    site: 'profile-cover',
     urls: newCoverUrls,
     userId,
     alsoIssuedTo: sessionUserId,
@@ -750,7 +761,7 @@ export const updateUserProfile = async ({
             connectOrCreate: {
               where: { id: image.id ?? -1 },
               create: {
-                ...pickClientImageColumns(image),
+                ...pickClientStillImageColumns(image),
                 meta:
                   (sanitizeProvenance(image?.meta as Record<string, unknown> | null | undefined) as
                     | Prisma.JsonObject

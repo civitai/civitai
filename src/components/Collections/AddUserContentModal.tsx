@@ -37,6 +37,7 @@ import {
   BULK_SAVE_MAX_ITEMS,
   bulkSaveCollectionItemsInput,
 } from '~/server/schema/collection.schema';
+import { CollectionType } from '~/shared/utils/prisma/enums';
 import type { ImageGetInfinite } from '~/types/router';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
@@ -132,6 +133,8 @@ export function AddUserContentModal({ collectionId }: Props) {
       onSuccess: async () => {
         handleClose();
         await queryUtils.image.getInfinite.invalidate();
+        if (collection?.type === CollectionType.Music)
+          await queryUtils.user.getBookmarkedSongs.invalidate();
       },
       onError(error) {
         showErrorNotification({

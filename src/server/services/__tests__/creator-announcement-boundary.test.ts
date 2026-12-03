@@ -1359,3 +1359,58 @@ describe('announcement cover fields and scan state', () => {
     }
   });
 });
+
+// civitai/civitai#11411: a save hands the cover back as the read DTO does.
+describe("a saved announcement's cover", () => {
+  const MODERATOR = 7;
+  const saved = async (
+    needsReview: string,
+    viewer: { userId: number; asOwner?: boolean; asModerator?: boolean }
+  ) => {
+    tx.announcement.create.mockResolvedValue({
+      id: 55,
+      cover: { id: 3, url: 'c', userId: AUTHOR, nsfwLevel: 1, blockedFor: null, needsReview },
+    });
+    return (await upsertCreatorAnnouncement({ ...validInput, ...viewer })).cover;
+  };
+
+  it('reaches its author on a session only as the owner-visible state', async () => {
+    expect(await saved('csam', { userId: AUTHOR, asOwner: true })).toMatchObject({
+      url: 'c',
+      needsReview: 'review',
+    });
+  });
+
+  it('is withheld from its author on a scoped key or app token while held', async () => {
+    expect(await saved('csam', { userId: AUTHOR })).toBeNull();
+  });
+
+  it('reaches a moderator under a minor hold, raw, and never under a csam hold', async () => {
+    const asModerator = { userId: MODERATOR, asModerator: true };
+    expect(await saved('minor', asModerator)).toMatchObject({ url: 'c', needsReview: 'minor' });
+    expect(await saved('csam', asModerator)).toBeNull();
+  });
+
+  it("refuses a moderator another user's image under a csam hold as their cover", async () => {
+    vi.mocked(resolveCoverImageId).mockImplementationOnce(
+      async ({ coverImage, assertOwnership }) => {
+        await assertOwnership!((coverImage as { id: number }).id);
+        return (coverImage as { id: number }).id;
+      }
+    );
+    dbMock.dbRead.image.findUnique.mockResolvedValue({
+      userId: AUTHOR,
+      needsReview: 'csam',
+    } as never);
+    await expect(
+      upsertCreatorAnnouncement({
+        ...validInput,
+        coverImage: { id: 3 } as never,
+        userId: MODERATOR,
+        isModerator: true,
+        asModerator: true,
+      })
+    ).rejects.toThrow('Invalid cover image');
+    expect(tx.announcement.create).not.toHaveBeenCalled();
+  });
+});

@@ -180,3 +180,61 @@ describe('upsertModelVersion — a concurrent edit of the scanned fields', () =>
     expect(mockTx.modelVersion.update).not.toHaveBeenCalled();
   });
 });
+
+describe("upsertModelVersion — a save and the version's availability", () => {
+  const saved = async (stored: { status: string; availability: string }, model = 'Public') => {
+    seed({ ...STORED, ...stored } as never);
+    dbMock.dbWrite.modelVersion.findUniqueOrThrow.mockResolvedValue({
+      id: VERSION_ID,
+      status: stored.status,
+      trainingStatus: null,
+      meta: null,
+      model: { id: MODEL_ID, userId: OWNER_ID, meta: null, availability: model },
+      monetization: null,
+    });
+    await edit({ status: stored.status });
+    return mockTx.modelVersion.update.mock.calls[0][0].data.availability;
+  };
+
+  it('keeps a live version a moderator made Private Private on a Public model', async () => {
+    expect(await saved({ status: ModelStatus.Published, availability: 'Private' })).toBeUndefined();
+  });
+
+  it('keeps a live Unsearchable version Unsearchable on a Public model', async () => {
+    expect(
+      await saved({ status: ModelStatus.Published, availability: 'Unsearchable' })
+    ).toBeUndefined();
+  });
+
+  it('keeps a Private version scheduled for later Private', async () => {
+    expect(await saved({ status: ModelStatus.Scheduled, availability: 'Private' })).toBeUndefined();
+  });
+
+  it('keeps an Unsearchable version scheduled for later Unsearchable', async () => {
+    expect(
+      await saved({ status: ModelStatus.Scheduled, availability: 'Unsearchable' })
+    ).toBeUndefined();
+  });
+
+  it('makes a live Unsearchable version Private when its model is Private', async () => {
+    expect(
+      await saved({ status: ModelStatus.Published, availability: 'Unsearchable' }, 'Private')
+    ).toBe('Private');
+  });
+
+  it('makes a Public version scheduled for later Private when its model is Private', async () => {
+    expect(await saved({ status: ModelStatus.Scheduled, availability: 'Public' }, 'Private')).toBe(
+      'Private'
+    );
+  });
+
+  it("gives a live Public version its model's availability", async () => {
+    expect(
+      await saved({ status: ModelStatus.Published, availability: 'Public' }, 'Unsearchable')
+    ).toBe('Unsearchable');
+  });
+
+  it("gives a draft Private version its model's availability", async () => {
+    expect(await saved({ status: ModelStatus.Draft, availability: 'Private' })).toBe('Public');
+  });
+});

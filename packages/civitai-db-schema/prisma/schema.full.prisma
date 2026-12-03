@@ -1766,6 +1766,9 @@ model ModActivity {
   reviewTier String?
   /// Whether that batch was declared suspect at mint. NULL on every other row.
   declaredSuspect Boolean?
+  /// What the action decided, per activity: `setNsfwLevel` stores `{ from, to }`, an Audio review Held
+  /// decision `{ decision, flag, songId, coverId }`. NULL on rows written before it and on every other activity.
+  details    Json?
 
   @@index([entityType, entityId, createdAt])
   @@index([userId, createdAt])
@@ -2315,6 +2318,9 @@ model Image {
   storylineSparks        Storyline[]            @relation("StorylineSparkImage")
   storylineCoverUploads  StorylineCoverUpload[]
   caption                ImageCaption?
+  trackLyrics            TrackLyrics?
+  track                  Track?                 @relation("TrackSong")
+  trackCover             Track?                 @relation("TrackCover")
 
   @@index([featuredAt])
   @@index([postId], type: Hash)
@@ -2888,6 +2894,19 @@ model Partner {
 model KeyValue {
   key   String @id
   value Json
+}
+
+// Images kept out of a curation surface's candidate pool, one row per application.
+// Append-only: undo stamps `undoneAt`. RAW SQL ONLY (`curation-exclusion.service.ts`).
+// @no-type
+model CurationExclusion {
+  id        Int       @id @default(autoincrement())
+  surface   String
+  imageId   Int
+  policy    String
+  appliedAt DateTime  @default(now()) @db.Timestamptz(6)
+  undoneAt  DateTime? @db.Timestamptz(6)
+  // Partial unique index ("surface", "imageId") WHERE "undoneAt" IS NULL lives only in the migration.
 }
 
 // "Already done" markers that must survive a Redis eviction: the moderator DM, headless post and
@@ -5587,9 +5606,26 @@ model RunnerRunAuthorization {
   expiresAt         DateTime  @map("expires_at") @db.Timestamptz(6)
   revokedAt         DateTime? @map("revoked_at") @db.Timestamptz(6)
   revokedReason     String?   @map("revoked_reason")
+  /// Lowercase hex SHA-256 of the authorization's handle; NULL until the runner sets it.
+  /// Migration `20271231230000_runner_authorization_handle`.
+  handleHash        String?   @map("handle_hash")
 
   @@index([userId, runnerClientId], map: "runner_run_authorizations_user_client_idx")
   @@map("runner_run_authorizations")
+}
+
+// A run authorization's handle, encrypted for the runner (AES-256-GCM, tag appended to the
+// ciphertext). RAW SQL ONLY; migration `20271231230000_runner_authorization_handle`, applied by hand.
+// @no-type
+model RunnerAuthorizationHandle {
+  authorizationId String   @id @map("authorization_id")
+  ciphertext      Bytes
+  iv              Bytes
+  keyVersion      Int      @map("key_version")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@map("runner_authorization_handles")
 }
 
 // One row per submit attempt of a recipe run; the runner's spend ledger. At most one live
@@ -5613,6 +5649,8 @@ model RunnerRunAttempt {
   settledAt       DateTime? @map("settled_at") @db.Timestamptz(6)
   /// The Redis legs the attempt holds: key names and amounts only.
   reservation     Json?
+  /// The data.civitai.com recipe-run this attempt mirrors; null before the recipe runner loop.
+  pdRunUrn        String?   @map("pd_run_urn")
 
   @@unique([runId, attemptNo])
   @@index([userId, runnerClientId, createdAt], map: "runner_run_attempts_user_client_created_idx")
@@ -5980,6 +6018,8 @@ model CommentV3 {
   pinnedAt      DateTime? @db.Timestamptz(6)
   reactionCount Int       @default(0)
   legacyV1Id    Int?
+  /// Server-built only. A song's timed comment holds `{ timestampSec }`.
+  metadata      Json?
 
   reactions CommentV3Reaction[]
   reports   CommentV3Report[]
@@ -6461,6 +6501,35 @@ model EventTurfFlagSticker {
   createdAt  DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([flagDayId, imageId, team, userId, createdAt])
+}
+
+/// One generated tree of an event's Tree Farm (`src/server/events/tree-farm`), from generation to
+/// shipped. Its status CHECK, the slot checks and the partial unique (event, slot) on line/full trees
+/// live in the migration.
+model EventTree {
+  id         Int       @id @default(autoincrement())
+  event      String
+  /// generating | ready | line | full | shipped | failed
+  status     String
+  /// The recipe that made it, as key@version.
+  recipe     String
+  /// The North Pole time band (dawn | day | dusk | night) its sky was generated for.
+  band       String?
+  workflowId String?
+  postId     Int?
+  imageId    Int?      @unique
+  /// 0..2 while the tree is on the line (line or full); null otherwise.
+  slot       Int?
+  failReason String?
+  createdAt  DateTime  @default(now())
+  readyAt    DateTime?
+  stagedAt   DateTime?
+  fullAt     DateTime?
+  shippedAt  DateTime?
+  /// Every ship side effect finished; the job repairs shipped trees without it.
+  shipDoneAt DateTime?
+
+  @@index([event, status])
 }
 
 /// `track` is TEXT behind a CHECK constraint, not an enum, so adding a track needs no deploy-first enum migration.
@@ -7109,6 +7178,8 @@ enum CollectionType {
   Post
   Image
   Model3D
+  /// A playlist: songs only (Image rows of type audio, saved as imageId items).
+  Music
 }
 
 enum CollectionMode {
@@ -8676,6 +8747,40 @@ model ImageAudioScan {
   @@index([flagged, createdAt])
 }
 
+enum TrackLyricsSource {
+  generator
+  user
+  aligned
+  transcribed
+}
+
+/// The lyrics of a song (an audio Image). No row means no lyrics: an instrumental.
+model TrackLyrics {
+  imageId   Int               @id
+  image     Image             @relation(fields: [imageId], references: [id], onDelete: Cascade)
+  text      String
+  /// `[{ t, text }]`: `t` is the line's offset in milliseconds, or null until a timed source exists.
+  lines     Json
+  source    TrackLyricsSource
+  language  String?
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+}
+
+/// A song's (an audio Image's) cover and genre. No row means no cover and no genre.
+model Track {
+  imageId      Int     @id
+  image        Image   @relation("TrackSong", fields: [imageId], references: [id], onDelete: Cascade)
+  /// The song's cover: its owner's own image, outside any post.
+  coverImageId Int?    @unique
+  coverImage   Image?  @relation("TrackCover", fields: [coverImageId], references: [id], onDelete: SetNull)
+  /// One of `SONG_GENRES` (src/shared/constants/song-genres.ts), checked in code.
+  genre        String?
+  /// The waveform the player draws: `SONG_WAVEFORM_PEAKS` levels (0-255) from the orchestrator's
+  /// audioPeaks step. Empty until a viewer's request has measured them.
+  peaks        Int[]   @default([]) @db.SmallInt
+}
+
 model ScanLabelVote {
   itemId    Int
   userId    Int
@@ -8697,6 +8802,9 @@ model ScanLabelClaim {
   token     String?  @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   /// Set when the moderator skipped the card or it was dropped from their queue; it never comes back to them.
   releasedAt DateTime? @db.Timestamptz(3)
+  /// Why it was released: 'skip' or 'media-error' (the moderator), 'image-missing' or 'withheld' (the
+  /// server). Null on claims released before the column existed.
+  releaseReason String?
 
   @@id([itemId, userId])
   @@index([userId])
@@ -10521,6 +10629,7 @@ enum EntityMetric_MetricType_Type {
   Comment
   Collection
   Buzz
+  Play
 }
 
 model EntityMetric {
@@ -11349,6 +11458,7 @@ enum OutboxEntity {
   Post
   ModelVersion
   Comic
+  Song
 }
 
 /// Transactional outbox for entity lifecycle events, consumed by the event-engine app via Debezium CDC
@@ -12853,7 +12963,7 @@ model CreatorProgramPayoutReviewRun {
 /// One thing the Knights gold shop sells. `kind` decides which reference columns apply (see the migration's CHECK): a Buzz pack (`buzz`), a cosmetic (`cosmeticId`) or membership time (`tier` + `months`). Prices and the catalog live here, so changing them needs no deploy. `rotating` items take part in the daily rotation; the others are always on sale. `minRank` gates the purchase to that rank or above.
 model KnightsShopItem {
   id          Int      @id @default(autoincrement())
-  kind        String // buzz_pack | cosmetic | membership
+  kind        String // buzz_pack | cosmetic | membership | shield
   name        String
   description String   @default("")
   price       Int

@@ -9,7 +9,10 @@ import {
 import { BanReasonCode } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import type { CsamReportType } from '~/shared/utils/prisma/enums';
-import { csamImageFilingNoImageRefusal } from '~/server/services/csam-private-contact';
+import {
+  CSAM_GENERATED_IMAGE_FILING_NO_FILE_REFUSAL,
+  CSAM_IMAGE_FILING_NO_IMAGE_REFUSAL,
+} from '~/server/services/csam-filing-refusals';
 import { logToAxiom } from '~/server/logging/client';
 import {
   FlaggedConsumerFetchError,
@@ -70,10 +73,22 @@ export const CSAM_HELD_MEDIA_COPY_FAILED_MESSAGE =
  */
 export async function refuseImageFilingWithoutImages(type: CsamReportType, imageIds: number[]) {
   if (type !== 'Image') return;
-  if (!imageIds.length) throwBadRequestError(await csamImageFilingNoImageRefusal());
+  if (!imageIds.length) throwBadRequestError(CSAM_IMAGE_FILING_NO_IMAGE_REFUSAL);
   // primary: a replica may lag an image's removal, and this gates removing the account
   const existing = await dbWrite.image.count({ where: { id: { in: imageIds } } });
-  if (!existing) throwBadRequestError(await csamImageFilingNoImageRefusal());
+  if (!existing) throwBadRequestError(CSAM_IMAGE_FILING_NO_IMAGE_REFUSAL);
+}
+
+/** Refuses a generated-image report that names no file URL: it could never be sent, while filing it removes the account. */
+export function refuseGeneratedImageFilingWithoutFiles(
+  type: CsamReportType,
+  details: CreateCsamReportSchema['details']
+) {
+  if (type !== 'GeneratedImage') return;
+  const hasFile = (details?.generatedImages ?? []).some(({ blobs }) =>
+    blobs.some(({ url }) => !!url.trim())
+  );
+  if (!hasFile) throwBadRequestError(CSAM_GENERATED_IMAGE_FILING_NO_FILE_REFUSAL);
 }
 
 /** The report plus everything it triggers. Split from the tRPC handler so `/api/mod/csam/*` can reach
@@ -90,6 +105,7 @@ export async function fileCsamReport(input: CreateCsamReportSchema & { reportedB
   )
     throwBadRequestError(FEEDBACK_CAPTURE_OWNER_REFUSAL);
   await refuseImageFilingWithoutImages(type, imageIds);
+  refuseGeneratedImageFilingWithoutFiles(type, details);
   if (contextSources && type !== 'Image')
     throwBadRequestError('Text can be attached to an image report only');
   const contextText = contextSources

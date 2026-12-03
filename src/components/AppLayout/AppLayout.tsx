@@ -9,7 +9,6 @@ import { SubNav2 } from '~/components/AppLayout/SubNav';
 import { PageLoader } from '~/components/PageLoader/PageLoader';
 import { ScrollArea } from '~/components/ScrollArea/ScrollArea';
 import { useScrollAreaRef } from '~/components/ScrollArea/ScrollAreaContext';
-import { Announcements } from '~/components/Announcements/Announcements';
 import type { ScrollAreaProps } from '~/components/ScrollArea/ScrollArea';
 import { AdhesiveAd } from '~/components/Ads/AdhesiveAd';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -24,6 +23,7 @@ import { useRegionWarning } from '~/components/RegionBlock/useRegionWarning';
 import { useRegionRedirectDetection } from '~/components/RegionBlock/useRegionRedirectDetection';
 import { useToSUpdateModal } from '~/hooks/useToSUpdateModal';
 import { useTosReacceptancePrompt } from '~/hooks/useTosReacceptancePrompt';
+import { useMusicPlayerActive } from '~/store/music-player.store';
 
 let shownReadonly = false;
 const readonlyAlertCutoff = Date.now() - 1000 * 60 * 30; // 30 minutes
@@ -79,7 +79,7 @@ export function AppLayout({
   footer?: React.ReactNode | null;
   loading?: boolean;
   notFound?: boolean;
-  announcements?: boolean;
+  announcements?: React.ReactNode;
 }) {
   useAppLayoutPrompts();
 
@@ -115,13 +115,15 @@ export function AppLayout({
   );
 }
 
-function AdhesiveFooter() {
+export function AdhesiveFooter() {
   const currentUser = useCurrentUser();
   const router = useRouter();
+  // The music player takes the ad's place at the bottom while it is active.
+  const musicPlayerActive = useMusicPlayerActive();
 
-  if (currentUser?.isPaidMember || router.asPath.includes('/moderator')) return null;
-  // Reserve the footer height up front for logged-out users (the bulk of ad
-  // traffic) so the bar doesn't shove content when it fills ~1-2s after paint.
+  if (musicPlayerActive || currentUser?.isPaidMember || router.asPath.includes('/moderator'))
+    return null;
+  // Reserve the bar's height for logged-out users so it doesn't shove content when it fills.
   return <AdhesiveAd preserveLayout={!currentUser} />;
 }
 
@@ -139,7 +141,7 @@ export function MainContent({
   pageNav?: React.ReactNode;
   scrollable?: boolean;
   footer?: React.ReactNode | null;
-  announcements?: boolean;
+  announcements?: React.ReactNode;
 } & ScrollAreaProps) {
   return scrollable ? (
     <ScrollArea {...props}>
@@ -157,7 +159,7 @@ export function MainContent({
             <NavAnnouncementSlot />
           </>
         )}
-        {announcements && <Announcements className="mb-3" />}
+        {announcements}
         {children}
       </main>
       {footer}

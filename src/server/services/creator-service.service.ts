@@ -3,7 +3,8 @@ import { dbRead, dbWrite } from '~/server/db/client';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import type { ImageReferenceInput } from '~/server/schema/image.schema';
 import { profileImageSelect } from '~/server/selectors/image.selector';
-import { withServableImage } from '~/server/common/image-visibility';
+import { withReviewForViewer, withServableImage } from '~/server/common/image-visibility';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { resolveCoverImageId } from '~/server/services/cover-image.service';
 import { isImageOwner } from '~/server/services/util.service';
 import { updateServiceOfferingNsfwLevels } from '~/server/services/nsfwLevels.service';
@@ -94,8 +95,31 @@ export const serviceOfferingSelect = {
   updatedAt: true,
   happyCount: true,
   reviewCount: true,
-  coverImage: { select: { ...profileImageSelect, modelRestricted: true } },
+  coverImage: { select: { ...profileImageSelect, modelRestricted: true, needsReview: true } },
 } satisfies Prisma.ServiceOfferingSelect;
+
+const withDisplayCover = <T extends { coverImage: Parameters<typeof imageForViewer>[0] | null }>(
+  offering: T
+): T => ({
+  ...offering,
+  coverImage: offering.coverImage && imageForViewer(offering.coverImage, false),
+});
+
+/** `withDisplayCover` for a visitor's read: the cover's review state goes to its uploader alone. */
+const withVisitorCover = <
+  T extends {
+    coverImage: (Parameters<typeof imageForViewer>[0] & { userId: number }) | null;
+  }
+>(
+  offering: T,
+  viewerId: number | undefined
+) => {
+  const { coverImage } = withDisplayCover(offering);
+  return {
+    ...offering,
+    coverImage: coverImage && withReviewForViewer(coverImage, viewerId, false),
+  };
+};
 
 /** What only the seller and moderators see: the seller's own rating and the content check. */
 const ownServiceOfferingSelect = {
@@ -246,7 +270,7 @@ export async function getMyServiceOfferings({
       : dbRead.serviceOffering.count({ where: { ...where, maxNsfwLevel: { notIn: shown } } }),
   ]);
   const items = rows.map(({ sellerAffirmation, ...offering }) => ({
-    ...offering,
+    ...withDisplayCover(offering),
     termsAffirmed: hasCurrentAffirmation(sellerAffirmation),
     review: serviceOfferingReviewState(offering),
   }));
@@ -370,7 +394,11 @@ export async function getShopServiceOfferings({
   });
   // No viewer: a restricted cover is withheld from its seller too, as the storefront shows what
   // visitors see. The offering stays listed without it.
-  return withOpenSlots(offerings.map((offering) => withServableImage(offering, 'coverImage')));
+  return withOpenSlots(
+    offerings.map((offering) =>
+      withVisitorCover(withServableImage(offering, 'coverImage'), undefined)
+    )
+  );
 }
 
 /**
@@ -385,7 +413,7 @@ export async function getServiceOfferingById(input: ServiceOfferingViewerInput) 
     seller: { select: { ...userWithCosmeticsSelect, createdAt: true } },
   });
   const [[withSlots], record] = await Promise.all([
-    withOpenSlots([withServableImage(offering, 'coverImage')]),
+    withOpenSlots([withVisitorCover(withServableImage(offering, 'coverImage'), input.viewerId)]),
     getServiceDealRecord({ sellerId: offering.seller.id, offeringId: input.id }),
   ]);
   return { ...withSlots, record };
@@ -525,7 +553,9 @@ export async function getServiceOfferingFeed({
   });
   const page = rows.slice(0, limit);
   return {
-    items: await withOpenSlots(page.map((offering) => withServableImage(offering, 'coverImage'))),
+    items: await withOpenSlots(
+      page.map((offering) => withVisitorCover(withServableImage(offering, 'coverImage'), viewerId))
+    ),
     nextCursor: rows.length > limit ? page[page.length - 1].id : undefined,
   };
 }
@@ -748,10 +778,11 @@ async function resolveServiceCoverImageId({
 async function afterServiceOfferingWrite(id: number, { textChanged }: { textChanged: boolean }) {
   await updateServiceOfferingNsfwLevels([id]);
   if (textChanged) await scanServiceOffering(id);
-  return dbWrite.serviceOffering.findUniqueOrThrow({
+  const saved = await dbWrite.serviceOffering.findUniqueOrThrow({
     where: { id },
     select: ownServiceOfferingSelect,
   });
+  return saved && withDisplayCover(saved);
 }
 
 export async function setServiceOfferingStatus({

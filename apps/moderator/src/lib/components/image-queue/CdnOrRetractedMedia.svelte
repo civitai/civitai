@@ -5,12 +5,15 @@
     MEDIA_UNPROCESSED,
     probeRetractedRefusal,
     RETRACTED_REFUSED,
+    RETRACTED_UNAVAILABLE,
     retractedMediaUrl,
   } from '$lib/held-media';
 
   // The public CDN first. Media it will not serve (a blocked image or video) is tried once more,
   // unless `unprocessed`, from storage through `/api/retracted-media`, which decides on the server
   // whether this moderator may see it. Storage has the original only, so that copy is full size.
+  // A route answer of "unavailable" is read as an image restored since the CDN refused it, so the
+  // CDN is tried once more, cache-busted, past a refusal the edge cached.
   let {
     item,
     width = 450,
@@ -39,10 +42,18 @@
   );
 
   // Per id, so an instance reused for another image starts on the CDN again.
-  let fallback = $state<{ id: number; mode: 'retracted' | 'failed'; reason: string } | null>(null);
+  let fallback = $state<{
+    id: number;
+    mode: 'retracted' | 'failed' | 'retry';
+    reason: string;
+    /** Set once when the retry starts, so a re-render asks the edge for the same copy. */
+    bust?: number;
+  } | null>(null);
   const mode = $derived(fallback?.id === item.id ? fallback.mode : 'cdn');
 
   const onCdnFailed = (id: number) => {
+    if (fallback?.id === id && fallback.mode === 'retry')
+      fallback = { id, mode: 'failed', reason: RETRACTED_UNAVAILABLE };
     if (fallback?.id === id) return;
     fallback = unprocessed
       ? { id, mode: 'failed', reason: MEDIA_UNPROCESSED }
@@ -76,7 +87,11 @@
     fallback = { id, mode: 'failed', reason: RETRACTED_REFUSED };
     probeRetractedRefusal(id)
       .then((reason) => {
-        if (fallback?.id === id) fallback = { id, mode: 'failed', reason };
+        if (fallback?.id !== id) return;
+        fallback =
+          reason === RETRACTED_UNAVAILABLE
+            ? { id, mode: 'retry', reason, bust: Date.now() }
+            : { id, mode: 'failed', reason };
       })
       .catch(() => null);
   };
@@ -114,6 +129,7 @@
       {alt}
       {anim}
       {hoverPlay}
+      cacheBust={mode === 'retry' ? fallback?.bust : undefined}
       class={className}
     />
   </span>

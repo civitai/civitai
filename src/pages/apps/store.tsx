@@ -2,11 +2,13 @@ import { NotFound } from '~/components/AppLayout/NotFound';
 import { AppsFeedbackNotice } from '~/components/Apps/AppsFeedbackNotice';
 import { AppsPageLayout } from '~/components/Apps/AppsPageLayout';
 import { AppListingsMarketplaceBody } from '~/components/Apps/AppListingsMarketplaceBody';
-import { resolveAppsPageAccess } from '~/components/Apps/resolveAppsPageAccess';
+import { resolveStorePageGate } from '~/components/Apps/resolveStorePageGate';
 import { Meta } from '~/components/Meta/Meta';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { hasAppsStoreAccess } from '~/shared/utils/app-blocks-access';
+import { AppsStoreFeedFilters } from '~/components/Apps/AppsStoreFeedFilters';
+import { SubNav2 } from '~/components/AppLayout/SubNav';
 
 /**
  * `/apps/store` — the marketplace, "where you go to get new apps". It was `/apps` until the
@@ -18,10 +20,12 @@ import { hasAppsStoreAccess } from '~/shared/utils/app-blocks-access';
 export const getServerSideProps = createServerSideProps({
   useSession: true,
   // GATING INVARIANT (F-E E1): the flag gate is the ONLY access control; no
-  // session→login redirect, so the marketplace renders for a session-less
-  // request BEHIND the flag. See resolveAppsPageAccess for the full invariant
-  // (including who the flags reach) + the `deIndex` note.
-  resolver: async ({ features }) => resolveAppsPageAccess({ features }),
+  // session→login redirect for a viewer it admits, so the marketplace renders for a
+  // session-less request BEHIND the flag. See resolveAppsPageAccess for the full invariant
+  // (including who the flags reach) + the `deIndex` note. A viewer it refuses is sent to
+  // Request access (signed in) or sign-in (signed out): `resolveStorePageGate`.
+  resolver: async ({ features, session, ctx }) =>
+    resolveStorePageGate({ features, user: session?.user, resolvedUrl: ctx.resolvedUrl }),
 });
 
 export default function AppsStorePage() {
@@ -81,3 +85,5 @@ export default function AppsStorePage() {
     </>
   );
 }
+
+AppsStorePage.subNav = <SubNav2 filters={<AppsStoreFeedFilters ml="auto" />} />;

@@ -50,6 +50,9 @@ describePg('runBlockedElsewhereVoid while another session writes to the queue', 
     url.pathname = `/${name}`;
     run = new pg.Pool({ connectionString: url.toString(), max: 1 });
     other = new pg.Pool({ connectionString: url.toString(), max: 1 });
+    // afterAll's DROP ... WITH (FORCE) terminates any client still closing (57P01). An idle
+    // client's error reaches its pool, which throws it uncaught without a listener.
+    for (const pool of [run, other]) pool.on('error', () => undefined);
     db = new Kysely<DB>({ dialect: new PostgresDialect({ pool: run }) });
     await other.query(`
       CREATE TABLE "User" (

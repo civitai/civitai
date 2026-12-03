@@ -146,6 +146,7 @@ const updateNsfwLevelJob = createJob('update-nsfw-levels', '*/1 * * * *', async 
       comicProjectIds,
       model3dIds,
       serviceOfferingIds: relatedEntities.serviceOfferingIds,
+      crucibleIds: relatedEntities.crucibleIds,
     });
 
     const processed = new Set<EntityType>([
@@ -188,7 +189,7 @@ const updateNsfwLevelsCollectionsJob = createJob(
           type: JobQueueType.UpdateNsfwLevel,
           entityType: EntityType.Collection,
         },
-        take: 500, // Limit total items per run
+        take: 2000,
         orderBy: { createdAt: 'asc' }, // Process oldest items first
       });
 

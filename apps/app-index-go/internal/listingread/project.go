@@ -10,9 +10,10 @@ import (
 // Media is a listing's media as one request may see them: what projectListingMedia
 // (listing-media-audience.ts) returns for a public view.
 type Media struct {
-	IconURL     *string
-	CoverURL    *string
-	Screenshots []Screenshot
+	IconURL       *string
+	CoverURL      *string
+	CoverVideoURL *string // the chosen cover's VideoURL, if a video; a screenshot fallback never plays
+	Screenshots   []Screenshot
 }
 
 // Screenshot is one gallery entry (ListingGalleryScreenshot).
@@ -29,7 +30,8 @@ type Screenshot struct {
 //     same ceiling and preferred over the own image of its slot;
 //   - the icon is the red icon if visible, else the own icon if visible, else nil;
 //   - the cover is the red cover, else the own cover, else the first visible screenshot at cover
-//     width (its CoverURL), else nil (gatedListingCoverUrl);
+//     width (its CoverURL), else nil (gatedListingCover); the video rendition is the chosen
+//     cover item's own VideoURL, so it is gated with the still, and never a screenshot's;
 //   - the gallery is the visible screenshots in stream order (gatedListingScreenshots), and only
 //     with gallery, as the card asks for none.
 //
@@ -74,6 +76,9 @@ func ProjectMedia(l store.Listing, v Viewer, gallery bool) Media {
 	for _, m := range []*store.ListingMedia{redCover, ownCover} {
 		if visible(m) {
 			out.CoverURL = &m.URL
+			if m.VideoURL != "" {
+				out.CoverVideoURL = &m.VideoURL
+			}
 			break
 		}
 	}
@@ -161,6 +166,7 @@ type Card struct {
 	ContentRating      *string   `json:"contentRating"`
 	IconURL            *string   `json:"iconUrl"`
 	CoverURL           *string   `json:"coverUrl"`
+	CoverVideoURL      *string   `json:"coverVideoUrl,omitempty"` // a video cover only: an image's card is unchanged
 	Creator            *Creator  `json:"creator"`
 	Recommend          Recommend `json:"recommend"`
 	ReviewCount        int64     `json:"reviewCount"`
@@ -381,7 +387,7 @@ func project(l store.Listing, v Viewer, gallery bool) (projected, cardBody, erro
 	c := Card{
 		ID: l.ID, Slug: l.Slug, Kind: l.Kind, Name: l.Name,
 		Tagline: b.Tagline, Category: nullable(l.Category), ContentRating: nullable(l.ListingContentRating),
-		IconURL: media.IconURL, CoverURL: media.CoverURL,
+		IconURL: media.IconURL, CoverURL: media.CoverURL, CoverVideoURL: media.CoverVideoURL,
 		Recommend: Recommend{
 			RecommendedCount:    orZero(l.Stats.RecommendedCount),
 			NotRecommendedCount: orZero(l.Stats.NotRecommendedCount),

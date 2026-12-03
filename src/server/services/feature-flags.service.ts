@@ -416,6 +416,7 @@ const featureFlags = createFeatureFlags({
   ideogram4Training: { availability: ['mod'] },
   // Old trainer only — Training Studio gates ACE-Step on its own `training-studio-audio-training`.
   audioTraining: { availability: ['mod'] },
+  music: { availability: ['mod'], fliptKey: 'music' },
   trainingStudioAudioTraining: {
     availability: ['mod'],
     fliptKey: 'training-studio-audio-training',
@@ -520,6 +521,8 @@ const featureFlags = createFeatureFlags({
   // Search by uploaded image: drop or pick a file in image search. Checked on top of `moreLikeThis`
   // and never wider than it. Dark for everyone, mods included, until Flipt turns it on.
   imageSearchUpload: { availability: [], fliptKey: 'image-search-upload' },
+  // Is this AI? watermark check. Not public until afterWatermarkCheck deletes the upload.
+  isThisAiWatermark: { availability: [], fliptKey: 'is-this-ai-watermark' },
   // Newest matches in the feed search's sort menu. Dark: Flipt is its only switch.
   imageSearchNewestSort: { availability: [], fliptKey: 'image-search-newest-sort' },
   // Article search (/search/articles, the header and the quick-search dropdown) answers from the
@@ -542,6 +545,9 @@ const featureFlags = createFeatureFlags({
   // The semantic collection and bounty search endpoints. Dark: Flipt is their only switch.
   semanticCollectionSearch: { availability: [], fliptKey: 'semantic-collection-search' },
   semanticBountySearch: { availability: [], fliptKey: 'semantic-bounty-search' },
+  // Song search's relevance sort adds semantic matches after the close text matches. Dark: Flipt
+  // is the only switch; off is text search alone.
+  songSemanticSearch: { availability: [], fliptKey: 'semantic-song-search' },
   // The crucibles feed's search box, answered from the semantic search. Off, the feed has no
   // search box. Dark: Flipt is its only switch.
   semanticCrucibleSearch: { availability: [], fliptKey: 'semantic-crucible-search' },
@@ -689,6 +695,16 @@ const featureFlags = createFeatureFlags({
   // UI on `features.birthday2026`: it knows nothing of the dates, the preview or arming. Ask
   // `event.getAccess` (usePlayableEventDecoration) instead.
   birthday2026: { availability: ['mod'], fliptKey: 'birthday-2026' },
+  // Holiday Tree Farm players. Only the Flipt key is used, by event-access.ts (preview and window),
+  // exactly like `birthday2026`: gate UI on `event.getAccess`, not on this flag.
+  treeFarm2026: { availability: ['mod'], fliptKey: 'tree-farm-2026' },
+  // Tree Farm machinery: the line job, every tree generation submit (real orchestrator spend) and the
+  // tree lookup at the top of sticker placement. Read with no user. `[]` = DARK: OFF when the key is
+  // absent or Flipt is down, so a deploy ahead of the EventTree migration never reads the table.
+  treeFarm2026Line: { availability: [], fliptKey: 'tree-farm-2026-line' },
+  // Placer notes on Tree Farm ornaments. Read with no user. `['public']`: ON when the key is absent or
+  // Flipt is down; creating it disabled turns new notes off at once, without a deploy.
+  treeFarm2026Notes: { availability: ['public'], fliptKey: 'tree-farm-2026-notes' },
   // Read through useHatTurfFeed, which also checks the event is playable.
   hatTurfFeedCard: { availability: ['mod'], fliptKey: 'hat-turf-feed-card' },
   // The Hat Turf feed sorts and Show filters; checked TOGETHER with `hatTurfFeedCard`, so testers can
@@ -887,9 +903,10 @@ const featureFlags = createFeatureFlags({
   knightsEnqueue: ['granted'],
   textScanPromptPublish: ['granted'],
   textScanPromptPublishIntent: ['granted'],
-  // App Blocks (Phase 1) — gates the BlockSlot mount on model pages. Off by
-  // default until we ship publisher install UX + moderator approval workflow.
-  // When off, BlockSlot renders nothing and no token-issuance traffic fires.
+  // App Blocks — the block-runtime kill switch. Every App Blocks runtime surface
+  // requires it; the model-page BlockSlot additionally requires
+  // `appBlocksModelSlots` (see `canMountModelSlot`). When off, BlockSlot renders
+  // nothing and no token-issuance traffic fires.
   appBlocks: { availability: ['mod'], fliptKey: 'app-blocks-enabled' },
   // App Blocks W13 — dedicated App Store VISIBILITY flag, decoupled from
   // `app-blocks-enabled` (which doubles as the block-runtime kill-switch) so the
@@ -901,6 +918,31 @@ const featureFlags = createFeatureFlags({
   // to `app-blocks-enabled` — i.e. ZERO behavior change today (the currently
   // mod+app-dev-testers cohort keeps identical store access).
   appListings: { availability: ['mod'], fliptKey: 'app-listings' },
+  // App Blocks — the header Apps LINKS (user-menu entry + top-nav pill), split from
+  // store access so the store can open to a wide cohort while the links stay with a
+  // narrower one. Read ONLY by `appsNavVisibility`, which also requires
+  // `hasAppsStoreAccess`, so this flag can hide a link but never point one at a page
+  // the viewer cannot open. It gates no page, procedure or in-page link.
+  //
+  // `availability: ['mod']` is the Flipt-down / key-missing fallback, chosen to match
+  // the store flags above: with Flipt down those resolve to moderators too, so the link
+  // set during an outage is the same one it was before this flag existed (moderators).
+  // A missing key degrades to moderators-only rather than to "everyone with store
+  // access", which is the direction to fail once the store is wide. The flipt-state
+  // key (`app-blocks-nav`) must exist before this ships, or non-moderators lose the link.
+  appsNavLink: { availability: ['mod'], fliptKey: 'app-blocks-nav' },
+  // App Blocks — the MODEL-PAGE slot (`BlockSlot` on model pages, `blocks.listForModel`,
+  // `blocks.getEffectiveCheckpoint` and the model-slot branch of the block-token mint),
+  // split from `appBlocks` so the block runtime can widen (run pages, the store) while the
+  // model-page slot stays with a narrower cohort. Every reader ANDs it with `appBlocks`, so
+  // `app-blocks-enabled` stays the kill switch: this flag can only narrow the slot.
+  //
+  // `availability: ['mod']` is the Flipt-down / key-missing fallback, matching `appBlocks`:
+  // with Flipt down that resolves to moderators too, so the slot's audience during an outage
+  // is what it was before this flag existed. A missing key degrades to moderators-only, not to
+  // "everyone `appBlocks` reaches". The flipt-state key (`app-blocks-model-slots`) must exist
+  // before this ships, or non-moderators in the cohort lose the slot.
+  appBlocksModelSlots: { availability: ['mod'], fliptKey: 'app-blocks-model-slots' },
   // App Blocks — EXTERNAL-ONLY store scope. The CLIENT/SSR half of the server's
   // `isExternalListingsPublicEnabled()` (same Flipt key), so the `/apps` page gate
   // can admit a viewer whose ONLY qualification is this flag — without it the store
@@ -1121,6 +1163,8 @@ const featureFlags = createFeatureFlags({
   //
   // Local dev: `FEATURE_FLAG_CRUCIBLE=public` in `.env`, which bypasses Flipt entirely.
   crucible: { availability: ['mod', 'granted'], fliptKey: 'crucible' },
+  // Who may set a crucible's starting images on create or edit. Moderators by default; Flipt widens it.
+  crucibleStartingImages: { availability: ['mod'], fliptKey: 'crucible-starting-images-ui' },
   // Same Flipt-down fallback and `getFeatureFlags`-only gates as `crucible` above (an outage
   // never widens the audience).
   //
