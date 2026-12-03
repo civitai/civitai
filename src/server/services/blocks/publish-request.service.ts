@@ -3852,7 +3852,9 @@ export async function listPendingRequests(
         // `verified`, and the server refuses it otherwise.
         buildGate: reviewBuildGateOfRow({ deployState, deployDetail }),
         // The review boot check's result + mode (never the rest of the detail), for the action
-        // bar's notices and the fast lane. Approve itself is refused by the boot-check HOLD.
+        // bar's notices and the fast lane. Approve itself is refused by the build gate (an enforced
+        // failure is `preview-build-failed`), or by a boot-check hold or recorded failure left
+        // from before that (`checkReviewGatesBeforeApprove`).
         previewBootCheck: reviewBootCheckSummary(deployState, parseReviewDetail(deployDetail)),
         // Under a current `enforce` flag: no enforced pass yet ("Boot check not run").
         previewBootCheckUnverified: bootCheckNotVerified(

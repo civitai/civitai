@@ -29,6 +29,7 @@ import {
 import { recordAppBlockBuildOutcome } from '~/server/prom/app-block-build.metrics';
 import {
   bootCheckFailureExcerpt,
+  internalHosts,
   evaluateReviewBootCheck,
   syncBootCheckHold,
 } from '~/server/services/blocks/review-boot-check.service';
@@ -877,19 +878,6 @@ function notifyReviewable(publishRequestId: string): void {
   void import('~/server/services/blocks/review-autodeploy.service')
     .then((m) => m.notifyModsOfReviewableRequest(publishRequestId, 'build-passed'))
     .catch(() => undefined);
-}
-
-/** The platform's own service hosts, removed from a stored excerpt (redactBuildFailureExcerpt). */
-function internalHosts(): string[] {
-  const hosts: string[] = [];
-  for (const raw of [env.FORGEJO_BASE_URL]) {
-    try {
-      if (raw) hosts.push(new URL(raw).host);
-    } catch {
-      /* not a URL: nothing to remove */
-    }
-  }
-  return hosts;
 }
 
 /** The review image built but its deploy did not go live: a platform-class failure. */

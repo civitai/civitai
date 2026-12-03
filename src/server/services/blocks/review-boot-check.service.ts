@@ -368,18 +368,39 @@ export function bootCheckFailureExcerpt(
   record: Pick<ReviewBootCheckRecord, 'firstError' | 'messagesSeen'>,
   opts: { hosts?: readonly (string | null | undefined)[] } = {}
 ): string | undefined {
-  const messages = record.messagesSeen.filter((m) => m.trim().length > 0);
+  const messages = boundedMessages(record.messagesSeen);
   const text = [
     `The app loaded but never sent BLOCK_READY within ${BOOT_CHECK_READY_WINDOW_SECONDS}s.`,
     record.firstError
       ? `First error: ${record.firstError}`
       : 'No console error was reported: check that the app completes the SDK handshake when it loads.',
     messages.length > 0
-      ? `Messages the app sent: ${messages.slice(0, 20).join(', ')}`
+      ? `Messages the app sent: ${messages.join(', ')}`
       : 'The app sent no messages to the host.',
   ].join('\n');
   return redactBuildFailureExcerpt(text, opts);
 }
+
+/** The platform's own service hosts, removed from a stored excerpt (redactBuildFailureExcerpt). */
+export function internalHosts(): string[] {
+  const hosts: string[] = [];
+  for (const raw of [env.FORGEJO_BASE_URL]) {
+    try {
+      if (raw) hosts.push(new URL(raw).host);
+    } catch {
+      /* not a URL: nothing to remove */
+    }
+  }
+  return hosts;
+}
+
+/** Longest single host message kept in a record or an excerpt (the app chooses the text). */
+const MESSAGE_MAX_CHARS = 100;
+const boundedMessages = (messages: string[]) =>
+  messages
+    .filter((m) => m.trim().length > 0)
+    .slice(0, 20)
+    .map((m) => (m.length > MESSAGE_MAX_CHARS ? `${m.slice(0, MESSAGE_MAX_CHARS - 1)}…` : m));
 
 /** The structured log line of every boot check (`recordBootCheckResult`). */
 export const BOOT_CHECK_LOG_NAME = 'app-blocks-review-boot-check';
@@ -468,9 +489,9 @@ export function bootCheckEvidence(args: {
     ms: bootCheck.ms,
     checkedAt: bootCheck.checkedAt,
     firstError: bootCheck.firstError
-      ? redactBuildFailureExcerpt(bootCheck.firstError) ?? null
+      ? redactBuildFailureExcerpt(bootCheck.firstError, { hosts: internalHosts() }) ?? null
       : null,
-    messagesSeen: bootCheck.messagesSeen.slice(0, 20),
+    messagesSeen: boundedMessages(bootCheck.messagesSeen),
     unavailableReason: args.unavailableReason,
   };
 }
