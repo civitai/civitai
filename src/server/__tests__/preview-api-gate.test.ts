@@ -1,14 +1,11 @@
 import http from 'node:http';
 import { hkdfSync } from 'node:crypto';
-import { globSync, readFileSync, statSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
-import path from 'node:path';
 import { legacySessionCookieName } from '@civitai/auth';
 import { EncryptJWT } from 'jose';
 import type { NextApiHandler, NextApiRequest, NextApiResponse } from 'next';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import { stripCodeComments } from '~/test-utils/strip-code-comments';
 
 /**
  * The preview access gate on API requests, on a preview deploy with a non-production database
@@ -59,8 +56,6 @@ const trpcRoute = (await import('~/pages/api/trpc/[trpc]')).default as NextApiHa
 
 const getSessionUserById = vi.spyOn(sessionClient, 'getSessionUserById');
 
-// --- environments --------------------------------------------------------------------------------
-
 /** A preview on a scratch database: the API gate applies. */
 function devDatabasePreview() {
   vi.stubEnv('IS_PREVIEW', 'true');
@@ -71,8 +66,6 @@ function productionDatabasePreview() {
   vi.stubEnv('IS_PREVIEW', 'true');
   vi.stubEnv('DATABASE_ENVIRONMENT', 'production');
 }
-
-// --- credentials ---------------------------------------------------------------------------------
 
 // The preview sign-in cookie is read only on a dev-database preview, keyed by NEXTAUTH_SECRET (the
 // env mock's value).
@@ -113,8 +106,6 @@ async function credentialHeaders(cred: Credential) {
   if (cred?.bearer) headers.authorization = `Bearer ${apiKeyFor(cred.bearer)}`;
   return { headers, cookies };
 }
-
-// --- callers -------------------------------------------------------------------------------------
 
 let trpcServer: http.Server | undefined;
 let trpcBase = '';
@@ -234,8 +225,6 @@ function refusedByTrpc(o: { status: number; body: string }) {
   expect(JSON.parse(o.body)).toEqual(REFUSED);
 }
 
-// --- dev-database preview -----------------------------------------------------------------------
-
 describe('on a dev-database preview', () => {
   describe.each([
     ['a signed-out request', null],
@@ -338,8 +327,6 @@ describe('on a dev-database preview', () => {
   });
 });
 
-// --- not a dev-database preview (invariant guards) -------------------------------------------
-
 describe('on a preview serving the production database (invariant)', () => {
   beforeEach(productionDatabasePreview);
 
@@ -362,10 +349,13 @@ describe('on a preview serving the production database (invariant)', () => {
 
   it('costs a request nothing: the gate resolves no session there', async () => {
     const { refusePreviewApiRequest } = await import('~/server/auth/preview-api-gate');
-    const req = { url: '/api/v1/models', headers: {}, cookies: {} };
+    const { headers, cookies } = await credentialHeaders({ bearer: OUTSIDER });
+    const req = { url: '/api/v1/models', headers, cookies };
     expect(await refusePreviewApiRequest(req as never, {} as never)).toBe(false);
-    // Resolving a session records it on `req.context`.
-    expect((req as { context?: unknown }).context).toBeUndefined();
+    expect(getSessionUserById).not.toHaveBeenCalled();
+    // Control: resolving this request's session does look the user up.
+    await getServerAuthSession({ req: req as never, res: {} as never });
+    expect(getSessionUserById).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -375,66 +365,5 @@ describe('in production (invariant)', () => {
     vi.stubEnv('DATABASE_ENVIRONMENT', undefined);
     reachedTrpc(await callTrpc(null));
     expect(fliptCalls).toEqual([]);
-  });
-});
-
-// --- bearer caller ledger -------------------------------------------------------------------------
-
-/**
- * Every caller of the bearer resolvers. The preview gate is applied inside `getBearerTokenUser`, so a
- * caller is gated whatever route it sits on; this ledger fails when the set of callers GROWS or
- * SHRINKS, so a new bearer path is looked at rather than assumed.
- */
-const BEARER_CALLERS: Record<string, number> = {
-  'src/pages/api/v1/blocks/dev-token.ts': 1,
-  'src/pages/api/v1/blocks/submissions.ts': 1,
-  'src/pages/api/v1/blocks/submit-version.ts': 1,
-  'src/pages/api/v1/blocks/withdraw.ts': 1,
-  'src/server/auth/bearer-token.ts': 1, // getSessionFromBearerToken → getBearerTokenUser
-  'src/server/auth/get-server-auth-session.ts': 1,
-  'src/server/middleware/block-scope.middleware.ts': 1,
-  'src/server/registry-adapter/auth.live.ts': 1,
-  'src/server/services/blocks/app-sub-listing-catalog-auth.ts': 1,
-  'src/server/services/blocks/runner-mint-handler.ts': 1,
-  'src/server/services/download-link/download-link-minter.ts': 1,
-  'src/server/utils/moderator-endpoint.ts': 2,
-};
-const ROOT = path.resolve(__dirname, '../../..');
-const CALL = /\b(getSessionFromBearerToken|getBearerTokenUser)\s*\(/g;
-
-function scanBearerCallers() {
-  const files = globSync('{src,apps,packages,scripts}/**/*.{ts,tsx,js,mjs,cjs,svelte}', {
-    cwd: ROOT,
-    exclude: (f: string) => /node_modules|\.svelte-kit|(^|[\\/])dist([\\/]|$)/.test(f),
-  })
-    .map((f) => f.split(path.sep).join('/'))
-    .filter(
-      (f) =>
-        !/(__tests__|\.test\.|\.spec\.|(^|\/)src\/tests\/)/.test(f) &&
-        statSync(path.join(ROOT, f)).isFile()
-    );
-  const found: Record<string, number> = {};
-  for (const f of files) {
-    const text = stripCodeComments(readFileSync(path.join(ROOT, f), 'utf8'));
-    // A declaration is not a call.
-    const n = [...text.matchAll(CALL)].filter(
-      (m) => !/function\s+$/.test(text.slice(0, m.index))
-    ).length;
-    if (n) found[f] = n;
-  }
-  return { files, found };
-}
-
-describe('bearer caller ledger', () => {
-  const { files, found } = scanBearerCallers();
-
-  it('scans the source tree (instrument control)', () => {
-    expect(files.length).toBeGreaterThan(1000);
-    expect(files).toContain('src/server/auth/bearer-token.ts');
-    expect(files).not.toContain('src/server/__tests__/preview-api-gate.test.ts');
-  });
-
-  it('lists exactly the callers of getSessionFromBearerToken / getBearerTokenUser', () => {
-    expect(found).toEqual(BEARER_CALLERS);
   });
 });

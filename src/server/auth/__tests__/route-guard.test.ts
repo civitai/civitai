@@ -65,7 +65,9 @@ describe('resolveAuthGuard', () => {
   });
 });
 
-describe('preview API gate', () => {
+// Policy decided in #11436: the API shares the page gate's exemptions, and only a preview on an
+// explicit non-production database is gated on the API.
+describe('preview API gate (#11436)', () => {
   // The gate's own Flipt answer, so only the exemptions decide.
   const refuse = async () => false;
   const devDbPreview: NodeJS.ProcessEnv = {

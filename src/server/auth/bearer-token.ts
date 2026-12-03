@@ -72,7 +72,6 @@ export async function getBearerTokenUser(
     )
       return null;
   }
-  // Dev-database previews: the preview gate's access check, for every bearer path at once.
   if (!(await isPreviewBearerUserAllowed(user))) return null;
   return user;
 }

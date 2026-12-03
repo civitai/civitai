@@ -78,10 +78,9 @@ export function isPreviewApiRefused(req: AuthRequest): boolean {
 }
 
 /**
- * Dev-database previews only (`isDevDatabasePreview`): on an `/api/` request the preview gate refuses
- * (signed out, or a signed-in user without access), the request has no session, so no API route can act as that user, whichever wrapper (or none) it uses. Page renders keep the
- * session: `_app` sends that user to `/preview-restricted`, which needs it. The routes that answer 403
- * read `isPreviewApiRefused` (`refusePreviewApiRequest`).
+ * Dev-database previews only: an `/api/` request the preview gate refuses gets no session, whichever
+ * wrapper (or none) the route uses. Page renders keep the session: `_app` sends that user to
+ * `/preview-restricted`, which needs it.
  */
 async function previewGatedSession(req: AuthRequest, session: Session | null) {
   // Also decided inside `isPreviewApiAllowed`; checked first so other deployments skip the await.

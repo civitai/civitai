@@ -6,10 +6,8 @@ import { isDevDatabasePreview } from '~/server/auth/preview-access';
 export const PREVIEW_API_REFUSED_BODY = { error: 'This preview environment is restricted.' };
 
 /**
- * Dev-database previews only: answers 403 when the preview gate refuses the request (signed out, or a
- * user without access), and returns true (the caller stops). The decision is the session layer's
- * (`getServerAuthSession` on an `/api/` request), so this only resolves the session (memoized on the
- * request for the route) and reads the outcome. Anywhere else it does nothing and resolves nothing.
+ * Dev-database previews only: answers 403 and returns true when the preview gate refuses the request.
+ * Elsewhere a no-op.
  */
 export async function refusePreviewApiRequest(
   req: NextApiRequest,

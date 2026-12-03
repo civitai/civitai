@@ -9,10 +9,36 @@ import { resolveDatabaseEnvironment } from '~/env/database-target';
 
 const FLIPT_URL = process.env.FLIPT_URL;
 const FLIPT_CACHE_TTL_MS = 60_000;
+// A failed evaluation (timeout, network error, non-2xx) denies, and the denial is reused this long, so
+// an unreachable Flipt costs one timeout per user per window rather than one per request.
+const FLIPT_FAILURE_TTL_MS = 10_000;
 const FLIPT_TIMEOUT_MS = 2_000;
-const fliptCache = new Map<string, { enabled: boolean | null; expiresAt: number }>();
+// The entry holds the evaluation itself, so concurrent requests for one user share one fetch.
+const fliptCache = new Map<string, { enabled: Promise<boolean | null>; expiresAt: number }>();
 
 type FliptBooleanResponse = { enabled?: boolean };
+
+/** Flipt's answer, or `failed` when there is none (the caller denies either way). */
+async function fetchFliptFlag(
+  flagKey: string,
+  entityId: string,
+  context: Record<string, string>
+): Promise<{ enabled: boolean | null; failed: boolean }> {
+  try {
+    const res = await fetch(`${FLIPT_URL}/evaluate/v1/boolean`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ namespaceKey: 'default', flagKey, entityId, context }),
+      signal: AbortSignal.timeout(FLIPT_TIMEOUT_MS),
+    });
+    if (!res.ok) return { enabled: null, failed: true };
+    const data = (await res.json()) as FliptBooleanResponse;
+    return { enabled: data.enabled ?? null, failed: false };
+  } catch {
+    // Includes timeout (AbortError) and network errors — fall through to deny.
+    return { enabled: null, failed: true };
+  }
+}
 
 async function evaluateFliptFlag(
   flagKey: string,
@@ -22,26 +48,18 @@ async function evaluateFliptFlag(
   if (!FLIPT_URL) return null;
 
   const cacheKey = `${flagKey}:${entityId}`;
-  const now = Date.now();
   const cached = fliptCache.get(cacheKey);
-  if (cached && cached.expiresAt > now) return cached.enabled;
+  if (cached && cached.expiresAt > Date.now()) return cached.enabled;
 
-  try {
-    const res = await fetch(`${FLIPT_URL}/evaluate/v1/boolean`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ namespaceKey: 'default', flagKey, entityId, context }),
-      signal: AbortSignal.timeout(FLIPT_TIMEOUT_MS),
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as FliptBooleanResponse;
-    const enabled = data.enabled ?? null;
-    fliptCache.set(cacheKey, { enabled, expiresAt: now + FLIPT_CACHE_TTL_MS });
-    return enabled;
-  } catch {
-    // Includes timeout (AbortError) and network errors — fall through to deny.
-    return null;
-  }
+  const evaluation = fetchFliptFlag(flagKey, entityId, context);
+  const entry = {
+    enabled: evaluation.then((r) => r.enabled),
+    expiresAt: Date.now() + FLIPT_CACHE_TTL_MS,
+  };
+  fliptCache.set(cacheKey, entry);
+  const { enabled, failed } = await evaluation;
+  if (failed) entry.expiresAt = Date.now() + FLIPT_FAILURE_TTL_MS;
+  return enabled;
 }
 
 /** True if the user may access a preview deploy: moderators always; otherwise the Flipt testers segment. */
