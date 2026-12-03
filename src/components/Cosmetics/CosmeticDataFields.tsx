@@ -10,6 +10,8 @@ import {
   Stack,
   Switch,
   Text,
+  Textarea,
+  TextInput,
 } from '@mantine/core';
 import { Dropzone } from '@mantine/dropzone';
 import { IconPhoto, IconTrash, IconUpload, IconX } from '@tabler/icons-react';
@@ -20,6 +22,7 @@ import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { useCFImageUpload } from '~/hooks/useCFImageUpload';
 import { constants } from '~/server/common/constants';
+import { isCssFrameGradient } from '~/server/schema/cosmetic.schema';
 import type { CosmeticOffsets } from '~/server/schema/creator-shop.schema';
 import { MODERATOR_OFFSET_LIMIT } from '~/server/schema/creator-shop.schema';
 import { IMAGE_MIME_TYPE } from '~/shared/constants/mime-types';
@@ -58,6 +61,9 @@ export function CosmeticDataFields({
   const set = (key: string, next: unknown) => onChange({ ...value, [key]: next });
   const glow = { ...DEFAULT_GLOW, ...(value.glow as Partial<typeof DEFAULT_GLOW> | undefined) };
   const gradient = (value.gradient ?? {}) as { from?: string; to?: string; deg?: number };
+  const texture = value.texture as
+    | { url: string; size: { width: number; height: number } }
+    | undefined;
 
   return (
     <Stack gap="sm">
@@ -108,7 +114,94 @@ export function CosmeticDataFields({
           />
         </Group>
       )}
-      {keys.includes('glow') && (
+      {keys.includes('cssFrame') && (
+        <Textarea
+          label="Gradient"
+          description="CSS gradients only, such as linear-gradient(45deg, #ffc146 5%, #eb4338 95%)"
+          autosize
+          minRows={2}
+          value={typeof value.cssFrame === 'string' ? value.cssFrame : ''}
+          error={
+            typeof value.cssFrame === 'string' &&
+            !isCssFrameGradient(value.cssFrame) &&
+            'Only gradients of colours, angles, positions and sizes'
+          }
+          onChange={(e) => set('cssFrame', e.currentTarget.value || undefined)}
+          onBlur={(e) =>
+            set('cssFrame', e.currentTarget.value.trim().replace(/;$/, '').trim() || undefined)
+          }
+        />
+      )}
+      {keys.includes('texture') && (
+        <Group grow align="flex-start">
+          <TextInput
+            label="Texture"
+            placeholder="url('https://image.civitai.com/.../texture.png')"
+            value={texture?.url ?? ''}
+            onChange={(e) =>
+              set(
+                'texture',
+                e.currentTarget.value
+                  ? { url: e.currentTarget.value, size: texture?.size ?? { width: 16, height: 16 } }
+                  : undefined
+              )
+            }
+          />
+          {texture && (
+            <Group grow>
+              {(['width', 'height'] as const).map((side) => (
+                <NumberInput
+                  key={side}
+                  label={side === 'width' ? 'Tile width' : 'Tile height'}
+                  suffix="px"
+                  min={1}
+                  max={64}
+                  allowDecimal={false}
+                  value={texture.size[side]}
+                  onChange={(px) =>
+                    set('texture', {
+                      ...texture,
+                      size: { ...texture.size, [side]: typeof px === 'number' ? px : 1 },
+                    })
+                  }
+                />
+              ))}
+            </Group>
+          )}
+        </Group>
+      )}
+      {(keys.includes('color') || keys.includes('brightness')) && (
+        <Group grow>
+          {keys.includes('color') && (
+            <Select
+              label="Lights colour"
+              data={['red', 'green', 'blue', 'yellow']}
+              value={typeof value.color === 'string' ? value.color : null}
+              onChange={(color) => set('color', color ?? undefined)}
+              clearable
+            />
+          )}
+          {keys.includes('brightness') && (
+            <Select
+              label="Lights brightness"
+              data={['0.25', '0.5', '0.75', '1']}
+              value={typeof value.brightness === 'number' ? String(value.brightness) : null}
+              onChange={(brightness) =>
+                set('brightness', brightness ? Number(brightness) : undefined)
+              }
+              clearable
+            />
+          )}
+        </Group>
+      )}
+      {keys.includes('glow') && type === CosmeticType.ContentDecoration && (
+        <Switch
+          label="Glow"
+          checked={value.glow === true}
+          onChange={(e) => set('glow', e.currentTarget.checked)}
+        />
+      )}
+      {keys.includes('glow') && type !== CosmeticType.ContentDecoration && (
         <Stack gap="sm">
           <ColorInput
             label="Glow colour"

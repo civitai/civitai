@@ -303,3 +303,67 @@ describe('the input', () => {
     expect(patchCosmeticSchema.safeParse({ id: 1, ...input }).success).toBe(false);
   });
 });
+
+// A CSS frame's values are painted into every viewer's stylesheet.
+describe("a CSS frame's values", () => {
+  const frame = (set: Record<string, unknown>) =>
+    patchCosmeticSchema.safeParse({ id: 1, type: 'ContentDecoration', data: { set } }).success;
+
+  it.each([
+    'linear-gradient(45deg, #ffc146 5%, #eb4338 95%)',
+    'radial-gradient(circle, #FFD700 15%, #FF8C00 50%, #FF6347 100%)',
+    'repeating-linear-gradient(45deg, #a3192b 0 14px, #18452f 14px 22px)',
+    'linear-gradient(45deg, #b658ff 0%, rgba(9, 2, 19, 0.95) 95%)',
+    'linear-gradient(to top, #04B626 0%, #FFD700 100%), repeating-linear-gradient(90deg, #FF69B4 0%, #FFD700 20%)',
+    'radial-gradient(ellipse, rgb(223, 0, 17) 5%, rgb(255, 255, 255) 95%)',
+  ])('accepts the gradient %s', (cssFrame) => {
+    expect(frame({ cssFrame })).toBe(true);
+  });
+
+  it.each([
+    ['a url', 'linear-gradient(45deg, #fff 5%, #000 9%), url(https://example.com/x.png)'],
+    ['an image-set', 'image-set("https://example.com/x.png" 1x)'],
+    ['a second declaration', 'linear-gradient(45deg, #fff 5%, #000 9%); background: red'],
+    ['a variable', 'linear-gradient(45deg, var(--x) 5%, #000 9%)'],
+    ['a comment', 'linear-gradient(45deg, #fff 5%, #000 9%) /* top */'],
+    ['an unclosed gradient', 'linear-gradient(45deg, #fff 5%, #000 9%'],
+  ])('refuses a gradient with %s', (_, cssFrame) => {
+    expect(frame({ cssFrame })).toBe(false);
+  });
+
+  it('takes a texture only from image.civitai.com, with whole-pixel tiles', () => {
+    const size = { width: 16, height: 16 };
+    const url = "url('https://image.civitai.com/a/b/original=true/texture.png')";
+    expect(frame({ texture: { url, size } })).toBe(true);
+    expect(frame({ texture: { url: "url('https://example.com/t.png')", size } })).toBe(false);
+    expect(frame({ texture: { url, size: { width: 1.5, height: 16 } } })).toBe(false);
+  });
+
+  it('takes only the light colours and brightness steps the lights can draw', () => {
+    expect(frame({ color: 'blue', brightness: 0.75 })).toBe(true);
+    expect(frame({ color: 'purple' })).toBe(false);
+    expect(frame({ brightness: 0.6 })).toBe(false);
+  });
+
+  it('takes a nameplate or card glow colour only as hex', () => {
+    const plate = (from: string) =>
+      patchCosmeticSchema.safeParse({
+        id: 1,
+        type: 'NamePlate',
+        data: { set: { gradient: { from, to: '#000000' } } },
+      }).success;
+    expect(plate('#22b8cf')).toBe(true);
+    expect(plate('url(https://example.com/x)')).toBe(false);
+  });
+
+  it("saves a frame's gradient and keeps its texture", async () => {
+    const texture = {
+      url: "url('https://image.civitai.com/t.png')",
+      size: { width: 8, height: 8 },
+    };
+    await seed({ id: 1, type: 'ContentDecoration', data: { cssFrame: 'x', glow: true, texture } });
+    const cssFrame = 'linear-gradient(45deg, #ffc146 5%, #eb4338 95%)';
+    await save({ id: 1, type: 'ContentDecoration', data: { set: { cssFrame } } });
+    expect((await row(1)).data).toEqual({ cssFrame, glow: true, texture });
+  });
+});

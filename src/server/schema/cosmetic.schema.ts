@@ -122,20 +122,68 @@ export const getSearchEventDecorationsSchema = getViewerEventDecorationsSchema.e
 });
 
 const imageKeySchema = z.string().trim().min(1).max(200);
-const colorSchema = z.string().trim().min(1).max(50);
+const hexColorSchema = z
+  .string()
+  .trim()
+  .regex(/^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i, 'A hex colour, such as #22b8cf');
+
+// A CSS frame's gradient is set as a custom property that a stylesheet paints as the background, so
+// it may name gradients, colours, angles, positions and sizes, and nothing that fetches (`url()`,
+// `image-set()`) or escapes the value (`;`, quotes, comments).
+const CSS_FRAME_WORDS = new Set([
+  'linear-gradient',
+  'radial-gradient',
+  'repeating-linear-gradient',
+  'repeating-radial-gradient',
+  'rgb',
+  'rgba',
+  'circle',
+  'ellipse',
+  'at',
+  'to',
+  'top',
+  'bottom',
+  'left',
+  'right',
+  'center',
+  'closest-side',
+  'closest-corner',
+  'farthest-side',
+  'farthest-corner',
+]);
+
+export function isCssFrameGradient(value: string) {
+  if (!/^[a-z0-9#(),.%\s-]+$/i.test(value) || !value.includes('gradient(')) return false;
+  let depth = 0;
+  for (const char of value) {
+    if (char === '(') depth++;
+    else if (char === ')' && --depth < 0) return false;
+  }
+  if (depth !== 0) return false;
+  const words = value
+    .replace(/#[0-9a-f]{3,8}\b/gi, ' ')
+    .replace(/-?\d*\.?\d+(?:deg|px|%)?/g, ' ')
+    .match(/[a-z][a-z-]*/gi);
+  return !!words?.every((word) => CSS_FRAME_WORDS.has(word.toLowerCase()));
+}
+
+const TEXTURE_URL = /^url\('https:\/\/image\.civitai\.com\/[\w/=.%-]+'\)$/;
+/** The colours and brightness steps `CosmeticLights` has classes for. */
+const FRAME_LIGHT_COLORS = ['red', 'green', 'blue', 'yellow'] as const;
+const FRAME_LIGHT_BRIGHTNESS = [0.25, 0.5, 0.75, 1] as const;
 
 /**
  * The `data` keys a moderator may change from the cosmetic editor, per type, with each value's shape.
- * Every other stored key is kept as it is. A type missing here has no editable data: an event hat's
- * fit has its own editor, and a sticker's data belongs to the Creator Shop flow.
+ * Every other stored key is kept as it is. A sticker's data belongs to the Creator Shop flow, so it has
+ * none. An event hat is a ContentDecoration, but the save refuses its data: its fit has its own editor.
  */
 export const editableCosmeticData = {
   [CosmeticType.Badge]: z.object({ url: imageKeySchema, animated: z.boolean() }),
   [CosmeticType.NamePlate]: z.object({
     variant: z.enum(['text', 'gradient']),
     gradient: z.strictObject({
-      from: colorSchema,
-      to: colorSchema,
+      from: hexColorSchema,
+      to: hexColorSchema,
       deg: z.number().min(0).max(360).optional(),
     }),
   }),
@@ -146,9 +194,27 @@ export const editableCosmeticData = {
   }),
   [CosmeticType.ProfileBackground]: z.object({ url: imageKeySchema, animated: z.boolean() }),
   [CosmeticType.SidebarBackground]: z.object({ url: imageKeySchema, animated: z.boolean() }),
+  // A CSS frame. Its values reach every viewer's stylesheet, so each is typed and none is free text.
+  [CosmeticType.ContentDecoration]: z.object({
+    cssFrame: z
+      .string()
+      .trim()
+      .max(2000)
+      .refine(isCssFrameGradient, 'Only CSS gradients of colours, angles, positions and sizes'),
+    texture: z.strictObject({
+      url: z.string().regex(TEXTURE_URL, "url('https://image.civitai.com/...')"),
+      size: z.strictObject({
+        width: z.number().int().min(1).max(64),
+        height: z.number().int().min(1).max(64),
+      }),
+    }),
+    brightness: z.union(FRAME_LIGHT_BRIGHTNESS.map((value) => z.literal(value))),
+    color: z.enum(FRAME_LIGHT_COLORS),
+    glow: z.boolean(),
+  }),
   [CosmeticType.CardDecoration]: z.object({
     glow: z.strictObject({
-      color: colorSchema.optional(),
+      color: hexColorSchema.optional(),
       intensity: z.number().min(0).max(1).optional(),
       animated: z.boolean().optional(),
     }),
