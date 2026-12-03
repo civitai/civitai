@@ -1093,3 +1093,49 @@ describe('the fork seed drops the parent’s issue-tracker link (`bugs`)', () =>
     expect(JSON.stringify(manifest)).not.toContain('parent-author-5521');
   });
 });
+
+describe('the fork seed is byte-identical across the buildSeedZip split', () => {
+  // The fork seed's bytes, pinned at the commit before `buildSeedZip` was split out of
+  // `buildForkSeedZip` (the shared builder "Work on this app" reuses). A changed sha256 means a
+  // fork now starts from different bytes. The fixture exercises every rewrite and every path rule:
+  // nested and mixed-case paths, a leading slash, a directory entry, excluded files, storage with
+  // a tally primitive and an exportable collection, repository, bugs and iframe.src.
+  const PINNED_SHA256 = '097e2c74bc64f75386ef36bac52e30489d9085c6e49b470fbc31c7b3285199c0';
+
+  it('produces the same archive as before the split', async () => {
+    const parentManifest = {
+      blockId: 'pin-parent-app',
+      name: 'Pin Parent',
+      version: '0.4.1',
+      scopes: ['apps:storage'],
+      repository: 'https://repo-7719.example.test/pin-parent',
+      bugs: { url: 'https://tracker-7719.example.test/issues' },
+      iframe: { src: 'https://stamp-7719.apps-host.test/', minHeight: 321 },
+      storage: {
+        collections: {
+          notes: { schema: { type: 'object' } },
+          tallies: { write: 'none', counters: ['likes'] },
+        },
+      },
+    };
+    const zip = await buildForkSeedZip(
+      [
+        { path: 'block.manifest.json', content: Buffer.from(JSON.stringify(parentManifest)) },
+        { path: '/src/Index.ts', content: Buffer.from('export const a = 1;\n') },
+        { path: 'src/lib/util.ts', content: Buffer.from('export const b = 2;\n') },
+        { path: 'README.md', content: Buffer.from('# Pin Parent\n') },
+        { path: 'assets/', content: Buffer.alloc(0) },
+        { path: '.env', content: Buffer.from('SECRET=pin-7719\n') },
+        { path: 'node_modules/x/index.js', content: Buffer.from('module.exports = 1;\n') },
+      ],
+      'pin-parent-app-fork-ab12'
+    );
+    expect(zip.files).toEqual([
+      'README.md',
+      'block.manifest.json',
+      'src/Index.ts',
+      'src/lib/util.ts',
+    ]);
+    expect(zip.sha256).toBe(PINNED_SHA256);
+  });
+});
