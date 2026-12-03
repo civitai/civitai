@@ -257,8 +257,15 @@ func TestIntegrationModelPageFilters(t *testing.T) {
 	integtest.Exec(t, pool, `UPDATE "ModelVersion" SET "baseModel" = '`+nc+`' WHERE id = 3101601`)
 	integWant(t, "commercial use, a non-commercial base", commercial("Image"), []int{})
 	integWant(t, "no commercial use, a non-commercial base", commercial("None"), []int{3101001, 3101002})
+	// Under a base-model filter the card shows the latest published version on those bases, so that
+	// version's base counts.
+	integtest.Exec(t, pool, `INSERT INTO "ModelVersion" (id, "modelId", "baseModel", status, index) VALUES
+		  (3101621, 3101001, 'SDXL 1.0', 'Published', 3)`)
+	onSDXL := base()
+	onSDXL.AllowCommercialUse, onSDXL.BaseModels = []string{"Image"}, []string{"SDXL 1.0"}
+	integWant(t, "commercial use, a commercial version on the filtered base", integIDs(integPage(t, pool, onSDXL)), []int{3101001})
 	integtest.Exec(t, pool, `UPDATE "ModelVersion" SET "baseModel" = 'Pony', index = NULL WHERE id = 3101601;
-		DELETE FROM "ModelVersion" WHERE id IN (3101611, 3101612)`)
+		DELETE FROM "ModelVersion" WHERE id IN (3101611, 3101612, 3101621)`)
 	// The poi and minor switches, with the owner's carve-out.
 	integtest.Exec(t, pool, `UPDATE "ModelMetric" SET poi = true, minor = true WHERE "modelId" = 3101001`)
 	integWant(t, "poi", integIDs(integPage(t, pool, PageQuery{Take: 10, Sort: SortHighestRated, BrowsingLevel: 1, DisablePoi: true})), []int{3101002})
