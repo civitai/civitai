@@ -623,6 +623,12 @@ type Server struct {
 	// `bearer-key-uncacheable` hand-back; with SearchAnswerRegionBlocked a blocked region's request with
 	// such a key gets the handler's 451.
 	SearchServeOAuthKey bool
+	// SearchServeScopedKey is FEED_GO_SEARCH_SERVE_SCOPED_KEY (default off; needs REST_SCOPE_ENFORCE set,
+	// inert without SearchServeCredential): on the public `/api/search/*` route only, an API key the
+	// principal cache holds that is not a full-scope personal key (`bearer-scoped-key`: a scoped key, a
+	// `System` key, a `User` key holding Full plus another bit) is decided as MixedAuthEndpoint and the
+	// handler decide it under RestScopeEnforce (searchResolve), instead of handed back.
+	SearchServeScopedKey bool
 	// SearchAnswerInvalid is FEED_GO_SEARCH_ANSWER_INVALID (default off): the route's 400 to a body its
 	// schema certainly refuses, its 404 to a path its catch-all does not answer and its 403 to an index
 	// it does not search, written here (nodeanswer.SearchInvalid) after the rate limit and the
