@@ -139,7 +139,7 @@ export async function touchAttempt<S extends AttemptState>(
 export async function listAttempts<S extends AttemptState, Row extends AttemptRow<S>>(
   ledger: AttemptLedger<S>,
   db: Kysely<DB>,
-  input: { state: S; updatedBefore: Date; limit: number }
+  input: { state: S; updatedBefore: Date; limit: number; createdAfter?: Date }
 ): Promise<Row[]> {
   const { rows } = await sql<Row>`
     SELECT a.attempt_id AS "attemptId", a.user_id AS "userId", a.app_block_id AS "appBlockId",
@@ -148,6 +148,7 @@ export async function listAttempts<S extends AttemptState, Row extends AttemptRo
     FROM ${TABLES[ledger.table]} a
     LEFT JOIN app_blocks b ON b.id = a.app_block_id
     WHERE a.state = ${input.state} AND a.updated_at < ${input.updatedBefore}
+      ${input.createdAfter ? sql`AND a.created_at >= ${input.createdAfter}` : sql``}
     ORDER BY a.updated_at
     LIMIT ${input.limit}`.execute(db);
   return rows;
@@ -182,6 +183,14 @@ export interface SettleHooks<S extends AttemptState, Row extends AttemptRow<S>> 
   beforeSettle?(row: Row & { workflowId: string }, status: string): Promise<void>;
   /** Only after this writer made the move out of `submitted`. */
   afterSettle?(row: Row, to: S, actual: number, workflow: Workflow): Promise<void>;
+  /** What the workflow charged; defaults to `ceil(cost.total)`. */
+  chargeOf?(workflow: Workflow): number;
+}
+
+/** `ceil(cost.total)`, or 0 when it is missing or not positive. */
+export function workflowCostCharge(workflow: Workflow): number {
+  const cost = workflow.cost?.total;
+  return Math.ceil(typeof cost === 'number' && cost > 0 ? cost : 0);
 }
 
 type ReconcileOutcome = 'settled' | 'running' | 'held' | 'lost';
@@ -251,8 +260,7 @@ async function settleAttempt<S extends AttemptState, Row extends AttemptRow<S>>(
   }
 
   const status = orchestratorBlockStatus(workflow);
-  const cost = workflow.cost?.total;
-  const actual = Math.ceil(typeof cost === 'number' && cost > 0 ? cost : 0);
+  const actual = (hooks.chargeOf ?? workflowCostCharge)(workflow);
   if (!TERMINAL_SNAPSHOT_STATUSES.has(status)) {
     await hooks.onRunning?.(row, workflow, actual);
     await touchAttempt(ledger, db, row.attemptId, submitted, RUNNING_BACKOFF_SECONDS);
@@ -291,13 +299,16 @@ async function settleAttempt<S extends AttemptState, Row extends AttemptRow<S>>(
 export async function alarmStaleUnknownAttempts<S extends AttemptState>(
   ledger: AttemptLedger<S>,
   db: Kysely<DB>,
-  now: Date
+  now: Date,
+  /** Rows reserved before this no longer count against any cap, so they stop alarming. */
+  countedSince?: Date
 ): Promise<number> {
   const unknown = 'unknown' as S;
   const held = await listAttempts(ledger, db, {
     state: unknown,
     updatedBefore: new Date(now.getTime() - UNKNOWN_ALARM_MS),
     limit: RECONCILE_BATCH,
+    createdAfter: countedSince,
   });
   if (held.length > 0) {
     ledgerAlarm(`${ledger.name}-attempt-unknown-stale`, {

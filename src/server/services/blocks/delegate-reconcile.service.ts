@@ -1,4 +1,5 @@
 import type { Workflow } from '@civitai/orchestration-client';
+import { SIMPLE_BUZZ_LIMIT_PERIOD_DAYS } from '@civitai/auth/buzz-limit';
 import type { Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import {
@@ -6,11 +7,11 @@ import {
   ledgerAlarm,
   reconcileSubmittedAttempts,
   UNKNOWN_ALARM_MS,
+  workflowCostCharge,
 } from '~/server/services/blocks/attempt-ledger.service';
 import {
   DELEGATE_LEDGER,
   listDelegateAttempts,
-  releaseRetriedDelegateAttempts,
   transitionDelegateAttempt,
   type DelegateAttemptRow,
   type DelegateAttemptState,
@@ -21,6 +22,21 @@ import {
 // the author fee and the `block_workflows` read model, so no settle hook is passed here.
 
 const BATCH = 200;
+/** Past the longest cap period an `unknown` row counts against no cap, so it stops alarming. */
+const LONGEST_CAP_PERIOD_MS =
+  Math.max(...Object.values(SIMPLE_BUZZ_LIMIT_PERIOD_DAYS)) * 24 * 60 * 60 * 1000;
+
+/**
+ * The larger of the workflow's cost and its net Buzz movement (debits minus credits), so a canceled
+ * or partly run workflow never settles below what moved. Over-counting the cap fails safe.
+ */
+export function delegateWorkflowCharge(workflow: Workflow): number {
+  const net = (workflow.transactions?.list ?? []).reduce(
+    (sum, t) => sum + (t.type === 'debit' ? t.amount : t.type === 'credit' ? -t.amount : 0),
+    0
+  );
+  return Math.max(workflowCostCharge(workflow), Math.ceil(net > 0 ? net : 0));
+}
 /** A `reserved` row this old lost its submit's move (a crash, a ledger error): it is `unknown`. */
 export const DELEGATE_RESERVED_STALE_MS = 30 * 60 * 1000;
 /** An `unknown` row is alarmed from this age, then again every six hours while it stays. */
@@ -50,7 +66,7 @@ export async function reconcileDelegateAttempts(
   return reconcileSubmittedAttempts<DelegateAttemptState, DelegateAttemptRow>(
     DELEGATE_LEDGER,
     db,
-    { getWorkflow: deps.getWorkflow },
+    { getWorkflow: deps.getWorkflow, chargeOf: delegateWorkflowCharge },
     now,
     limit
   );
@@ -58,8 +74,7 @@ export async function reconcileDelegateAttempts(
 
 /**
  * Stale `reserved` attempts (the submit never moved them) -> `unknown`, never refunded: the
- * submit may have reached the orchestrator. An `unknown` attempt whose same-key retry was
- * submitted is refunded once it is old enough to trust the dedupe. Alarms on every `unknown` older than an hour, which is
+ * submit may have reached the orchestrator. Alarms on every `unknown` older than an hour, which is
  * resolved by hand, then again every six hours while it stays `unknown`. Both keep counting
  * against the user's cap meanwhile.
  */
@@ -79,7 +94,11 @@ export async function sweepDelegateAttempts(db: Kysely<DB>, now = new Date()) {
       });
     }
   }
-  const retried = await releaseRetriedDelegateAttempts(db, now, BATCH);
-  const unknownStale = await alarmStaleUnknownAttempts(DELEGATE_LEDGER, db, now);
-  return { unknown, retried, unknownStale };
+  const unknownStale = await alarmStaleUnknownAttempts(
+    DELEGATE_LEDGER,
+    db,
+    now,
+    new Date(now.getTime() - LONGEST_CAP_PERIOD_MS)
+  );
+  return { unknown, unknownStale };
 }

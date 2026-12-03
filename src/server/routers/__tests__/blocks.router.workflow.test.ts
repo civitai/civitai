@@ -1151,6 +1151,22 @@ describe('delegate block tokens (mintOrigin: delegate)', () => {
     expect((await attemptRows()).map((r) => r.state)).toEqual(['refunded']);
   });
 
+  it('a 408 on the first attempt is a timeout, not a refusal: the attempt stays counted', async () => {
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    happyVersionLookup();
+    happyUser();
+    const { annotateOrchestratorSubmitFailure } = await import(
+      '~/server/services/orchestrator/submit-failure'
+    );
+    whatIfThen(async () => {
+      const err = new TRPCError({ code: 'TIMEOUT', message: 'request timeout' });
+      annotateOrchestratorSubmitFailure(err, { attempt: 1, status: 408 });
+      throw err;
+    });
+    await expect(submit()).rejects.toBeDefined();
+    expect((await attemptRows()).map((r) => r.state)).toEqual(['unknown']);
+  });
+
   it('an ambiguous failure keeps the attempt counted as unknown, with its external id', async () => {
     mockVerifyBlockToken.mockResolvedValue(delegateClaims());
     happyVersionLookup();
@@ -1169,7 +1185,7 @@ describe('delegate block tokens (mintOrigin: delegate)', () => {
     ]);
   });
 
-  it('a retry with the same key after an ambiguous failure runs within the cap and counts once', async () => {
+  it('a same-key retry while the ambiguous attempt holds the headroom is refused, never credited', async () => {
     mockVerifyBlockToken.mockResolvedValue(delegateClaims());
     happyVersionLookup();
     happyUser();
@@ -1180,9 +1196,8 @@ describe('delegate block tokens (mintOrigin: delegate)', () => {
       throw new Error('socket hang up');
     });
     await expect(submit()).rejects.toBeDefined();
-    // Past the window in which the first submit may still be in flight.
     await runnerPg.current!.query(
-      `UPDATE block_delegate_attempts SET created_at = now() - interval '11 minutes' WHERE state = 'unknown'`
+      `UPDATE block_delegate_attempts SET created_at = now() - interval '3 hours' WHERE state = 'unknown'`
     );
     whatIfThen(async () => ({
       id: 'wf_agent',
@@ -1190,13 +1205,40 @@ describe('delegate block tokens (mintOrigin: delegate)', () => {
       cost: { total: 25 },
       steps: [],
     }));
-    await submit();
+    await expect(submit()).rejects.toMatchObject({ message: 'delegate submit refused: cap' });
     const rows = await attemptRows();
     expect(rows.map((r) => [r.state, r.workflow_id]).sort()).toEqual([
-      ['refunded', 'wf_agent'],
-      ['submitted', 'wf_agent'],
       ['submitted', 'wf_k0'],
+      ['unknown', null],
     ]);
+  });
+
+  it('a delegate submit makes one orchestrator attempt; a page-token submit keeps the default', async () => {
+    happyVersionLookup();
+    happyUser();
+    mockVerifyBlockToken.mockResolvedValue(validClaims({ appBlockId: 'apb_test', sub: 'user:42' }));
+    mockSubmitWorkflow.mockClear();
+    whatIfThen(async () => ({
+      id: 'wf_page',
+      status: 'unassigned',
+      cost: { total: 25 },
+      steps: [],
+    }));
+    await submit({ idempotencyKey: 'kp' });
+    const pageReal = mockSubmitWorkflow.mock.calls.at(-1)![0] as Record<string, unknown>;
+    expect(pageReal.body).toMatchObject({ externalId: expect.any(String) });
+    expect(pageReal).not.toHaveProperty('maxAttempts');
+
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    whatIfThen(async () => ({
+      id: 'wf_del',
+      status: 'unassigned',
+      cost: { total: 25 },
+      steps: [],
+    }));
+    await submit({ idempotencyKey: 'kd' });
+    const delegateReal = mockSubmitWorkflow.mock.calls.at(-1)![0] as Record<string, unknown>;
+    expect(delegateReal).toMatchObject({ maxAttempts: 1 });
   });
 
   it('refuses a submit past the offline cap before the orchestrator is asked to run it', async () => {

@@ -3,6 +3,7 @@ import { sql, type Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { delegateGrantReads } from '@civitai/db-queries/block-delegate';
 import {
+  ledgerAlarm,
   listAttempts,
   moveAttempt,
   touchAttempt,
@@ -34,22 +35,13 @@ export const DELEGATE_LEDGER: AttemptLedger<DelegateAttemptState> = {
   name: 'block-delegate',
   transitions: {
     reserved: ['submitted', 'refunded', 'unknown'],
-    // Refunded when a retry under the same external id is submitted
-    // (`releaseSupersededDelegateAttempts`); otherwise by hand, alarmed while it stays.
+    // Resolved by hand only, alarmed while it stays: nothing here can prove the submit made no workflow.
     unknown: ['submitted', 'refunded'],
     submitted: ['settled', 'failed', 'refunded'],
   },
   settledFrom: ['submitted', 'unknown'],
   extraSelect: sql``,
 };
-
-/**
- * How long after an ambiguous attempt was reserved its submit may still be in flight at the
- * orchestrator. The `(user, externalId)` dedupe is not verified atomic against an in-flight first
- * attempt (`submitWorkflowWithRetry`), so a same-key retry is trusted to be the same workflow only
- * once the first attempt is this old: before that, both keep counting (over, never under).
- */
-export const DELEGATE_RETRY_SETTLED_MS = 10 * 60 * 1000;
 
 export type DelegateReserveRefusal = DelegateGrantRefusal | 'app_mismatch';
 
@@ -71,7 +63,7 @@ export async function reserveDelegateAttempt(
     appBlockId: string;
     amount: number;
     now: Date;
-    /** The submit's orchestrator external id (`composeBlockExternalId`), from its idempotency key. */
+    /** The submit's orchestrator external id, kept for resolving an `unknown` attempt by hand. */
     externalId?: string;
   }
 ): Promise<DelegateReserveResult> {
@@ -81,23 +73,6 @@ export async function reserveDelegateAttempt(
   });
   if (!Number.isSafeInteger(input.amount) || input.amount <= 0) return refuse('cap');
   const reserved = await withConsentLock(db, input.userId, input.clientId, async (trx) => {
-    // A retry of an ambiguous submit (same key, so the same orchestrator workflow) replaces the
-    // `unknown` attempt it left: that reservation is the retry's, not new spend. Only an attempt
-    // still inside the cap's period counts in `capUsed`, so only that one is credited.
-    const externalId = input.externalId;
-    const credit = externalId
-      ? async (since: Date) => {
-          const { rows } = await sql<{ held: string | number | null }>`
-            SELECT COALESCE(SUM(reserved_amount), 0) AS held FROM block_delegate_attempts
-            WHERE user_id = ${input.userId} AND delegate_client_id = ${input.clientId}
-              AND external_id = ${externalId} AND state = 'unknown'
-              AND created_at >= ${since}
-              AND created_at < ${new Date(
-                input.now.getTime() - DELEGATE_RETRY_SETTLED_MS
-              )}`.execute(trx);
-          return Number(rows[0]?.held ?? 0);
-        }
-      : undefined;
     const decision = await decideDelegateMint(
       {
         userId: input.userId,
@@ -105,7 +80,6 @@ export async function reserveDelegateAttempt(
         // The block token was minted for a delegate-scoped credential; that is what it re-checks.
         tokenScope: DELEGATE_TOKEN_SCOPE,
         now: input.now,
-        credit,
       },
       delegateGrantReads(trx)
     );
@@ -142,77 +116,31 @@ export async function transitionDelegateAttempt(
 }
 
 /**
- * After `attemptId` was submitted as `workflowId` under `externalId`, keep one counted attempt per
- * workflow. The orchestrator dedupes `(user, externalId)`, so a same-key retry reaches the same
- * workflow: every `unknown` attempt an ambiguous submit left under that id is refunded, and if an
- * older attempt already holds the workflow (a retry after a failure that came after the submit
- * landed), this one is refunded instead. Returns what it released.
+ * Alarms when another attempt of the same user and client already names `workflowId` (a retry the
+ * orchestrator deduped). Both keep counting the workflow, so it is over-counted until resolved by
+ * hand. Returns the other attempts' ids.
  */
-export async function releaseSupersededDelegateAttempts(
+export async function alarmDuplicateDelegateWorkflow(
   db: Kysely<DB>,
-  input: { attemptId: string; externalId: string; workflowId: string; now?: Date }
-): Promise<{ unknown: number; duplicate: boolean }> {
-  const settledBefore = new Date((input.now ?? new Date()).getTime() - DELEGATE_RETRY_SETTLED_MS);
-  const { rows } = await sql<{ attemptId: string; state: DelegateAttemptState }>`
-    SELECT a.attempt_id AS "attemptId", a.state
+  input: { attemptId: string; workflowId: string }
+): Promise<string[]> {
+  const { rows } = await sql<{ attemptId: string }>`
+    SELECT a.attempt_id AS "attemptId"
     FROM block_delegate_attempts a
     JOIN block_delegate_attempts self ON self.attempt_id = ${input.attemptId}
     WHERE a.user_id = self.user_id
       AND a.delegate_client_id = self.delegate_client_id
       AND a.attempt_id <> self.attempt_id
-      AND (
-        (a.state = 'unknown' AND a.external_id = ${input.externalId}
-          AND a.created_at < ${settledBefore})
-        OR (
-          a.workflow_id = ${input.workflowId}
-          AND a.state IN ('submitted', 'settled', 'failed')
-          AND (a.created_at, a.attempt_id) < (self.created_at, self.attempt_id)
-        )
-      )`.execute(db);
-  let unknown = 0;
-  for (const row of rows.filter((r) => r.state === 'unknown')) {
-    const moved = await transitionDelegateAttempt(db, row.attemptId, 'unknown', 'refunded', {
+      AND a.workflow_id = ${input.workflowId}`.execute(db);
+  const others = rows.map((r) => r.attemptId);
+  if (others.length > 0) {
+    ledgerAlarm('block-delegate-duplicate-workflow', {
+      attemptId: input.attemptId,
       workflowId: input.workflowId,
+      others,
     });
-    if (moved) unknown++;
   }
-  // The older attempt is the workflow's record; it settles to the actual charge.
-  const duplicate =
-    rows.some((r) => r.state !== 'unknown') &&
-    (await transitionDelegateAttempt(db, input.attemptId, 'submitted', 'refunded'));
-  return { unknown, duplicate };
-}
-
-/**
- * The sweep's backstop for `releaseSupersededDelegateAttempts` failing after a submit: an `unknown`
- * attempt is refunded against a same-key retry only if that retry was reserved once the attempt was
- * old enough to trust. A retry inside the window may be a second workflow, so both keep counting.
- * Returns how many were released.
- */
-export async function releaseRetriedDelegateAttempts(
-  db: Kysely<DB>,
-  now: Date,
-  limit: number
-): Promise<number> {
-  const { rows } = await sql<{ attemptId: string; workflowId: string }>`
-    SELECT DISTINCT ON (a.attempt_id) a.attempt_id AS "attemptId", r.workflow_id AS "workflowId"
-    FROM block_delegate_attempts a
-    JOIN block_delegate_attempts r
-      ON r.user_id = a.user_id AND r.delegate_client_id = a.delegate_client_id
-     AND r.external_id = a.external_id AND r.attempt_id <> a.attempt_id
-     AND r.state IN ('submitted', 'settled', 'failed') AND r.workflow_id IS NOT NULL
-     AND r.created_at >= a.created_at + ${`${DELEGATE_RETRY_SETTLED_MS} milliseconds`}::interval
-    WHERE a.state = 'unknown' AND a.external_id IS NOT NULL
-    ORDER BY a.attempt_id, r.created_at
-    LIMIT ${limit}`.execute(db);
-  let released = 0;
-  for (const row of rows) {
-    const moved = await transitionDelegateAttempt(db, row.attemptId, 'unknown', 'refunded', {
-      workflowId: row.workflowId,
-    });
-    if (moved) released++;
-  }
-  return released;
+  return others;
 }
 
 /** Push an attempt still in `state` out of the next passes for `delaySeconds`. */

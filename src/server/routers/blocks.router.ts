@@ -525,7 +525,7 @@ import {
 } from '~/server/services/blocks/runner-submit.service';
 import {
   reserveDelegateAttempt,
-  releaseSupersededDelegateAttempts,
+  alarmDuplicateDelegateWorkflow,
   transitionDelegateAttempt,
 } from '~/server/services/blocks/delegate-ledger.service';
 import {
@@ -1994,6 +1994,15 @@ async function moveDelegateLeg(
   }
 }
 
+/**
+ * A delegate submit makes one orchestrator attempt: the ledger counts the one workflow a call
+ * returns, and a retried 5xx could create a second it never sees. The agent's own keyed retry
+ * reserves again in full.
+ */
+function delegateSubmitAttempts(reservation: BlockBuzzReservation): { maxAttempts?: number } {
+  return reservation.delegate ? { maxAttempts: 1 } : {};
+}
+
 /** After a resolved submit: the delegate attempt names its workflow, for the reconciler. */
 async function markDelegateSubmitted(
   reservation: BlockBuzzReservation,
@@ -2006,18 +2015,12 @@ async function markDelegateSubmitted(
   if (!(await moveDelegateLeg(reservation.delegate, 'submitted', { workflowId, externalId })))
     return;
   try {
-    // A retry after an ambiguous failure: the earlier `unknown` attempt is this same workflow.
-    await releaseSupersededDelegateAttempts(await ledgerDb(), {
-      attemptId,
-      externalId,
-      workflowId,
-    });
+    await alarmDuplicateDelegateWorkflow(await ledgerDb(), { attemptId, workflowId });
   } catch (error) {
-    // Left `unknown`: over-counted against the cap, never under; the sweep alarms on it.
     logToAxiom({
       name: 'block-delegate-ledger',
       type: 'error',
-      payload: { step: 'release_superseded', attemptId },
+      payload: { step: 'duplicate_check', attemptId },
       error: safeError(error),
     });
   }
@@ -2052,15 +2055,16 @@ function assertDelegateSubmitAllowed(body: BlockWorkflowBody, idempotencyKey: st
 /**
  * How a failed submit leaves the delegate attempt: a throw after the orchestrator call started that
  * is not a definite refusal may have created a workflow, so the attempt stays counted (`unknown`).
+ * A 408 is a timeout, not a refusal, so it stays counted too.
  */
 function delegateSubmitOutcome(
   e: unknown,
   sent: boolean,
   externalId: string
 ): DelegateRefundOutcome | undefined {
-  return sent && !isDefiniteOrchestratorSubmitRefusal(e)
-    ? { outcome: 'ambiguous', externalId }
-    : undefined;
+  const definite =
+    isDefiniteOrchestratorSubmitRefusal(e) && getOrchestratorSubmitFailure(e)?.status !== 408;
+  return sent && !definite ? { outcome: 'ambiguous', externalId } : undefined;
 }
 
 /**
@@ -9327,6 +9331,7 @@ export const blocksRouter = router({
             // never creates a workflow, and must never occupy a dedupe slot).
             externalId: blockExternalId,
           },
+          ...delegateSubmitAttempts(reservation),
         });
         await markDelegateSubmitted(reservation, submitted.id, blockExternalId);
         // #3520: fold in any checkpoint the graph silently swapped during the
@@ -13928,6 +13933,7 @@ async function submitStepWorkflow(opts: {
         ...(allowMatureContent === false ? { allowMatureContent: false } : {}),
         externalId: blockExternalId,
       },
+      ...delegateSubmitAttempts(reservation),
     });
     await markDelegateSubmitted(reservation, submitted.id, blockExternalId);
     snapshot = snapshotFromWorkflow(submitted, await resolveBlockOutputView(claims));
@@ -14895,6 +14901,7 @@ async function submitPassThroughStepWorkflow(opts: {
         ...outputRestrictions(capOutput, allowMatureContent),
         externalId: blockExternalId,
       },
+      ...delegateSubmitAttempts(reservation),
     });
     await markDelegateSubmitted(reservation, submitted.id, blockExternalId);
     snapshot = snapshotFromWorkflow(submitted, await resolveBlockOutputView(claims));

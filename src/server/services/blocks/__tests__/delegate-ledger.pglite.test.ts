@@ -8,7 +8,7 @@ import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { delegateGrantReads } from '@civitai/db-queries/block-delegate';
 import { SYSTEM_CLIENT_OWNER_ID } from '~/server/services/blocks/runner-mint.service';
 import {
-  releaseSupersededDelegateAttempts,
+  alarmDuplicateDelegateWorkflow,
   reserveDelegateAttempt,
   transitionDelegateAttempt,
 } from '~/server/services/blocks/delegate-ledger.service';
@@ -136,108 +136,54 @@ describe('reserveDelegateAttempt', () => {
     expect(await used()).toBe(45);
   });
 
-  it('a retry submitted under the same external id releases the ambiguous attempt, once', async () => {
-    const ids: string[] = [];
-    for (let i = 0; i < 3; i++) {
-      const r = await reserve(20);
-      if (!r.ok) throw new Error('reserve');
-      ids.push(r.attemptId);
-    }
-    const [ambiguous, other, retry] = ids;
-    await transitionDelegateAttempt(db, ambiguous, 'reserved', 'unknown', { externalId: 'ext_k1' });
-    await transitionDelegateAttempt(db, other, 'reserved', 'unknown', { externalId: 'ext_k2' });
-    await transitionDelegateAttempt(db, retry, 'reserved', 'submitted', {
-      workflowId: 'wf_k1',
-      externalId: 'ext_k1',
-    });
-    expect(await used()).toBe(60);
-
-    const release = { attemptId: retry, externalId: 'ext_k1', workflowId: 'wf_k1' };
-    // Still young: its submit may be in flight, so both keep counting.
-    expect(await releaseSupersededDelegateAttempts(db, release)).toEqual({
-      unknown: 0,
-      duplicate: false,
-    });
-    expect(await used()).toBe(60);
-    await age(ambiguous);
-    await age(other);
-    expect(await releaseSupersededDelegateAttempts(db, release)).toEqual({
-      unknown: 1,
-      duplicate: false,
-    });
-    expect((await rowOf(ambiguous)).state).toBe('refunded');
-    // Another key's ambiguous attempt is a different workflow: it keeps counting.
-    expect((await rowOf(other)).state).toBe('unknown');
-    expect(await used()).toBe(40);
-    expect(await releaseSupersededDelegateAttempts(db, release)).toEqual({
-      unknown: 0,
-      duplicate: false,
-    });
-  });
-
-  it('a same-key retry may use the headroom its ambiguous attempt holds, and only that', async () => {
+  it('a same-key retry gets no credit: an unknown attempt holding the headroom refuses it', async () => {
     const spent = await reserve(40);
     const ambiguous = await reserve(50, { externalId: 'ext_k1' });
     if (!spent.ok || !ambiguous.ok) throw new Error('reserve');
     await transitionDelegateAttempt(db, ambiguous.attemptId, 'reserved', 'unknown');
-    // Young: its submit may still be in flight, so the retry gets no credit yet.
-    expect(await reserve(50, { externalId: 'ext_k1' })).toEqual({ ok: false, refusal: 'cap' });
     await age(ambiguous.attemptId);
-    // 100 cap, 90 counted: one 50 generation is over half of what is left.
-    expect(await reserve(50, { externalId: 'ext_other' })).toEqual({ ok: false, refusal: 'cap' });
-    expect(await reserve(50)).toEqual({ ok: false, refusal: 'cap' });
-    expect(await reserve(61, { externalId: 'ext_k1' })).toEqual({ ok: false, refusal: 'cap' });
-    expect((await reserve(50, { externalId: 'ext_k1' })).ok).toBe(true);
-  });
-
-  it('a same-key retry is admitted when its ambiguous attempt holds the rest of the cap', async () => {
-    const spent = await reserve(40);
-    const ambiguous = await reserve(60, { externalId: 'ext_k1' });
-    if (!spent.ok || !ambiguous.ok) throw new Error('reserve');
-    await transitionDelegateAttempt(db, ambiguous.attemptId, 'reserved', 'unknown');
-    await age(ambiguous.attemptId);
-    expect(await reserve(1)).toEqual({ ok: false, refusal: 'cap' });
-    expect((await reserve(60, { externalId: 'ext_k1' })).ok).toBe(true);
-  });
-
-  it('credits a same-key retry only with an ambiguous attempt still inside the cap period', async () => {
-    const ambiguous = await reserve(50, { externalId: 'ext_k1' });
-    if (!ambiguous.ok) throw new Error('reserve');
-    await transitionDelegateAttempt(db, ambiguous.attemptId, 'reserved', 'unknown');
-    // Out of the weekly period: no longer in capUsed, so it frees nothing for the retry.
-    await reservedAgo(ambiguous.attemptId, 8 * 24 * 60);
-    expect((await reserve(90)).ok).toBe(true);
+    // 100 cap, 90 counted: the retry is refused however old the unknown attempt is.
     expect(await reserve(50, { externalId: 'ext_k1' })).toEqual({ ok: false, refusal: 'cap' });
+    // Control: what is left is still admitted, so the refusal is the cap, not a broken reserve.
     expect((await reserve(10, { externalId: 'ext_k1' })).ok).toBe(true);
+    expect(await used()).toBe(100);
   });
 
-  it('a second attempt submitted as a workflow an older attempt holds is refunded, once', async () => {
+  it('two attempts returned the same workflow both count it, and the duplicate alarms', async () => {
     const first = await reserve(30, { externalId: 'ext_k1' });
-    const second = await reserve(30, { externalId: 'ext_k1' });
-    if (!first.ok || !second.ok) throw new Error('reserve');
-    await pg.query(
-      `UPDATE block_delegate_attempts SET created_at = created_at + interval '1 second' WHERE attempt_id = $1`,
-      [second.attemptId]
+    const retry = await reserve(30, { externalId: 'ext_k1' });
+    const other = await reserve(20, { externalId: 'ext_k2' });
+    if (!first.ok || !retry.ok || !other.ok) throw new Error('reserve');
+    for (const [r, wf] of [
+      [first, 'wf_same'],
+      [retry, 'wf_same'],
+      [other, 'wf_other'],
+    ] as const) {
+      await transitionDelegateAttempt(db, r.attemptId, 'reserved', 'submitted', {
+        workflowId: wf,
+      });
+    }
+    loggingMock.logToAxiom.mockClear();
+    expect(
+      await alarmDuplicateDelegateWorkflow(db, {
+        attemptId: other.attemptId,
+        workflowId: 'wf_other',
+      })
+    ).toEqual([]);
+    expect(loggingMock.logToAxiom).not.toHaveBeenCalled();
+    expect(
+      await alarmDuplicateDelegateWorkflow(db, {
+        attemptId: retry.attemptId,
+        workflowId: 'wf_same',
+      })
+    ).toEqual([first.attemptId]);
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'block-delegate-duplicate-workflow' })
     );
-    const on = { workflowId: 'wf_k1', externalId: 'ext_k1' };
-    await transitionDelegateAttempt(db, first.attemptId, 'reserved', 'submitted', on);
-    await transitionDelegateAttempt(db, second.attemptId, 'reserved', 'submitted', on);
-    expect(await used()).toBe(60);
-
-    // The older attempt keeps the workflow whichever finalizer runs first.
-    const forFirst = { attemptId: first.attemptId, ...on };
-    expect(await releaseSupersededDelegateAttempts(db, forFirst)).toEqual({
-      unknown: 0,
-      duplicate: false,
-    });
-    const forSecond = { attemptId: second.attemptId, ...on };
-    expect(await releaseSupersededDelegateAttempts(db, forSecond)).toEqual({
-      unknown: 0,
-      duplicate: true,
-    });
+    // Nothing is refunded: the workflow is over-counted until resolved by hand.
     expect((await rowOf(first.attemptId)).state).toBe('submitted');
-    expect((await rowOf(second.attemptId)).state).toBe('refunded');
-    expect(await used()).toBe(30);
+    expect((await rowOf(retry.attemptId)).state).toBe('submitted');
+    expect(await used()).toBe(80);
   });
 
   it('a row moves once: the second writer of the same move is told it lost', async () => {
@@ -336,6 +282,36 @@ describe('reconcileDelegateAttempts', () => {
     expect(await used()).toBe(7);
   });
 
+  it('settles a canceled workflow at its net Buzz movement when its cost reads lower', async () => {
+    const canceled = await submitted(60);
+    await reconcileDelegateAttempts(
+      db,
+      orchestrator({
+        ...done(0, 'canceled'),
+        transactions: {
+          list: [
+            { type: 'debit', amount: 40, accountType: 'yellow' },
+            { type: 'credit', amount: 15, accountType: 'yellow' },
+          ],
+        },
+      }),
+      later()
+    );
+    expect(await rowOf(canceled)).toMatchObject({ state: 'failed', charged_amount: 25 });
+    // Control: matching cost and movement settle at that amount.
+    const ok = await submitted(40);
+    await reconcileDelegateAttempts(
+      db,
+      orchestrator({
+        ...done(30),
+        transactions: { list: [{ type: 'debit', amount: 30, accountType: 'yellow' }] },
+      }),
+      later()
+    );
+    expect(await rowOf(ok)).toMatchObject({ state: 'settled', charged_amount: 30 });
+    expect(await used()).toBe(55);
+  });
+
   it('leaves a running workflow, and holds one owned by someone else', async () => {
     const id = await submitted(30);
     expect(
@@ -371,30 +347,47 @@ describe('sweepDelegateAttempts', () => {
     expect(await used()).toBe(25);
   });
 
-  it('refunds an unknown attempt only against a retry reserved once it was old enough', async () => {
-    const early = await reserve(25, { externalId: 'ext_k1' });
-    const earlyRetry = await reserve(25, { externalId: 'ext_k1' });
-    const late = await reserve(25, { externalId: 'ext_k2' });
-    const lateRetry = await reserve(25, { externalId: 'ext_k2' });
-    if (!early.ok || !earlyRetry.ok || !late.ok || !lateRetry.ok) throw new Error('reserve');
-    for (const [ambiguous, retry, wf] of [
-      [early, earlyRetry, 'wf_k1'],
-      [late, lateRetry, 'wf_k2'],
-    ] as const) {
-      await transitionDelegateAttempt(db, ambiguous.attemptId, 'reserved', 'unknown');
-      await transitionDelegateAttempt(db, retry.attemptId, 'reserved', 'submitted', {
-        workflowId: wf,
-      });
-      await reservedAgo(ambiguous.attemptId, 11);
+  it('never releases an unknown attempt, however old, while the same pass does its other work', async () => {
+    const ambiguous = await reserve(25, { externalId: 'ext_k1' });
+    const retry = await reserve(25, { externalId: 'ext_k1' });
+    const stalled = await reserve(10);
+    if (!ambiguous.ok || !retry.ok || !stalled.ok) throw new Error('reserve');
+    await transitionDelegateAttempt(db, ambiguous.attemptId, 'reserved', 'unknown');
+    await transitionDelegateAttempt(db, retry.attemptId, 'reserved', 'submitted', {
+      workflowId: 'wf_k1',
+    });
+    await reservedAgo(ambiguous.attemptId, 3 * 60);
+    await reservedAgo(retry.attemptId, 2 * 60);
+    await pg.query(`UPDATE block_delegate_attempts SET updated_at = $2 WHERE attempt_id = $1`, [
+      stalled.attemptId,
+      new Date(NOW.getTime() - DELEGATE_RESERVED_STALE_MS - 1000),
+    ]);
+    // The pass ran: it moved the stalled reserved row.
+    expect(await sweepDelegateAttempts(db, NOW)).toMatchObject({ unknown: 1 });
+    expect(await sweepDelegateAttempts(db, new Date(NOW.getTime() + 6 * 3_600_000))).toMatchObject({
+      unknown: 0,
+    });
+    expect((await rowOf(ambiguous.attemptId)).state).toBe('unknown');
+    expect(await used()).toBe(60);
+  });
+
+  it('stops alarming an unknown attempt once it is past every cap period', async () => {
+    const recent = await reserve(10);
+    const ancient = await reserve(10);
+    if (!recent.ok || !ancient.ok) throw new Error('reserve');
+    for (const r of [recent, ancient]) {
+      await transitionDelegateAttempt(db, r.attemptId, 'reserved', 'unknown');
     }
-    // Retried 5 minutes after the ambiguous attempt: its submit may still have been in flight, so
-    // the retry may be a second workflow. Both keep counting, however old they get.
-    await reservedAgo(earlyRetry.attemptId, 6);
-    await reservedAgo(lateRetry.attemptId, 0);
-    expect(await sweepDelegateAttempts(db, NOW)).toMatchObject({ retried: 1 });
-    expect((await rowOf(early.attemptId)).state).toBe('unknown');
-    expect((await rowOf(late.attemptId)).state).toBe('refunded');
-    expect(await used()).toBe(75);
+    await pg.query(`UPDATE block_delegate_attempts SET updated_at = $1`, [
+      new Date(NOW.getTime() - 2 * 3_600_000),
+    ]);
+    await reservedAgo(recent.attemptId, 2 * 60);
+    await reservedAgo(ancient.attemptId, 40 * 24 * 60);
+    loggingMock.logToAxiom.mockClear();
+    expect(await sweepDelegateAttempts(db, NOW)).toMatchObject({ unknownStale: 1 });
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({ payload: { attemptIds: [recent.attemptId] } })
+    );
   });
 
   it('leaves a fresh reserved row alone', async () => {

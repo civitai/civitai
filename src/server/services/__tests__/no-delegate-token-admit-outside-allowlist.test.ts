@@ -65,6 +65,22 @@ describe('delegate block tokens are admitted only where an agent driving one app
     expect(rest.slice(0, nextProc)).toMatch(/admitDelegate: true/);
   });
 
+  it('every delegate submit makes one orchestrator attempt', () => {
+    // Code only, as below. Each `markDelegateSubmitted` follows the `submitWorkflow` call it
+    // records; that call must spread `delegateSubmitAttempts`, or a retried 5xx could create a
+    // workflow the delegate ledger never counts.
+    const code = readFileSync('src/server/routers/blocks.router.ts', 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '');
+    const marks = [...code.matchAll(/await markDelegateSubmitted\(/g)].map((m) => m.index!);
+    expect(marks).toHaveLength(3);
+    for (const at of marks) {
+      const before = code.slice(0, at);
+      const call = before.slice(before.lastIndexOf('await submitWorkflow({'));
+      expect(call).toMatch(/\.\.\.delegateSubmitAttempts\(reservation\)/);
+    }
+  });
+
   it('the shared-storage resolver refuses it', () => {
     // Code only: a comment saying `admitDelegate: false` must not keep this green.
     const code = readFileSync('src/server/routers/apps-shared.router.ts', 'utf8')
