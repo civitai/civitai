@@ -1262,7 +1262,7 @@ export const getPostEditImages = async ({
       postId: id,
       AND: [
         notHeldForReviewWhere(ownerSeesHeld ? user.id : undefined, {
-          minorHoldVisible: asModerator,
+          moderatorHoldsVisible: asModerator,
         }),
         servableLevelOrOwnUnratedWhere(servableLevels, user.id),
       ],

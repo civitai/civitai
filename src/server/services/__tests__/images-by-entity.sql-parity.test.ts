@@ -31,6 +31,7 @@ beforeAll(() => {
 async function sqlFor(viewer: {
   userId?: number;
   isModerator?: boolean;
+  asModerator?: boolean;
   seesReportListed?: boolean;
 }) {
   sent.length = 0;

@@ -5153,7 +5153,7 @@ export const getImagesForModelVersion = async ({
   pending?: boolean;
   /** `isSessionOrFullUserKey(ctx)`: a `pending` read shows the viewer their own held images. */
   ownerSeesHeld?: boolean;
-  /** `actsAsModerator(ctx)`: a moderator's `pending` read keeps a minor hold, never a csam one. */
+  /** `actsAsModerator(ctx)`: a moderator's `pending` read keeps every hold but csam. */
   asModerator?: boolean;
   browsingLevel?: number;
   // Optional db override. Cache lookupFn passes dbWrite during refresh() so the
@@ -5203,7 +5203,9 @@ export const getImagesForModelVersion = async ({
     if (isModerator) {
       imageWhere.push(
         Prisma.sql`((i."nsfwLevel" & ${browsingLevel}) != 0 OR i."nsfwLevel" = 0)`,
-        notHeldForReviewSql(ownerSeesHeld ? userId : undefined, { minorHoldVisible: asModerator })
+        notHeldForReviewSql(ownerSeesHeld ? userId : undefined, {
+          moderatorHoldsVisible: asModerator,
+        })
       );
     } else if (userId) {
       imageWhere.push(
@@ -5778,7 +5780,7 @@ export const getImagesByEntity = async ({
     ownerSeesReportListed: ownerSeesHeld,
   });
   AND.push(
-    notHeldForReviewSql(ownerSeesHeld ? userId : undefined, { minorHoldVisible: asModerator })
+    notHeldForReviewSql(ownerSeesHeld ? userId : undefined, { moderatorHoldsVisible: asModerator })
   );
 
   const images = await dbRead.$queryRaw<GetImageConnectionRaw[]>`

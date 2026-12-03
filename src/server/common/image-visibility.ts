@@ -280,20 +280,16 @@ export const notHeldForReviewWhere = (
   ],
 });
 
-/**
- * `notHeldForReviewWhere` as SQL over `Image` aliased `i`. With `minorHoldVisible` (the viewer acts
- * as a moderator: `actsAsModerator`), a row held only for a 'minor' review also passes; a 'csam'
- * hold never does.
- */
+/** `notHeldForReviewWhere` as SQL over `Image` aliased `i`. */
 export const notHeldForReviewSql = (
   ownerId?: number | null,
-  { minorHoldVisible = false }: Pick<ServableOptions, 'minorHoldVisible'> = {}
+  { moderatorHoldsVisible = false }: Pick<ServableOptions, 'moderatorHoldsVisible'> = {}
 ) =>
   Prisma.sql`(i."needsReview" IS NULL OR i."needsReview" NOT IN (${Prisma.join(
     OWNER_HIDDEN_REVIEWS
-  )})${minorHoldVisible ? Prisma.sql` OR i."needsReview" = 'minor'` : Prisma.empty}${
-    isUploaderId(ownerId) ? Prisma.sql` OR i."userId" = ${ownerId}` : Prisma.empty
-  })`;
+  )})${
+    moderatorHoldsVisible ? Prisma.sql` OR i."needsReview" <> ${CSAM_REVIEW_FLAG}` : Prisma.empty
+  }${isUploaderId(ownerId) ? Prisma.sql` OR i."userId" = ${ownerId}` : Prisma.empty})`;
 
 /** `servableLevelWhere` as SQL over `Image` aliased `i`. */
 export const servableLevelSql = (levels: number) =>
