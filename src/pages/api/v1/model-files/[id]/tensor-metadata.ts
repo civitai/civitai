@@ -9,6 +9,7 @@ import { getFileForModelVersion } from '~/server/services/file.service';
 import { resolveActorFor } from '~/utils/resolve-attribution';
 import {
   getFullTensorAnalysisCached,
+  isUnreadableTensorSummary,
   readStoredTensorSummary,
 } from '~/server/services/tensor-metadata.service';
 import { fetchThroughCache } from '~/server/utils/cache-helpers';
@@ -125,6 +126,11 @@ async function handler(
   // (`download/models` runs its identical preprocess INSIDE its try; the asymmetry
   // is real and recorded rather than silently equalised.)
   try {
+    // The fill job already found this file's header unreadable, so a fresh read on every view
+    // would fail the same way. The response keeps the no-store header set above.
+    if (isUnreadableTensorSummary(file.tensorSummary))
+      return res.status(422).json({ error: 'Unable to read tensor metadata for this file' });
+
     const estimateVram = supportsTensorVramEstimate({
       modelType: file.modelVersion.model.type,
       fileType: file.type,
@@ -142,14 +148,14 @@ async function handler(
     //    badge) and read from the row fetched above; a file the job hasn't stored falls back to
     //    the FULL fetch.
     //
-    // HOT-PATH DECODE GUARD: even with the summary/full split, a panel-open viewer hits
+    // HOT-PATH DECODE GUARD: even with the summary stored on the row, a panel-open viewer hits
     // the FULL path on every model-page view, and the redis blob is brotli-compressed
     // (#2649) so each full read pays an async brotli-decompress + a SYNCHRONOUS ~335 KB
     // msgpack `unpack()` on the shared event loop. For a popular file that repeats per
     // request and concentrates into the api-primary 504 waves. `getFullTensorAnalysisCached`
     // wraps the redis-backed fetch in a bounded in-process LRU of the DECODED object, so a
-    // hot model is decoded at most once per pod (the redis memory win is preserved — the
-    // blob stays compressed+split in redis; we only remove the repeated hot-path decode).
+    // hot model is decoded at most once per pod (the redis blob stays compressed; we only
+    // remove the repeated hot-path decode).
     const fetchFull = () =>
       getFullTensorAnalysisCached(id, () =>
         fetchThroughCache(

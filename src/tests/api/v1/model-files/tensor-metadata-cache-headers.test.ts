@@ -209,7 +209,7 @@ describe('/api/v1/model-files/[id]/tensor-metadata summary stored on the file', 
   it.each([
     ['no stored summary', null],
     ['a summary from another version', { tensorCount: 99, version: 0 }],
-    ['a file the fill job could not read', { error: 'unsupported format', version: 1 }],
+    ['a read the host failed', { error: 'range: 503', retryable: true, version: 1 }],
   ])('parses the header when the file has %s, without writing anything', async (_case, stored) => {
     mockFindUnique.mockResolvedValue(fileRow(stored));
 
@@ -220,4 +220,17 @@ describe('/api/v1/model-files/[id]/tensor-metadata summary stored on the file', 
     expect(mockGetFullTensorAnalysisCached).toHaveBeenCalledTimes(1);
     expect(mockUpdate).not.toHaveBeenCalled();
   });
+
+  it.each([['true'], [undefined]])(
+    'answers 422 without reading a file the fill job found unreadable (summaryOnly=%s)',
+    async (summaryOnly) => {
+      mockFindUnique.mockResolvedValue(fileRow({ error: 'header does not parse', version: 1 }));
+
+      const res = await invoke({ id: '3057178', ...(summaryOnly ? { summaryOnly } : {}) });
+
+      expect(res.statusCode).toBe(422);
+      expect(res._getHeader('Cache-Control')).toBe(NO_STORE);
+      expect(mockGetFullTensorAnalysisCached).not.toHaveBeenCalled();
+    }
+  );
 });

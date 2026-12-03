@@ -74,6 +74,11 @@ export function readStoredTensorSummary(stored: unknown): ModelTensorSummary | n
   return summary;
 }
 
+/** The fill job found the file itself unreadable, not just its host down at the time. */
+export function isUnreadableTensorSummary(stored: unknown) {
+  return isCurrentTensorSummary(stored) && 'error' in stored && !stored.retryable;
+}
+
 /**
  * Writes only over NULL, so a second run reading the same file changes nothing, and a file deleted
  * since it was queued is skipped rather than throwing.
