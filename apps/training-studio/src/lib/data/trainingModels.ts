@@ -1,5 +1,6 @@
 import { aiToolkitOptionSupport, type AiToolkitOptions } from '@civitai/shared/training-options';
 import type {
+  Fibo2AiToolkitTrainingInput,
   MingAiToolkitTrainingInput,
   MiniMaxH3ImageAiToolkitTrainingInput,
   MossImageBaseAiToolkitTrainingInput,
@@ -8,6 +9,7 @@ import type {
   YuE2AiToolkitTrainingInput,
 } from '@civitai/orchestration-client';
 import { isTextEncoderLockedBase } from '@civitai/shared/training-text-encoder';
+import { trainingStepDefault } from '@civitai/shared/training-step-default';
 /**
  * Trainable base-model catalog — a VENDORED SNAPSHOT of the in-app trainer's
  * `trainingModelInfo` at `src/utils/training.ts` in this monorepo (mirrored
@@ -804,6 +806,25 @@ export const MODEL_CARDS: ModelCard[] = [
     ],
   },
   {
+    type: 'fibo2',
+    name: 'Fibo 2.0',
+    code: 'FB',
+    media: 'image',
+    label: 'caption',
+    description: 'Image styles and subjects with Bria Fibo 2.0 Dev.',
+    flagKey: 'fibo2-training',
+    versions: [
+      {
+        key: 'fibo2',
+        label: 'Dev',
+        air: 'urn:air:fibo2:diffusionmodel:civitai:3050642@3469179',
+        baseModel: 'Fibo 2.0',
+        ecosystem: 'fibo2' satisfies Fibo2AiToolkitTrainingInput['ecosystem'],
+        isNew: true,
+      },
+    ],
+  },
+  {
     type: 'yue2',
     name: 'YuE2',
     code: 'YE',
@@ -1473,6 +1494,18 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     lrScheduler: 'constant',
     optimizer: 'AdamW8Bit',
   },
+  fibo2: {
+    epochs: 10,
+    unetLr: 1e-4,
+    textEncoderLr: 0,
+    networkDim: 32,
+    networkAlpha: 32,
+    resolution: 1024,
+    batchSize: 1,
+    noiseOffset: 0,
+    lrScheduler: 'constant',
+    optimizer: 'AdamW8Bit',
+  },
   yue2: {
     epochs: 5,
     unetLr: 1e-4,
@@ -1727,24 +1760,10 @@ export function paramsForVersion(
   return { ...defaults, ...NETWORK_SIZE_BY_LORA_TYPE[key]?.[loraType] };
 }
 
-/**
- * Default step budget per version — VENDORED mirror of the main app's `aiToolkitStepDefault`
- * (src/utils/training.ts). Fixed per base model, NOT scaled by dataset size (repeats absorb that);
- * the source keys on the version's `TrainingBaseModelType`, and the catalog's version keys for the
- * deviating bases coincide with those type names. Re-mirror by hand when the trainer's defaults
- * change. Callers resolve a "Custom…" run to a catalog version before asking, so the only unknown
- * keys are future unmirrored ones — those take the source's `otherwise` arm (2000).
- */
-const STEP_DEFAULT_3000 = new Set([
-  'ltx2',
-  'ltx23',
-  'ltx25',
-  'boogu',
-  'minimaxh3',
-  'minimaxh3image',
-]);
+/** Default step budget per version. The deviating bases' version keys coincide with the trainer's
+ *  base types, so the shared table keys on them directly. */
 export function versionStepDefault(versionKey: string): number {
-  return STEP_DEFAULT_3000.has(versionKey) ? 3000 : versionKey === 'anima' ? 1500 : 2000;
+  return trainingStepDefault(versionKey);
 }
 
 export interface ParamBound {

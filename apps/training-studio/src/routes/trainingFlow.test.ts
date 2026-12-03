@@ -601,6 +601,7 @@ describe('optimizer learning-rate coupling', () => {
     'minimaxh3image',
     'ming',
     'qwen21',
+    'fibo2',
     'yue2',
     'acestep',
   ])('locks the text-encoder rate at 0, Prodigy included (%s)', (type) => {

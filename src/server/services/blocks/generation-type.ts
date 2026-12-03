@@ -217,6 +217,7 @@ export const BLOCK_TRAINING_ECOSYSTEMS = [
   'wan',
   'flux2klein',
   'qwen21',
+  'fibo2',
   'ming',
   'yue2',
   'ace_step_15',

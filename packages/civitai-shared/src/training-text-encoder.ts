@@ -29,6 +29,7 @@ export const TEXT_ENCODER_LOCKED_BASES = [
   'boogu',
   'ming',
   'qwen21',
+  'fibo2',
   'krea2',
   'mageflow',
   'ideogram4',

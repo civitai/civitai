@@ -1,5 +1,6 @@
 import type {
   AiToolkitTrainingInput,
+  Fibo2AiToolkitTrainingInput,
   MingAiToolkitTrainingInput,
   MiniMaxH3ImageAiToolkitTrainingInput,
   Qwen21AiToolkitTrainingInput,
@@ -18,6 +19,7 @@ import type {
 import { getFileExtension } from '~/utils/string-helpers';
 import { TrainingStatus } from '~/shared/utils/prisma/enums';
 import { isDefined } from '~/utils/type-guards';
+import { trainingStepDefault } from '@civitai/shared/training-step-default';
 
 /** Training Studio gate (a `ModelCard.flagKey`, or its Kohya engine's) -> the feature flag that
  *  answers it in this app; the embedded element can't evaluate Flipt itself. A gate missing from
@@ -28,6 +30,7 @@ export const studioModelFlagFeatures = {
   'training-studio-elements-ui': 'trainingStudioElementsUi',
   'ming-training': 'mingTraining',
   'qwen21-training': 'qwen21Training',
+  'fibo2-training': 'fibo2Training',
   'yue2-training': 'yue2Training',
   'flux3-klein-training': 'flux3KleinTraining',
   'moss-image-training': 'mossImageTraining',
@@ -94,6 +97,7 @@ export const trainingBaseModelTypesImage = [
   'mossimage',
   'flux3klein',
   'minimaxh3image',
+  'fibo2',
 ] as const;
 export const trainingBaseModelTypesVideo = [
   'hunyuan',
@@ -127,19 +131,7 @@ export const aiToolkitSaveEveryDefault = (steps: number): number =>
   Math.max(AI_TOOLKIT_SAVE_EVERY.min, Math.round(steps / AI_TOOLKIT_EPOCHS.default));
 
 export const aiToolkitStepDefault = (baseType: TrainingBaseModelType): number =>
-  baseType === 'ltx2' ||
-  baseType === 'ltx23' ||
-  baseType === 'ltx25' ||
-  baseType === 'boogu' ||
-  baseType === 'ming' ||
-  baseType === 'qwen21' ||
-  baseType === 'yue2' ||
-  baseType === 'minimaxh3' ||
-  baseType === 'minimaxh3image'
-    ? 3000
-    : baseType === 'anima'
-    ? 1500
-    : 2000;
+  trainingStepDefault(baseType);
 
 export const aiToolkitBatchMax = (baseType: TrainingBaseModelType): number => {
   if (baseType === 'sdxl' || baseType === 'sd15') return 4;
@@ -680,6 +672,16 @@ export const trainingModelInfo: {
     isNew: true,
     aiToolkit: { ecosystem: 'qwen21' satisfies Qwen21AiToolkitTrainingInput['ecosystem'] },
   },
+  fibo2: {
+    label: 'Dev',
+    pretty: 'Fibo 2.0 Dev',
+    type: 'fibo2',
+    description: 'Train image styles and subjects with Bria Fibo 2.0 Dev.',
+    air: 'urn:air:fibo2:diffusionmodel:civitai:3050642@3469179',
+    baseModel: 'Fibo 2.0',
+    isNew: true,
+    aiToolkit: { ecosystem: 'fibo2' satisfies Fibo2AiToolkitTrainingInput['ecosystem'] },
+  },
   yue2: {
     label: 'Base',
     pretty: 'YuE2',
@@ -831,6 +833,7 @@ const baseTypeToEcosystem: Partial<Record<TrainingBaseModelType, string>> = {
   ideogram4: 'ideogram4',
   ming: 'ming',
   qwen21: 'qwen21',
+  fibo2: 'fibo2',
   yue2: 'yue2',
   acestep15: 'ace_step_15',
   acestep15xl: 'ace_step_15_xl',
@@ -964,6 +967,7 @@ export const isAiToolkitSupported = (baseType: TrainingBaseModelType): boolean =
     'ideogram4',
     'ming',
     'qwen21',
+    'fibo2',
     'acestep15',
     'acestep15xl',
     'yue2',
@@ -991,6 +995,7 @@ export const isAiToolkitMandatory = (baseType: TrainingBaseModelType): boolean =
     'ideogram4',
     'ming',
     'qwen21',
+    'fibo2',
     'acestep15',
     'acestep15xl',
     'yue2',
@@ -1045,6 +1050,7 @@ export const trainingRolloutFlagByType = {
   ideogram4: 'ideogram4Training',
   ming: 'mingTraining',
   qwen21: 'qwen21Training',
+  fibo2: 'fibo2Training',
   yue2: 'yue2Training',
 } as const satisfies Partial<Record<TrainingBaseModelType, FeatureFlagKey>>;
 
@@ -1097,6 +1103,7 @@ export const getDefaultEngine = (
   if (
     baseType === 'ming' ||
     baseType === 'qwen21' ||
+    baseType === 'fibo2' ||
     baseType === 'yue2' ||
     baseType === 'minimaxh3image'
   )
