@@ -1988,7 +1988,7 @@ export const getCrucibleDetail = async ({
     isRestrictedImage(stored);
   // A moderator sees a restricted or Blocked-rated image, but a review hold as the rule has it: a
   // minor hold, never a csam one.
-  const view = servableView(asOwner, isModerator);
+  const view = servableView({ asOwner, asModerator: isModerator });
   const shown = <I extends RestrictableImage>(img: I | null) =>
     img &&
     (isModerator ? isClearOfReviewHold(img, userId, view) : isImageServable(img, userId, view))
@@ -6651,7 +6651,7 @@ export const getUserActiveCrucibles = async ({
         // On green the ceiling holds for the host too, as on the crucible's own cards.
         imageUrl:
           !entry.crucible.image ||
-          !isImageServable(entry.crucible.image, userId, servableView(asOwner, asModerator)) ||
+          !isImageServable(entry.crucible.image, userId, servableView({ asOwner, asModerator })) ||
           (site.isGreen && isImageHiddenFromGreenViewer(entry.crucible.image.nsfwLevel, userId))
             ? null
             : entry.crucible.image.url,

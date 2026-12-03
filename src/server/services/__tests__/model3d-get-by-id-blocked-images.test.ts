@@ -9,8 +9,13 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { BlockedReason, NsfwLevel } from '~/server/common/enums';
 import { Model3DStatus } from '~/shared/utils/prisma/enums';
 
-const { getModel3DById, getModel3DFeedItemsByIds, getModel3DRelatedPosts, unpublishModel3D } =
-  await import('~/server/services/model3d.service');
+const {
+  getModel3DById,
+  getModel3DFeedItemsByIds,
+  getModel3DRelatedPosts,
+  toggleModel3DFlag,
+  unpublishModel3D,
+} = await import('~/server/services/model3d.service');
 
 // Blocked-level images stay with their uploader (civitai/civitai#9809).
 const UPLOADER = 5;
@@ -182,6 +187,45 @@ describe('getModel3DById images held by a rule', () => {
       user: { id: UPLOADER } as never,
     });
     expectHeldOnly([updated.thumbnailImage, updated.sourceImage]);
+  });
+});
+
+// civitai/civitai#11411.
+describe("a moderator's write to another user's 3D model", () => {
+  const returnedIds = async (needsReview: string) => {
+    const held = {
+      id: 2,
+      url: 'u',
+      userId: UPLOADER,
+      nsfwLevel: NsfwLevel.PG,
+      modelRestricted: false,
+      blockedFor: null,
+      needsReview,
+      metadata: null,
+    };
+    dbMock.dbWrite.model3D.findUnique.mockResolvedValue({
+      id: 9,
+      userId: UPLOADER,
+      lockedProperties: [],
+      nsfw: false,
+    } as never);
+    dbMock.dbWrite.model3D.update.mockResolvedValue({
+      id: 9,
+      userId: UPLOADER,
+      thumbnailImage: held,
+      sourceImage: { ...held, id: 3 },
+    } as never);
+    const updated = await toggleModel3DFlag({
+      id: 9,
+      field: 'nsfw',
+      user: { id: 6, isModerator: true } as never,
+    });
+    return [updated.thumbnailImage?.id ?? null, updated.sourceImage?.id ?? null];
+  };
+
+  it('returns its images under a minor hold, never under a csam hold', async () => {
+    expect(await returnedIds('minor')).toEqual([2, 3]);
+    expect(await returnedIds('csam')).toEqual([null, null]);
   });
 });
 

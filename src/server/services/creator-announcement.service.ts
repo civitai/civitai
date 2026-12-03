@@ -28,6 +28,7 @@ import { throwAuthorizationError, throwBadRequestError } from '~/server/utils/er
 import { DomainColor, UserEngagementType } from '~/shared/utils/prisma/enums';
 import {
   isImageShownAtLevels,
+  isClearOfReviewHold,
   isUploaderId,
   servableView,
   withReviewForViewer,
@@ -227,7 +228,7 @@ export async function getCreatorAnnouncements({
   // If a byline is ever added to the profile, flip this — do not remove the argument.
   return withAuthorIdentity(
     announcements.map(
-      toCreatorAnnouncementDTO(viewerId, servableLevels, servableView(asOwner, asModerator))
+      toCreatorAnnouncementDTO(viewerId, servableLevels, servableView({ asOwner, asModerator }))
     ),
     {
       hydrate: false,
@@ -461,7 +462,9 @@ export async function getFollowedAnnouncements({
   const items = await withAuthorIdentity(
     announcements
       .slice(0, limit)
-      .map(toCreatorAnnouncementDTO(userId, servableLevels, servableView(asOwner, asModerator))),
+      .map(
+        toCreatorAnnouncementDTO(userId, servableLevels, servableView({ asOwner, asModerator }))
+      ),
     { hydrate: true }
   );
 
@@ -595,17 +598,23 @@ export function clampAnnouncementWindow({
   return { startsAt: start, endsAt: end };
 }
 
-/** The saved announcement for its author: the cover's review state as the read DTO gives it. */
+/** The saved announcement for its author: the cover as the read DTO gives it, past its review hold. */
 export async function upsertCreatorAnnouncement(
-  input: Parameters<typeof upsertCreatorAnnouncementRow>[0] & { asModerator?: boolean }
+  input: Parameters<typeof upsertCreatorAnnouncementRow>[0] & {
+    asOwner?: boolean;
+    asModerator?: boolean;
+  }
 ) {
-  const { asModerator = false, ...args } = input;
+  const { asOwner = false, asModerator = false, ...args } = input;
   const row = await upsertCreatorAnnouncementRow(args);
+  const shown =
+    row.cover &&
+    isClearOfReviewHold(row.cover, args.userId, servableView({ asOwner, asModerator }));
   return {
     ...row,
-    cover:
-      row.cover &&
-      withReviewForViewer(imageForViewer(row.cover, asModerator), args.userId, asModerator),
+    cover: shown
+      ? withReviewForViewer(imageForViewer(row.cover!, asModerator), args.userId, asModerator)
+      : null,
   };
 }
 
@@ -655,6 +664,22 @@ async function upsertCreatorAnnouncementRow({
           if (imageId === existing?.coverId) return;
           const owner = await isImageOwner({ userId, isModerator, imageId });
           if (!owner) throw throwAuthorizationError('Invalid cover image');
+          // A moderator may set another user's image, but not one a review hold keeps from them.
+          if (isModerator) {
+            const image = await dbWrite.image.findUnique({
+              where: { id: imageId },
+              select: { userId: true, needsReview: true },
+            });
+            if (
+              image &&
+              !isClearOfReviewHold(
+                image,
+                userId,
+                servableView({ asOwner: true, asModerator: true })
+              )
+            )
+              throw throwAuthorizationError('Invalid cover image');
+          }
         },
       })
     : undefined;

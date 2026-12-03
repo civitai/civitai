@@ -55,7 +55,12 @@ export const isComicImageWithheld = (
   viewerId?: number | null,
   actsAsModerator = false,
   ownerSeesHeld = false
-) => !isImageServable(image, viewerId, servableView(ownerSeesHeld, actsAsModerator));
+) =>
+  !isImageServable(
+    image,
+    viewerId,
+    servableView({ asOwner: ownerSeesHeld, asModerator: actsAsModerator })
+  );
 
 /** `withServableImage` for a cover or hero image, also withheld where `blockLeavesMedia` is false,
  *  carrying only the review state `withReviewForViewer` gives the viewer. */
@@ -67,7 +72,7 @@ export function withServableCover<
     row,
     key,
     viewerId,
-    servableView(ownerSeesHeld, actsAsModerator)
+    servableView({ asOwner: ownerSeesHeld, asModerator: actsAsModerator })
   );
   const image = servable[key];
   if (!image) return servable;

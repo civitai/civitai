@@ -926,7 +926,7 @@ function isRowShownToViewer(
       row,
       ctx.user?.id,
       isGreen,
-      servableView(isSessionOrFullUserKey(ctx), actsAsModerator(ctx))
+      servableView({ asOwner: isSessionOrFullUserKey(ctx), asModerator: actsAsModerator(ctx) })
     ) && blockLeavesMedia(row, ctx.user?.id, actsAsModerator(ctx))
   );
 }

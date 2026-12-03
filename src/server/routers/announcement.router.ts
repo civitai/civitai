@@ -138,6 +138,7 @@ export const announcementRouter = router({
         userId: ctx.user.id,
         isModerator: ctx.user.isModerator,
         isMember: mayAddAnnouncementActions(ctx.user),
+        asOwner: isSessionOrFullUserKey(ctx),
         asModerator: actsAsModerator(ctx),
       })
     ),

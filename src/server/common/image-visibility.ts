@@ -481,7 +481,13 @@ export type ServableOptions = {
 };
 
 /** The `ServableOptions` of a read: the owner view, and a moderator's minor holds. */
-export const servableView = (asOwner: boolean, asModerator: boolean): ServableOptions => ({
+export const servableView = ({
+  asOwner,
+  asModerator,
+}: {
+  asOwner: boolean;
+  asModerator: boolean;
+}): ServableOptions => ({
   ownerSeesHeld: asOwner,
   minorHoldVisible: asModerator,
 });
