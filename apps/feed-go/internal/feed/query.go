@@ -163,6 +163,15 @@ type ImagesQuery struct {
 	JumpTo string
 }
 
+// sessionUser is getAllImages' `userId` (`user?.id`): SessionUserID where set, else the owner view
+// ViewerID (a session or a full-scope personal key, whose user is the owner).
+func (q *ImagesQuery) sessionUser() int {
+	if q.SessionUserID != 0 {
+		return q.SessionUserID
+	}
+	return q.ViewerID
+}
+
 // canRequestUnpublished is getAllImagesUncaptured's canRequestUnpublished: a moderator about anyone,
 // anyone else only about a creator scope that is their own.
 func (q *ImagesQuery) canRequestUnpublished() bool {
@@ -390,7 +399,8 @@ func (q *ImagesQuery) Build() Built {
 	// The pending view of a moderator or a signed-in viewer (`effectivePending && (isModerator ||
 	// ownerId)`).
 	pendingView := q.Pending && (q.IsModerator || q.ViewerID != 0)
-	reactions := len(q.Reactions) > 0 && q.ViewerID != 0
+	// `userId && reactions?.length`: the session user (a key user's too: sessionUser), not the owner view.
+	reactions := len(q.Reactions) > 0 && q.sessionUser() != 0
 	if len(q.HiddenImageIDs) > 0 || q.TargetUserID != 0 || len(q.FollowedUserIDs) > 0 || len(q.TagIDs) > 0 || q.ImageID != 0 || prioritized || pendingView || reactions || q.random() {
 		// isPersonalized (the viewer's hidden images, the user-gallery path, a follow set, a tag combination, a single image,
 		// prioritizedUserIds, the pending view, the viewer's own reactions, a collection's Random
@@ -474,7 +484,7 @@ func (q *ImagesQuery) Build() Built {
 		// read first as an array (ARRAY(), as in Node, so the plan starts from them).
 		and = append(and, `i.id = ANY(ARRAY(
       SELECT ir."imageId" FROM "ImageReaction" ir
-      WHERE ir."userId" = `+a.add(q.ViewerID)+` AND ir.reaction = ANY(`+a.add(q.Reactions)+`::text[]::"ReviewReactions"[])
+      WHERE ir."userId" = `+a.add(q.sessionUser())+` AND ir.reaction = ANY(`+a.add(q.Reactions)+`::text[]::"ReviewReactions"[])
     ))`)
 	}
 	if len(q.Tools) > 0 {
@@ -646,10 +656,7 @@ func (q *ImagesQuery) Build() Built {
 	}
 
 	// personalizedPage: `!!userId && (reactions || targetUserId === userId)`, userId the session user.
-	sessionUser := q.ViewerID
-	if q.SessionUserID != 0 {
-		sessionUser = q.SessionUserID
-	}
+	sessionUser := q.sessionUser()
 	personalizedViewer := 0
 	if sessionUser != 0 && (reactions || q.TargetUserID == sessionUser) {
 		personalizedViewer = sessionUser

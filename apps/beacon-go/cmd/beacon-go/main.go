@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -77,7 +78,9 @@ func trackerWriter(cfg *config.Config, metrics *server.Metrics, reg prometheus.R
 // insertWriter builds and starts the serve-mode direct ClickHouse writer (the impression and feed
 // events inserts), counted under the same series as the tracker rows (tables `impressions` and
 // `feedEvents`, one count per insert) and, row by row, under beacon_go_track_batch_insert_rows_total.
-func insertWriter(cfg *config.Config, metrics *server.Metrics) *tracker.Client {
+// Every failed attempt is logged (insertFailureLogger) and every retried insert counted under
+// beacon_go_track_batch_insert_retries_total.
+func insertWriter(cfg *config.Config, metrics *server.Metrics, log *slog.Logger) *tracker.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.MaxIdleConnsPerHost = cfg.ClickHouseWorkers
 	w := tracker.NewClickHouse(cfg.ClickHouseHost, cfg.ClickHouseUsername, cfg.ClickHousePassword, &http.Client{Transport: tr})
@@ -88,8 +91,59 @@ func insertWriter(cfg *config.Config, metrics *server.Metrics) *tracker.Client {
 	w.Observe = func(table string, d time.Duration) {
 		metrics.TrackerSendSeconds.WithLabelValues(table).Observe(d.Seconds())
 	}
+	w.AttemptFailed = insertFailureLogger(log, podName(), time.Now)
+	w.Retried = func(table, result string) { metrics.TrackBatchInsertRetries.WithLabelValues(table, result).Inc() }
 	w.Start(cfg.ClickHouseWorkers, cfg.ClickHouseQueue)
 	return w
+}
+
+// insertFailureEvery is the most often one (table, failure class) pair is logged: during an outage
+// every insert fails, and one line per attempt would flood the log pipeline. The rest are counted in
+// the next line's `suppressed` (beacon_go_track_batch_insert_rows_total and
+// beacon_go_track_batch_insert_retries_total carry every failure).
+const insertFailureEvery = time.Second
+
+// insertFailureLogger logs a direct-insert attempt that failed: its table, the attempt number, the
+// status or transport-error class (tracker.FailureClass), the pod, and how many failures of the same
+// table and class were not logged since the last line (at most one line per pair per
+// insertFailureEvery). Never the rows, and never the error's text (it can carry the request URL).
+func insertFailureLogger(log *slog.Logger, pod string, now func() time.Time) func(table string, attempt, status int, err error) {
+	type key struct{ table, class string }
+	type state struct {
+		last       time.Time
+		suppressed int
+	}
+	var mu sync.Mutex
+	seen := map[key]*state{}
+	return func(table string, attempt, status int, err error) {
+		class := tracker.FailureClass(status, err)
+		t := now()
+		mu.Lock()
+		st := seen[key{table, class}]
+		if st == nil {
+			st = &state{}
+			seen[key{table, class}] = st
+		}
+		if !st.last.IsZero() && t.Sub(st.last) < insertFailureEvery {
+			st.suppressed++
+			mu.Unlock()
+			return
+		}
+		suppressed := st.suppressed
+		st.last, st.suppressed = t, 0
+		mu.Unlock()
+		log.Warn("clickhouse insert attempt failed",
+			"table", table, "attempt", attempt, "max_attempts", tracker.InsertAttempts,
+			"status", status, "class", class, "pod", pod, "suppressed", suppressed)
+	}
+}
+
+// podName is this pod's name (the hostname Kubernetes gives it), or "unknown".
+func podName() string {
+	if h, err := os.Hostname(); err == nil && h != "" {
+		return h
+	}
+	return "unknown"
 }
 
 // feedSampleRate starts the background read of the feed events sample rate, or returns nil when
@@ -240,7 +294,7 @@ func run(log *slog.Logger) error {
 		srv.Writer = w
 		writer = w
 		if needsInserts(engine.TrackBatchSinks) {
-			ins := insertWriter(cfg, metrics)
+			ins := insertWriter(cfg, metrics, log)
 			srv.Inserts = ins
 			writer = writers{w, ins}
 		}

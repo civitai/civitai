@@ -3,6 +3,9 @@ import { env } from '~/env/server';
 import { logToAxiom } from '../logging/client';
 
 export enum FLIPT_FEATURE_FLAGS {
+  // Creator Program: Buzz bought from Civitai (purchases, membership Buzz, redeemed Buzz codes)
+  // counts as bankable for the buyer. Off, missing or unreadable: it does not, the earlier rule.
+  CREATOR_PROGRAM_BOUGHT_BUZZ_BANKABLE = 'creator-program-bought-buzz-bankable',
   // The Crucible starting-image check job. Off, or Flipt unreadable: the job pauses and entries
   // wait unchecked; an enforce crucible's entries are then not accepted until it resumes.
   CRUCIBLE_STARTING_IMAGES_JOB = 'crucible-starting-images-job',
@@ -259,6 +262,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // inline at post time and from the mirror jobs. Read with no user everywhere, so a segment rollout
   // never matches: on is `enabled` true, the brake is `enabled` false.
   FEATURE_PAGES_MIRROR = 'feature-pages-mirror',
+  // The recipe runner loop job and its reconciler mirror (shadow recipe runs on data.civitai.com).
+  // Read with no user, so on is `enabled` true; unknown or unreachable reads as off.
+  RECIPE_RUNNER_LOOP = 'recipe-runner-loop',
   // The weekly missed-notification digest email (`missed-notification-digest` job), evaluated per user.
   MISSED_NOTIFICATION_DIGEST = 'missed-notification-digest',
   // The "see it on civitai.red" pointer for a training dataset .com refuses for its rating
@@ -553,7 +559,8 @@ export enum FLIPT_FEATURE_FLAGS {
   // (app block id = SOURCE app through an import, context { collection }) per migration target.
   // Absent or unreachable reads as closed.
   APP_BLOCKS_STORAGE_VIEWER_KEYED_OPEN = 'app-blocks-storage-viewer-keyed-open',
-  // Who may DECLARE an App Storage permission hook (`storage.collections.<c>.hook`): checked at
+  // Who may DECLARE an App Storage permission hook (`storage.collections.<c>.hook`) or read hook
+  // (`.readHook`, once the `readHooks` storage switch is on): checked at
   // submit, on the git-push path and at approve, for a hook that is new or changed against the
   // approved manifest, on the actor who introduced it (the submitter, or the pusher on the git-push
   // path). EVALUATED PER AUTHOR — entityId = the user id, context = `buildFliptContext(user)` — so
@@ -728,10 +735,7 @@ export enum FLIPT_FEATURE_FLAGS {
   // Evaluated with the imageId, so ramp by percentage or boolean. Never changes the visual verdict.
   VIDEO_AUDIO_SCAN = 'video-audio-scan',
 
-  // Adds a second frame extraction to each ingested video, spread across its whole length, on top
-  // of the unchanged first one. DEFAULT-OFF: an unknown flag or unreachable Flipt sends only the
-  // first. Evaluated with the imageId and no context, so ramp by percentage or boolean; a segment
-  // matches nothing, and a boolean enabled with a segment rollout is on for everyone.
+  // No longer read: every ingested video gets the spread extraction. Remove with its Flipt key.
   VIDEO_SCAN_SPREAD_FRAMES = 'video-scan-spread-frames',
 
   // Records image-scan flags in the moderator label queue. DEFAULT-OFF: leave it off until the queue's

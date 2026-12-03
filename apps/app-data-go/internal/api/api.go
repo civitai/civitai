@@ -51,7 +51,8 @@
 //
 // CUT OVER. With APP_DATA_WRITES on, a read is a cut-over app's (only an app the site has moved to
 // this service calls it; the per-app flag that moves it is the site's to evaluate): it is never read
-// from REST. Each reason the registry cannot answer is its answer (streamRefusal), and an empty
+// from REST, except a list the adapter ended `read_hooked` (ReadHookedReason): only the site runs a
+// read hook, so the site answers it. Each reason the registry cannot answer is its answer (streamRefusal), and an empty
 // stream is an empty answer (WRITES-DESIGN.md, "The empty stream"). Only the site's shadow, which
 // sends RegistryOnlyHeader, still gets its `source: none` answer. Writes off, the REST fallback
 // stands, unchanged.
@@ -439,6 +440,10 @@ func (s *Server) records(w http.ResponseWriter, r *http.Request) {
 			// Never REST: a client that sent a floor retries this service.
 			s.streamRefusal(w, start, "floor_not_met")
 			return
+		case readHooked(err):
+			// READ-HOOKED: only the site runs a read hook, so the site's REST read answers, cut over or
+			// not. (The shadow still gets its `source: none`.)
+			reason, cutover = ReadHookedReason, false
 		case cutover && err != nil:
 			s.streamRefusal(w, start, fallbackReason(err))
 			return
@@ -522,10 +527,25 @@ func (s *Server) exchangeable(token string) bool {
 	return s.Exchangeable(token)
 }
 
+// ReadHookedReason is the adapter's `end` reason for a collection whose approved manifest declares a
+// read hook (src/server/registry-adapter/read-hooked.ts). Only the site runs a read hook, so a
+// private list of one is the site's REST read (records); a private keyed get (record, streamRefusal)
+// and every shared read (sharedError) are refused 503 read_hooked and never fall back to REST
+// (WRITES-DESIGN.md).
+const ReadHookedReason = "read_hooked"
+
+// readHooked reports whether err is the adapter's read_hooked end.
+func readHooked(err error) bool {
+	var ended *session.EndedError
+	return errors.As(err, &ended) && ended.Reason == ReadHookedReason
+}
+
 func fallbackReason(err error) string {
 	switch {
 	case err == nil:
 		return "empty"
+	case readHooked(err):
+		return ReadHookedReason
 	case errors.Is(err, session.ErrCapacity):
 		return "capacity"
 	case errors.Is(err, session.ErrTokenCapacity):

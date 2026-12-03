@@ -46,6 +46,7 @@ import {
   constants,
   FEATURED_MODEL_COLLECTION_ID,
   MODELS_SEARCH_INDEX,
+  nonCommercialBaseModels,
   normalizeMergePermissions,
 } from '~/server/common/constants';
 import {
@@ -357,6 +358,7 @@ import {
 import {
   freePublishedVersionExistsSql,
   paidAccessLiveSql,
+  paidAccessPriceSql,
 } from '~/server/services/paid-access-sql';
 import { prepareFile } from '~/utils/file-helpers';
 import { fromJson, toJson } from '~/utils/json-helpers';
@@ -704,6 +706,8 @@ export const getModelsRaw = async ({
     paidAccess,
     hidePaid,
     onSale,
+    priceMin,
+    priceMax,
     supportsGeneration,
     fromPlatform,
     needsReview,
@@ -1056,11 +1060,21 @@ export const getModelsRaw = async ({
 
   // Filter by model permissions
   if (allowCommercialUse && allowCommercialUse.length > 0) {
+    // getEffectiveCommercialUse: a model whose latest published version is on a non-commercial base
+    // allows [None] whatever it stores. Keep in sync with feed-go modelfeed/query.go and v1models/raw.go.
+    const stored = Prisma.sql`m."allowCommercialUse" && ARRAY[${Prisma.join(
+      allowCommercialUse,
+      ','
+    )}]::"CommercialUse"[]`;
+    const nonCommercialBase = Prisma.sql`COALESCE((
+        SELECT lv."baseModel" FROM "ModelVersion" lv
+        WHERE lv."modelId" = m.id AND lv.status = 'Published'::"ModelStatus"
+        ORDER BY lv.index LIMIT 1
+      ) = ANY(ARRAY[${Prisma.join(nonCommercialBaseModels, ',')}]::text[]), false)`;
     AND.push(
-      Prisma.sql`m."allowCommercialUse" && ARRAY[${Prisma.join(
-        allowCommercialUse,
-        ','
-      )}]::"CommercialUse"[]`
+      allowCommercialUse.includes('None')
+        ? Prisma.sql`(${nonCommercialBase} OR ${stored})`
+        : Prisma.sql`(NOT ${nonCommercialBase} AND ${stored})`
     );
   }
 
@@ -1156,6 +1170,31 @@ export const getModelsRaw = async ({
           AND s."startsAt" <= NOW() AND s."endsAt" > NOW()
           AND (s."canceledAt" IS NULL OR s."canceledAt" > NOW())
       )`
+    );
+  }
+  if (priceMin || priceMax != null) {
+    // Any live gate, timed or permanent, on a published version priced in range (the paidAccess
+    // filter takes permanent gates only). List price: a sale is not applied. Without a minimum a free
+    // published version is a price of 0. Both arms see the versions the feed shows (publicOnly).
+    const publicOnly = hidePrivateModels || !!publicVersionsOnly;
+    const bounds = [
+      priceMin ? Prisma.sql`${paidAccessPriceSql} >= ${priceMin}` : undefined,
+      priceMax != null ? Prisma.sql`${paidAccessPriceSql} <= ${priceMax}` : undefined,
+    ].filter(isDefined);
+    const gatedInRange = Prisma.sql`EXISTS (
+        SELECT 1 FROM "PaidAccess" pa
+        JOIN "ModelVersion" mv ON mv.id = pa."entityId"
+        WHERE ${paidAccessLiveSql}
+          AND mv."modelId" = m.id
+          ${publicOnly ? Prisma.sql`AND mv.availability = 'Public'::"Availability"` : Prisma.empty}
+          AND ${Prisma.join(bounds, ' AND ')}
+      )`;
+    AND.push(
+      priceMin
+        ? gatedInRange
+        : Prisma.sql`(${freePublishedVersionExistsSql(Prisma.sql`m.id`, {
+            publicOnly,
+          })} OR ${gatedInRange})`
     );
   }
   if (availability) {
@@ -4316,7 +4355,17 @@ export const upsertModel = async (
   // Checked as it will be stored: a save carrying only one .com field, or only a cover (the step
   // that lists a mature model on .com), still has its whole face checked.
   const storedSfwName = data.sfwName !== undefined ? data.sfwName : beforeUpdate?.sfwName;
-  if (!isModerator && storedSfwName && (sfwFaceChanged || coverChanged)) {
+  // Emptying the .com description or dropping the .com cover adds nothing to check, so it is never
+  // refused; the re-check queued after the save still reads the face that stays.
+  const addsToFace =
+    (data.sfwName !== undefined && data.sfwName !== (beforeUpdate?.sfwName ?? null)) ||
+    (data.sfwDescription != null &&
+      data.sfwDescription !== (beforeUpdate?.sfwDescription ?? null)) ||
+    (data.coverImageId !== undefined &&
+      data.coverImageId !== (beforeUpdate?.coverImageId ?? null)) ||
+    (data.sfwCoverImageId != null &&
+      data.sfwCoverImageId !== (beforeUpdate?.sfwCoverImageId ?? null));
+  if (!isModerator && storedSfwName && addsToFace) {
     const storedSfwDescription =
       data.sfwDescription !== undefined ? data.sfwDescription : beforeUpdate?.sfwDescription;
     const { stamp } = await assertSfwFaceSafe({
@@ -8445,6 +8494,8 @@ export const privateModelFromTraining = async ({
                 ...(restoreCannotPromote && { [RESTORE_CANNOT_PROMOTE_KEY]: true }),
               },
               availability: Availability.Private,
+              // Model publishedAt stays NULL until publishPrivateModel publishes its versions;
+              // dated from then.
               status: ModelStatus.Published,
               sfwOnly: true, // Private models only allow sfw generation
             },

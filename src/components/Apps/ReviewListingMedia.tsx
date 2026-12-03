@@ -199,6 +199,7 @@ export function ReviewListingMedia({
               <ListingCoverThumb
                 size="review"
                 url={coverUrl}
+                videoUrl={reviewMedia?.cover?.videoUrl ?? null}
                 name={name}
                 imgTestId={`apps-review-listing-cover-${slug}`}
                 placeholderTestId={`apps-review-listing-cover-placeholder-${slug}`}
@@ -273,6 +274,7 @@ export function ReviewListingMedia({
                 <ListingCoverThumb
                   size="review"
                   url={reviewMedia.redCover.url}
+                  videoUrl={reviewMedia.redCover.videoUrl}
                   name={name}
                   imgTestId={`apps-review-listing-red-cover-${slug}`}
                   placeholderTestId={`apps-review-listing-red-cover-placeholder-${slug}`}

@@ -32,6 +32,7 @@ import {
 import { getBrowsingSettingAddons } from '~/server/services/system-cache';
 import { getAllHiddenForUser } from '~/server/services/user-preferences.service';
 import { resolveBrowsingSettingsAddons } from '~/shared/constants/browsing-settings-addons';
+import { canonicalHashFileArgs } from '~/server/utils/canonical-hash-file';
 import { Flags } from '~/shared/utils/flags';
 import type { SessionUser } from '~/types/session';
 
@@ -205,6 +206,22 @@ export async function searchSemanticModels({
     ? undefined
     : new Set(hidden.hiddenModels.filter((x) => x.hidden).map((x) => x.id));
 
+  // A hash lands on one model: the first holder, in by-hash order, the viewer can see. Only when
+  // none is visible does it fall through to the search by meaning.
+  if (!cursor) {
+    const holders = await fileHashHolders(query);
+    const visible = holders.length
+      ? (await hydrate(holders.map((h) => h.modelId))).filter((m) => !excluded?.has(m.id))
+      : [];
+    const holder = holders.find((h) => visible.some((m) => m.id === h.modelId));
+    const first = holder && visible.find((m) => m.id === holder.modelId);
+    if (holder && first)
+      return audit.done(
+        { items: [first], nextCursor: undefined, correctedQuery: undefined, hashMatch: holder },
+        browsingLevel
+      );
+  }
+
   const page = searchSort
     ? await (async () => {
         const pool = await topCandidates(search.candidates, excluded);
@@ -236,35 +253,67 @@ export async function searchSemanticModels({
   return audit.done({ ...page, correctedQuery: search.state.correctedQuery }, browsingLevel);
 }
 
+/** Hex widths of the stored ModelHashTypes (8, 10, 12, 64). Verbatim 0x-prefixed SSHS_12 values are not matched. */
+const FILE_HASH = /^(?:[0-9a-f]{8}|[0-9a-f]{10}|[0-9a-f]{12}|[0-9a-f]{64})$/i;
+const MAX_HASH_FILES = 20;
+
+export type HashMatch = { modelId: number; modelVersionId: number };
+
+/** The models holding this hash's files, canonical first, each with its first file's version. */
+async function fileHashHolders(query: string): Promise<HashMatch[]> {
+  const hash = query.trim();
+  if (!FILE_HASH.test(hash)) return [];
+  const files = await dbRead.modelFile.findMany({
+    ...canonicalHashFileArgs(hash),
+    select: { modelVersionId: true, modelVersion: { select: { modelId: true } } },
+    take: MAX_HASH_FILES,
+  });
+  const holders = new Map<number, HashMatch>();
+  for (const f of files) {
+    const modelId = f.modelVersion.modelId;
+    if (!holders.has(modelId)) holders.set(modelId, { modelId, modelVersionId: f.modelVersionId });
+  }
+  return [...holders.values()];
+}
+
 /**
  * How many name or tag matches are ordered ahead of the rest. A prefix match is broad ("wai" also
  * holds every "waifu"), so the model people mean can sit past the 200 most similar.
  */
 const NAME_MATCH_WINDOW = 500;
 
+/** Double quotes, straight or typographic: a quoted query asks for the same exact name. */
+const QUOTES = /["\u201c\u201d]/g;
+
 const normalizeName = (value: string) =>
-  value.normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
+  value.normalize('NFKC').replace(QUOTES, ' ').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
 
 /**
- * The model named exactly the query first, then models whose name has a word starting with each
- * query word (ahead of tag-only matches), each tier most liked, then most downloaded.
+ * Tiers, each most liked, then most downloaded: named exactly the query; every query word a whole
+ * word of the name ("Kuro Style" for `kuro`); every query word starting a word of the name
+ * ("Kuroinu"); tagged exactly the query (ahead of a tag on one of its words); the rest.
  */
 async function byExactNameThenPopularity(ids: number[], text: string) {
+  const query = normalizeName(text);
   const rows = await dbRead.$queryRaw<
-    { id: number; name: string; thumbsUpCount: number; downloadCount: number }[]
+    { id: number; name: string; thumbsUpCount: number; downloadCount: number; exactTag: boolean }[]
   >`
     SELECT m.id, m.name, COALESCE(mm."thumbsUpCount", 0) AS "thumbsUpCount",
-      COALESCE(mm."downloadCount", 0) AS "downloadCount"
+      COALESCE(mm."downloadCount", 0) AS "downloadCount",
+      -- Tag.name is citext with a unique index (Tag_name_key): an index probe per model.
+      EXISTS (SELECT 1 FROM "TagsOnModels" tm WHERE tm."modelId" = m.id
+        AND tm."tagId" = ANY(SELECT t.id FROM "Tag" t WHERE t.name = ${query})) AS "exactTag"
     FROM "Model" m LEFT JOIN "ModelMetric" mm ON mm."modelId" = m.id
     WHERE m.id = ANY(${ids}::int[])`;
-  const query = normalizeName(text);
   const queryWords = nameWords(text);
   const tier = new Map(
     rows.map((r) => {
-      if (normalizeName(r.name) === query) return [r.id, 2];
+      if (normalizeName(r.name) === query) return [r.id, 4];
       const words = nameWords(r.name);
       // A tag match on one common word ("style") must not outrank the model named for the query.
-      return [r.id, queryWords.every((q) => words.some((w) => w.startsWith(q))) ? 1 : 0];
+      if (queryWords.every((q) => words.includes(q))) return [r.id, 3];
+      if (queryWords.every((q) => words.some((w) => w.startsWith(q)))) return [r.id, 2];
+      return [r.id, r.exactTag ? 1 : 0];
     })
   );
   const byId = new Map(rows.map((r) => [r.id, r]));

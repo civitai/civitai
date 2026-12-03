@@ -229,7 +229,7 @@ describe('stageIntent', () => {
 
   it('refuses a video over the site length limit', async () => {
     const MP4 = Buffer.from([0, 0, 0, 0x20, 0x66, 0x74, 0x79, 0x70, ...new Array(16).fill(0)]);
-    probeMock.mockResolvedValue({ width: 1080, height: 1920, duration: 300 });
+    probeMock.mockResolvedValue({ width: 1080, height: 1920, duration: 901 });
     serve(
       {
         headers: { 'content-type': 'application/json' },

@@ -81,7 +81,10 @@ import { trpc } from '~/utils/trpc';
 import { isDefined } from '~/utils/type-guards';
 import styles from './ModelUpsertForm.module.scss';
 import { InputCollectionSelect } from '~/libs/form/components/CollectionSelectInput';
-import { ModelListingTabs } from '~/components/Resource/Forms/ModelListingTabs';
+import {
+  ModelListingTabs,
+  confirmSameCardOnBothSites,
+} from '~/components/Resource/Forms/ModelListingTabs';
 import { RequestLockReviewLink } from '~/components/Model/LockReview/RequestLockReview';
 import { NsfwLockSource } from '~/components/Model/LockReview/ComFaceDisputeAlert';
 import { matureLockReasonSentence } from '~/shared/constants/mature-lock-reason.constants';
@@ -123,10 +126,6 @@ const schema = modelUpsertSchema
   .refine((data) => !(data.availability === Availability.Private && !data.sfwOnly), {
     error: 'Private models must be set to SFW only.',
     path: ['sfwOnly'],
-  })
-  .refine((data) => data.sfwName == null || data.sfwName.trim().length > 0, {
-    error: 'Cannot be empty',
-    path: ['sfwName'],
   });
 
 type ModelUpsertSchema = z.infer<typeof schema>;
@@ -371,14 +370,23 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
       const selectedCategory = data?.items.find((cat) => cat.id === category);
       const tags =
         tagsOnModels && selectedCategory ? tagsOnModels.concat([selectedCategory]) : tagsOnModels;
-      upsertModelMutation.mutate({
-        ...rest,
-        tagsOnModels: tags,
-        templateId,
-        bountyId,
-        // manually transform poi
-        poi: poi === 'true',
-      });
+      const save = (
+        comFace?: Pick<typeof rest, 'sfwName' | 'sfwDescription' | 'sfwCoverImageId'>
+      ) =>
+        upsertModelMutation.mutate({
+          ...rest,
+          ...comFace,
+          tagsOnModels: tags,
+          templateId,
+          bountyId,
+          // manually transform poi
+          poi: poi === 'true',
+        });
+      if (rest.sfwName != null && !rest.sfwName.trim())
+        return confirmSameCardOnBothSites(() =>
+          save({ sfwName: null, sfwDescription: null, sfwCoverImageId: null })
+        );
+      save();
     } else onSubmit(defaultValues);
   };
 

@@ -100,9 +100,9 @@ export type PendingPreview = { workflowId: string; at: number };
 
 export type Model3dRatingV2Deps = {
   matureLevel: (user: SessionUser) => Promise<number | null>;
-  /** False when the global window refuses; throws the rate-limit error when the user's own limit
-   *  refuses. */
-  claim: (user: SessionUser, req: NextApiRequest) => Promise<boolean>;
+  /** `global-bound` when the global window refuses; throws the rate-limit error when the user's own
+   *  limit refuses, and any other error as it comes. */
+  claim: (user: SessionUser, req: NextApiRequest) => Promise<'ok' | 'global-bound'>;
   rate: typeof rateImagesV2;
   /** A mature verdict already given for this workflow. */
   remembered: (workflowId: string) => Promise<boolean>;
@@ -215,7 +215,7 @@ export const model3dRatingV2Deps: Model3dRatingV2Deps = {
     await record();
     const { key, max, windowSeconds } = MODEL3D_RATING_V2_GLOBAL_LIMIT;
     const global = await checkFixedWindow(key, max, windowSeconds, { failOpen: false });
-    return global.allowed;
+    return global.allowed ? 'ok' : 'global-bound';
   },
   rate: rateImagesV2,
   remembered: async (workflowId) => (await redis.exists(rememberedKey(workflowId))) > 0,
@@ -291,8 +291,11 @@ function rateableMesh(model: Pick<Model3dBlob, 'format' | 'url'>) {
     : undefined;
 }
 
-/** The angles of this user's preview render of the result, or `pending` while it runs. Empty when none
- *  came back: failed, still running past the expiry, refused by the global window, or unreachable. */
+/** The angles of this user's preview render of the result, `pending` while it runs, or `global-bound`
+ *  when the global window refuses it. Empty when none came back: failed, still running past the
+ *  expiry, or unreachable. */
+type PreviewAngles = string[] | 'pending' | 'global-bound';
+
 async function previewAngles(
   {
     user,
@@ -306,7 +309,7 @@ async function previewAngles(
     workflowId: string;
   },
   deps: Model3dRatingV2Deps
-): Promise<string[] | 'pending'> {
+): Promise<PreviewAngles> {
   const now = deps.now();
   const pending = await deps.pendingPreview(user.id, workflowId).catch(() => null);
   if (pending) {
@@ -340,7 +343,7 @@ async function submitAngles(
     now: number;
   },
   deps: Model3dRatingV2Deps
-): Promise<string[] | 'pending'> {
+): Promise<PreviewAngles> {
   const asked = await deps
     .exclusive(args.user.id, args.workflowId, () => submitOnce(args, deps))
     .catch((e) => {
@@ -372,16 +375,16 @@ async function submitOnce(
     now: number;
   },
   deps: Model3dRatingV2Deps
-): Promise<string[] | 'pending'> {
+): Promise<PreviewAngles> {
   // Another click may have asked between this one's read and taking the lock.
   if (await deps.pendingPreview(user.id, workflowId)) return 'pending';
   // The user's own limit is theirs to spend, so its refusal blocks the post rather than letting it
   // fall back to the front render.
   const userClaim = await deps.claimPreviewUser(user, req);
-  const windowKey = await deps.claimPreview().catch(() => null);
+  const windowKey = await deps.claimPreview().catch(() => undefined);
   if (!windowKey) {
     await userClaim.refund();
-    return [];
+    return windowKey === null ? 'global-bound' : [];
   }
   let submitted: { workflowId: string; state: PreviewState };
   try {
@@ -410,55 +413,114 @@ async function submitOnce(
  *  post decides on its current rating. */
 export type Model3dV2Verdict = 'mature' | 'clear' | 'unrateable' | 'pending';
 
+type Model3dV2Outcome =
+  | { outcome: 'mature' | 'clear'; reason: 'rated' | 'remembered' }
+  | { outcome: 'failed'; reason: 'level-error' | 'global-bound' | 'claim-error' | 'rate-error' }
+  | { outcome: 'pending'; reason: 'preview-running' }
+  | { outcome: 'unrateable'; reason: 'url' | 'empty' }
+  | { outcome: 'blocked'; reason: 'user-bound' }
+  | { outcome: 'preview-fallback'; reason: 'preview-global-bound' | 'preview-failed' };
+
+type Final = Exclude<Model3dV2Outcome, { outcome: 'blocked' | 'preview-fallback' }>;
+
+const VERDICT: Record<Final['outcome'], Model3dV2Verdict> = {
+  mature: 'mature',
+  clear: 'clear',
+  failed: 'clear',
+  pending: 'pending',
+  unrateable: 'unrateable',
+};
+
+type RateInput = {
+  user: SessionUser;
+  req: NextApiRequest;
+  primaryModel: Pick<Model3dBlob, 'format' | 'url'>;
+  previewUrls: string[];
+  /** The image the post shows as its cover: always among those rated. Required, so a caller can't
+   *  leave it out by omission. */
+  coverUrl: string | undefined;
+  workflowId: string;
+  /** The rating the post had before this rater was asked; logged only. */
+  oldNsfwLevel: NsfwLevel | undefined;
+};
+
+/** Rates the result and logs one `model3d-rating-v2` event for the call. */
 export async function rateModel3DByV2(
-  {
-    user,
-    req,
-    primaryModel,
-    previewUrls,
-    coverUrl,
-    workflowId,
-  }: {
-    user: SessionUser;
-    req: NextApiRequest;
-    primaryModel: Pick<Model3dBlob, 'format' | 'url'>;
-    previewUrls: string[];
-    /** The image the post shows as its cover: always among those rated. Required, so a caller can't
-     *  leave it out by omission. */
-    coverUrl: string | undefined;
-    workflowId: string;
-  },
+  input: RateInput,
   deps: Model3dRatingV2Deps = model3dRatingV2Deps
 ): Promise<Model3dV2Verdict> {
+  const seen = { angles: 0, rendered: false };
+  const log = (o: Model3dV2Outcome) =>
+    logToAxiom({
+      name: 'model3d-rating-v2',
+      type: 'info',
+      payload: {
+        outcome: o.outcome,
+        reason: o.reason,
+        oldNsfwLevel: input.oldNsfwLevel ?? null,
+        angles: seen.angles,
+        rendered: seen.rendered,
+        workflowId: input.workflowId,
+        userId: input.user.id,
+      },
+    });
+  let result: Final;
+  try {
+    result = await rateOnce(input, deps, seen, log);
+  } catch (e) {
+    if (e instanceof TRPCError && e.code === 'TOO_MANY_REQUESTS') {
+      log({ outcome: 'blocked', reason: 'user-bound' });
+    }
+    throw e;
+  }
+  log(result);
+  return VERDICT[result.outcome];
+}
+
+async function rateOnce(
+  { user, req, primaryModel, previewUrls, coverUrl, workflowId }: RateInput,
+  deps: Model3dRatingV2Deps,
+  seen: { angles: number; rendered: boolean },
+  log: (o: Model3dV2Outcome) => void
+): Promise<Final> {
   // Each system-side step failing open keeps the post on its current rating: this rater can only add
   // the gate.
   const matureLevel = await deps.matureLevel(user).catch(() => null);
-  if (matureLevel === null) return 'clear';
-  if (await deps.remembered(workflowId).catch(() => false)) return 'mature';
+  if (matureLevel === null) return { outcome: 'failed', reason: 'level-error' };
+  if (await deps.remembered(workflowId).catch(() => false)) {
+    return { outcome: 'mature', reason: 'remembered' };
+  }
   // A GLB or PLY is rated from its own four-angle render; when none of it comes back, even after its
   // one retry, from the renders the result already has.
   const mesh = rateableMesh(primaryModel);
-  const rendered = mesh ? await previewAngles({ user, req, mesh, workflowId }, deps) : [];
-  if (rendered === 'pending') return 'pending';
+  const preview = mesh ? await previewAngles({ user, req, mesh, workflowId }, deps) : [];
+  if (preview === 'pending') return { outcome: 'pending', reason: 'preview-running' };
+  const rendered = preview === 'global-bound' ? [] : preview;
   const angles = (rendered.length ? rendered : previewUrls).slice(0, MAX_ANGLES);
   if (coverUrl && !angles.includes(coverUrl)) angles.push(coverUrl);
-  if (!angles.length || !angles.every(isRateableMediaUrl)) {
-    logToAxiom({
-      name: 'model3d-rating-v2-unrateable',
-      type: 'info',
-      payload: { reason: angles.length ? 'url' : 'empty', angles: previewUrls.length },
+  seen.angles = angles.length;
+  seen.rendered = rendered.length > 0;
+  if (mesh && !seen.rendered) {
+    log({
+      outcome: 'preview-fallback',
+      reason: preview === 'global-bound' ? 'preview-global-bound' : 'preview-failed',
     });
-    return 'unrateable';
+  }
+  if (!angles.length || !angles.every(isRateableMediaUrl)) {
+    return { outcome: 'unrateable', reason: angles.length ? 'url' : 'empty' };
   }
   const rated = clearStamp(matureLevel, angles);
-  if ((await deps.rememberedClear(user.id, workflowId).catch(() => null)) === rated) return 'clear';
+  if ((await deps.rememberedClear(user.id, workflowId).catch(() => null)) === rated) {
+    return { outcome: 'clear', reason: 'remembered' };
+  }
   // The user's own limit is theirs to spend, so its refusal blocks the post (try again shortly) rather
   // than letting it through unrated; a system-side refusal or failure keeps the post's current rating.
   const claimed = await deps.claim(user, req).catch((e) => {
     if (e instanceof TRPCError && e.code === 'TOO_MANY_REQUESTS') throw e;
-    return false;
+    return 'error' as const;
   });
-  if (!claimed) return 'clear';
+  if (claimed === 'error') return { outcome: 'failed', reason: 'claim-error' };
+  if (claimed !== 'ok') return { outcome: 'failed', reason: 'global-bound' };
   const results = await deps
     .rate({
       items: angles.map((mediaUrl, i) => ({ key: `${i}`, mediaUrl })),
@@ -467,17 +529,17 @@ export async function rateModel3DByV2(
       tags: ['civitai', 'model3d', 'post-rating'],
     })
     .catch(() => null);
-  if (!results) return 'clear';
+  if (!results) return { outcome: 'failed', reason: 'rate-error' };
   const verdicts = results.map((r) => r.mature);
   if (!anglesMature(verdicts)) {
     // Only a verdict on every image is kept, so an image with none is asked again next time.
     if (verdicts.length === angles.length && verdicts.every((v) => v === false)) {
       await deps.rememberClear(user.id, workflowId, rated).catch(() => undefined);
     }
-    return 'clear';
+    return { outcome: 'clear', reason: 'rated' };
   }
   await deps.remember(workflowId).catch(() => undefined);
-  return 'mature';
+  return { outcome: 'mature', reason: 'rated' };
 }
 
 // No Yellow Buzz unlock is offered: the unlock releases only what the orchestrator itself rated mature.
@@ -529,7 +591,10 @@ export async function getModel3DPostBlock(
 ): Promise<string | undefined> {
   const block = getPolyGenPostBlock({ primaryModel, effectiveNsfwLevel, allowMatureContent });
   if (block || allowMatureContent !== false || isMature(effectiveNsfwLevel)) return block;
-  const verdict = await rateModel3DByV2({ ...rating, primaryModel }, deps);
+  const verdict = await rateModel3DByV2(
+    { ...rating, primaryModel, oldNsfwLevel: effectiveNsfwLevel },
+    deps
+  );
   if (verdict === 'pending') return MODEL3D_PREVIEW_PENDING;
   if (verdict === 'unrateable') return MODEL3D_UNRATEABLE_PREVIEW;
   if (verdict !== 'mature') return undefined;

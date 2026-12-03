@@ -1,3 +1,5 @@
+import { redactSecrets } from '~/server/utils/redact-secret-shapes';
+
 /**
  * Sanitizer for the App Blocks build-failure excerpt.
  *
@@ -168,6 +170,55 @@ export function sanitizeBuildFailureReason(raw: unknown): string | undefined {
   return text;
 }
 
+/** What an internal host name or address is replaced with in a stored excerpt. */
+export const INTERNAL_HOST_PLACEHOLDER = '[internal-host]';
+
+/**
+ * Host names and addresses that only mean something inside the platform's network: cluster
+ * service names, `.internal` / `.local` names, and private IPv4 addresses (RFC 1918 and the
+ * shared CGNAT range). Linear patterns only.
+ */
+const INTERNAL_HOST_PATTERNS: RegExp[] = [
+  /\b[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.svc(?:\.cluster\.local)?\b/gi,
+  /\b[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:internal|local|lan)\b/gi,
+  /\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g,
+  /\b192\.168\.\d{1,3}\.\d{1,3}\b/g,
+  /\b172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}\b/g,
+  /\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b/g,
+];
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * The build-failure excerpt as it may be STORED and SHOWN — to the app's own team, the CLI and
+ * App Assistant, never to moderators: {@link sanitizeBuildFailureReason}'s printable-text
+ * guarantees, then
+ * credential-shaped text removed (`redactSecrets`, the one shape rule the preview-error store uses
+ * too), then internal host names and addresses replaced, plus any `hosts` the caller names (the
+ * platform's own service hosts). Pure and total; `undefined` when nothing usable is left.
+ *
+ * The build pipeline already redacts what it sends; this is the server's own pass and does not
+ * trust it.
+ */
+export function redactBuildFailureExcerpt(
+  raw: unknown,
+  opts: { hosts?: readonly (string | null | undefined)[] } = {}
+): string | undefined {
+  const sanitized = sanitizeBuildFailureReason(raw);
+  if (!sanitized) return undefined;
+  let text = redactSecrets(sanitized);
+  for (const host of opts.hosts ?? []) {
+    if (!host || host.length < 4) continue;
+    text = text.replace(new RegExp(escapeRegExp(host), 'gi'), INTERNAL_HOST_PLACEHOLDER);
+  }
+  for (const pattern of INTERNAL_HOST_PATTERNS)
+    text = text.replace(pattern, INTERNAL_HOST_PLACEHOLDER);
+  text = text.trim();
+  return text.length > 0 ? text : undefined;
+}
+
 /**
  * The exact `deploy_detail` string stored for a NON-successful build callback.
  *
@@ -181,6 +232,7 @@ export function sanitizeBuildFailureReason(raw: unknown): string | undefined {
  */
 export function buildFailureDeployDetail(status: string | undefined, reason: unknown): string {
   const prefix = `Build ${String(status ?? 'failed').slice(0, 60)}`;
-  const excerpt = sanitizeBuildFailureReason(reason);
+  // The same redaction the review build's excerpt takes: one rule for every stored excerpt.
+  const excerpt = redactBuildFailureExcerpt(reason);
   return excerpt ? `${prefix}\n\n${excerpt}` : prefix;
 }

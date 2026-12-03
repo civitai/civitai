@@ -10,7 +10,7 @@ export function useMysteryBoxesShown() {
   const features = useOptionalFeatureFlags();
   const session = useOptionalCivitaiSessionContext();
   const { data } = trpc.user.getSettings.useQuery(undefined, {
-    enabled: session?.type === 'authed',
+    enabled: session?.type === 'authed' && !!features?.mysteryBox,
   });
   return !!features?.mysteryBox && data?.hideMysteryBoxes !== true;
 }

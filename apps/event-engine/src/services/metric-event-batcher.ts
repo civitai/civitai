@@ -231,8 +231,11 @@ export class MetricEventBatcher {
 
       // Re-queue events and restore the high-water marks so the next flush
       // retries the same range. We always re-queue: dropping a batch is
-      // exactly the silent-loss bug we're fixing.
-      this.queue.unshift(...batch)
+      // exactly the silent-loss bug we're fixing. Not unshift(...batch): spreading
+      // an outage-sized batch into call arguments overflows the stack, and the
+      // throw would skip restoring the marks below, so a later flush would commit
+      // past the lost batch.
+      this.queue = batch.concat(this.queue)
       for (const [key, offset] of snapshot) {
         const cur = this.highWater.get(key)
         if (!cur || BigInt(offset) > BigInt(cur)) {

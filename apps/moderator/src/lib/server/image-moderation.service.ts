@@ -515,7 +515,8 @@ async function acceptImageUnder(
         automated: false,
         disabled: true,
         needsReview: false,
-      }))
+      })),
+      { withheldFor: { csamReview } }
     );
     await dbWrite.deleteFrom('ImageTagForReview').where('imageId', '=', imageId).execute();
   } else if (restored) {

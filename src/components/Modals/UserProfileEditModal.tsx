@@ -1305,7 +1305,6 @@ function PageCustomizationFields() {
   );
 }
 
-/** The reaction boxes under the images in the profile's feeds, see-through over the page background. */
 function ReactionsOpacityField() {
   const form = useFormContext<FormDataSchema>();
   const pageTheme = form.watch('pageTheme');

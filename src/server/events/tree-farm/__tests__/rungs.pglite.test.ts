@@ -21,6 +21,7 @@ import {
 import {
   TREE_FARM_2026_ENDS_AT as ENDS_AT,
   TREE_FARM_2026_EVENT as EVENT,
+  TREE_FARM_2026_MILESTONE_KEY,
   TREE_FARM_2026_STARTS_AT as START,
 } from '~/shared/constants/treefarm2026.constants';
 
@@ -95,7 +96,7 @@ const cosmetic = (row: {
   id: number;
   name: string;
   source?: string;
-  event?: string;
+  milestone?: string;
   start?: Date | null;
   end?: Date | null;
 }) =>
@@ -106,7 +107,7 @@ const cosmetic = (row: {
       row.id,
       row.name,
       row.source ?? 'Claim',
-      JSON.stringify({ event: row.event ?? EVENT }),
+      JSON.stringify({ [TREE_FARM_2026_MILESTONE_KEY]: row.milestone ?? EVENT }),
       row.start ?? null,
       row.end ?? null,
     ]
@@ -198,7 +199,7 @@ describe('openReachedRungs', () => {
     expect((await rungRow(idOf(0))).availableEnd).toEqual(closedAt);
   });
 
-  // The end-of-event job removes an eventOnly cosmetic at ENDS_AT; a claim after that must be impossible.
+  // The end-of-event job is to remove an eventOnly cosmetic at ENDS_AT; a claim after that must be impossible.
   it('closes an eventOnly rung at the event end and every other rung at the claim end', async () => {
     await setTargets(TARGETS);
     await h.pg.query(
@@ -236,7 +237,7 @@ describe('openReachedRungs', () => {
     await setTargets(TARGETS);
     await cosmetic({ id: 2000, name: FIRST.cosmeticName });
     await cosmetic({ id: 2001, name: SECOND.cosmeticName, source: 'Purchase' });
-    await cosmetic({ id: 2002, name: SECOND.cosmeticName, event: 'some-other-event' });
+    await cosmetic({ id: 2002, name: SECOND.cosmeticName, milestone: 'some-other-event' });
 
     expect(await openReachedRungs(AT[1], AFTER_START)).toEqual([]);
     for (const id of [idOf(0), idOf(1), 2000, 2001, 2002])

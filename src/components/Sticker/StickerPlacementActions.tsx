@@ -56,7 +56,8 @@ export function StickerPlacementActions({
    * cover more of the image than a wide one.
    */
   stacked?: boolean;
-  onDone?: () => void;
+  /** Called after a successful request (not on a request error), with how many placements did not go through. */
+  onDone?: (failed: number) => void;
 }) {
   const [confirming, setConfirming] = useState(false);
   const [approving, setApproving] = useState(false);
@@ -84,7 +85,7 @@ export function StickerPlacementActions({
       void utils.user.checkNotifications.invalidate();
       setConfirming(false);
       setApproving(false);
-      onDone?.();
+      onDone?.(result.failed.length);
     },
     onError: (error) =>
       showErrorNotification({ title: "Couldn't do that", error: new Error(error.message) }),

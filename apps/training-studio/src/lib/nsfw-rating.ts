@@ -36,6 +36,17 @@ export function isMatureNsfwLevel(level: string | null | undefined): boolean {
   return isMatureOrchestratorNsfwLevel(asNsfwRating(level));
 }
 
+/** The higher of two ratings, so a before/after pair counts at its stronger side; undefined when neither is rated. */
+export function higherNsfwRating(
+  a: string | null | undefined,
+  b: string | null | undefined
+): NsfwRating | undefined {
+  const ra = asNsfwRating(a);
+  const rb = asNsfwRating(b);
+  if (!ra || !rb) return ra ?? rb;
+  return NSFW_RATINGS.indexOf(ra) >= NSFW_RATINGS.indexOf(rb) ? ra : rb;
+}
+
 /** The display label for `level`; undefined when unrated or unknown. */
 export function nsfwLevelLabel(level: string | null | undefined): string | undefined {
   const rating = asNsfwRating(level);

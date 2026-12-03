@@ -231,6 +231,7 @@ export const getAllUserCollectionsHandler = async ({
         ? getPendingCollectionReviewCounts({
             userId: user.id,
             levels: requestServableLevels(ctx),
+            views: credentialViews(ctx),
           }).catch(() => ({
             total: 0,
             byCollection: {} as Record<number, number>,
@@ -298,12 +299,16 @@ export const getCollectionByIdHandler = async ({
     // value is still right once the manager has cleared them. Not for a restricted region, where
     // civitai.red would hide the same items.
     const pointToRed = ctx.features.isGreen && !!ctx.req && !isRegionRestricted(getRegion(ctx.req));
-    const [pendingReviewCount, allLevelsPendingReviewCount] = permissions.manage
-      ? await Promise.all([
-          getPendingReviewCount(collection.id, requestServableLevels(ctx)),
-          pointToRed ? getPendingReviewCount(collection.id, allBrowsingLevelsFlag) : 0,
-        ])
-      : [0, 0];
+    const reviewViewer = ctx.user && { id: ctx.user.id, ...credentialViews(ctx) };
+    const [pendingReviewCount, allLevelsPendingReviewCount] =
+      permissions.manage && reviewViewer
+        ? await Promise.all([
+            getPendingReviewCount(collection.id, requestServableLevels(ctx), reviewViewer),
+            pointToRed
+              ? getPendingReviewCount(collection.id, allBrowsingLevelsFlag, reviewViewer)
+              : 0,
+          ])
+        : [0, 0];
     const redPendingReviewCount = pointToRed
       ? Math.max(0, allLevelsPendingReviewCount - pendingReviewCount)
       : 0;

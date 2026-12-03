@@ -228,6 +228,21 @@ type Server struct {
 	// a POST with no body computed as a GET (PublicEndpoint has no method gate), and OPTIONS without
 	// an Origin or an Authorization answered with the CORS preflight's 200.
 	V1ModelsIDServeMethods bool
+	// V1ModelsIDServeBearerSpace is FEED_GO_V1_MODELS_ID_SERVE_BEARER_SPACE: on `/api/v1/models/{id}`,
+	// a bearer with a space or tab inside it is looked up as any bearer (auth.DetailOptions.InnerSpace)
+	// instead of handed back (`bearer-malformed`).
+	V1ModelsIDServeBearerSpace bool
+	// V1ModelsIDServeOtherMethods is FEED_GO_V1_MODELS_ID_SERVE_OTHER_METHODS (default off; with
+	// V1ModelsIDServeMethods): `/api/v1/models/{id}` to a bodyless PUT, PATCH or DELETE is computed as a
+	// GET, as PublicEndpoint (no method gate) answers it (civitai.com 2026-12-01: each the GET's 200).
+	// Off, each is the `method` fallback.
+	V1ModelsIDServeOtherMethods bool
+	// V1ModelsIDServeOriginPreflight is FEED_GO_V1_MODELS_ID_SERVE_ORIGIN_PREFLIGHT (default off; with
+	// V1ModelsIDServeMethods and V1ModelsServeOrigin): `/api/v1/models/{id}` to a preflight (OPTIONS, no
+	// Authorization) whose Origin the block-app allow-list does not accept (BlockOrigins) is answered
+	// with the preflight's 200, as withBlockScope passes it to PublicEndpoint (v1ModelsIDPreflightOrigin).
+	// Off, any preflight with an Origin is the `method` fallback.
+	V1ModelsIDServeOriginPreflight bool
 	// V1ImagesServeMethods is FEED_GO_V1_IMAGES_SERVE_METHODS: the same on `/api/v1/images` (no
 	// block-scope middleware, so every OPTIONS is the preflight's 200).
 	V1ImagesServeMethods bool
@@ -274,6 +289,11 @@ type Server struct {
 	// image.getInfinite route, the app's 400 (its ZodError) to an unbatched GET with no `input` that
 	// carries no credential (errNoInputFor). Off, it is the `input-envelope` fallback, as before.
 	InfiniteServeInputEnvelope bool
+	// InfiniteServeBatch is FEED_GO_INFINITE_SERVE_BATCH: on the public image.getInfinite route, a tRPC
+	// batch of one call (batchOfOneInput) is computed as the unbatched call and, served, written as the
+	// app writes a batch (writeBatchOfOne); anything but a served page is handed back as the request
+	// came. Off, every batch is the `input-envelope` fallback, as before.
+	InfiniteServeBatch bool
 	// AnswerInfiniteFeedUnavailable is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE (default off): on the
 	// public image.getInfinite route, write the app's 503 here (writeFeedUnavailable, outcome
 	// `feed_unavailable`) for a feed-service failure the app answers with it whatever
@@ -446,6 +466,20 @@ type Server struct {
 	// FEED_GO_BEARER_LAST_USED_WRITE and an expiring key are still handed back. Off, the route behaves
 	// exactly as before it existed.
 	V1ModelsServeOAuthKey bool
+	// V1ModelsServeKeyProvider is FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER (default off; needs
+	// FEED_GO_V1_MODELS_SERVE_CREDENTIAL): on the PUBLIC `GET /api/v1/models` route, a bearer
+	// getSessionFromBearerToken answers with no session without a lookup (a token holding `:`, the
+	// orchestrator service token) is answered with the signed-out body (auth.ListOptions.NoSessionToken)
+	// instead of handed back (`v1-models-key-provider`, `v1-models-key-service`). An own list is still
+	// handed back (`v1-models-key-own-list`).
+	V1ModelsServeKeyProvider bool
+	// V1ModelsServeKeyNone is FEED_GO_V1_MODELS_SERVE_KEY_NONE (default off): on the PUBLIC
+	// `GET /api/v1/models` route, a credential readRequestBearerToken reads no token from (auth.ListKeyNone:
+	// an Authorization header with no token part, or an empty first `?token=` with no header) is decided
+	// as resolveSession decides it, by the cookies: none is the signed-out body; a session cookie goes the session
+	// cookie's way (FEED_GO_V1_MODELS_SERVE_SESSION_ANON, read without the Authorization header), and is
+	// handed back `v1-models-key-none` without that switch. The headers stay the credentialed arm.
+	V1ModelsServeKeyNone bool
 	// V1ModelsServeOwnList is FEED_GO_V1_MODELS_SERVE_OWN_LIST (default off; needs
 	// FEED_GO_V1_MODELS_SERVE_SIGNED_IN and REST_SCOPE_ENFORCE set): on the PUBLIC `GET /api/v1/models`
 	// route, a query naming the caller's own `hidden`, `followed` or `favorites` list is answered for
@@ -568,12 +602,40 @@ type Server struct {
 	// InfiniteAnswerInputSort is FEED_GO_INFINITE_ANSWER_INPUT_SORT (default off): image.getInfinite's
 	// schema 400 to a sort outside ImageSort (inputSortAfterViewer); off, the `input-sort` hand-back.
 	InfiniteAnswerInputSort bool
+	// InfiniteServeCredential is FEED_GO_INFINITE_SERVE_CREDENTIAL (default off): on image.getInfinite
+	// only, an API key that is not a full-scope personal key (the `bearer-scoped-key` hand-back) is
+	// decided as createContext and enforceTokenScope decide it (infiniteViewer): a key holding
+	// MediaRead is answered as its user with neither the owner's nor the moderator's view
+	// (feed.InfiniteRequest.KeyUser), a key without it gets the app's 403 FORBIDDEN
+	// (nodeanswer.InfiniteKeyScope); a moderator's key reads as its user without moderator rights.
+	InfiniteServeCredential bool
+	// InfiniteServeCredentialPaths is FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS (default off; inert without
+	// InfiniteServeCredential): image.getInfinite's paths that read the key outside infiniteViewer decide
+	// it with infiniteViewer too (infiniteCredentialPaths): the refused-Origin path (bearerOrigin) and the
+	// no-input and sort answers (viewerAheadOfInput); a malformed envelope on the refused-Origin path whose
+	// status the app decides otherwise is handed back (originKeyEnvelope). Off, a scoped key on the refused-Origin path is the
+	// `bearer-scoped-key` hand-back with the safe detail `origin`.
+	InfiniteServeCredentialPaths bool
 	// SearchServeCredential is FEED_GO_SEARCH_SERVE_CREDENTIAL (default off): a public `/api/search/*`
 	// request carrying an API key in its Authorization header is decided as MixedAuthEndpoint decides
 	// it (searchCredential: the key's session, through Resolver) instead of the `bearer-token`
 	// hand-back; with SearchAnswerRegionBlocked a blocked region's request with such a key gets the
 	// handler's 451 (searchRegionCredential). A `?token=` with no Authorization line is still handed back.
 	SearchServeCredential bool
+	// SearchServeOAuthKey is FEED_GO_SEARCH_SERVE_OAUTH_KEY (default off; needs
+	// FEED_GO_BEARER_KEY_MISS_FILL and REST_SCOPE_ENFORCE set, inert without SearchServeCredential): on the
+	// public `/api/search/*` route only, an API key the app never caches (an OAuth client's key, an
+	// `Access` token) is read from the primary as the app reads it and decided as MixedAuthEndpoint and
+	// the handler decide it under RestScopeEnforce (searchResolve), instead of the
+	// `bearer-key-uncacheable` hand-back; with SearchAnswerRegionBlocked a blocked region's request with
+	// such a key gets the handler's 451.
+	SearchServeOAuthKey bool
+	// SearchServeScopedKey is FEED_GO_SEARCH_SERVE_SCOPED_KEY (default off; needs REST_SCOPE_ENFORCE set,
+	// inert without SearchServeCredential): on the public `/api/search/*` route only, an API key the
+	// principal cache holds that is not a full-scope personal key (`bearer-scoped-key`: a scoped key, a
+	// `System` key, a `User` key holding Full plus another bit) is decided as MixedAuthEndpoint and the
+	// handler decide it under RestScopeEnforce (searchResolve), instead of handed back.
+	SearchServeScopedKey bool
 	// SearchAnswerInvalid is FEED_GO_SEARCH_ANSWER_INVALID (default off): the route's 400 to a body its
 	// schema certainly refuses, its 404 to a path its catch-all does not answer and its 403 to an index
 	// it does not search, written here (nodeanswer.SearchInvalid) after the rate limit and the
@@ -734,6 +796,8 @@ type computed struct {
 	// FEED_GO_V1_MODELS_ANSWER_NOT_FOUND on, no statement row, the lag flag clean). Recorded as outcome
 	// not_found (OutcomeNotFound).
 	absent bool
+	// notFoundWhy: v1models.Answer.NotFoundWhy, the `v1-models-not-found` hand-back's logged detail.
+	notFoundWhy string
 	// headers are a REST answer's response headers (v1models.ResponseHeaders): what the public route
 	// writes and what the shadow compares. nil for the tRPC answers and for /api/v1/images.
 	headers []v1models.Header
@@ -796,7 +860,7 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 	}
 	raw, err := trpc.ParseInput(r)
 	if err != nil {
-		return feed.Request{}, nil, s.inputEnvelopeError(ctx, r, err)
+		return feed.Request{}, nil, s.inputEnvelopeError(ctx, r, EndpointAsPosts, err)
 	}
 	in, err := feed.ParseGallery(raw, s.galleryPorts())
 	if err != nil {
@@ -871,7 +935,7 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 		if fb := errNoInputFor(r, err); isKind(fb, nodeanswer.InfiniteNoInput) {
 			return feed.InfiniteRequest{}, nil, false, fb
 		}
-		return feed.InfiniteRequest{}, nil, false, s.inputEnvelopeError(ctx, r, err)
+		return feed.InfiniteRequest{}, nil, false, s.inputEnvelopeError(ctx, r, EndpointInfinite, err)
 	}
 	in, err := feed.ParseInfiniteWith(raw, s.Infinite.Ports)
 	if err != nil {
@@ -881,7 +945,7 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 		return feed.InfiniteRequest{}, nil, false, err
 	}
 	crawler := verifiedCrawler(r)
-	user, err := s.Resolver.Resolve(ctx, r)
+	user, keyUser, err := s.infiniteViewer(ctx, r)
 	if err != nil {
 		return feed.InfiniteRequest{}, nil, false, err
 	}
@@ -902,8 +966,14 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 		BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries),
 	}
 	if authorized {
-		req.Viewer = &feed.Viewer{ID: user.ID, IsModerator: isModerator, CanSeeSongs: s.canSeeSongs(ctx, user, isModerator)}
-		req.ViewerUsername = user.Username
+		v := &feed.Viewer{ID: user.ID, IsModerator: isModerator, CanSeeSongs: s.canSeeSongs(ctx, user, isModerator)}
+		if keyUser {
+			// credentialViews: neither the owner's nor the moderator's view, but still the user.
+			req.KeyUser = v
+		} else {
+			req.Viewer = v
+			req.ViewerUsername = user.Username
+		}
 	}
 	return req, user, crawler, nil
 }
@@ -957,7 +1027,7 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 	}
 	raw, err := trpc.ParseInput(r)
 	if err != nil {
-		return modelfeed.Request{}, nil, s.inputEnvelopeError(ctx, r, err)
+		return modelfeed.Request{}, nil, s.inputEnvelopeError(ctx, r, EndpointModelGetAll, err)
 	}
 	in, err := modelfeed.ParseWith(raw, s.Models.Config.Ports)
 	// The schema's 400 for `page` (FEED_GO_GETALL_SERVE_INPUT_PAGE) or a null
@@ -1609,6 +1679,17 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.computeInfiniteFn != nil {
 		fn = s.computeInfiniteFn
 	}
+	if s.InfiniteServeBatch {
+		// A batch of one call is computed as that call (unbatched), the batch kept on the context for
+		// its own answer and its hand-back. A devalue-capable caller's batch keeps the hand-back: the
+		// app's batch write format for it is not measured.
+		if input, ok := batchOfOneInput(r); ok && (!s.WriteDevalue || !trpc.CanDecodeDevalueResponse(r.Header)) {
+			// No feed retry here: a failed feed call is handed back (the app calls the feed again), never
+			// answered with the 503 the retry stands in for.
+			s.serve(w, unbatched(r, input), EndpointInfinite, ProcedureInfinite, off, fn)
+			return
+		}
+	}
 	// NodeTimeoutParity: one feed call with the client's whole timeout (the computation runs under
 	// NodeParityBudget, so the request's budget never cuts it short), and a failed call the app answers
 	// with its 503 is that 503 here, as serveFromFeed answers it: the app's procedure never calls the
@@ -1629,11 +1710,22 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 
 // bearerOrigin is fn for a request whose Origin the app would refuse unless its API key resolves to a
 // session: the key is resolved first (inside the serve slot and the budget), the answer kept on the
-// context for fn's own Resolve, and anything but an API-key viewer is the `origin` fallback.
-func (s *Server) bearerOrigin(fn func(context.Context, *http.Request) (*computed, error)) func(context.Context, *http.Request) (*computed, error) {
+// context for fn's own Resolve, and anything but an API-key viewer is the `origin` fallback. A key that
+// is not a full-scope personal key (`bearer-scoped-key`) still stands for a session, so the app admits
+// the Origin (isBearerAuth); on image.getInfinite with infiniteCredentialPaths, fn runs with that
+// answer kept and infiniteViewer decides it there, as on an allowed Origin; otherwise on
+// image.getInfinite it is handed back naming this path (`origin`), and on every other endpoint it is
+// handed back unchanged.
+func (s *Server) bearerOrigin(endpoint string, fn func(context.Context, *http.Request) (*computed, error)) func(context.Context, *http.Request) (*computed, error) {
 	return func(ctx context.Context, r *http.Request) (*computed, error) {
 		user, err := s.Resolver.Resolve(ctx, r)
 		if err != nil {
+			if _, scoped := auth.ScopedKeyOf(err); scoped && endpoint == EndpointInfinite {
+				if s.infiniteCredentialPaths() {
+					return fn(withRefusedOriginKey(auth.WithResolved(ctx, nil, err)), r)
+				}
+				return nil, fallback.Safef("bearer-scoped-key", "%s", "origin")
+			}
 			return nil, err
 		}
 		if user == nil || !user.APIKey {
@@ -1703,7 +1795,7 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 		case s.Resolver != nil && s.Resolver.APIKeys != nil && auth.CarriesBearer(r):
 			// createContext accepts any origin for a request whose API key resolved to a session
 			// (isBearerAuth); a key that resolves to none is held to the origin like a cookie caller.
-			c, err = s.computeServe(r, endpoint, s.bearerOrigin(fn))
+			c, err = s.computeServe(r, endpoint, s.bearerOrigin(endpoint, fn))
 		default:
 			// The app's answer differs by environment and credential (non-production and bearer callers
 			// are accepted, a cookie caller in production is refused): decided here only for a request
@@ -1720,7 +1812,11 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 			served = "served_empty"
 		}
 		w.Header().Set(ServedByHeader, ServedByGo)
-		trpc.WriteResult(w, c.payload, c.ttl)
+		if batchOriginal(r.Context()) != nil {
+			writeBatchOfOne(w, c.payload) // FEED_GO_INFINITE_SERVE_BATCH: the app's batch answer
+		} else {
+			trpc.WriteResult(w, c.payload, c.ttl)
+		}
 		s.noteWriteFormat(ctx, endpoint, c)
 		// The serve-side parity sample (off by default) copies what it compares before the release;
 		// its replay starts only after the answer is written and never touches w.
@@ -1733,15 +1829,19 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 		s.sampleServeCapture(r, endpoint, viewer, nil) //nolint:contextcheck // the capture finishes after the answer, on the server's background context
 		return
 	}
-	if s.answerRegionBlocked(ctx, span, start, w, endpoint, err) {
-		return
-	}
-	// r, not ctx, carries the devalue mark (set above, after the span).
-	if s.answerFeedUnavailable(ctx, span, start, w, endpoint, procedure, trpc.DevalueWrite(r.Context(), nil), err) {
-		return
-	}
-	if s.answerTRPCFixed(ctx, span, start, w, endpoint, procedure, trpc.DevalueWrite(r.Context(), nil), err) {
-		return
+	// A batch (FEED_GO_INFINITE_SERVE_BATCH) gets no fixed answer (each is an unbatched envelope): it is
+	// handed back as it came, under its own reason.
+	if batchOriginal(r.Context()) == nil {
+		if s.answerRegionBlocked(ctx, span, start, w, endpoint, err) {
+			return
+		}
+		// r, not ctx, carries the devalue mark (set above, after the span).
+		if s.answerFeedUnavailable(ctx, span, start, w, endpoint, procedure, trpc.DevalueWrite(r.Context(), nil), err) {
+			return
+		}
+		if s.answerTRPCFixed(ctx, span, start, w, endpoint, procedure, trpc.DevalueWrite(r.Context(), nil), err) {
+			return
+		}
 	}
 	if !s.serveFallback(ctx, span, start, endpoint, err) {
 		return
@@ -1751,8 +1851,9 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 		trpc.WriteError(w, procedure, &trpc.Error{Code: "INTERNAL_SERVER_ERROR", HTTPStatus: 503, Message: "unavailable"})
 		return
 	}
-	// The original request (and its context): the budget bounded only this service's own compute.
-	s.handBack(s.Fallback, w, r, endpoint, err)
+	// The original request (and its context): the budget bounded only this service's own compute. A
+	// batch is handed back as it came (asReceived).
+	s.handBack(s.Fallback, w, asReceived(r), endpoint, err)
 	s.sampleServeCapture(r, endpoint, viewer, err) //nolint:contextcheck // the capture finishes after the answer, on the server's background context
 }
 

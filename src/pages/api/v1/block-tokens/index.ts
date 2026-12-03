@@ -50,6 +50,7 @@ import {
   validateBlockScopesAgainstOauthClient,
 } from '~/shared/constants/block-scope.constants';
 import { isLaunchSlot, isPageSlot, PAGE_FORBIDDEN_SCOPES } from '~/shared/constants/slot-registry';
+import { canMountModelSlot } from '~/shared/utils/app-blocks-access';
 import {
   getGrantedScopes,
   partitionByConsent,
@@ -1337,7 +1338,28 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
       return;
     }
     const appBlockId = blockInstanceId.slice(PAGE_INSTANCE_PREFIX.length);
-    const page = await BlockRegistry.resolvePageBlock(appBlockId, { db: 'write' });
+    const resolvedPage = await BlockRegistry.resolvePageBlock(appBlockId, { db: 'write' });
+    // 🔴 THE LISTING'S VISIBILITY LEVEL — the same gate the `/apps/run/<slug>` SSR applies
+    // (`pageAppRunVisibleTo`). A viewer the level excludes is folded into the resolver's own
+    // `null`, so they fall through the same PHASE 2/3 branches as a missing app (each refuses
+    // an approved app for a non-owner) to the same bare 404. Without this the run page would
+    // 404 while a hand-built `page_<id>` request still minted a token for the app.
+    // Imported here, like the PHASE 2/3 branches, so the listing modules stay off the mint's
+    // import path.
+    let page: typeof resolvedPage = null;
+    if (resolvedPage) {
+      const [{ pageAppRunVisibleTo }, { readAppBlockListingVisibility }] = await Promise.all([
+        import('~/server/services/blocks/page-run-visibility.service'),
+        import('~/server/services/blocks/app-listing-visibility.service'),
+      ]);
+      const admitted = await pageAppRunVisibleTo({
+        appBlockId,
+        level: await readAppBlockListingVisibility({ appBlockId }, dbWrite),
+        viewer: session?.user,
+        db: 'write',
+      });
+      if (admitted) page = resolvedPage;
+    }
     if (!page) {
       // PHASE 2 — before the bare 404, try the App Dev Tunnel author-own SCOPED
       // mint (pre-approval ephemeral app the caller OWNS). Any non-match / refusal
@@ -1430,6 +1452,25 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     // `bus_pub_*`, viewer subscription `bus_view_*`) and re-validates the
     // caller's (modelId, slotId) claim against the source row — for synthetic
     // ids that's the only cross-check, since the row itself isn't per-model.
+    //
+    // 🔴 A `page_<appBlockId>` id is minted ONLY by the page branch above. `resolveBlockInstance`
+    // also resolves `page_` ids (for buzz-attribution re-derivation), but without the page
+    // branch's gates — above all the listing-level run gate (`pageAppRunVisibleTo`) — so a body
+    // that leaves out `entityType: 'none'` must not reach it here. Refused as the same 404 an
+    // unknown install gets. Every in-repo page host sends `entityType: 'none'`.
+    if (blockInstanceId.startsWith(PAGE_INSTANCE_PREFIX)) {
+      res.status(404).json({ error: 'Block install not found' });
+      return;
+    }
+    // Gate: the model-page slot's own flag (`canMountModelSlot` = `appBlocks &&
+    // appBlocksModelSlots`, the predicate `BlockSlot` and `blocks.listForModel` read),
+    // checked BEFORE the resolveBlockInstance read so a caller outside the slot's cohort
+    // can neither mint a model-slot token nor probe install existence. Mirrors the page
+    // branch's `appBlocksPages` gate above.
+    if (!canMountModelSlot(getFeatureFlags({ user: session?.user, req }))) {
+      res.status(403).json({ error: 'Model-page apps are not available to this account' });
+      return;
+    }
     const install = await BlockRegistry.resolveBlockInstance({
       blockInstanceId,
       modelId: slotContext.modelId,
@@ -1874,6 +1915,7 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     tokenKind,
     appBlockId: block.id,
     blockId: block.blockId,
+    manifest: block.manifest,
   });
 
   // A6: surface the consent signal alongside the token. The token carries only

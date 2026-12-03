@@ -43,6 +43,11 @@ emptyDb.current = new Kysely({
     createQueryCompiler: () => new PostgresQueryCompiler(),
   },
 });
+// The acting moderator's own check (moderatorById: a current, unbanned moderator) is pinned in
+// mod-actions/__tests__/moderator.pglite.test.ts; on a database with no rows it would refuse everyone.
+vi.mock('../mod-actions/moderator', () => ({
+  moderatorById: async (id: number) => ({ id, roles: [] }),
+}));
 vi.mock('../image-moderation.service', () => ({
   acceptImage,
   blockImage,

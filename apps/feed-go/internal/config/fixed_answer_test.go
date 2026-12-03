@@ -10,17 +10,19 @@ func TestLoadFixedAnswerSwitches(t *testing.T) {
 	}
 	read := func(c *Config) map[string]bool {
 		return map[string]bool{
-			"FEED_GO_V1_MODELS_ANSWER_METHOD":       c.V1ModelsAnswerMethod,
-			"FEED_GO_V1_MODELS_ID_SERVE_METHODS":    c.V1ModelsIDServeMethods,
-			"FEED_GO_V1_IMAGES_SERVE_METHODS":       c.V1ImagesServeMethods,
-			"FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY":  c.V1ModelsAnswerAuthOnly,
-			"FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT":   c.V1ModelsAnswerPageLimit,
-			"FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT":   c.V1ImagesAnswerPageLimit,
-			"FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED": c.V1ImagesAnswerFeedRefused,
-			"FEED_GO_V1_IMAGES_ANSWER_CURSOR":       c.V1ImagesAnswerCursor,
-			"FEED_GO_TRPC_ANSWER_ORIGIN":            c.TRPCAnswerOrigin,
-			"FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE": c.InfiniteServeInputEnvelope,
-			"FEED_GO_TRPC_ANSWER_MALFORMED":         c.TRPCAnswerMalformed,
+			"FEED_GO_V1_MODELS_ANSWER_METHOD":         c.V1ModelsAnswerMethod,
+			"FEED_GO_V1_MODELS_ID_SERVE_METHODS":      c.V1ModelsIDServeMethods,
+			"FEED_GO_V1_MODELS_ID_SERVE_BEARER_SPACE": c.V1ModelsIDServeBearerSpace,
+			"FEED_GO_V1_IMAGES_SERVE_METHODS":         c.V1ImagesServeMethods,
+			"FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY":    c.V1ModelsAnswerAuthOnly,
+			"FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT":     c.V1ModelsAnswerPageLimit,
+			"FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT":     c.V1ImagesAnswerPageLimit,
+			"FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED":   c.V1ImagesAnswerFeedRefused,
+			"FEED_GO_V1_IMAGES_ANSWER_CURSOR":         c.V1ImagesAnswerCursor,
+			"FEED_GO_TRPC_ANSWER_ORIGIN":              c.TRPCAnswerOrigin,
+			"FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE":   c.InfiniteServeInputEnvelope,
+			"FEED_GO_TRPC_ANSWER_MALFORMED":           c.TRPCAnswerMalformed,
+			"FEED_GO_INFINITE_SERVE_BATCH":            c.InfiniteServeBatch,
 		}
 	}
 	c, err := Load()
@@ -28,8 +30,8 @@ func TestLoadFixedAnswerSwitches(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := read(c)
-	if len(names) != 11 {
-		t.Fatalf("%d switches, want 11", len(names))
+	if len(names) != 13 {
+		t.Fatalf("%d switches, want 13", len(names))
 	}
 	for name, on := range names {
 		if on {

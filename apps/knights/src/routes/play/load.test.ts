@@ -323,6 +323,7 @@ describe('play load', () => {
       voteWeight: 1.5,
       goldMultiplier: 1.25,
       dailyGoldCap: { from: 140_000, to: 180_000 },
+      shieldCap: 2,
     });
     expect(page.progress).not.toHaveProperty('previous');
   });

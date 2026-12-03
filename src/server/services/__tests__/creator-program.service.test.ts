@@ -9,6 +9,7 @@ import { OnboardingSteps } from '~/server/common/enums';
 import { BANKABLE_CUTOVER, MIN_CREATOR_SCORE } from '~/shared/constants/creator-program.constants';
 import { TransactionType, buzzBankTypes } from '~/shared/constants/buzz.constants';
 import { CashWithdrawalStatus } from '~/shared/utils/prisma/enums';
+import type * as FliptClient from '~/server/flipt/client';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import {
   PEAK_EARNING_PREDICATE_SQL,
@@ -83,6 +84,17 @@ const { mockGetTransactionByExternalId } = vi.hoisted(() => ({
 }));
 
 vi.mock('~/server/clickhouse/client', () => ({ clickhouse: mockClickhouse }));
+const fliptFlags = vi.hoisted(() => ({ boughtBankable: false }));
+vi.mock('~/server/flipt/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof FliptClient>();
+  return {
+    ...actual,
+    isFliptSync: (flag: string) =>
+      flag === actual.FLIPT_FEATURE_FLAGS.CREATOR_PROGRAM_BOUGHT_BUZZ_BANKABLE
+        ? fliptFlags.boughtBankable
+        : null,
+  };
+});
 vi.mock('~/server/services/buzz.service', () => ({
   getTransactionByExternalId: mockGetTransactionByExternalId,
   createBuzzTransaction: mockCreateBuzzTransaction,
@@ -573,35 +585,91 @@ describe('bankBuzz', () => {
       vi.setSystemTime(new Date('2026-04-15T12:00:00Z'));
     });
 
-    function mockBankableLedger({ snapshot, earned }: { snapshot: number; earned: number }) {
+    function mockBankableLedger({
+      snapshot,
+      earned,
+      bought = 0,
+    }: {
+      snapshot: number;
+      earned: number;
+      bought?: number;
+    }) {
       mockClickhouse.$query.mockImplementation(async (parts: string[] | string) => {
         const sql = typeof parts === 'string' ? parts : parts.join('');
         if (sql.includes('AS balance')) return [{ balance: String(snapshot) }];
-        if (sql.includes('AS consumed')) return [{ earned: String(earned), consumed: '0' }];
+        if (sql.includes('AS consumed'))
+          return [{ earned: String(earned), bought: String(bought), consumed: '0' }];
         return [{ balance: 35000 }];
       });
     }
 
-    it('banks no more than the bankable amount', async () => {
-      mockBankableLedger({ snapshot: 30000, earned: 10000 });
+    // bankBuzz refuses an amount outside the limits instead of lowering it: the user confirmed
+    // that exact amount (civitai/civitai#11333).
+    // Bankable remaining 40,000 (snapshot 30,000 + earned 10,000), cap 625,000: the bankable
+    // amount is the limit, and it is the same for either account.
+    describe.each(['yellow', 'green'] as const)('%s Buzz', (buzzType) => {
+      beforeEach(() => {
+        mockBankableLedger({ snapshot: 30000, earned: 10000 });
+      });
 
-      await bankBuzz(userId, 100000, 'yellow');
+      it('banks a partial amount as asked', async () => {
+        await expect(bankBuzz(userId, 25000, buzzType)).resolves.toEqual({
+          banked: 25000,
+          requested: 25000,
+        });
+        expect(mockCreateBuzzTransaction).toHaveBeenCalledTimes(1);
+        expect(mockCreateBuzzTransaction).toHaveBeenCalledWith(
+          expect.objectContaining({
+            amount: 25000,
+            fromAccountType: buzzType,
+            type: TransactionType.Bank,
+          })
+        );
+      });
 
-      expect(mockCreateBuzzTransaction).toHaveBeenCalledWith(
-        expect.objectContaining({ amount: 40000, type: TransactionType.Bank })
-      );
+      it('banks the full bankable amount', async () => {
+        await expect(bankBuzz(userId, 40000, buzzType)).resolves.toEqual({
+          banked: 40000,
+          requested: 40000,
+        });
+        expect(mockCreateBuzzTransaction).toHaveBeenCalledWith(
+          expect.objectContaining({ amount: 40000, fromAccountType: buzzType })
+        );
+      });
+
+      it('refuses more than the bankable amount instead of banking less', async () => {
+        await expect(bankBuzz(userId, 40001, buzzType)).rejects.toThrow(
+          'You can bank at most 40,000 Buzz right now.'
+        );
+        expect(mockCreateBuzzTransaction).not.toHaveBeenCalled();
+      });
     });
 
-    it('still applies the tier cap when it is the lower limit', async () => {
+    it('with under the minimum bankable left, banks exactly that and refuses less', async () => {
+      mockBankableLedger({ snapshot: 6000, earned: 0 });
+
+      await expect(bankBuzz(userId, 5000, 'green')).rejects.toThrow(
+        'Only your full remaining 6,000 Buzz can be banked right now.'
+      );
+      expect(mockCreateBuzzTransaction).not.toHaveBeenCalled();
+
+      mockGetCounterPartyBuzzTransactions.mockReset();
+      mockBankedAmounts(0, 0);
+      await expect(bankBuzz(userId, 6000, 'green')).resolves.toEqual({
+        banked: 6000,
+        requested: 6000,
+      });
+    });
+
+    it('refuses more than the tier cap when it is the lower limit', async () => {
       mockBankableLedger({ snapshot: 5_000_000, earned: 0 });
       mockGetCounterPartyBuzzTransactions.mockReset();
       mockBankedAmounts(0, 600000);
 
-      await bankBuzz(userId, 100000, 'yellow');
-
-      expect(mockCreateBuzzTransaction).toHaveBeenCalledWith(
-        expect.objectContaining({ amount: defaultCap.cap - 600000, type: TransactionType.Bank })
+      await expect(bankBuzz(userId, 100000, 'yellow')).rejects.toThrow(
+        'You can bank at most 25,000 Buzz right now.'
       );
+      expect(mockCreateBuzzTransaction).not.toHaveBeenCalled();
     });
 
     it('reads the balance and the bankable amount inside a per-user lock', async () => {
@@ -662,7 +730,7 @@ describe('bankBuzz', () => {
     });
 
     // The display path can leave a total from before the last deposit in the cache.
-    it('clamps against the live banked total, not a stale cached one', async () => {
+    it('checks the cap against the live banked total, not a stale cached one', async () => {
       mockBankableLedger({ snapshot: 5_000_000, earned: 0 });
       mockFetchThroughCache.mockImplementation(async (key: string, fn: () => Promise<any>) =>
         key === `${REDIS_KEYS.CREATOR_PROGRAM.BANKED}:${userId}` ? { green: 0, yellow: 0 } : fn()
@@ -670,11 +738,10 @@ describe('bankBuzz', () => {
       mockGetCounterPartyBuzzTransactions.mockReset();
       mockBankedAmounts(0, 600000);
 
-      await bankBuzz(userId, 100000, 'yellow');
-
-      expect(mockCreateBuzzTransaction).toHaveBeenCalledWith(
-        expect.objectContaining({ amount: defaultCap.cap - 600000, type: TransactionType.Bank })
+      await expect(bankBuzz(userId, 100000, 'yellow')).rejects.toThrow(
+        `You can bank at most 25,000 Buzz right now.`
       );
+      expect(mockCreateBuzzTransaction).not.toHaveBeenCalled();
     });
 
     it('nets the live banked total from the bankable amount, not a stale cached one', async () => {
@@ -685,11 +752,10 @@ describe('bankBuzz', () => {
       mockGetCounterPartyBuzzTransactions.mockReset();
       mockBankedAmounts(0, 500000);
 
-      await bankBuzz(userId, 100000, 'yellow');
-
-      expect(mockCreateBuzzTransaction).toHaveBeenCalledWith(
-        expect.objectContaining({ amount: 50000, type: TransactionType.Bank })
+      await expect(bankBuzz(userId, 100000, 'yellow')).rejects.toThrow(
+        'You can bank at most 50,000 Buzz right now.'
       );
+      expect(mockCreateBuzzTransaction).not.toHaveBeenCalled();
     });
 
     it('refuses to bank when the bankable amount cannot be read', async () => {
@@ -697,6 +763,34 @@ describe('bankBuzz', () => {
 
       await expect(bankBuzz(userId, 10000, 'yellow')).rejects.toThrow('clickhouse down');
       expect(mockCreateBuzzTransaction).not.toHaveBeenCalled();
+    });
+
+    describe('bought Buzz', () => {
+      afterEach(() => {
+        fliptFlags.boughtBankable = false;
+      });
+
+      it('banks bought Buzz only while the flag is on', async () => {
+        mockBankableLedger({ snapshot: 0, earned: 10000, bought: 30000 });
+
+        await expect(bankBuzz(userId, 40000, 'green')).rejects.toThrow(
+          'You can bank at most 10,000 Buzz right now.'
+        );
+        expect(mockCreateBuzzTransaction).not.toHaveBeenCalled();
+
+        fliptFlags.boughtBankable = true;
+        await bankBuzz(userId, 40000, 'green');
+        expect(mockCreateBuzzTransaction).toHaveBeenLastCalledWith(
+          expect.objectContaining({ amount: 40000, type: TransactionType.Bank })
+        );
+      });
+
+      it('refuses to bank bought Buzz while the flag is off', async () => {
+        mockBankableLedger({ snapshot: 0, earned: 0, bought: 30000 });
+
+        await expect(bankBuzz(userId, 10000, 'yellow')).rejects.toThrow(/no bankable Buzz left/);
+        expect(mockCreateBuzzTransaction).not.toHaveBeenCalled();
+      });
     });
 
     it('rejects with a clear message when nothing bankable is left', async () => {
@@ -729,19 +823,43 @@ describe('bankBuzz', () => {
     await expect(bankBuzz(userId, 10000, 'yellow')).rejects.toThrow();
   });
 
-  it('caps amount to remaining cap', async () => {
-    // Override the beforeEach mocks: user already banked 620000 of 625000 cap
-    mockGetCounterPartyBuzzTransactions.mockReset();
-    mockGetCounterPartyBuzzTransactions
-      .mockResolvedValueOnce({ counterPartyAccountType: 'green', totalBalance: 0 })
-      .mockResolvedValueOnce({ counterPartyAccountType: 'yellow', totalBalance: 620000 });
+  describe('with less than the minimum deposit left under the cap', () => {
+    beforeEach(() => {
+      // 620,000 of the 625,000 cap banked: 5,000 left, under MIN_BANK_AMOUNT.
+      mockGetCounterPartyBuzzTransactions.mockReset();
+      mockBankedAmounts(0, 620000);
+    });
 
-    await bankBuzz(userId, 50000, 'yellow');
+    it('banks exactly the remainder', async () => {
+      await expect(bankBuzz(userId, 5000, 'green')).resolves.toEqual({
+        banked: 5000,
+        requested: 5000,
+      });
+      expect(mockCreateBuzzTransaction).toHaveBeenCalledWith(
+        expect.objectContaining({ amount: 5000, fromAccountType: 'green' })
+      );
+    });
 
-    // Should only bank 5000 (625000 - 620000)
-    expect(mockCreateBuzzTransaction).toHaveBeenCalledWith(
-      expect.objectContaining({ amount: 5000 })
+    it('refuses part of the remainder', async () => {
+      await expect(bankBuzz(userId, 4000, 'green')).rejects.toThrow(
+        'Only your full remaining 5,000 Buzz can be banked right now.'
+      );
+      expect(mockCreateBuzzTransaction).not.toHaveBeenCalled();
+    });
+
+    it('refuses the minimum deposit instead of banking the remainder', async () => {
+      await expect(bankBuzz(userId, 10000, 'yellow')).rejects.toThrow(
+        'You can bank at most 5,000 Buzz right now.'
+      );
+      expect(mockCreateBuzzTransaction).not.toHaveBeenCalled();
+    });
+  });
+
+  it('refuses less than the minimum deposit while more can be banked', async () => {
+    await expect(bankBuzz(userId, 9999, 'yellow')).rejects.toThrow(
+      'The minimum deposit is 10,000 Buzz.'
     );
+    expect(mockCreateBuzzTransaction).not.toHaveBeenCalled();
   });
 
   it('busts banked and pool size caches after banking', async () => {
@@ -826,13 +944,34 @@ describe('getBanked after the bankable-amount cutover', () => {
       earned: 10000,
       spent: 0,
       consumed: 0,
+      bought: 0,
       remaining: 35000,
+      banked: 5000,
+      shortfall: 0,
+      boughtBankable: false,
     });
     expect(mockFetchThroughCache).toHaveBeenCalledWith(
       `${REDIS_KEYS.CREATOR_PROGRAM.BANKABLE}:${userId}`,
       expect.any(Function),
       { ttl: CacheTTL.sm }
     );
+  });
+
+  it('counts bought Buzz in remaining while the flag is on', async () => {
+    mockClickhouse.$query.mockImplementation(async (parts: string[] | string) => {
+      const sql = typeof parts === 'string' ? parts : parts.join('');
+      if (sql.includes('AS balance')) return [{ balance: '30000' }];
+      return [{ earned: '10000', bought: '20000', consumed: '0' }];
+    });
+    mockBankedAmounts(0, 5000);
+    fliptFlags.boughtBankable = true;
+    try {
+      const result = await getBanked(userId);
+      expect(result.bankable?.remaining).toBe(55000);
+      expect(result.bankable?.boughtBankable).toBe(true);
+    } finally {
+      fliptFlags.boughtBankable = false;
+    }
   });
 
   it('reads the ledger without waiting for the banked balance', async () => {

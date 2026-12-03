@@ -210,15 +210,16 @@ func TestSkipValue(t *testing.T) {
 		meta string
 		want *float64
 	}{
-		{`{"width":640,"height":360,"duration":45}`, &four},
-		{`{"width":640,"height":360,"duration":45,"thumbnailFrame":2}`, &two},
-		{`{"width":640,"height":360,"duration":45,"thumbnailFrame":null}`, &four}, // nullish
-		{`{"width":640,"height":360,"duration":30}`, nil},                         // not longer than an animation
+		{`{"width":640,"height":360,"duration":75}`, &four},
+		{`{"width":640,"height":360,"duration":75,"thumbnailFrame":2}`, &two},
+		{`{"width":640,"height":360,"duration":75,"thumbnailFrame":null}`, &four}, // nullish
+		{`{"width":640,"height":360,"duration":60}`, nil},                         // not longer than an animation
+		{`{"width":640,"height":360,"duration":45}`, nil},                         // autoplays: under 60s
 		{`{"width":640,"height":360}`, nil},
-		{`{"height":360,"duration":45}`, nil},                               // width is required
-		{`{"width":640,"height":360,"duration":45,"size":null}`, nil},       // optional() refuses null
-		{`{"width":640,"height":360,"duration":45,"audio":"yes"}`, nil},     // wrong type
-		{`{"width":640,"height":360,"duration":45,"extra":{"x":1}}`, &four}, // unknown keys are stripped
+		{`{"height":360,"duration":75}`, nil},                               // width is required
+		{`{"width":640,"height":360,"duration":75,"size":null}`, nil},       // optional() refuses null
+		{`{"width":640,"height":360,"duration":75,"audio":"yes"}`, nil},     // wrong type
+		{`{"width":640,"height":360,"duration":75,"extra":{"x":1}}`, &four}, // unknown keys are stripped
 		{`null`, nil},
 		{``, nil},
 	}
@@ -707,7 +708,7 @@ func TestServeV1FeedAnswers(t *testing.T) {
 }
 
 func TestShapeV1VideoStillWithoutCustomThumbnail(t *testing.T) {
-	r := row(10, 100, "video", "vid-uuid", 4, `{"width":640,"height":360,"duration":45}`)
+	r := row(10, 100, "video", "vid-uuid", 4, `{"width":640,"height":360,"duration":75}`)
 	// The custom thumbnail is R and the request PG only: the video's own still is published.
 	it, err := ShapeV1Image(r, V1Hydrated{Thumb: hydrate.Thumbnail{URL: "t", NsfwLevel: 4}, HasThumb: true}, browsing.PG, loc)
 	if err != nil {
