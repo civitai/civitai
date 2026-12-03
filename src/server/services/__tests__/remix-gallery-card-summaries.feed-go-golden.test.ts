@@ -3,9 +3,7 @@ import path from 'path';
 import * as devalue from 'devalue';
 import superjson from 'superjson';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type * as HostsCache from '~/server/services/remix-gallery-hosts.cache';
-import type * as UserPreferencesService from '~/server/services/user-preferences.service';
-import { boundExcludedUserIds } from '~/server/utils/excluded-user-ids';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 /**
  * The feed-go port of `placement.getRemixGalleryCardSummaries` (apps/feed-go, DESIGN.md §22) is held to
@@ -15,10 +13,11 @@ import { boundExcludedUserIds } from '~/server/utils/excluded-user-ids';
  * same rows, so a transcription that drifts from the code fails here, and feed-go's own golden test
  * (internal/server/remixgallery_golden_test.go) holds the port to the same fixtures.
  *
- * What is faked: the replica (each statement answered from the fixture's rows, after its text and
- * arguments are checked), the hosts cache's Redis (a cached host is answered from the fixture's cache;
- * a miss runs the real lookup statement, `queryHostsWithEntries`), and the viewer's hidden and blocked
- * users (the fixture's lists, through the real cap, `boundExcludedUserIds`).
+ * What is faked: the process boundaries only. The replica (each statement answered from the fixture's
+ * rows, after its text and arguments are checked), and the cache cluster (the shared mock): the hosts
+ * cache's entries are the fixture's (a host with none is a miss, which runs the real lookup statement),
+ * and the viewer's hidden-preferences hash fields are the fixture's lists. The hosts cache and the
+ * hidden-preferences reads are the real code.
  */
 
 type Statement = { name: string; sql: string; args: unknown[]; rows: Record<string, unknown>[] };
@@ -28,7 +27,10 @@ type Fixture = {
   storylines: 'everyone' | 'none';
   redis: {
     hosts: Record<string, { value: { hostId: number; notFound?: boolean } }>;
-    hiddenPrefs: { lists: { hidden: number[]; blockedBy: number[]; blocked: number[] } } | null;
+    hiddenPrefs: {
+      key: string;
+      lists: { hidden: number[]; blockedBy: number[]; blocked: number[] };
+    } | null;
   };
   expect: { level: number; statements: Statement[]; superjsonBody: string; devalueBody: string };
 };
@@ -57,44 +59,34 @@ vi.mock('~/server/db/kyselyDb.lazy', async () =>
   (await import('~/test-utils/kysely-raw-fake')).fakeKyselyDbLazy(kysely.read, kysely.write)
 );
 
-vi.mock('~/server/services/remix-gallery-hosts.cache', async (importOriginal) => {
-  const real = await importOriginal<typeof HostsCache>();
-  return {
-    ...real,
-    // createCachedObject's answer over the fixture's cache: an entry's hostId, nothing for a
-    // notFound marker, and the real lookup over the misses (unique int4 ids, in order).
-    getRemixGalleryHostsWithEntries: async (hostIds: number[]) => {
-      const ids = [...new Set(hostIds)].filter((id) => Number.isInteger(id) && id <= 2147483647);
-      const out = new Set<number>();
-      const misses: number[] = [];
-      for (const id of ids) {
-        const cached = state.fixture.redis.hosts[`packed:caches:remix-gallery-hosts:${id}`];
-        if (!cached) misses.push(id);
-        else if (!cached.value.notFound) out.add(cached.value.hostId);
-      }
-      if (misses.length) for (const id of await real.queryHostsWithEntries(misses)) out.add(id);
-      return out;
-    },
-  };
-});
-
-vi.mock('~/server/services/user-preferences.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof UserPreferencesService>()),
-  getBlockedPairIds: async () => {
-    const lists = state.fixture.redis.hiddenPrefs?.lists;
-    return boundExcludedUserIds([], lists?.blockedBy ?? [], lists?.blocked ?? []);
-  },
-  HiddenUsers: {
-    getCached: async () =>
-      (state.fixture.redis.hiddenPrefs?.lists.hidden ?? []).map((id) => ({ id, username: null })),
-  },
-}));
-
 const { getRemixGalleryCardSummaries } = await import('~/server/services/remix-gallery.service');
+
+/** A fixture cache entry, its `cachedAt` now so no entry reads as stale. */
+const revive = (value: Record<string, unknown>) => ({ ...value, cachedAt: new Date() });
+
+const HIDDEN_FIELDS: Record<string, 'hidden' | 'blockedBy' | 'blocked'> = {
+  'hidden-users-5': 'hidden',
+  'blocked-by-users-2': 'blockedBy',
+  'blocked-users-2': 'blocked',
+};
 
 beforeEach(() => {
   state.used = {};
   state.failures = [];
+  // The hosts cache's createCachedObject reads its entries with one packed MGET.
+  redisMock.redis.packed.mGet.mockImplementation(async (keys: string[]) =>
+    keys.map((key) => {
+      const entry = state.fixture.redis.hosts[key];
+      return entry ? revive(entry.value) : null;
+    })
+  );
+  // The hidden and blocked users, one field each of the viewer's hidden-preferences hash.
+  redisMock.redis.packed.hGet.mockImplementation(async (hashKey: string, field: string) => {
+    const prefs = state.fixture.redis.hiddenPrefs;
+    const list = HIDDEN_FIELDS[field];
+    if (!prefs || !list || hashKey !== prefs.key) return null;
+    return prefs.lists[list].map((id) => ({ id, username: `user${id}` }));
+  });
   kysely.read
     .mockReset()
     .mockImplementation(async (strings: readonly string[], ...values: unknown[]) => {
