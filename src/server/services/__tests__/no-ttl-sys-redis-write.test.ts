@@ -42,6 +42,8 @@ const BASELINE: Counts = {
   'src/pages/api/v1/blocks/submissions.ts': 2,
   'src/pages/api/v1/blocks/withdraw.ts': 2,
   'src/pages/api/webhooks/freshdesk.ts': 1,
+  // A used exchanged token's jti: an evicted marker would let the token be replayed.
+  'src/server/auth/moderator-exchange-token.ts': 1,
   'src/server/auth/session-invalidation.ts': 2,
   'src/server/events/crucible-team-award.ts': 2,
   'src/server/events/index.ts': 1,

@@ -237,6 +237,12 @@ type Server struct {
 	// GET, as PublicEndpoint (no method gate) answers it (civitai.com 2026-12-01: each the GET's 200).
 	// Off, each is the `method` fallback.
 	V1ModelsIDServeOtherMethods bool
+	// V1ModelsIDServeOriginPreflight is FEED_GO_V1_MODELS_ID_SERVE_ORIGIN_PREFLIGHT (default off; with
+	// V1ModelsIDServeMethods and V1ModelsServeOrigin): `/api/v1/models/{id}` to a preflight (OPTIONS, no
+	// Authorization) whose Origin the block-app allow-list does not accept (BlockOrigins) is answered
+	// with the preflight's 200, as withBlockScope passes it to PublicEndpoint (v1ModelsIDPreflightOrigin).
+	// Off, any preflight with an Origin is the `method` fallback.
+	V1ModelsIDServeOriginPreflight bool
 	// V1ImagesServeMethods is FEED_GO_V1_IMAGES_SERVE_METHODS: the same on `/api/v1/images` (no
 	// block-scope middleware, so every OPTIONS is the preflight's 200).
 	V1ImagesServeMethods bool
@@ -606,9 +612,18 @@ type Server struct {
 	// InfiniteServeCredentialPaths is FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS (default off; inert without
 	// InfiniteServeCredential): image.getInfinite's paths that read the key outside infiniteViewer decide
 	// it with infiniteViewer too (infiniteCredentialPaths): the refused-Origin path (bearerOrigin) and the
-	// no-input and sort answers (viewerAheadOfInput). Off, a scoped key on the refused-Origin path is the
+	// no-input and sort answers (viewerAheadOfInput); a malformed envelope on the refused-Origin path whose
+	// status the app decides otherwise is handed back (originKeyEnvelope). Off, a scoped key on the refused-Origin path is the
 	// `bearer-scoped-key` hand-back with the safe detail `origin`.
 	InfiniteServeCredentialPaths bool
+	// GetAllServeCredential is FEED_GO_GETALL_SERVE_CREDENTIAL (default off): on model.getAll only, an
+	// API key that is not a full-scope personal key (the `bearer-scoped-key` hand-back) is decided as
+	// createContext and enforceTokenScope decide it (getAllViewer), on every path that reads the key: the
+	// compute, the refused-Origin path (bearerOrigin), and the no-input, `page` and null answers. A key
+	// holding ModelsRead is answered as its user without the owner's or the moderator's view
+	// (modelfeed.Viewer.KeyUser), a key without it gets the app's 403 FORBIDDEN
+	// (nodeanswer.GetAllKeyScope); a moderator's key reads as its user without moderator rights.
+	GetAllServeCredential bool
 	// SearchServeCredential is FEED_GO_SEARCH_SERVE_CREDENTIAL (default off): a public `/api/search/*`
 	// request carrying an API key in its Authorization header is decided as MixedAuthEndpoint decides
 	// it (searchCredential: the key's session, through Resolver) instead of the `bearer-token`
@@ -1045,10 +1060,13 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 		}
 		return modelfeed.Request{}, nil, err
 	}
-	user, err := s.Resolver.Resolve(ctx, r)
+	// getAllViewer: createContext's session and, with GetAllServeCredential, enforceTokenScope's
+	// decision of a key that is not a full-scope personal key, whose 403 comes ahead of the schema's
+	// 400 (keyScopeOr).
+	user, keyUser, err := s.getAllViewer(ctx, r)
 	if err != nil {
 		if pageAnswer != nil {
-			return modelfeed.Request{}, nil, plain
+			return modelfeed.Request{}, nil, keyScopeOr(err, plain)
 		}
 		return modelfeed.Request{}, nil, err
 	}
@@ -1067,8 +1085,10 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 		BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries),
 	}
 	if authorized {
+		// A key user (getAllViewer) is still the request's user, but read without the owner's view
+		// (credentialViews, modelFeedQueryOptions' heldViewer): modelfeed.Viewer.KeyUser.
 		req.Viewer = &modelfeed.Viewer{ID: user.ID, Username: user.Username, IsModerator: isModerator,
-			CanSeeSongs: s.canSeeSongs(ctx, user, isModerator)}
+			CanSeeSongs: s.canSeeSongs(ctx, user, isModerator), KeyUser: keyUser}
 		// resolveRequestBrowsingLevels: no `browsingLevel` is the viewer's getRequestBrowsingLevel, read
 		// off the session user (FEED_GO_GETALL_SERVE_LEVEL_ABSENT). A saved preference of another kind
 		// is not read (its JavaScript truthiness is not reproduced): left 0 and marked, it falls back
@@ -1705,19 +1725,21 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 // session: the key is resolved first (inside the serve slot and the budget), the answer kept on the
 // context for fn's own Resolve, and anything but an API-key viewer is the `origin` fallback. A key that
 // is not a full-scope personal key (`bearer-scoped-key`) still stands for a session, so the app admits
-// the Origin (isBearerAuth); on image.getInfinite with infiniteCredentialPaths, fn runs with that
-// answer kept and infiniteViewer decides it there, as on an allowed Origin; otherwise on
-// image.getInfinite it is handed back naming this path (`origin`), and on every other endpoint it is
-// handed back unchanged.
+// the Origin (isBearerAuth); on image.getInfinite with infiniteCredentialPaths and on model.getAll with
+// GetAllServeCredential (keyScopePaths), fn runs with that answer kept and keyScopeViewer decides it
+// there, as on an allowed Origin; otherwise on image.getInfinite it is handed back naming this path
+// (`origin`), and on every other endpoint it is handed back unchanged.
 func (s *Server) bearerOrigin(endpoint string, fn func(context.Context, *http.Request) (*computed, error)) func(context.Context, *http.Request) (*computed, error) {
 	return func(ctx context.Context, r *http.Request) (*computed, error) {
 		user, err := s.Resolver.Resolve(ctx, r)
 		if err != nil {
-			if _, scoped := auth.ScopedKeyOf(err); scoped && endpoint == EndpointInfinite {
-				if s.infiniteCredentialPaths() {
-					return fn(auth.WithResolved(ctx, nil, err), r)
+			if _, scoped := auth.ScopedKeyOf(err); scoped {
+				switch {
+				case s.keyScopePaths(endpoint):
+					return fn(withRefusedOriginKey(auth.WithResolved(ctx, nil, err)), r)
+				case endpoint == EndpointInfinite:
+					return nil, fallback.Safef("bearer-scoped-key", "%s", "origin")
 				}
-				return nil, fallback.Safef("bearer-scoped-key", "%s", "origin")
 			}
 			return nil, err
 		}

@@ -28,6 +28,7 @@ import {
  * | unknown, any other step / no step reported | —                                 | unknown  | yes   |
  * | (no callback)             | the build stalled past the slot window             | platform | yes   |
  * | (start)                   | the build could not be started                     | platform | yes   |
+ * | (boot check)              | an ENFORCED boot check found the app never loads   | app      | no    |
  *
  * - `app` is the only cause that blames the author, and every `app` row needs POSITIVE evidence.
  *   Platform patterns are checked before the app patterns, so `npm ERR! network ETIMEDOUT` is
@@ -52,7 +53,15 @@ export type ReviewBuildFailureClassification = {
 export type ReviewBuildFailureSource =
   | { kind: 'callback'; failedStep?: BuildFailedStep; failedReason?: string; excerpt?: string }
   | { kind: 'stalled' }
-  | { kind: 'start' };
+  | { kind: 'start' }
+  /**
+   * The build passed and its preview answered, but an ENFORCED review boot check came back
+   * `failed`: the app loaded and never sent BLOCK_READY (`review-boot-check.service`). Only a clean
+   * `failed` result is this source; a check that could not run (`unavailable`) never is, and a
+   * shadow-mode result is never a failure at all. `excerpt` is the redacted browser error for the
+   * author (`bootCheckFailureExcerpt`).
+   */
+  | { kind: 'boot-check'; excerpt?: string };
 
 /**
  * Failures of the machinery around the app: the network, the registry, the builder's disk or
@@ -99,6 +108,9 @@ export function classifyReviewBuildFailure(
 ): ReviewBuildFailureClassification {
   if (source.kind === 'stalled') return { cause: 'platform', retryable: true, rule: 'stalled' };
   if (source.kind === 'start') return { cause: 'platform', retryable: true, rule: 'start' };
+  // The checker ran the app and it did not start: positive evidence, and the same bytes would
+  // fail the same way, so no retry.
+  if (source.kind === 'boot-check') return { cause: 'app', retryable: false, rule: 'boot-check' };
   const { failedStep, failedReason, excerpt } = source;
   const derived = deriveFailureClass(failedStep ?? 'none', failedReason);
   switch (derived) {

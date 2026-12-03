@@ -412,6 +412,37 @@ describe('POST /api/internal/blocks/review-build-callback', () => {
     }
   );
 
+  // RESUBMIT REPLACES: a version its author replaced with a newer submission is `withdrawn` (with
+  // the replaced marker) while its review build may still be running. Neither outcome of that
+  // build may touch it: no apply, no preview write, no retry, no build-failed verdict.
+  // An invariant guard (this abort predates the replace): it pins that a replaced row reads as
+  // no longer active, whatever the build reports.
+  it.each(['Succeeded', 'Failed'])(
+    'a %s build of a version its author replaced → aborts: no apply, no state write',
+    async (status) => {
+      mockFindUnique.mockResolvedValueOnce({
+        deployDetail: JSON.stringify({ sha: SHA }),
+        status: 'withdrawn',
+        deployState: 'preview-building',
+      });
+      const { req, res } = makeReqRes(
+        JSON.stringify({
+          mode: 'review',
+          slug: SLUG,
+          sha: SHA,
+          publishRequestId: PUBREQ,
+          imageRef: expectedReviewImageRef(SLUG, SHA),
+          status,
+        })
+      );
+      await handler(req, res);
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toMatchObject({ applied: false });
+      expect(mockTriggerApplyReview).not.toHaveBeenCalled();
+      expect(mockMarkPreview).not.toHaveBeenCalled();
+    }
+  );
+
   it('request already decided (approved) → aborts: no apply, no state write', async () => {
     // The request was approved/rejected before the build finished; the approve
     // path already tore down + flipped deployState to a production value. A late
@@ -1439,8 +1470,15 @@ describe('settlePublishedReview: the review boot check', () => {
     nonJsModuleResponses: 0,
     blockedScripts: [],
   };
-  const ENFORCED_FAILURE_ERROR =
-    'Boot check: the app loaded but never sent BLOCK_READY within 10s. First error: Failed to load module script: Expected a JavaScript-or-Wasm module script but the server responded with a MIME type of "application/octet-stream". Fix and resubmit.';
+  // The moderator-facing summary of an enforced failure: no app output in it.
+  const ENFORCED_FAILURE_SUMMARY =
+    'Review build failed at the boot check (the app never finished loading): a problem in the app. The developer is shown the error.';
+  // The author's excerpt: what the check saw.
+  const ENFORCED_FAILURE_EXCERPT = [
+    'The app loaded but never sent BLOCK_READY within 10s.',
+    `First error: ${MIME_ERROR}`,
+    'Messages the app sent: BLOCK_HELLO',
+  ].join('\n');
 
   const fetchMock = vi.fn();
   const respond = (status: number, body: unknown) =>
@@ -1478,13 +1516,13 @@ describe('settlePublishedReview: the review boot check', () => {
   const writtenDetail = (state: string) =>
     (mockMarkPreview.mock.calls.find((c) => (c as unknown[])[1] === state) as unknown[])[2];
 
-  it('🔴 enforce + failed: preview-failed with the first console error, never preview-live', async () => {
+  it("🔴 enforce + failed: the app's own build failure (preview-build-failed), never preview-live", async () => {
     mockFlag.bootCheck = 'enforce';
     fetchMock.mockResolvedValue(respond(200, FAILED_BODY));
     const onSettled = await run();
 
-    expect(writtenStates()).toEqual(['preview-failed']);
-    expect(writtenDetail('preview-failed')).toEqual({
+    expect(writtenStates()).toEqual(['preview-build-failed']);
+    expect(writtenDetail('preview-build-failed')).toEqual({
       ...baseDetail,
       sharedServer: undefined,
       bootCheck: {
@@ -1495,9 +1533,18 @@ describe('settlePublishedReview: the review boot check', () => {
         checkedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
         mode: 'enforce',
       },
-      error: ENFORCED_FAILURE_ERROR,
+      buildFailure: {
+        cause: 'app',
+        rule: 'boot-check',
+        excerpt: ENFORCED_FAILURE_EXCERPT,
+        attempt: 1,
+        at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+      },
+      error: ENFORCED_FAILURE_SUMMARY,
+      retryAt: undefined,
     });
-    expect(onSettled.mock.calls).toEqual([[PUBREQ, false]]);
+    // No agent review is spent on a request moderators will not see.
+    expect(onSettled.mock.calls).toEqual([[PUBREQ, false, { startAgentReview: false }]]);
     // A clean `failed` is a verdict and is never retried.
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });

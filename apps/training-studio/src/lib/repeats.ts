@@ -1,5 +1,5 @@
 import type { TrainingItem } from './train-core';
-import { mediaOfExt } from './media';
+import { extOfAir, mediaOfExt } from './media';
 import { isFlux2 } from './orchestrator-core';
 
 export const MAX_REPEATS = 20;
@@ -15,16 +15,19 @@ export const engineTakesRepeats = (engine: string | undefined, trainsPairs: bool
 
 /** The wire items for a dataset: an item with `repeats` N becomes N copies of the blob and caption, each
  *  at its own path. The orchestrator refuses a blob named twice unless every copy has a distinct path
- *  (compared case-insensitively), so the paths are lowercase and unique by item index and copy. */
+ *  (compared case-insensitively), so the paths are lowercase and unique by item index and copy. It also
+ *  refuses a path whose extension differs from the blob's, so the blob's wins over the client's `ext`. */
 export function expandRepeats(items: TrainingItem[]): TrainingItem[] {
   const width = Math.max(4, String(items.length).length);
   return items.flatMap((item, i) => {
     const { repeats, ext, ...rest } = item;
     if (!repeats || repeats < 2 || !ext) return [rest];
+    const blobExt = extOfAir(rest.air);
+    const pathExt = blobExt && isRepeatExt(blobExt) ? blobExt : ext.toLowerCase();
     const n = String(i + 1).padStart(width, '0');
     return Array.from({ length: repeats }, (_, k) => ({
       ...rest,
-      path: `repeat_${n}_${k + 1}.${ext.toLowerCase()}`,
+      path: `repeat_${n}_${k + 1}.${pathExt}`,
     }));
   });
 }

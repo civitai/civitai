@@ -42,6 +42,9 @@ const { db } = vi.hoisted(() => {
     $transaction: vi.fn(async (fn: unknown) =>
       typeof fn === 'function' ? (fn as (tx: unknown) => unknown)(db.write) : undefined
     ),
+    // The withdraw's app lock and approve-claim read (none running).
+    $queryRaw: vi.fn(async (..._a: unknown[]): Promise<unknown> => []),
+    $executeRaw: vi.fn(async (..._a: unknown[]) => 0),
   });
   const db = { read: make(), write: make() };
   return { db };
@@ -130,8 +133,11 @@ describe('rejectRequest — KEEPS the pre-approval draft (clawgate #302)', () =>
       rejectionReason: 'not good enough for production',
     });
 
-    expect(db.write.appBlockPublishRequest.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: 'rejected' }) })
+    expect(db.write.appBlockPublishRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'req_1', status: 'pending' },
+        data: expect.objectContaining({ status: 'rejected' }),
+      })
     );
     expect(draftDeleteCalls()).toHaveLength(0);
   });

@@ -16,7 +16,9 @@ import {
   getImageReviewQueue,
   getReportedImageQueue,
   getAppealImageQueue,
+  getModelName,
   getModerationRuleDefinitions,
+  getReviewQueueByModel,
   getReviewQueueTags,
 } from '$lib/server/image-review.service';
 import {
@@ -25,6 +27,7 @@ import {
   blockImage,
   closedAppellants,
   dismissFromCsamQueue,
+  dismissFromPoiQueue,
   dismissUserFromCsamQueue,
   RemovedImageNotRestorableError,
   ImageChangedError,
@@ -73,6 +76,10 @@ const querySchema = z.object({
   limit: z.coerce.number().int().min(10).max(200).catch(100),
   level: z.coerce.number().int().min(0).catch(allBrowsingLevelsWithBlockedFlag),
   userId: int4Id.optional().catch(undefined),
+  modelId: z
+    .union([z.literal('none'), int4Id])
+    .optional()
+    .catch(undefined),
   captures: z
     .literal('1')
     .transform(() => true)
@@ -147,7 +154,14 @@ async function withheldCards<T extends { id: number }>(items: T[], user?: App.Lo
  * `/reports/image` (the reported-image queue, which moved there from `/images/reported`).
  */
 export async function loadImageQueue(view: ImageViewSlug, url: URL, user?: App.Locals['user']) {
-  const { cursor, limit, level, userId, captures } = parseQuery(url, querySchema);
+  const {
+    cursor,
+    limit,
+    level,
+    userId,
+    modelId: modelParam,
+    captures,
+  } = parseQuery(url, querySchema);
   const capturesOnly = captures ?? false;
   const tagIds = parseIds(url.searchParams.get('tags'));
   const excludedTagIds = parseIds(url.searchParams.get('notags'));
@@ -242,12 +256,14 @@ export async function loadImageQueue(view: ImageViewSlug, url: URL, user?: App.L
   }
 
   const csamUserId = view === FLAG_KEPT_THROUGH_BLOCK ? userId : undefined;
+  const modelId = view === 'poi' ? modelParam : undefined;
   const { items, nextCursor } = await getImageReviewQueue({
     needsReview: view,
     browsingLevel: level,
     tagIds,
     excludedTagIds,
     userId: csamUserId,
+    modelId,
     capturesOnly,
     cursor,
     limit,
@@ -277,11 +293,25 @@ export async function loadImageQueue(view: ImageViewSlug, url: URL, user?: App.L
     ),
     nextCursor,
     userId: csamUserId ?? null,
+    model:
+      modelId == null
+        ? null
+        : { id: modelId, name: modelId === 'none' ? null : await getModelName(modelId) },
     capturesOnly,
   };
 }
 
 export type ImageQueueData = Awaited<ReturnType<typeof loadImageQueue>>;
+
+/** `/images/poi?by=model`: the PoI queue as one row per model its images were made with. */
+export async function loadPoiQueueByModel(url: URL) {
+  const { level } = parseQuery(url, querySchema);
+  return {
+    kind: 'poi-models' as const,
+    level,
+    ...(await getReviewQueueByModel({ needsReview: 'poi', browsingLevel: level })),
+  };
+}
 
 /** `/images/csam?by=user`: the CSAM queue as one row per owning user. */
 export async function loadCsamQueueByUser(url: URL) {
@@ -747,6 +777,31 @@ export const imageQueueActions = {
           result.reason === 'unavailable'
             ? 'Dismissing is not available yet. Nothing was dismissed.'
             : 'This image changed or left this queue since it was shown. Nothing was dismissed. Reload.',
+        imageId,
+      });
+    return { success: true, imageId };
+  },
+
+  // The PoI queue's own verb, gated like `dismissFlag`.
+  dismissFromQueue: async ({ request, locals, params }) => {
+    if (params.slug !== 'poi') return fail(403, { error: 'Not available here.' });
+    const input = parseForm(
+      z.object({ imageId: int4Id, version: z.string().min(1) }),
+      await request.formData()
+    );
+    if (typeof input === 'string') return fail(400, { error: input });
+    const { imageId } = input;
+    const withheld = await withheldRefusal(locals.user, [imageId]);
+    if (withheld) return fail(403, { error: withheld, imageId });
+    const result = await dismissFromPoiQueue({
+      ...input,
+      userId: locals.user.id,
+      csamReview: holdsCsamReview(locals.user),
+    });
+    if (!result.ok)
+      return fail(409, {
+        error:
+          'This image changed or left this queue since it was shown. Nothing was dismissed. Reload.',
         imageId,
       });
     return { success: true, imageId };

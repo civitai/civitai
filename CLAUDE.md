@@ -121,8 +121,8 @@ anything committed counts as disclosed and must be fixed and rotated.
 1. `pnpm run prettier:write`
 2. Lint what you changed: `pnpm exec eslint <changed .ts/.tsx files>`. Skip the full `pnpm run typecheck`
    and `pnpm run lint` locally — PR CI runs both on every PR to `main` (on a draft, ESLint only). (Typecheck can't be scoped to files.)
-3. The covering test files (the full unit suite runs only in CI, and PR CI runs it only with the `full-ci` label: adding it starts the full
-   suite at once, every later push runs it too, and it lifts the draft gate (same-repo PRs only). Add it only when needed (the change touches code the unit/component suites cover and the PR is near
+3. The covering test files (the full unit suite runs only in CI, and for a PR only via the `full-ci` label: adding it runs the full
+   suite once, on the head at that moment, and is removed right away; the verdict is the `full-ci / unit` status. Re-add it for a later commit or after a red (same-repo PRs only). Add it only when needed (the change touches code the unit/component suites cover and the PR is near
    merge-ready), never on every PR: `gh pr edit <n> --add-label full-ci`); `pnpm run db:check-generated` if you touched the schema
 4. Test the change locally
 5. Leave nothing open: before marking a PR ready, settle every "possibly", fix every check it turns red, and get each

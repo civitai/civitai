@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { REMIX_STATUSES } from '~/shared/remix-apps/row.schema';
+import { NO_LONGER_PENDING_REFUSAL } from '~/shared/utils/publish-request-replaced';
 import {
   lockAppBlockClientRows,
   revokeAppBlockOauthTokens,
@@ -97,9 +98,11 @@ export async function finaliseOnsiteApprove(
   });
   // A held version stays pending: an 'approved' request is what the next version's review is
   // diffed against, and what every other reader takes as the live version.
-  if (!late.length)
-    await tx.appBlockPublishRequest.update({
-      where: { id: input.publishRequestId },
+  // Compare-and-set on `pending`: a version its author replaced (or withdrew) after the approve's
+  // claim lapsed is never marked approved; the throw rolls this transaction back.
+  if (!late.length) {
+    const { count } = await tx.appBlockPublishRequest.updateMany({
+      where: { id: input.publishRequestId, status: 'pending' },
       data: {
         status: 'approved',
         reviewedByUserId: input.reviewerUserId,
@@ -109,6 +112,8 @@ export async function finaliseOnsiteApprove(
         appBlockId: input.appBlockId,
       },
     });
+    if (count !== 1) throw new Error(NO_LONGER_PENDING_REFUSAL);
+  }
   if (late.length) await lockAppBlockClientRows(tx, input.appBlockId);
   // Throws (P2025) for a remix app's row: never suspended or stamped as a store app.
   await tx.appBlock.update({

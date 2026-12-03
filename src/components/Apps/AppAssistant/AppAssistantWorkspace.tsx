@@ -61,6 +61,8 @@ import {
   createAppFeedbackSource,
   createSourceSaveScheduler,
   limitCardOf,
+  manifestResubmitSource,
+  ownVersionInReview,
   safeOldest,
   sleepingNotLive,
   startOrWakeApp,
@@ -120,7 +122,6 @@ import {
   fetchSandboxTunnelStatus,
 } from '~/components/Apps/AppAssistant/previewTunnelStatus';
 import {
-  listingTextSavedMessage,
   sandboxManifestFiles,
   versionInReviewOf,
   type ManifestFiles,
@@ -696,6 +697,13 @@ export function AppAssistantWorkspace({
         trpcVanilla.appListings.listingHistory.query({ appListingId }),
       listFeedback: (input) => trpcVanilla.appFeedback.listForListing.query(input),
     });
+    // The open app's block.manifest.json through its sandbox, as the user.
+    const manifestOfOpenApp = () => {
+      const app = live.current.active?.app;
+      const files = manifestFilesRef.current;
+      if (!app || !files) throw new Error('the app is not running');
+      return { app, files };
+    };
     return createAssistantGate({
       refuse: (name) =>
         // Features are planned for an app, so not before one exists.
@@ -715,6 +723,22 @@ export function AppAssistantWorkspace({
       },
       // A chat changes only the app it made or chose: a new chat never builds over the open one.
       openApp: () => live.current.active?.app ?? null,
+      // A submit replaces the user's own version in review; a manifest declaring that same version
+      // is bumped first. (On the server runner the runner reads and bumps it.)
+      resubmit: manifestResubmitSource({
+        inReview: async () => {
+          const app = live.current.active?.app;
+          return app ? ownVersionInReview(await feedbackSource.review(app)) : null;
+        },
+        readManifest: async () => {
+          const { app, files } = manifestOfOpenApp();
+          return files.read(app);
+        },
+        writeManifest: async (text) => {
+          const { app, files } = manifestOfOpenApp();
+          await files.write(app, text);
+        },
+      }),
       onAppChanged: (app) => {
         if (!remoteRunnerRef.current) sourceSaves.changed(app);
       },
@@ -752,13 +776,15 @@ export function AppAssistantWorkspace({
         },
         // A version waiting for review means no submit now (the card and the message say so).
         versionInReview: async (app) => versionInReviewOf(await feedbackSource.review(app)),
-        onSaved: (app, { versionInReview }) => {
+        onSaved: (app) => {
           // Saved from the page in both modes: the runner saves only after its own tool calls, so it
           // never hears of this write. A save commits the whole app as the sandbox holds it.
           sourceSaves.changed(app);
-          void chatRef.current?.send(listingTextSavedMessage(versionInReview));
         },
       },
+      // A press on a listing-text, screenshot or icon card that did its thing says so in the chat,
+      // as the user, so App Assistant replies with the next step (a submit, the next listing gap).
+      tell: (text) => void chatRef.current?.send(text),
       cover: createBrowserCoverDeps({
         currentApp: () => {
           const app = live.current.active?.app;

@@ -381,6 +381,15 @@ export const serverSchema = z
     // of silently disabling the guard (withTimeoutFallback passes through unbounded
     // when ms<=0 → the exact multi-minute hang this exists to prevent, with no signal).
     CLICKHOUSE_IMAGE_METRICS_TIMEOUT_MS: z.coerce.number().int().positive().default(3000),
+    // With `image-metrics-ssr-guard` on (`~/server/services/image-metrics-guard`): the ClickHouse
+    // budget for an image page's SERVER render. Past it the page renders with stats unknown and
+    // the browser fills them in (`image.getStats`). Other callers keep the budget above.
+    CLICKHOUSE_IMAGE_METRICS_SSR_TIMEOUT_MS: z.coerce.number().int().positive().default(150),
+    // Same flag: per-process caps on concurrent ClickHouse metric reads for the image page's
+    // server render, and for the browser's fill-in and client image reads. A read past the cap is
+    // not queued: it answers stats unknown at once.
+    IMAGE_METRICS_SSR_MAX_CONCURRENT: z.coerce.number().int().positive().default(4),
+    IMAGE_METRICS_FILL_MAX_CONCURRENT: z.coerce.number().int().positive().default(16),
     // Per-read deadline for the settings bootstrap (`settings-bootstrap.service`), which
     // `_app` reads on every SSR render and `/api/user/settings` serves. Must stay well under
     // `APP_SETTINGS_FETCH_TIMEOUT_MS` (8s, the whole-bootstrap render ceiling): a result the
@@ -407,8 +416,8 @@ export const serverSchema = z
     // deployment config. Unset: the selector skips its run when the exclusion flag is on.
     CURATION_HEAD_JSON: z.string().optional(),
     CURATION_PREEMPT_POLICY: z.string().optional(),
-    // Private excluded tag ids for the selector's gate, comma-separated. Unset: the selector skips
-    // unless the exclusion flag is off.
+    // Private excluded tag ids for the selector's gate, comma-separated, or `none` for no extra
+    // exclusions. Unset: the selector skips unless the exclusion flag is off.
     CURATION_EXCLUDED_TAG_IDS: z.string().optional(),
     CLICKHOUSE_HOST: isProd ? z.string() : z.string().optional(),
     CLICKHOUSE_USERNAME: isProd ? z.string() : z.string().optional(),
@@ -667,6 +676,11 @@ export const serverSchema = z
     // search through /api/search).
     SEARCH_TOKEN_API_KEY: z.string().optional(),
     SEARCH_TOKEN_API_KEY_UID: z.string().optional(),
+    // The values SEARCH_API_KEY and SEARCH_TOKEN_API_KEY take after the backend's master key is
+    // rotated (the uids stay the same). Set, each client uses whichever of the two the backend
+    // accepts (`search-key-pair.ts`). Unset = the one key only.
+    SEARCH_API_KEY_NEXT: z.string().optional(),
+    SEARCH_TOKEN_API_KEY_NEXT: z.string().optional(),
     // Server-only address of the search backend for /api/search's own calls, for a deployment where
     // the server can reach it more directly than the browser-facing NEXT_PUBLIC_SEARCH_HOST. Same
     // backend, same key. Unset = NEXT_PUBLIC_SEARCH_HOST.

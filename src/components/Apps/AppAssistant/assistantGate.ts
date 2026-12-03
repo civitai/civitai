@@ -27,14 +27,17 @@ import {
   createGateCore,
   createSourcePublishTools,
   createListingTextTools,
+  listingStatusFrom,
   makeOfferedCover,
   normalizeChecklist,
+  unconfiguredFeedbackSource,
   type AppFeedbackSource,
   type CaptureDeps,
   type CoverArtDeps,
   type CoverPressDeps,
   type IconPressDeps,
   type ListingMediaDeps,
+  type ResubmitSource,
   type ScreenshotPressDeps,
 } from '@civitai/app-assistant';
 import { createCoverCards } from '~/components/Apps/AppAssistant/assistantCover';
@@ -105,7 +108,9 @@ export function createAssistantGate({
   listingMedia,
   sourcePublish,
   listingText,
+  tell,
   onAppChanged,
+  resubmit,
 }: {
   /** The page's own refusal for a call, if any; counted against the per-reply limit like any call. */
   refuse?: (name: string) => string | null;
@@ -143,8 +148,18 @@ export function createAssistantGate({
    * block.manifest.json). Without it, no `update_listing_text`.
    */
   listingText?: ListingTextCardDeps;
+  /**
+   * Sends a chat message as the user. Once a press on a listing-text, screenshot or icon card did
+   * what it offered, the card says so through it, and App Assistant replies with the next step.
+   */
+  tell?: (text: string) => void;
   /** Told after a call changed the open app's files (`createGateCore`): the source-repo save. */
   onAppChanged?: (app: string) => void;
+  /**
+   * The user's own version of the open app in review, and its block.manifest.json version: a
+   * submit_for_review offer says it replaces that version, bumping a same version first.
+   */
+  resubmit?: ResubmitSource;
 } = {}): AssistantGate {
   const submitCards = submit ? createSubmitCards(submit) : null;
   const feedbackCards = feedback ? createFeedbackStatusCards(feedback) : null;
@@ -202,6 +217,7 @@ export function createAssistantGate({
         },
         keep: (offer, kept, signal) =>
           addKeptScreenshots(listingMedia.screenshots, offer, kept, signal),
+        tell,
       })
     : null;
   const iconCards = listingMedia
@@ -212,6 +228,7 @@ export function createAssistantGate({
         },
         setCropped: (offer, file, signal) => setCroppedIcon(listingMedia.icon, offer, file, signal),
         make: (offer, signal) => makeOfferedIcon(listingMedia.icon, offer, signal),
+        tell,
       })
     : null;
   const mediaTools = listingMedia
@@ -226,10 +243,12 @@ export function createAssistantGate({
     ? createSourcePublishTools({
         current: () => openApp?.() ?? null,
         nextId: () => `${feedbackPrefix}-source-${++sourceOffers}`,
+        // Offered only for an approved listing; without a feedback read, civitai's check decides.
+        listingStatus: listingStatusFrom(feedback?.source ?? unconfiguredFeedbackSource),
       })[PUBLISH_APP_SOURCE]!
     : null;
   let listingTextOffers = 0;
-  const listingTextCards = listingText ? createListingTextCards(listingText) : null;
+  const listingTextCards = listingText ? createListingTextCards({ ...listingText, tell }) : null;
   const listingTextTool: ChatTool | null = listingText
     ? createListingTextTools({
         current: () => openApp?.() ?? null,
@@ -246,6 +265,7 @@ export function createAssistantGate({
     },
     openApp,
     onAppChanged,
+    ...(resubmit ? { resubmit } : {}),
   });
 
   const set_checklist: ChatTool = { ...core.tools[SET_CHECKLIST], render: renderChecklist };

@@ -46,7 +46,7 @@ export async function produceSessionUser(userId: number): Promise<SessionUser | 
         -- Every session produce relies on Image_url_covered_idx here.
         SELECT 1 FROM "Image" i
         WHERE ${sql.raw(ownImageNamedByUserImage('i', '"User"'))}
-          AND ${servablePictureSql()} IS NOT TRUE
+          AND ${servablePictureSql('owner')} IS NOT TRUE
       ) THEN NULL ELSE "User".image END`.as('image'),
       'User.createdAt',
       'User.isModerator',
@@ -72,7 +72,7 @@ export async function produceSessionUser(userId: number): Promise<SessionUser | 
           .select(['i.url'])
           .whereRef('i.id', '=', 'User.profilePictureId')
           // Only a servable picture is shown, even to its owner.
-          .where(servablePictureSql())
+          .where(servablePictureSql('owner'))
       ).as('profilePicture'),
       jsonObjectFrom(
         eb

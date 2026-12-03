@@ -900,6 +900,8 @@ export const getHomeBlockData = async ({
                   browsingLevel: allBrowsingLevelsFlag,
                 },
                 faceBrowsingLevel: sfwBrowsingLevelsFlag,
+                // An auction winner whose latest version has no PG image shows one from an older version.
+                otherVersionImagesLevel: publicBrowsingLevelsFlag,
                 ...slimModelImages,
               })
             ).items

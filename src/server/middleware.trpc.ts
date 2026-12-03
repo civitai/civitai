@@ -50,7 +50,8 @@ export async function resolveHiddenPreferenceExclusions(ctx: Pick<Context, 'user
 
 export const OWNER_VIEW_REQUIRED =
   'Reading your moderation state needs a signed-in session or a full-access API key';
-/** FORBIDDEN unless `ownerOrModeratorViewer` resolves a viewer: scoped keys are refused. */
+/** FORBIDDEN unless `ownerOrModeratorViewer` resolves a viewer: a scoped key is refused unless its
+ *  caller is a moderator whose rights the key kept. */
 export const ownerViewOnly = middleware(({ ctx, next }) => {
   if (!ownerOrModeratorViewer(ctx))
     throw new TRPCError({ code: 'FORBIDDEN', message: OWNER_VIEW_REQUIRED });

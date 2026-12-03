@@ -1060,7 +1060,9 @@ function warn(fn: string, what: string, err: unknown): void {
  * the build was a moderator's own (that moderator is looking at it).
  *
  * A request whose build already passed (`verifiedSha`) stays verified whatever a later rebuild
- * does: the gate reads the passed build first.
+ * does: the gate reads the passed build first. The one exception is an ENFORCED boot-check
+ * failure (source `boot-check`): the build passed but the app never loads, so its caller
+ * (`review-build-callback`) removes the verification from `baseDetail` before this write.
  */
 
 /** What every failed-build write needs. */
@@ -1098,6 +1100,8 @@ export function reviewBuildFailureSummary(args: {
     ? ' (no result: the build stalled)'
     : args.classification.rule === 'start'
     ? ' to start'
+    : args.classification.rule === 'boot-check'
+    ? ' at the boot check (the app never finished loading)'
     : '';
   switch (args.state) {
     case 'preview-build-failed':
@@ -1130,7 +1134,10 @@ export async function settleFailedReviewBuild(
     now,
   });
   const failedStep = args.source.kind === 'callback' ? args.source.failedStep : undefined;
-  const excerpt = args.source.kind === 'callback' ? args.source.excerpt : undefined;
+  const excerpt =
+    args.source.kind === 'callback' || args.source.kind === 'boot-check'
+      ? args.source.excerpt
+      : undefined;
   const buildFailure: ReviewBuildFailureRecord = {
     cause: classification.cause,
     rule: classification.rule,

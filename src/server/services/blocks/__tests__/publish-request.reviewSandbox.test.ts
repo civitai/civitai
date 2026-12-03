@@ -98,6 +98,8 @@ const {
 const mockTx = {
   $executeRawUnsafe: vi.fn(async () => 0),
   $executeRaw: vi.fn(async () => 0),
+  // The withdraw's approve-claim read under the app lock: none running.
+  $queryRaw: vi.fn(async () => []),
   appBlockPublishRequest: {
     // Build slots held: none by default.
     count: vi.fn(async () => 0),
@@ -598,9 +600,11 @@ describe('getReviewStatus', () => {
     expect(r.detail.url).toBe('https://review-x.civit.ai/my-app');
   });
 
-  // The MODERATOR read keeps the whole boot-check record: the author redaction is applied only at
-  // author-facing exits, never here.
-  it('returns the full boot-check record to the moderator, app output included', async () => {
+  // The MODERATOR read keeps the boot check's result, mode and timing but never the page output
+  // (`firstError`, `messagesSeen`): an enforced failure's browser error is the author's alone, like
+  // a build log's excerpt (operator decision "Author only", #11384). The old pin here returned
+  // the whole record, which would hand moderators the author-only error.
+  it("returns the boot check's result to the moderator, never the app's page output", async () => {
     const MARKER = 'zq-bootcheck-marker-5e1d0a7c93';
     const bootCheck = {
       result: 'failed',
@@ -618,7 +622,13 @@ describe('getReviewStatus', () => {
       deployUpdatedAt: new Date(),
     });
     const r = await getReviewStatus({ publishRequestId: PUBREQ });
-    expect(r.detail.bootCheck).toEqual(bootCheck);
+    expect(r.detail.bootCheck).toEqual({
+      result: 'failed',
+      ms: 4000,
+      checkedAt: '2026-01-01T00:00:00.000Z',
+      mode: 'enforce',
+    });
+    expect(JSON.stringify(r.detail.bootCheck)).not.toContain(MARKER);
     expect(r.detail.error).toBe(`First error: ${MARKER}-err.`);
   });
 

@@ -8,6 +8,7 @@ import {
   parseTokenScope,
   readApiKeyScope,
   RUNNER_ONLY_SCOPES,
+  SESSION_EXCHANGE_ONLY_SCOPES,
   TokenScope,
   tokenScopeLabels,
 } from '@civitai/auth/token-scope';
@@ -82,6 +83,8 @@ export function isScopeGrantable(
 ): boolean {
   if (!hasScope(allowedScopes | TokenScope.UserRead, requested)) return false;
   if (grant === 'client_credentials') return hasScope(CLIENT_CREDENTIALS_MAX_SCOPE, requested);
+  // Only the session exchange mints these, with its own ceiling (session-exchange.ts).
+  if ((requested & SESSION_EXCHANGE_ONLY_SCOPES) !== 0n) return false;
   return !carriesNonUserScope(requested);
 }
 
@@ -156,15 +159,19 @@ export function parseScopeRequest(raw: unknown): ScopeRequest | null {
 
 /**
  * The scope names a `scope` parameter can obtain, for discovery's `scopes_supported`. It covers every
- * grant, so it includes AppStoreCatalogWrite (client_credentials only). WorkerRegister is left out: only
- * the worker token exchange mints it, never a `scope` request.
+ * grant, so it includes AppStoreCatalogWrite (client_credentials only). WorkerRegister and
+ * ModerationImageRating are left out: only a token exchange mints them, never a `scope` request.
  */
 export const SUPPORTED_SCOPE_NAMES: string[] = [
   'openid',
   ...Object.keys(OIDC_SCOPE_BITS),
   ...Object.entries(TokenScope)
     .filter(
-      ([name, bit]) => name !== 'None' && name !== 'WorkerRegister' && (bit & ~ALL_SCOPES) === 0n
+      ([name, bit]) =>
+        name !== 'None' &&
+        name !== 'WorkerRegister' &&
+        (bit & ~ALL_SCOPES) === 0n &&
+        (bit & SESSION_EXCHANGE_ONLY_SCOPES) === 0n
     )
     .map(([name]) => name),
 ];

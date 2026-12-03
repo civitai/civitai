@@ -120,6 +120,8 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/reprocess-exempt-blocked-images'),
   'temp/republish-orphaned-drafts': () =>
     import('~/server/api-routes/admin/temp/republish-orphaned-drafts'),
+  'temp/requeue-studio-zip-datasets': () =>
+    import('~/server/api-routes/admin/temp/requeue-studio-zip-datasets'),
   'temp/rescan-judge-collection-images': () =>
     import('~/server/api-routes/admin/temp/rescan-judge-collection-images'),
   'temp/reset-training-model': () => import('~/server/api-routes/admin/temp/reset-training-model'),

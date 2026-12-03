@@ -298,6 +298,16 @@ describe('/api/v1/models moderator view follows the credential', () => {
         ...moderator,
         isModerator: false,
       });
+      // ...and without the owner view of their own POI and taken-down models.
+      expect(mockRunModelSearch.mock.calls[0][1].ownerView).toBe(false);
     }
   );
+
+  it.each([
+    ['a session', undefined],
+    ['a full-scope personal key', personalKey(FULL)],
+  ])('keeps the owner view for an own list on %s', async (_label, context) => {
+    await searchedAs(context, { favorites: 'true' });
+    expect(mockRunModelSearch.mock.calls[0][1].ownerView).toBe(true);
+  });
 });

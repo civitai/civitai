@@ -682,12 +682,59 @@ describe("a seller's own offerings", () => {
     const { items } = await getMyServiceOfferings({
       sellerId: SELLER,
       servable: allBrowsingLevelsFlag,
+      ownerView: true,
     });
 
     expect(items[0].coverImage).toMatchObject({ needsReview: 'review', metadata: { width: 1 } });
     expect(JSON.stringify(items[0].coverImage)).not.toMatch(
       /csam|ruleId|ruleReason|blockPublishedAppId/i
     );
+  });
+
+  const heldOffering = () => ({
+    id: 1,
+    sellerAffirmation: null,
+    maxNsfwLevel: NsfwLevel.PG13,
+    ingestion: 'Scanned',
+    coverImage: {
+      id: 990_830_001,
+      url: 'cover',
+      userId: SELLER,
+      nsfwLevel: NsfwLevel.PG,
+      ingestion: 'Scanned',
+      needsReview: 'minor',
+      tosViolation: false,
+      metadata: null,
+    },
+  });
+
+  it("lists a held cover only with the owner's view", async () => {
+    dbMock.dbRead.serviceOffering.findMany.mockResolvedValue([heldOffering()] as never);
+    const cover = async (ownerView: boolean) =>
+      (
+        await getMyServiceOfferings({
+          sellerId: SELLER,
+          servable: allBrowsingLevelsFlag,
+          ownerView,
+        })
+      ).items[0].coverImage;
+    expect(await cover(true)).toMatchObject({ id: 990_830_001 });
+    expect(await cover(false)).toBe(null);
+  });
+
+  it("returns a write's held cover only with the owner's view", async () => {
+    seller();
+    dbMock.dbWrite.serviceOffering.findUniqueOrThrow.mockResolvedValue(heldOffering() as never);
+    const cover = async (ownerView: boolean) =>
+      (
+        await upsertServiceOffering({
+          sellerId: SELLER,
+          input: { ...fields, publish: false },
+          ownerView,
+        })
+      )?.coverImage;
+    expect(await cover(true)).toMatchObject({ id: 990_830_001 });
+    expect(await cover(false)).toBe(null);
   });
 
   const ratingsIn = (call: unknown) =>

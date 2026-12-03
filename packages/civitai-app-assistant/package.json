@@ -10,5 +10,8 @@
     "./native-dialogs": "./src/native-dialogs.ts",
     "./build-check": "./src/build-check.ts",
     "./sdk-floor": "./src/sdk-floor.ts"
+  },
+  "devDependencies": {
+    "@civitai/shared": "workspace:*"
   }
 }
