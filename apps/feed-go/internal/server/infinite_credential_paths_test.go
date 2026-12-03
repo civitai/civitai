@@ -126,6 +126,9 @@ func TestInfiniteCredentialPathsOrigin(t *testing.T) {
 	key42 := &feed.Viewer{ID: 42, IsModerator: false, CanSeeSongs: true}
 	mod77 := &feed.Viewer{ID: 77, IsModerator: false, CanSeeSongs: true}
 	full := pathsWant{status: 200, viewer: key42, username: "viewer-a"}
+	// The one key keeping the moderator's rights: withModeratorRightsFor keeps them for a full-scope
+	// personal key, and credentialViews gives it the owner's and moderator's views.
+	modFull := pathsWant{status: 200, viewer: &feed.Viewer{ID: 77, IsModerator: true, CanSeeSongs: true}, username: "mod-b"}
 	asKey := pathsWant{status: 200, keyUser: key42}
 	forbidden := pathsWant{status: 403, body: infiniteForbiddenBody}
 	refused := pathsWant{status: 401, body: infiniteOriginBody}
@@ -136,6 +139,7 @@ func TestInfiniteCredentialPathsOrigin(t *testing.T) {
 	}{
 		// Unchanged by either switch: the full-scope personal key, and every key that is no session.
 		{"full-scope personal key", "Bearer k-full-user", full, full, full},
+		{"moderator's full-scope personal key", "Bearer k-mod-full", modFull, modFull, modFull},
 		{"banned user's key", "Bearer k-banned-models", refused, refused, refused},
 		{"client-credentials key", "Bearer k-client-creds", refused, refused, refused},
 		{"runner key", "Bearer k-runner", refused, refused, refused},

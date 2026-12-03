@@ -60,6 +60,7 @@ func credentialResolver(t *testing.T) *auth.Resolver {
 	key("k-oauth", 12, 42, 32, "User", "client-1")        // an OAuth client's key (never cached by the app)
 	key("k-client-creds", 13, 42, 268435488, "User", nil) // a client-credentials bit (1<<28) | MediaRead: no session
 	key("k-runner", 14, 42, 8589934624, "User", nil)      // RUNNER_ONLY_SCOPES (1<<33) | MediaRead: no session
+	key("k-mod-full", 15, 77, 33554431, "User", nil)      // a moderator's full-scope personal key: the session's views
 	put("session:data2:42", map[string]any{"id": 42, "username": "viewer-a"})
 	put("session:data2:77", map[string]any{"id": 77, "username": "mod-b", "isModerator": true})
 	put("session:data2:66", map[string]any{"id": 66, "username": "banned-c", "bannedAt": "2026-01-01T00:00:00.000Z"})
