@@ -212,10 +212,15 @@ describe('Creator Studio paid-model market overview', () => {
 
   it('refuses a snapshot that holds a cell under the floor', async () => {
     const snapshot = await readMarketSnapshot({} as never);
-    const [first] = Object.keys(snapshot.cellSellers);
-    expect(() =>
-      assertFloor({ ...snapshot, cellSellers: { ...snapshot.cellSellers, [first]: 4 } })
-    ).toThrow();
+    const keys = Object.keys(snapshot.cellSellers);
+    const paidKey = keys.find((k) => k.startsWith('p|'));
+    const freeKey = keys.find((k) => k.startsWith('f|'));
+    for (const k of [paidKey, freeKey]) {
+      expect(k).toBeDefined();
+      expect(() =>
+        assertFloor({ ...snapshot, cellSellers: { ...snapshot.cellSellers, [k!]: 4 } })
+      ).toThrow(/seller floor/);
+    }
   });
 });
 

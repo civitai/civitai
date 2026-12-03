@@ -182,7 +182,7 @@ export function assertFloor(s: MarketSnapshot) {
 export type MarketView = {
   paid: { models: number; versions: number; early: number; permanent: number };
   free: { models: number; versions: number };
-  /** Share of models in view that are paid; null with no models. */
+  /** Share of models in view that are paid; null with no models or under an access filter. */
   paidShare: number | null;
   histogram: { min: number; max: number | null; versions: number }[];
   ecosystems: { key: string; label: string }[];

@@ -60,7 +60,6 @@ export async function readFreeCells(
   const namedTypes = sql.join(NAMED_TYPES.map((t) => sql.lit(t)));
   const { rows } = await sql<FreeCellRow>`
     with eco(base, ecosystem) as (values ${ecoMap}),
-    -- One pass over public versions instead of per-model subqueries.
     v as (
       select mv."modelId",
         count(*)::int as versions,
@@ -98,12 +97,13 @@ export async function readMarketSnapshot(db: Db): Promise<MarketSnapshot> {
   );
 }
 
-// The free side measured 8.5 s on the replica with a warm cache (2026-12-03).
+// The free side scans every public version and takes several seconds; 10 s was too tight.
 const READ_TIMEOUT = sql`set local statement_timeout = '30s'`;
 
 const marketCache = createCache({
-  // Bump the version on any change to the floor, so a fixed rule never serves a payload built by the old one.
-  name: 'market-overview:v1',
+  // Bump the version on any change to the floor or the snapshot shape, so a release never reads a payload the
+  // previous one cached.
+  name: 'market-overview:v2',
   ttlSeconds: 3600,
   fetch: async () => {
     const started = Date.now();
