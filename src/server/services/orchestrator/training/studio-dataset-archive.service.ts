@@ -405,7 +405,8 @@ async function getClassicDatasetFile(
   return { id: source.id, url: source.url, sizeKB: source.sizeKB, restricted, metadata };
 }
 
-// With the job's 4-minute work budget, stays inside its 10-minute lock.
+// Plus `WORK_BUDGET_MS`, must stay under `LOCK_EXPIRATION_SECONDS` (both in
+// src/server/jobs/archive-studio-training-datasets.ts).
 const SOURCE_ZIP_TIMEOUT_MS = 5 * 60 * 1000;
 
 /**
