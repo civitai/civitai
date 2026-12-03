@@ -7,8 +7,8 @@
  * - `clean`: SimpleProfanityFilter.clean over every input of the Unicode corpus
  *   (profanity-unicode/cases.json), under the shipped and the managed lists, the changed outputs by
  *   index;
- * - `html`: maskProfanityOutsideMarkup's answer, as maskHtml returns it (`null` when unchanged or
- *   empty), over comment-shaped rich text under four list configurations.
+ * - `html`: the service's own maskHtmlWith (maskHtml less its hit counter; `null` when unchanged
+ *   or empty), over comment-shaped rich text under four list configurations.
  *
  * This test recomputes every one of them in the Node the app's tests run on, so an obscenity bump, a
  * list edit, a MARKUP_REGEX change or a Node/ICU upgrade that moves an output fails here, and the
@@ -19,8 +19,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { maskProfanityOutsideMarkup } from '~/components/RenderHtml/mask-profanity';
 import { createProfanityFilter } from '~/libs/profanity-simple';
+import { maskHtmlWith as maskHtml } from '~/components/RenderHtml/mask-profanity';
 
 const GOLDEN_DIR = join(process.cwd(), 'apps/feed-go/testdata/golden');
 
@@ -41,11 +41,6 @@ const filters = Object.fromEntries(
     createProfanityFilter({ moderatorBlocklist: c.blocked, moderatorWhitelist: c.allowed }),
   ])
 );
-const maskHtml = (html: string, filter: ReturnType<typeof createProfanityFilter>) => {
-  if (!html) return null;
-  const masked = maskProfanityOutsideMarkup(html, filter);
-  return masked === html ? null : masked;
-};
 
 describe('feed-go profanity mask golden', () => {
   it('holds four configurations and exercises masking', () => {
@@ -58,7 +53,7 @@ describe('feed-go profanity mask golden', () => {
     expect(golden.html.filter((c) => c.shipped !== null).length).toBeGreaterThan(30);
   });
 
-  it('every html case is maskHtml over the real maskProfanityOutsideMarkup', () => {
+  it("every html case is the service's own maskHtmlWith", () => {
     const actual = golden.html.map((c) => {
       const out: Record<string, unknown> = { input: c.input };
       for (const [name, filter] of Object.entries(filters)) out[name] = maskHtml(c.input, filter);

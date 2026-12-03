@@ -1,5 +1,5 @@
 // Writes testdata/golden/profanity-mask/cases.json: what the server's profanity mask
-// (src/server/services/profanity-mask.service.ts maskProfanityInHtml, over
+// (src/components/RenderHtml/mask-profanity.ts maskProfanityInHtml, over
 // maskProfanityOutsideMarkup and SimpleProfanityFilter.clean) answers, from the app's real code:
 //
 //   node --import tsx apps/feed-go/testdata/golden/gen-profanity-mask.mjs
@@ -10,7 +10,7 @@
 //   (profanity-unicode/cases.json `corpus.inputs`, referenced by its digest, not copied), under the
 //   shipped lists and the managed list (`managedShipped`, what `profanity-managed-list` on enforces
 //   with a moderator row). Only the outputs that differ from their input are written, by index.
-// - `html`: maskProfanityOutsideMarkup over comment-shaped rich text (paragraphs, mentions, links,
+// - `html`: the service's own maskHtmlWith (maskHtml less its hit counter) over comment-shaped rich text (paragraphs, mentions, links,
 //   line breaks, emoji, CJK, confusables, leetspeak, overlapping matches, allowed words, markup
 //   spelled in other cases or split across lines), under every list configuration, with maskHtml's
 //   answer (`null` when unchanged or empty). `unicodeAllow` (an allow row with entries outside
@@ -32,7 +32,7 @@ const mod = async (p) => {
     : m;
 };
 const lib = await mod('src/libs/profanity-simple/index.ts');
-const { maskProfanityOutsideMarkup } = await mod('src/components/RenderHtml/mask-profanity.ts');
+const { maskHtmlWith: maskHtml } = await mod('src/components/RenderHtml/mask-profanity.ts');
 const { blockedWords, whitelistWords } = await mod(
   'packages/civitai-mod-utils/src/profanity/lists/index.ts'
 );
@@ -55,13 +55,6 @@ const filterFor = (cfg) =>
     moderatorBlocklist: cfg.blocked,
     moderatorWhitelist: cfg.allowed,
   });
-
-// maskHtml (profanity-mask.service.ts), which the service does not export.
-const maskHtml = (html, filter) => {
-  if (!html) return null;
-  const masked = maskProfanityOutsideMarkup(html, filter);
-  return masked === html ? null : masked;
-};
 
 const mention = (id, label) =>
   `<span data-type="mention" data-id="${id}" data-label="${label}">@${label}</span>`;
@@ -121,7 +114,8 @@ const HTML = [
 ];
 
 const configs = {};
-for (const [name, cfg] of Object.entries(CONFIGS)) configs[name] = { ...cfg, filter: filterFor(cfg) };
+for (const [name, cfg] of Object.entries(CONFIGS))
+  configs[name] = { ...cfg, filter: filterFor(cfg) };
 const nonASCII = (s) => /[^\x00-\x7f]/.test(s);
 
 const html = HTML.map((input) => {
