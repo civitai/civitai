@@ -149,6 +149,17 @@ export async function getDailyPostLimit(subject: UsageLimitSubject): Promise<num
   return resolved.applies ? resolved.limit : Number.POSITIVE_INFINITY;
 }
 
+/** The entry's limit for each membership tier at Creator Score 0, from the live config. */
+export async function resolveUsageLimitByTier(
+  id: UsageLimitId
+): Promise<Record<UsageLimitTier, number>> {
+  const config = await getUsageLimitConfig();
+  const values = config.get(id) ?? getUsageLimitDef(id);
+  return Object.fromEntries(
+    usageLimitTiers.map((tier) => [tier, resolveUsageLimitValues(values, { tier }).limit])
+  ) as Record<UsageLimitTier, number>;
+}
+
 export type UsageLimitTierEntry = {
   id: string;
   area: string;

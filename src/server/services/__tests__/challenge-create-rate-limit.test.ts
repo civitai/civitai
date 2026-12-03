@@ -15,7 +15,10 @@ const {
   assertCanCreateUserChallenge,
   assertUnderActiveChallengeLimit,
 } = await import('~/server/services/challenge-eligibility.service');
-const { CHALLENGE_CREATE_DAILY_LIMIT } = await import('~/shared/constants/challenge.constants');
+const { resetUsageLimitConfigCache } = await import('~/server/services/usage-limit-config.service');
+const { rateLimitMetaOf } = await import('~/server/utils/rate-limit-error');
+const { getUsageLimitDef } = await import('~/shared/constants/usage-limits');
+const CHALLENGE_CREATE_DAILY_LIMIT = getUsageLimitDef('challenges.daily').base;
 
 const USER_ID = 42;
 
@@ -32,16 +35,32 @@ function mockGoodStanding() {
   mockGetHighestTierSubscription.mockResolvedValue({ tier: 'gold' });
 }
 
+beforeEach(() => {
+  mockDbRead.keyValue.findUnique.mockResolvedValue(null);
+  resetUsageLimitConfigCache();
+});
+
 describe('assertUnderDailyCreateLimit', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it('throws when the user has hit the daily create limit', async () => {
+  it('refuses at the daily create limit with a 429 naming it, free again when the oldest ages out', async () => {
     mockDbRead.challenge.count.mockResolvedValue(CHALLENGE_CREATE_DAILY_LIMIT);
-    await expect(assertUnderDailyCreateLimit(USER_ID)).rejects.toThrow(
-      /at most 5 challenges in any 24 hours/i
-    );
+    mockDbRead.challenge.findFirst.mockResolvedValue({
+      createdAt: new Date(Date.now() - 22 * 60 * 60 * 1000),
+    });
+    const error = await assertUnderDailyCreateLimit(USER_ID).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+      message: expect.stringMatching(/at most 5 challenges in any 24 hours/i),
+    });
+    expect(rateLimitMetaOf(error)).toMatchObject({
+      id: 'challenges.daily',
+      retryAfterSeconds: 2 * 60 * 60,
+      limit: 5,
+      used: 5,
+    });
   });
 
   it('throws when the user has exceeded the daily create limit', async () => {
@@ -101,8 +120,30 @@ describe('assertUnderActiveChallengeLimit', () => {
     mockGetHighestTierSubscription.mockResolvedValue({ tier: 'silver' });
     mockDbRead.challenge.count.mockResolvedValue(3);
 
+    const error = await assertUnderActiveChallengeLimit(USER_ID).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+      message:
+        "You've reached your limit of 3 challenges running at once for your membership tier (Free 1, Founder and Bronze 2, Silver 3, Gold 5).",
+    });
+    expect(rateLimitMetaOf(error)).toMatchObject({ id: 'challenges.active', limit: 3, used: 3 });
+  });
+
+  it('reads the tier limits from the usage-limits row, in the cap and in its wording', async () => {
+    mockDbRead.keyValue.findUnique.mockResolvedValue({
+      value: { version: 1, limits: { 'challenges.active': { byTier: { silver: { limit: 4 } } } } },
+    });
+    mockGetHighestTierSubscription.mockResolvedValue({ tier: 'silver' });
+    mockDbRead.challenge.count.mockResolvedValue(3);
+    await expect(assertUnderActiveChallengeLimit(USER_ID)).resolves.toEqual({
+      limit: 4,
+      activeCount: 3,
+    });
+
+    mockDbRead.challenge.count.mockResolvedValue(4);
     await expect(assertUnderActiveChallengeLimit(USER_ID)).rejects.toThrow(
-      "You've reached your limit of 3 challenges running at once for your membership tier (Free 1, Founder and Bronze 2, Silver 3, Gold 5)."
+      // The override's byTier replaces the code one whole: only silver has a rule now.
+      'limit of 4 challenges running at once for your membership tier (Free and Founder and Bronze and Gold 1, Silver 4).'
     );
   });
 });

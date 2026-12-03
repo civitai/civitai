@@ -12,7 +12,7 @@ import {
   POST_TITLE_MAX_LENGTH,
 } from '~/server/common/constants';
 import { PostSort } from '~/server/common/enums';
-import { usageLimits } from '~/shared/constants/usage-limits';
+import { POSTS_BUCKET, usageLimits } from '~/shared/constants/usage-limits';
 import { SONG_GENRES, SONG_TAG_MAX_LENGTH } from '~/shared/constants/song-genres';
 import { baseQuerySchema, periodModeSchema } from '~/server/schema/base.schema';
 import { jumpToMonthSchema } from '~/shared/utils/jump-to-month';
@@ -28,7 +28,7 @@ import { isDefined } from '~/utils/type-guards';
 import { commaDelimitedStringArray, numericStringArray } from '~/utils/zod-helpers';
 
 /** The one bucket every post-creating procedure counts against, and the usage-limits read reads. */
-export const POST_CREATE_RATE_LIMIT_KEY = 'post:create';
+export const POST_CREATE_RATE_LIMIT_KEY = POSTS_BUCKET;
 export const postRateLimits = usageLimits('posts.hourly', 'posts.daily');
 
 export type PostsFilterInput = z.infer<typeof postsFilterSchema>;

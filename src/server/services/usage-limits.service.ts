@@ -1,18 +1,19 @@
 import type { NextApiRequest } from 'next';
-import { COMMENT_V3_RATE_LIMIT_KEY } from '~/server/schema/commentv3.schema';
-import { POST_CREATE_RATE_LIMIT_KEY } from '~/server/schema/post.schema';
 import { calendarWindow, usageLimitCounters } from '~/server/services/usage-limit-counters';
 import {
   resolveUsageLimit,
   resolveUsageLimitRules,
 } from '~/server/services/usage-limit-config.service';
+import { logToAxiom } from '~/server/logging/client';
 import { peekRateLimit } from '~/server/utils/rate-limit-bucket';
 import type { RateLimit } from '~/server/utils/rate-limit-window';
 import {
   getUsageLimitDef,
   isBucketCountable,
   usageLimitDefs,
+  usageLimitReportsCounts,
   type UsageLimitDef,
+  type UsageLimitId,
 } from '~/shared/constants/usage-limits';
 import { hasScope, TokenScope } from '~/shared/constants/token-scope.constants';
 import type { SessionUser } from '~/types/session';
@@ -21,28 +22,20 @@ import type { SessionUser } from '~/types/session';
 export const USAGE_LIMITS_SCOPES = [TokenScope.UserRead, TokenScope.MediaWrite] as const;
 
 /**
- * The bucket each area's rows read: a procedure is counted here only if it passes this as its
- * `sharedKey`. A calendar-window limit is listed through `usageLimitCounters` instead.
+ * The rows read from a rate-limit bucket: every entry that reports its counts and has its own
+ * bucket (`bucketKey`, where `rateLimit()` counts every procedure using it), grouped by bucket so
+ * each is read once. A calendar-window limit is listed through `usageLimitCounters` instead.
  */
-const SHARED_KEY_BY_AREA: Record<string, string> = {
-  posts: POST_CREATE_RATE_LIMIT_KEY,
-  comments: COMMENT_V3_RATE_LIMIT_KEY,
-};
-
-/** Every bucket-counted product limit, grouped by area in registry display order. */
-const USAGE_LIMIT_AREAS = Object.entries(SHARED_KEY_BY_AREA).map(([area, sharedKey]) => ({
-  area,
-  sharedKey,
-  ids: usageLimitDefs
-    .filter(
-      (def) =>
-        def.area === area &&
-        def.kind === 'product' &&
-        isBucketCountable(def.window) &&
-        !('countedBy' in def)
-    )
-    .map((def) => def.id),
-}));
+const idsByBucket = new Map<string, UsageLimitId[]>();
+for (const def of usageLimitDefs as readonly UsageLimitDef[]) {
+  if (!def.bucketKey || !usageLimitReportsCounts(def) || !isBucketCountable(def.window)) continue;
+  if (def.countedBy) continue;
+  idsByBucket.set(def.bucketKey, [
+    ...(idsByBucket.get(def.bucketKey) ?? []),
+    def.id as UsageLimitId,
+  ]);
+}
+const USAGE_LIMIT_BUCKETS = [...idsByBucket].map(([sharedKey, ids]) => ({ sharedKey, ids }));
 
 const labelOf = (id: string) => getUsageLimitDef(id).label;
 
@@ -94,22 +87,21 @@ export async function getUsageLimits({
     user.isModerator &&
     (tokenScope === TokenScope.Full || hasScope(tokenScope, TokenScope.UserRead));
   const wanted = ids && ids.length > 0 ? new Set(ids) : undefined;
-  const byArea = await Promise.all(
-    USAGE_LIMIT_AREAS.map(async ({ area, sharedKey, ids: areaIds }): Promise<UsageLimit[]> => {
+  // Each bucket settles on its own: one unreadable bucket drops its rows, not the whole list.
+  const byBucket = await Promise.allSettled(
+    USAGE_LIMIT_BUCKETS.map(async ({ sharedKey, ids: bucketIds }): Promise<UsageLimit[]> => {
       // Resolve first, as `rateLimit()` does, so `ids` can only drop rows, never change a number.
-      const rules: RateLimit[] = await resolveUsageLimitRules(areaIds, user);
-      const productRules = rules.filter(
-        (rule) => rule.kind === 'product' && rule.id && (!wanted || wanted.has(rule.id))
-      );
-      if (productRules.length === 0) return [];
+      const rules: RateLimit[] = await resolveUsageLimitRules(bucketIds, user);
+      const listed = rules.filter((rule) => rule.id && (!wanted || wanted.has(rule.id)));
+      if (listed.length === 0) return [];
       // `rateLimit()` skips moderators, so nothing they do is recorded: report no limit.
-      if (showExemption) return productRules.map((rule) => unlimited(rule.id as string, area));
-      const usages = await peekRateLimit({ rules: productRules, sharedKey, user, req });
+      if (showExemption) return listed.map((rule) => unlimited(rule.id as string));
+      const usages = await peekRateLimit({ rules: listed, sharedKey, user, req });
       return usages.map(({ rule, used, remaining, nextAt, resetAt }) => {
         const id = rule.id as string;
         return {
           id,
-          area,
+          area: getUsageLimitDef(id).area,
           label: labelOf(id),
           limit: rule.limit,
           used,
@@ -122,9 +114,19 @@ export async function getUsageLimits({
       });
     })
   );
+  const fromBuckets = byBucket.flatMap((result, i) => {
+    if (result.status === 'fulfilled') return result.value;
+    logToAxiom({
+      type: 'error',
+      name: 'usage-limits-row-read-failed',
+      bucket: USAGE_LIMIT_BUCKETS[i].sharedKey,
+      message: (result.reason as Error)?.message,
+    }).catch(() => undefined);
+    return [];
+  });
   const counted = await countedLimits(user, req, wanted);
   const order = (row: UsageLimit) => usageLimitDefs.findIndex((def) => def.id === row.id);
-  const limits = [...byArea.flat(), ...counted].sort((a, b) => order(a) - order(b));
+  const limits = [...fromBuckets, ...counted].sort((a, b) => order(a) - order(b));
   return { limits };
 }
 
@@ -168,10 +170,10 @@ async function countedLimits(
   return rows.filter((row): row is UsageLimit => row !== null);
 }
 
-function unlimited(id: string, area: string): UsageLimit {
+function unlimited(id: string): UsageLimit {
   return {
     id,
-    area,
+    area: getUsageLimitDef(id).area,
     label: labelOf(id),
     limit: null,
     used: null,

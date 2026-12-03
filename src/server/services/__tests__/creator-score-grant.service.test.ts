@@ -32,6 +32,8 @@ import {
   grantCreatorScore,
   revokeCreatorScoreGrant,
 } from '~/server/services/creator-score-grant.service';
+import { resetUsageLimitConfigCache } from '~/server/services/usage-limit-config.service';
+import { rateLimitMetaOf } from '~/server/utils/rate-limit-error';
 
 const MODERATOR = 990000007;
 const TARGET = 8675309;
@@ -101,6 +103,8 @@ beforeEach(() => {
     (fn as (t: Tx) => unknown)(tx)
   );
   dbMock.dbWrite.user.findFirst.mockResolvedValue({ id: TARGET, deletedAt: null });
+  dbMock.dbRead.keyValue.findUnique.mockResolvedValue(null);
+  resetUsageLimitConfigCache();
   grantScoreTierCrossings.mockReset();
 });
 
@@ -113,7 +117,6 @@ describe('grant bounds', () => {
     expect(CREATOR_SCORE_GRANT_LIMITS).toEqual({
       maxAmount: 10_000,
       largeMaxAmount: 1_000_000,
-      dailyPerModerator: 20,
       maxReasonLength: 500,
     });
   });
@@ -182,14 +185,39 @@ describe('grant bounds', () => {
 });
 
 describe('daily cap per moderator', () => {
-  it('refuses the 21st grant in 24 hours, as a rate limit (429)', async () => {
+  it('refuses the 21st grant in 24 hours, as a rate limit (429) naming its usage limit', async () => {
     tx.creatorScoreGrant.count.mockResolvedValue(20);
-    await expect(grantCreatorScore(valid())).rejects.toMatchObject({
-      code: 'TOO_MANY_REQUESTS',
-      message: expect.stringMatching(/20/),
+    // The oldest grant in the window frees its slot an hour from now.
+    tx.creatorScoreGrant.findFirst.mockResolvedValue({
+      createdAt: new Date(NOW.getTime() - 23 * 60 * 60 * 1000),
+    });
+    const error = await grantCreatorScore(valid()).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: 'TOO_MANY_REQUESTS', message: expect.stringMatching(/20/) });
+    expect(rateLimitMetaOf(error)).toMatchObject({
+      id: 'moderation.creator-score-grants',
+      retryAfterSeconds: 3600,
+      limit: 20,
+      used: 20,
     });
     expect(tx.creatorScoreGrant.create).not.toHaveBeenCalled();
     expect(trackModActivity).not.toHaveBeenCalled();
+  });
+
+  // Justin, 2026-12-03 (site limiters PR1): the moderator caps are tunable like any other limit.
+  // Before, the entry could be `configurable: false`; don't put that back without asking him.
+  it('a usage-limits override moves the cap', async () => {
+    dbMock.dbRead.keyValue.findUnique.mockResolvedValue({
+      value: { version: 1, limits: { 'moderation.creator-score-grants': { base: 30 } } },
+    });
+    tx.creatorScoreGrant.count.mockResolvedValue(20);
+    await grantCreatorScore(valid());
+    expect(tx.creatorScoreGrant.create).toHaveBeenCalledTimes(1);
+
+    tx.creatorScoreGrant.count.mockResolvedValue(30);
+    await expect(grantCreatorScore(valid())).rejects.toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+      message: expect.stringMatching(/30/),
+    });
   });
 
   it('control: the 20th grant goes through', async () => {

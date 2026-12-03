@@ -50,6 +50,7 @@ import {
 } from '~/server/utils/otel-helpers';
 import { refreshableBlobId } from '~/shared/orchestrator/blob-url';
 import { getRetryAfterSeconds } from '~/server/services/orchestrator/retry-after';
+import { rateLimitMetaFor, throwRateLimited } from '~/server/utils/rate-limit-error';
 import {
   annotateOrchestratorMissingBlob,
   annotateOrchestratorSubmitFailure,
@@ -1034,14 +1035,16 @@ export function throwOrchestratorFailure({
       const retryAfter = getRetryAfterSeconds(response);
       const reason = message || 'Too many requests right now.';
       // A detail that already says when to retry is left as it is.
-      if (!retryAfter || /try again|retry/i.test(reason)) throw throwRateLimitError(reason);
+      if (!retryAfter) throw throwRateLimitError(reason);
+      if (/try again|retry/i.test(reason)) throwRateLimited(rateLimitMetaFor(retryAfter), reason);
       const wait =
         retryAfter === 1
           ? 'a second'
           : retryAfter < 120
           ? `about ${retryAfter} seconds`
           : `about ${Math.ceil(retryAfter / 60)} minutes`;
-      throw throwRateLimitError(
+      throwRateLimited(
+        rateLimitMetaFor(retryAfter),
         `${reason}${/[.!?]$/.test(reason) ? '' : '.'} Please try again in ${wait}.`
       );
     }

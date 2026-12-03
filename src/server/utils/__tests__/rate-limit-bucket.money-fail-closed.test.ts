@@ -76,6 +76,8 @@ const MONEY_SCOPES = [
   'remixApp',
   'training',
   'imageSearchUpload',
+  // Site limiters PR1: merch.claimByKey grants Buzz for an order.
+  'merch',
 ];
 
 describe('claimRateLimitAttempt, money scopes, store unavailable', () => {

@@ -135,7 +135,7 @@ describe('the App Platform registry entries serve the limits enforced before the
 
   it('the owner-counted caps, and only these, cannot be counted by rateLimit()', () => {
     const owner = usageLimitDefs
-      .filter((def) => 'countedBy' in def && def.countedBy === 'owner')
+      .filter((def) => def.id.startsWith('apps.') && 'countedBy' in def && def.countedBy === 'owner')
       .map((def) => def.id)
       .sort();
     expect(owner).toEqual(

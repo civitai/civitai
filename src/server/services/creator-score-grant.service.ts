@@ -17,8 +17,9 @@ import {
   throwBadRequestError,
   throwConflictError,
   throwNotFoundError,
-  throwRateLimitError,
 } from '~/server/utils/errorHandling';
+import { throwRollingUsageLimited } from '~/server/utils/rate-limit-error';
+import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
 import { createLogger } from '~/utils/logging';
 
 export { CREATOR_SCORE_GRANT_LIMITS } from '~/server/services/creator-score-grant.constants';
@@ -99,22 +100,36 @@ export async function grantCreatorScore({
   });
   if (!target || target.deletedAt) throw throwNotFoundError(`No live user with id ${userId}.`);
 
+  // Resolved before the lock: the config read is not held under it.
+  const { limit: dailyLimit } = await resolveUsageLimit(
+    'moderation.creator-score-grants',
+    undefined
+  );
+
   const { grant, transition } = await dbWrite.$transaction(async (tx) => {
     // Serialises one moderator's grants so two concurrent requests cannot both pass the cap.
     // Both arguments int4: Prisma binds a JS number as int8, and there is no (int4, int8) overload.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(${GRANT_LOCK_CLASS}::int, ${moderatorId}::int)`;
     await lockUserRow(tx, userId);
 
-    const granted = await tx.creatorScoreGrant.count({
-      where: {
-        grantedById: moderatorId,
-        createdAt: { gt: dayjs().subtract(24, 'hour').toDate() },
-      },
-    });
-    if (granted >= limits.dailyPerModerator)
-      throw throwRateLimitError(
-        `Daily limit of ${limits.dailyPerModerator} Creator Score grants per moderator reached.`
-      );
+    const inWindow = {
+      grantedById: moderatorId,
+      createdAt: { gt: dayjs().subtract(24, 'hour').toDate() },
+    };
+    const granted = await tx.creatorScoreGrant.count({ where: inWindow });
+    if (granted >= dailyLimit) {
+      const oldest = await tx.creatorScoreGrant.findFirst({
+        where: inWindow,
+        orderBy: { createdAt: 'asc' },
+        select: { createdAt: true },
+      });
+      throwRollingUsageLimited('moderation.creator-score-grants', {
+        limit: dailyLimit,
+        used: granted,
+        oldestAt: oldest?.createdAt,
+        message: `Daily limit of ${dailyLimit} Creator Score grants per moderator reached.`,
+      });
+    }
 
     const grant = await tx.creatorScoreGrant.create({
       data: { userId, amount, reason: trimmedReason, grantedById: moderatorId },

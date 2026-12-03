@@ -26,9 +26,11 @@ import {
   AUTO_LABEL_UNFINISHED,
   pollStudioAutoLabel,
   SENDS_PER_FAILED_ITEM,
-  STUDIO_AUTO_LABEL_DAILY_ITEMS,
   submitStudioAutoLabel,
 } from '~/server/services/training-studio-auto-label.service';
+import { getUsageLimitDef } from '~/shared/constants/usage-limits';
+
+const STUDIO_AUTO_LABEL_DAILY_ITEMS = getUsageLimitDef('auto-label.daily-items').base;
 
 const counters = new Map<string, number>();
 const quotaKey = () =>

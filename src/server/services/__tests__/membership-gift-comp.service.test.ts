@@ -71,7 +71,7 @@ let order: string[];
 // A tx distinct from dbWrite, so a write that skips the transaction client is visible.
 let tx: {
   $executeRaw: ReturnType<typeof vi.fn>;
-  modActivity: { count: ReturnType<typeof vi.fn> };
+  modActivity: { count: ReturnType<typeof vi.fn>; findFirst: ReturnType<typeof vi.fn> };
   membershipGift: { create: ReturnType<typeof vi.fn> };
 };
 
@@ -95,6 +95,7 @@ beforeEach(() => {
         order.push('count');
         return 0;
       }),
+      findFirst: vi.fn(async () => null),
     },
     membershipGift: {
       create: vi.fn(async () => {

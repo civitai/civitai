@@ -3,9 +3,7 @@ import { dbRead } from '~/server/db/client';
 import { getHighestTierSubscription } from '~/server/services/subscriptions.service';
 import {
   describeActiveLimitsByTier,
-  getChallengeActiveLimit,
   CHALLENGE_MIN_CREATOR_SCORE,
-  CHALLENGE_CREATE_DAILY_LIMIT,
 } from '~/shared/constants/challenge.constants';
 import { ChallengeSource, ChallengeStatus, StrikeStatus } from '~/shared/utils/prisma/enums';
 import { MUTE_POINTS } from '~/shared/constants/strike.constants';
@@ -14,6 +12,16 @@ import {
   assertNotParticipationBanned,
   isParticipationBannedMeta,
 } from '~/server/services/participation-ban';
+import {
+  resolveUsageLimit,
+  resolveUsageLimitByTier,
+} from '~/server/services/usage-limit-config.service';
+import {
+  STANDING_USAGE_LIMIT_RETRY_SECONDS,
+  throwRollingUsageLimited,
+  throwUsageLimited,
+} from '~/server/utils/rate-limit-error';
+import type { UsageLimitTier } from '~/shared/constants/usage-limits';
 
 function forbidden(message: string) {
   return new TRPCError({ code: 'FORBIDDEN', message });
@@ -32,7 +40,14 @@ export type ChallengeCreateRequirement =
   | { key: 'score'; met: boolean; current: number; min: number }
   | { key: 'standing'; met: boolean; muted: boolean; activePoints: number; banned: boolean }
   | { key: 'dailyLimit'; met: boolean; recentCount: number; limit: number }
-  | { key: 'activeLimit'; met: boolean; activeCount: number; limit: number };
+  | {
+      key: 'activeLimit';
+      met: boolean;
+      activeCount: number;
+      limit: number;
+      /** The limit on every membership tier, for "depends on membership: ...". */
+      limitsByTier: Record<UsageLimitTier, number>;
+    };
 
 export type ChallengeCreateEligibility = {
   canCreate: boolean;
@@ -91,14 +106,78 @@ export async function assertUserInGoodStanding(userId: number): Promise<UserChal
 }
 
 /** User-source challenges the user created in the last 24h (rolling window). */
+const recentUserChallenges = (userId: number) => ({
+  createdById: userId,
+  source: ChallengeSource.User,
+  createdAt: { gt: new Date(Date.now() - 24 * 60 * 60 * 1000) },
+});
 function countRecentUserChallenges(userId: number): Promise<number> {
-  return dbRead.challenge.count({
-    where: {
-      createdById: userId,
-      source: ChallengeSource.User,
-      createdAt: { gt: new Date(Date.now() - 24 * 60 * 60 * 1000) },
-    },
+  return dbRead.challenge.count({ where: recentUserChallenges(userId) });
+}
+
+export type ChallengeCreateLimits = {
+  dailyLimit: number;
+  /** `null` while the usage limit is switched off. */
+  activeLimit: number | null;
+  activeLimitsByTier: Record<UsageLimitTier, number>;
+};
+
+/** The create limits for a caller on `tier` (shared by challenges and crucibles), from the config. */
+export async function resolveChallengeCreateLimits(
+  tier?: string | null
+): Promise<ChallengeCreateLimits> {
+  const [daily, active, activeLimitsByTier] = await Promise.all([
+    resolveUsageLimit('challenges.daily', undefined),
+    resolveUsageLimit('challenges.active', { tier }),
+    resolveUsageLimitByTier('challenges.active'),
+  ]);
+  return {
+    dailyLimit: daily.limit,
+    activeLimit: active.applies ? active.limit : null,
+    activeLimitsByTier,
+  };
+}
+
+/** The refusal past the daily create limit; a slot frees when the oldest create in it ages out. */
+export function throwDailyCreateLimited({
+  limit,
+  used,
+  oldestAt,
+  noun,
+}: {
+  limit: number;
+  used: number;
+  oldestAt?: Date;
+  noun: string;
+}): never {
+  throwRollingUsageLimited('challenges.daily', {
+    limit,
+    used,
+    oldestAt,
+    message: `You can create at most ${limit} ${noun}s in any 24 hours. Please try again later.`,
   });
+}
+
+/** The refusal at the running-at-once limit, which frees only when one ends. */
+export function throwActiveLimited({
+  limit,
+  used,
+  limitsByTier,
+  noun,
+}: {
+  limit: number;
+  used: number;
+  limitsByTier: Record<UsageLimitTier, number>;
+  noun: string;
+}): never {
+  throwUsageLimited(
+    'challenges.active',
+    STANDING_USAGE_LIMIT_RETRY_SECONDS,
+    `You've reached your limit of ${limit} ${noun}${
+      limit === 1 ? '' : 's'
+    } running at once for your membership tier (${describeActiveLimitsByTier(limitsByTier)}).`,
+    { limit, used }
+  );
 }
 
 /** User-source challenges the user currently has in Scheduled or Active status. */
@@ -112,37 +191,51 @@ function countActiveUserChallenges(userId: number): Promise<number> {
   });
 }
 
-/** Throws if the user has created CHALLENGE_CREATE_DAILY_LIMIT or more User-source challenges in
- * the last 24h. Anti-spam/abuse guard against rapid create->delete churn (deleted rows drop out of
- * this count, so a determined churner can still evade it — see constant's doc comment). */
+/** Throws if the user has created `challenges.daily` or more User-source challenges in the last
+ * 24h. Anti-spam guard against rapid create->delete churn (deleted rows drop out of this count). */
 export async function assertUnderDailyCreateLimit(
   userId: number
 ): Promise<{ limit: number; recentCount: number }> {
-  const recentCount = await countRecentUserChallenges(userId);
+  const [{ limit }, recentCount] = await Promise.all([
+    resolveUsageLimit('challenges.daily', undefined),
+    countRecentUserChallenges(userId),
+  ]);
 
-  if (recentCount >= CHALLENGE_CREATE_DAILY_LIMIT)
-    throw forbidden(
-      `You can create at most ${CHALLENGE_CREATE_DAILY_LIMIT} challenges in any 24 hours. Please try again later.`
-    );
-  return { limit: CHALLENGE_CREATE_DAILY_LIMIT, recentCount };
+  if (recentCount >= limit) {
+    const oldest = await dbRead.challenge.findFirst({
+      where: recentUserChallenges(userId),
+      orderBy: { createdAt: 'asc' },
+      select: { createdAt: true },
+    });
+    throwDailyCreateLimited({
+      limit,
+      used: recentCount,
+      oldestAt: oldest?.createdAt,
+      noun: 'challenge',
+    });
+  }
+  return { limit, recentCount };
 }
 
 /** Throws if the user already has as many Scheduled/Active challenges as their tier allows. */
 export async function assertUnderActiveChallengeLimit(
   userId: number
-): Promise<{ limit: number; activeCount: number }> {
+): Promise<{ limit: number | null; activeCount: number }> {
   const [subscription, activeCount] = await Promise.all([
     getHighestTierSubscription(userId),
     countActiveUserChallenges(userId),
   ]);
 
-  const limit = getChallengeActiveLimit(subscription?.tier);
-  if (activeCount >= limit)
-    throw forbidden(
-      `You've reached your limit of ${limit} challenge${
-        limit === 1 ? '' : 's'
-      } running at once for your membership tier (${describeActiveLimitsByTier()}).`
-    );
+  const { activeLimit: limit, activeLimitsByTier } = await resolveChallengeCreateLimits(
+    subscription?.tier
+  );
+  if (limit !== null && activeCount >= limit)
+    throwActiveLimited({
+      limit,
+      used: activeCount,
+      limitsByTier: activeLimitsByTier,
+      noun: 'challenge',
+    });
   return { limit, activeCount };
 }
 
@@ -167,23 +260,23 @@ export async function getUserChallengeCreateEligibility(
     countActiveUserChallenges(userId),
     getHighestTierSubscription(userId),
   ]);
+  const limits = await resolveChallengeCreateLimits(subscription?.tier);
 
-  return buildCreateEligibility({ standing, recentCount, activeCount, tier: subscription?.tier });
+  return buildCreateEligibility({ standing, recentCount, activeCount, limits });
 }
 
-/** Crucibles reuse this, so the CHALLENGE_* limits it applies gate crucible creation too. */
+/** Crucibles reuse this, so the `challenges.*` limits it applies gate crucible creation too. */
 export function buildCreateEligibility({
   standing,
   recentCount,
   activeCount,
-  tier,
+  limits,
 }: {
   standing: UserChallengeStanding;
   recentCount: number;
   activeCount: number;
-  tier?: string | null;
+  limits: ChallengeCreateLimits;
 }): ChallengeCreateEligibility {
-  const activeLimit = getChallengeActiveLimit(tier);
   const banned = !!(standing.bannedAt || standing.deletedAt || standing.participationBanned);
 
   const requirements: ChallengeCreateRequirement[] = [
@@ -202,12 +295,19 @@ export function buildCreateEligibility({
     },
     {
       key: 'dailyLimit',
-      met: recentCount < CHALLENGE_CREATE_DAILY_LIMIT,
+      met: recentCount < limits.dailyLimit,
       recentCount,
-      limit: CHALLENGE_CREATE_DAILY_LIMIT,
+      limit: limits.dailyLimit,
     },
-    { key: 'activeLimit', met: activeCount < activeLimit, activeCount, limit: activeLimit },
   ];
+  if (limits.activeLimit !== null)
+    requirements.push({
+      key: 'activeLimit',
+      met: activeCount < limits.activeLimit,
+      activeCount,
+      limit: limits.activeLimit,
+      limitsByTier: limits.activeLimitsByTier,
+    });
 
   return { canCreate: requirements.every((r) => r.met), requirements };
 }
