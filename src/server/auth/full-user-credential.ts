@@ -32,8 +32,8 @@ export function isSessionOrFullUserKey(ctx: BearerCredential & { apiKeyId?: numb
 }
 
 /**
- * Whether the credential may use App Blocks authoring: a session, a full-scope personal key, or a
- * token carrying `AppBlocksSubmit`, as `checkAppBlocksCliCredential` rules for the REST CLI routes.
+ * Whether the credential may use the tRPC App Blocks author procedures: a session, a full-scope
+ * personal key, or a token carrying `AppBlocksSubmit`.
  */
 export function mayAuthorAppBlocks(ctx: BearerCredential & { apiKeyId?: number | null }) {
   return isSessionOrFullUserKey(ctx) || hasScope(ctx.tokenScope ?? 0n, TokenScope.AppBlocksSubmit);

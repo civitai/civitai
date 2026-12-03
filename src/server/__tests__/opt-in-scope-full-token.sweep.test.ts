@@ -5,7 +5,7 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /**
  * Every procedure that asks for an opt-in scope (a bit `Full` does not hold) refuses a Full OAuth
- * token: an app must be granted the bit itself. Walks every router the app registers, so a new
+ * token or system key: the credential must be granted the bit itself. Walks every router the app registers, so a new
  * procedure is covered the day it lands.
  */
 
@@ -20,7 +20,7 @@ function needsOptInBit(meta: Meta) {
   return false;
 }
 
-const fullOauthCtx = {
+const fullOauth = {
   acceptableOrigin: true,
   user: { id: 42, isModerator: true, onboarding: 0xffff, muted: false },
   apiKeyId: 5,
@@ -32,6 +32,13 @@ const fullOauthCtx = {
   cache: { edgeTTL: 0 },
   features: {},
   track: undefined,
+};
+
+const fullSystemKey = {
+  ...fullOauth,
+  apiKeyId: 7,
+  apiKeyType: 'System',
+  subject: { type: 'apiKey', id: 7 },
 };
 
 async function optInProcedures() {
@@ -48,8 +55,11 @@ async function optInProcedures() {
   return found;
 }
 
-describe('a Full OAuth token is refused wherever an opt-in scope is required', () => {
-  it('refuses it on every such procedure', async () => {
+describe('a Full app token is refused wherever an opt-in scope is required', () => {
+  it.each([
+    ['a Full OAuth token', fullOauth],
+    ['a Full system key', fullSystemKey],
+  ])('refuses %s on every such procedure', async (_label, ctx) => {
     const procedures = await optInProcedures();
     // Positive control: the walk saw the opt-in procedures (the App Blocks ones alone are 30+).
     expect(procedures.length).toBeGreaterThan(20);
@@ -57,7 +67,7 @@ describe('a Full OAuth token is refused wherever an opt-in scope is required', (
     const passed: string[] = [];
     for (const { path, procedure } of procedures) {
       const error = await procedure({
-        ctx: fullOauthCtx,
+        ctx,
         path,
         type: procedure._def.type,
         getRawInput: async () => undefined,

@@ -307,6 +307,15 @@ describe('runEnforceTokenScope — only a session or a Full personal key skips t
     expect(mockEmit).not.toHaveBeenCalled();
   });
 
+  it('checks a scoped token whose request carries no key fields', () => {
+    const { next, call } = run(
+      { tokenScope: TokenScope.ModelsRead, user: { id: 42 } },
+      { requiredScope: TokenScope.MediaWrite }
+    );
+    expect(call).toThrow(/required scope/i);
+    expect(next).not.toHaveBeenCalled();
+  });
+
   it('refuses a Full system key on AppBlocksSubmit', () => {
     const { next, call } = run(systemKey, { requiredScope: TokenScope.AppBlocksSubmit });
     expect(call).toThrow(/required scope/i);
