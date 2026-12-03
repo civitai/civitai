@@ -116,10 +116,16 @@ export function useTreeFarmShipped() {
   };
 }
 
+// The hang draft draws the ornament's art from user.getCosmetics.
+export const afterStarterClaimed = (utils: {
+  treeFarm: { getMine: { invalidate: () => Promise<void> } };
+  user: { getCosmetics: { invalidate: () => Promise<void> } };
+}) => Promise.all([utils.treeFarm.getMine.invalidate(), utils.user.getCosmetics.invalidate()]);
+
 export function useClaimStarter() {
   const utils = trpc.useUtils();
   const mutation = trpc.treeFarm.claimStarter.useMutation({
-    onSuccess: () => utils.treeFarm.getMine.invalidate(),
+    onSuccess: () => afterStarterClaimed(utils),
     onError: (error) =>
       showErrorNotification({
         title: 'Unable to keep that ornament',

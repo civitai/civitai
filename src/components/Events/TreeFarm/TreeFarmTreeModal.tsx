@@ -1,9 +1,12 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
+import { useQueryUserCosmetics } from '~/components/Cosmetics/cosmetics.util';
 import { Button, Modal, Stack, Text } from '@mantine/core';
 import { IconSnowflake } from '@tabler/icons-react';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { ImageStickerOverlay } from '~/components/Sticker/ImageStickerOverlay';
 import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlacementBatchProvider';
+import { resolveOwnedStickers, useOwnedSticker } from '~/components/Sticker/sticker.util';
+import { showErrorNotification } from '~/utils/notifications';
 import { useStickerPlacementDraftStore } from '~/store/sticker-placement-draft.store';
 import { useTreeFarmImagesStore } from './tree-farm.store';
 import { useTreeFarmAccess, useTreeFarmMine } from './tree-farm.data';
@@ -28,9 +31,30 @@ export default function TreeFarmTreeModal({ tree }: { tree: TreeFarmTree }) {
   const ornament = nextOrnament(mine);
   const full = tree.status === 'full';
 
-  const hang = () => {
+  const { sticker } = useOwnedSticker({ includeOrnaments: true });
+  const { refetch: refetchCosmetics } = useQueryUserCosmetics();
+  const [loadingArt, setLoadingArt] = useState(false);
+
+  // The draft draws the ornament from the owned cosmetics; one claimed since they were read is not
+  // in them yet, so read them again before drafting rather than drafting something invisible.
+  const hang = async () => {
+    if (ornament == null) return;
+    let owned = sticker.some((s) => s.id === ornament);
+    if (!owned) {
+      setLoadingArt(true);
+      const { data } = await refetchCosmetics();
+      setLoadingArt(false);
+      owned = resolveOwnedStickers(data?.sticker ?? [], true).some((s) => s.id === ornament);
+    }
+    if (!owned) {
+      showErrorNotification({
+        title: 'Ornament not ready',
+        error: new Error('We could not load your ornament. Reload the page and try again.'),
+      });
+      return;
+    }
     open(tree.imageId);
-    if (ornament != null) begin(ornament, DEFAULT_SPOT);
+    begin(ornament, DEFAULT_SPOT);
   };
 
   return (
@@ -59,6 +83,7 @@ export default function TreeFarmTreeModal({ tree }: { tree: TreeFarmTree }) {
           color="red"
           leftSection={<IconSnowflake size={18} />}
           disabled={full || ornament == null || !canPlay}
+          loading={loadingArt}
           onClick={hang}
         >
           {full
