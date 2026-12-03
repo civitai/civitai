@@ -50,12 +50,9 @@ WORKDIR /app
 # Enable corepack for pnpm
 RUN corepack enable && corepack prepare pnpm@10.28.1 --activate
 
-# Install dependencies. Only what `pnpm install` reads is copied before it, so the install
-# layer is rebuilt when a dependency input changes and NOT on every source edit under
-# packages/ or scripts/ (copying those whole trees here made any change to them re-run the
-# full install). The full source tree arrives in the builder stage (`COPY . .`), which also
-# overwrites the files the generators below write into packages/civitai-db-schema/src with
-# their committed copies, exactly as before.
+# Install dependencies. Only what `pnpm install` reads is copied before it, so source edits
+# under packages/ or scripts/ do not invalidate the install layer. The builder stage
+# (`COPY . .`) brings the full tree.
 #
 # The inputs:
 #   - the lockfile, pnpm-workspace.yaml and the root package.json (which carries the pnpm
@@ -70,7 +67,7 @@ RUN corepack enable && corepack prepare pnpm@10.28.1 --activate
 #   - what `postinstall` (`pnpm run db:generate`) reads: the full Prisma schema, the
 #     script that derives the slim schema from it, and the two local Prisma generators the
 #     schema names (`node ./scripts/...`).
-# apps/* are not copied, as before: only Training Studio is installed, separately below.
+# apps/* are not copied: only Training Studio is installed, separately below.
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
 COPY patches ./patches
 COPY packages/civitai-app-assistant/package.json ./packages/civitai-app-assistant/package.json

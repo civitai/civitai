@@ -6,11 +6,8 @@ import { describe, expect, it } from 'vitest';
  * The root Dockerfile's dependency install layer must depend only on what `pnpm install`
  * reads, so that editing source under packages/ or scripts/ does not re-run the install.
  *
- * Docker caches a RUN by everything copied before it. When the deps stage copied the whole
- * packages/ and scripts/ trees ahead of `pnpm install`, a change to ANY file in either tree
- * invalidated the install layer and every image build re-ran the full install. The deps stage
- * now copies, before the install, only: individual files, plus patches/ (which
- * patchedDependencies points into).
+ * Docker caches a RUN by everything copied before it, so the deps stage copies, before the
+ * install, only individual files plus patches/ (which patchedDependencies points into).
  *
  * Copying files one by one has its own failure mode, which this file also pins: a workspace
  * package added under packages/ without a matching `COPY .../package.json` line would be
@@ -19,20 +16,18 @@ import { describe, expect, it } from 'vitest';
  *
  * The postinstall check covers only the files named directly: `node <file>` (.js, .mjs,
  * .cjs) in the ROOT package.json's install lifecycle scripts (following `pnpm run`
- * indirection), and `provider = "node ..."` generators in the Prisma schema. It does NOT follow what those files import, does not see .ts scripts, and does not read
- * lifecycle scripts in packages/*. A relative import added to one of the copied scripts (or a
- * package that gains a postinstall) passes here and fails the image build's `pnpm install` with
- * a missing module; copy the new file into the deps stage alongside the script that imports it.
+ * indirection), and `provider = "node ..."` generators in the Prisma schema. It does NOT
+ * follow what those files import, does not see .ts scripts, and does not read lifecycle
+ * scripts in packages/*. A relative import added to one of the copied scripts (or a package
+ * that gains a postinstall) passes here and fails the image build's `pnpm install` with a
+ * missing module; copy the new file into the deps stage alongside the script that imports it.
  *
  * What is deliberately NOT checked: apps/*. They are workspace projects too, but the deps
- * stage has never copied them before the main install (only Training Studio is installed,
- * by a separate filtered install after it); that is unchanged.
+ * stage does not copy them before the main install (only Training Studio is installed, by a
+ * separate filtered install after it).
  *
- * On origin/main before this change, `deps stage copies no directory tree...` fails naming
- * `packages` and `scripts`, and the per-package and postinstall-input checks fail because no
- * individual `packages/<name>/package.json` or `scripts/<file>` COPY lines exist. The
- * CONTROL tests run the same readers on that origin/main shape, inline, so the guard is shown
- * to go red without needing the old file.
+ * The CONTROL tests run the readers on the pre-change deps stage (ORIGIN_MAIN_DEPS) to show
+ * the guard goes red.
  */
 
 const REPO_ROOT = process.cwd();
