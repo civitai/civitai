@@ -9,6 +9,17 @@ export type AuthGuardResult =
   | { needsPreviewCheck: true } // logged-in non-mod on a preview deploy → caller runs the Flipt check
   | null; // allowed
 
+/**
+ * Paths the preview gate never refuses, for pages and API requests alike: the sign-in pages and the
+ * restricted-access page, and the auth API routes behind them (sign-in callbacks, session, sign-out), so a
+ * refused user can still sign out and switch accounts.
+ */
+export function isPreviewGateExempt(path: string): boolean {
+  return (
+    path.startsWith('/login') || path === '/preview-restricted' || path.startsWith('/api/auth/')
+  );
+}
+
 export function resolveAuthGuard(
   path: string,
   session: GuardSession,
@@ -28,8 +39,9 @@ export function resolveAuthGuard(
   }
 
   // Preview deploys gate every page behind login + the moderator/testers allowlist. The async Flipt check for a
-  // logged-in non-moderator is deferred to the caller via `needsPreviewCheck`.
-  if (env.isPreview && !path.startsWith('/login') && path !== '/preview-restricted') {
+  // logged-in non-moderator is deferred to the caller via `needsPreviewCheck`. API requests take the
+  // same decision through `isPreviewApiAllowed` (preview-access.ts).
+  if (env.isPreview && !isPreviewGateExempt(path)) {
     if (!isLoggedIn) return { redirect: loginRedirect };
     if (!isModerator) return { needsPreviewCheck: true };
   }

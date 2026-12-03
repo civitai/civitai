@@ -40,6 +40,22 @@ test.describe('gate denies a logged-in non-tester', () => {
     await page.goto('/models', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/preview-restricted/);
   });
+
+  test('restricted user is refused on the API too', async ({ page }) => {
+    for (const path of ['/api/v1/me', '/api/trpc/user.getSettings']) {
+      const res = await page.request.get(path, { maxRedirects: 0 });
+      expect(res.status(), `HTTP status for ${path}`).toBe(403);
+    }
+  });
+});
+
+test.describe('gate admits an allowlisted tester on the API', () => {
+  test.use({ storageState: storageStatePath('tester') });
+
+  test('tester reaches /api/v1/me', async ({ page }) => {
+    const res = await page.request.get('/api/v1/me', { maxRedirects: 0 });
+    expect(res.status(), 'HTTP status for /api/v1/me').toBe(200);
+  });
 });
 
 test.describe('gate denies anonymous', () => {

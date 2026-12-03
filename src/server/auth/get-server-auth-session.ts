@@ -11,6 +11,8 @@ import {
   sessionCookieMode,
 } from '@civitai/auth';
 import { env } from '~/env/server';
+import { isPreview, isProd } from '~/env/other';
+import { isPreviewApiAllowed } from './preview-access';
 import { readRequestBearerToken } from './request-bearer-token';
 import { getSessionFromBearerToken } from './bearer-token';
 import { applySessionScope, type SessionScope } from './session-scope';
@@ -59,7 +61,37 @@ export const getServerAuthSession = async ({
   scope,
   query,
 }: ServerAuthSessionArgs): Promise<Session | null> =>
-  applySessionScope(req, await resolveSession(req, res), scope, query).session;
+  applySessionScope(
+    req,
+    await previewGatedSession(req, await resolveSession(req, res)),
+    scope,
+    query
+  ).session;
+
+const PREVIEW_API_REFUSED = 'previewApiRefused';
+
+/** True once this request's session was refused by the preview gate (see `previewGatedSession`). */
+export function isPreviewApiRefused(req: AuthRequest): boolean {
+  return req.context?.[PREVIEW_API_REFUSED] === true;
+}
+
+/**
+ * Preview deploys only: on an API request, a user the preview gate refuses has no session, so no API
+ * route can act as them, whichever wrapper (or none) it uses. Pages keep the session: `_app` sends
+ * that user to `/preview-restricted`, which needs it. The routes that can answer 403 instead read
+ * `isPreviewApiRefused` (`refusePreviewApiRequest`).
+ */
+async function previewGatedSession(req: AuthRequest, session: Session | null) {
+  if (!isPreview || !session?.user) return session;
+  const path = (req.url ?? '').split('?', 1)[0];
+  if (!path.startsWith('/api/')) return session;
+  if (await isPreviewApiAllowed(path, session, { isProd, isPreview })) return session;
+  if (!req.context) req.context = {};
+  req.context[PREVIEW_API_REFUSED] = true;
+  // Readers of the memoized session (`req.context.session`) must not see the user either.
+  req.context.session = null;
+  return null;
+}
 
 async function resolveSession(req: AuthRequest, res: AuthResponse): Promise<Session | null> {
   if (req.context?.session) return req.context.session as Session | null;

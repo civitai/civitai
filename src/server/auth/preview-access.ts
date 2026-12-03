@@ -1,4 +1,5 @@
 import type { SessionUser } from '~/types/session';
+import { resolveAuthGuard } from '~/server/auth/route-guard';
 
 // Preview-site access check (preview deploys only) — extracted from the former `preview-auth` edge middleware,
 // now that auth runs in the Node layer (_app getInitialProps). A user gets in if they're a moderator OR enabled
@@ -51,4 +52,28 @@ export async function checkPreviewAccess(user: SessionUser): Promise<boolean> {
     isLoggedIn: 'true',
   });
   return !!hasAccess;
+}
+
+type PreviewGateEnv = { isProd: boolean; isPreview: boolean };
+type PreviewGateSession = { user?: SessionUser | null } | null | undefined;
+
+/**
+ * The page gate's decision (`resolveAuthGuard` + `checkPreviewAccess`) for an API request, so pages and
+ * API cannot drift. A signed-in user the page gate would send to `/preview-restricted` is refused; its
+ * exemptions (`isPreviewGateExempt`) apply unchanged. A request with no session is not refused here:
+ * the page gate's answer for it is the sign-in redirect, and the API it needs to sign in (and the
+ * public API any signed-out visitor gets) must keep answering. Outside a preview, always true.
+ */
+export async function isPreviewApiAllowed(
+  path: string,
+  session: PreviewGateSession,
+  env: PreviewGateEnv,
+  checkAccess: (user: SessionUser) => Promise<boolean> = checkPreviewAccess
+): Promise<boolean> {
+  const user = session?.user;
+  if (!user) return true;
+  const guard = resolveAuthGuard(path, session, env);
+  if (!guard) return true;
+  if ('needsPreviewCheck' in guard) return checkAccess(user);
+  return false;
 }

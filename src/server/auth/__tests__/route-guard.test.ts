@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { resolveAuthGuard } from '../route-guard';
+import { isPreviewApiAllowed } from '../preview-access';
 
 const mod = { user: { id: 5, isModerator: true } };
 const regular = { user: { id: 5, isModerator: false } };
@@ -61,5 +62,45 @@ describe('resolveAuthGuard', () => {
       expect(resolveAuthGuard('/models', anon, prod)).toBeNull();
       expect(resolveAuthGuard('/', mod, prod)).toBeNull();
     });
+  });
+});
+
+describe('preview API gate', () => {
+  // The gate's own Flipt answer, so only the exemptions decide.
+  const refuse = async () => false;
+  const session = regular as Parameters<typeof isPreviewApiAllowed>[1];
+
+  // [path, exempt]. Pages and API share one exemption list; each answer is pinned, not derived.
+  const cases: [string, boolean][] = [
+    ['/login', true],
+    ['/login/callback', true],
+    ['/preview-restricted', true],
+    ['/api/auth/logout', true],
+    ['/api/auth/session', true],
+    ['/models', false],
+    ['/preview-restricted/x', false],
+    ['/api/authorize', false],
+    ['/api/trpc/user.getSettings', false],
+    ['/api/v1/me', false],
+    ['/api/upload', false],
+  ];
+
+  it.each(cases)('%s: exempt=%s for pages and API alike', async (path, exempt) => {
+    expect(resolveAuthGuard(path, regular, preview)).toEqual(
+      exempt ? null : { needsPreviewCheck: true }
+    );
+    expect(await isPreviewApiAllowed(path, session, preview, refuse)).toBe(exempt);
+  });
+
+  it('defers a signed-in non-moderator to the access check, and admits a moderator without it', async () => {
+    expect(await isPreviewApiAllowed('/api/v1/me', session, preview, async () => true)).toBe(true);
+    const asMod = mod as Parameters<typeof isPreviewApiAllowed>[1];
+    expect(await isPreviewApiAllowed('/api/v1/me', asMod, preview, refuse)).toBe(true);
+  });
+
+  it('never refuses a signed-out request, or anything outside a preview', async () => {
+    expect(await isPreviewApiAllowed('/api/v1/me', anon, preview, refuse)).toBe(true);
+    expect(await isPreviewApiAllowed('/api/v1/me', session, prod, refuse)).toBe(true);
+    expect(await isPreviewApiAllowed('/api/v1/me', session, dev, refuse)).toBe(true);
   });
 });
