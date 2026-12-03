@@ -962,6 +962,7 @@
   // This dataset's tags, casings folded and frequency-ranked — feeds the editor's autocomplete and the
   // Manage-tags panel.
   const tagGroups = $derived(groupTags(images));
+  const hasCaptions = $derived(images.some((i) => i.caption.trim().length > 0));
   const tagVocab = $derived(tagGroups.map((g) => g.tag));
 
   let manageOpen = $state(false);
@@ -1096,6 +1097,8 @@
     Added to every image's {labelMode === 'tag' ? 'tags' : 'caption'} when missing, and
     <span class="text-buzz">highlighted</span> where it already appears. Leave blank to skip.
     To change an image's {labelMode === 'tag' ? 'tags' : 'caption'}, use its pencil button.
+    Several outfits or variants? Keep one trigger word, upload each separately (a zip counts as one
+    upload), and give each upload its own word with Manage {labelMode === 'tag' ? 'tags' : 'captions'}.
   </p>
 {/snippet}
 
@@ -1397,6 +1400,10 @@
             <IconTag size={13} stroke={2} class="mr-1 inline" />Manage tags
           </Button>
         {/if}
+      {:else if hasCaptions}
+        <Button variant="outline" size="xs" class="ml-auto" onclick={() => (manageOpen = true)}>
+          <IconFileText size={13} stroke={2} class="mr-1 inline" />Manage captions
+        </Button>
       {/if}
     </div>
     {#if canAutoLabel && uploadedCount > 0 && handOnly === uploadedCount}
@@ -2011,6 +2018,7 @@
 
 <ManageTagsModal
   bind:open={manageOpen}
+  {labelMode}
   {tagGroups}
   {images}
   {media}
