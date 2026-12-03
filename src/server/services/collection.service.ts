@@ -4146,7 +4146,6 @@ export const bulkSaveItems = async ({
   if (!collection) throw throwNotFoundError('No collection with id ' + collectionId);
   if (collection.type === CollectionType.Music)
     assertCanUseMusicCollections(canUseMusic, isModerator);
-  // Post is listed though folders take no posts, so bulk-adding one to a folder is refused here.
   for (const [type, ids] of [
     [CollectionType.Model, modelIds],
     [CollectionType.Image, imageIds],

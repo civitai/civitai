@@ -41,6 +41,19 @@
       "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
     },
     {
+      "endpoint": "home-block",
+      "path": "/api/trpc/homeBlock.getHomeBlock?input=%7B%22json%22%3A%7B%22id%22%3A1%7D%7D",
+      "requestHeaders": {
+        "cf-ipcountry": "GB"
+      },
+      "status": 451,
+      "headers": {
+        "content-type": "application/json",
+        "x-frame-options": "DENY"
+      },
+      "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
+    },
+    {
       "endpoint": "v1-models",
       "path": "/api/v1/models?limit=2",
       "requestHeaders": {

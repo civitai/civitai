@@ -84,6 +84,7 @@ func testEvalModeStubsEveryPublicRoute(t *testing.T, upstreams bool) {
 		V1ModelsPath + "/":                  "v1-models-off",
 		V1ImagesPath:                        "v1-images-off",
 		SearchPath + "/":                    "search-off",
+		"/api/trpc/" + ProcedureHomeBlock:   "home-block-off",
 	}
 	got := make([]string, 0, len(want))
 	for _, rt := range publicRoutes(s) {

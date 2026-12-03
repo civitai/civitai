@@ -479,7 +479,7 @@ describe('createCrucible — resource requirements', () => {
     expect(crucibleCreate).toHaveBeenCalled();
   });
 
-  it('lets a video crucible require the hidden YuE2 base and a YuE2 checkpoint', async () => {
+  it('lets a video crucible require YuE2 and a YuE2 checkpoint', async () => {
     modelVersionFindMany.mockResolvedValue([{ baseModel: 'YuE2' }]);
     expect(createCrucibleInputSchema.shape.allowedBaseModels.safeParse(['YuE2']).success).toBe(
       true
