@@ -242,6 +242,31 @@ describe('a failure that is not about the rows', () => {
     expect(ch.landed).toHaveLength(30);
   });
 
+  test('an outage on the first half of a split re-queues both halves, the one still waiting too', async () => {
+    // Call 1: the whole batch is refused (row 1037). Call 2, the first half, hits an outage while
+    // the second half has not been tried: losing it from the re-queue would commit past it later.
+    let down = true;
+    const ch = fakeClickhouse({
+      refuses: (r) => r.entityId === 1037,
+      outage: (call) =>
+        down && call === 2 ? Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }) : undefined,
+    });
+    const { batcher, commits } = batcherOn(ch.client);
+    const all = events(40);
+    all.forEach((e) => batcher.add(e));
+    batcher.markOffset({ topic: 't', partition: 0, offset: '40' });
+
+    await expect(batcher.flush()).rejects.toThrow('timeout');
+    expect(ch.landed).toEqual([]);
+    expect(batcher.getStats()).toEqual({ currentQueueSize: 40, partitionsTracked: 1 });
+    expect(commits).toEqual([]);
+
+    down = false;
+    await batcher.flush();
+    expect(ids(ch.landed)).toEqual(all.map((e) => e.entityId).filter((id) => id !== 1037));
+    expect(commits).toEqual([new Map([['t:0', '40']])]);
+  });
+
   test('an outage while isolating a refused row re-queues only what has not landed', async () => {
     // Call 1: the whole batch is refused (row 1037). Call 2 inserts the first half, which lands.
     // Call 3, the second half, hits an outage: only that half may be re-queued, or the first half

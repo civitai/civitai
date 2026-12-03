@@ -289,11 +289,9 @@ export class MetricEventBatcher {
       metricBatcherMetrics.batchesFailed.inc()
 
       // Re-queue every event that did not land and restore the high-water marks so the
-      // next flush retries the same range. Only rows that failed the pre-insert check or
-      // that ClickHouse refused on their own were dropped; a failed batch is never dropped whole. Not unshift(...batch): spreading
-      // an outage-sized batch into call arguments overflows the stack, and the
-      // throw would skip restoring the marks below, so a later flush would commit
-      // past the lost batch.
+      // next flush retries the same range. concat, not unshift(...batch): spreading an
+      // outage-sized batch into call arguments overflows the stack, and the throw would
+      // skip restoring the marks below, so a later flush would commit past the lost batch.
       const requeue = err instanceof UnlandedInsertError ? err.unlanded.map(i => i.event) : batch
       this.queue = requeue.concat(this.queue)
       for (const [key, offset] of snapshot) {
