@@ -463,6 +463,22 @@ describe('CrucibleSubmitEntryModal — from the generator', () => {
     ]);
   });
 
+  test('tells the user how many generator files failed to download and enters the rest', async () => {
+    generatorSelectionStore.actions.setSelected(generated(2));
+    mocks.downloadGeneratorImages.mockResolvedValue({
+      files: [{ file: new File(['x'], 'gen-0.png') }],
+      failedCount: 1,
+    });
+    renderModal({ freeEntriesPerUser: 3 });
+    await openGeneratorTab();
+    await vi.waitFor(() => expect(plainSubmit()?.textContent).toContain('Submit 2 Entries'));
+
+    plainSubmit()!.click();
+
+    await vi.waitFor(() => expect(mocks.notifyGeneratorImportFailures).toHaveBeenCalledWith(1));
+    await vi.waitFor(() => expect(mocks.upload).toHaveBeenCalledTimes(1));
+  });
+
   // Uploads that were never entered stay unpublished; they must still be pickable after the modal
   // closes and reopens, so the very first library query asks for them.
   test('lists the caller entry-modal drafts from the first query, before anything is uploaded', async () => {

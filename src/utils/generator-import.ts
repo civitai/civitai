@@ -14,7 +14,6 @@ type GeneratorImport = {
   generationWorkflowId?: string;
 };
 
-/** Tells the user how many generator files did not load; no-op when none failed. */
 export function notifyGeneratorImportFailures(failedCount: number) {
   if (!failedCount) return;
   showErrorNotification({

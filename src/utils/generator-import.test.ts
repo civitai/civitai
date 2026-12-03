@@ -2,9 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const pushError = vi.hoisted(() => vi.fn());
 vi.mock('@grafana/faro-web-sdk', () => ({ faro: { api: { pushError } } }));
-vi.mock('~/utils/notifications', () => ({ showErrorNotification: vi.fn() }));
+const showErrorNotification = vi.hoisted(() => vi.fn());
+vi.mock('~/utils/notifications', () => ({ showErrorNotification }));
 
-import { downloadGeneratorImages } from '~/utils/generator-import';
+import { downloadGeneratorImages, notifyGeneratorImportFailures } from '~/utils/generator-import';
 
 const asset = (name: string, type: 'image' | 'video' = 'video') =>
   ({
@@ -16,6 +17,7 @@ const asset = (name: string, type: 'image' | 'video' = 'video') =>
 describe('downloadGeneratorImages', () => {
   beforeEach(() => {
     pushError.mockClear();
+    showErrorNotification.mockClear();
   });
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -46,5 +48,23 @@ describe('downloadGeneratorImages', () => {
     // Host only: the path and query carry a signed token.
     expect(JSON.stringify(options)).not.toContain('SECRET');
     expect(options.context.host).toBe('orchestrator.example.com');
+  });
+});
+
+describe('notifyGeneratorImportFailures', () => {
+  beforeEach(() => showErrorNotification.mockClear());
+
+  it('stays quiet when nothing failed', () => {
+    notifyGeneratorImportFailures(0);
+    expect(showErrorNotification).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [1, "1 file from the generator didn't load"],
+    [2, "2 files from the generator didn't load"],
+  ])('says how many failed (%i)', (count, title) => {
+    notifyGeneratorImportFailures(count);
+    expect(showErrorNotification).toHaveBeenCalledTimes(1);
+    expect(showErrorNotification.mock.calls[0][0].title).toBe(title);
   });
 });
