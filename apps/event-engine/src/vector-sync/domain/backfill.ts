@@ -119,14 +119,33 @@ export function parseBackfillArgs(args: string[]) {
     domain: flag('domain'),
     dryRun: args.includes('--dry-run'),
     confirm: args.includes('--confirm'),
+    noEmbed: args.includes('--no-embed'),
     stampCatalog: args.includes('--stamp-catalog'),
   };
 }
 
 /**
+ * None on a dry run or with --no-embed: a --no-embed write still deletes ineligible points and
+ * rewrites payloads, and only counts what it would embed (embedOff).
+ */
+export function backfillEmbedder<E>(
+  domain: { name: string; embedByDefault?: boolean },
+  args: Pick<ReturnType<typeof parseBackfillArgs>, 'dryRun' | 'noEmbed'>,
+  make: () => E
+): E | null {
+  if (args.dryRun || args.noEmbed) return null;
+  if (!domainEmbedEnabled(domain.name, domain.embedByDefault))
+    throw new Error(
+      `VECTOR_SYNC_EMBED_ENABLED or VECTOR_${domain.name.toUpperCase()}_EMBED_ENABLED is off; ` +
+        'embedding is a paid call (or pass --no-embed)'
+    );
+  return make();
+}
+
+/**
  * The backfill command for one domain: --to <id> [--from <id>] [--limit N] [--page 500]
- * [--max-rate <writes/s>] [--dry-run] [--confirm] [--stamp-catalog]. Each page logs `next`, the
- * --to that resumes after it. --limit N stops after the first page by which N eligible rows were synced, for a first
+ * [--max-rate <writes/s>] [--dry-run] [--confirm] [--no-embed] [--stamp-catalog]. Each page logs
+ * `next`, the --to that resumes after it. --limit N stops after the first page by which N eligible rows were synced, for a first
  * slice. --stamp-catalog records catalogBuiltAt and catalogPointsAtBuild on the collection when
  * the walk reaches --from.
  */
@@ -137,11 +156,7 @@ export async function runBackfill<P extends DomainPayload>(
   assertVectorSyncConfig();
   const log = `${domain.name}-backfill`;
   if (!args.dryRun && !args.confirm) throw new Error('Writing needs --confirm (or pass --dry-run)');
-  if (!args.dryRun && !domainEmbedEnabled(domain.name, domain.embedByDefault))
-    throw new Error(
-      `VECTOR_SYNC_EMBED_ENABLED or VECTOR_${domain.name.toUpperCase()}_EMBED_ENABLED is off; ` +
-        'embedding is a paid call'
-    );
+  const embedder = backfillEmbedder(domain, args, () => Embedder.fromConfig('low'));
 
   const pg = vectorPgPool(log, { batch: true });
   const store = domain.store();
@@ -154,7 +169,7 @@ export async function runBackfill<P extends DomainPayload>(
     const result = await backfillDomain(domain, args, {
       pg,
       store: exists ? store : { ...bind(store), ...empty },
-      embedder: args.dryRun ? null : Embedder.fromConfig('low'),
+      embedder,
       rejected,
     });
     logger.info(result, `${log}: done`);
