@@ -1,16 +1,19 @@
 /**
- * The image sets for the minor-present head: an eval set of moderator minor rulings and a training set of
- * the ingestion scan's own minor calls. Reads a replica in one REPEATABLE READ READ ONLY transaction and
- * writes local files only. No user id is written: owners are used in memory to keep the sets owner-disjoint.
+ * The image sets for the minor-present heads. Moderator minor rulings are split by owner, seeded: 20% of owners
+ * are `eval`, the rest are `train`, whose negatives are the mod-cleared rulings plus a seeded sample of scanner
+ * negatives, capped at 4x the positives. `train_scan` is the ingestion scan's own minor calls (the scan head).
+ * Reads a replica in one REPEATABLE READ READ ONLY transaction and writes local files only. No user id is
+ * written: owners are used in memory to keep eval owner-disjoint from both training sets.
  *
  *   DATABASE_URL=<replica> CLICKHOUSE_HOST=... CLICKHOUSE_USERNAME=... CLICKHOUSE_PASSWORD=... \
  *   pnpm exec tsx scripts/mod-v3/minor-sets.ts --out <dir>
- *     [--ruled-since 2026-08-15] [--train-days 30] [--statement-timeout-ms 60000]
+ *     [--ruled-since 2026-08-15] [--train-days 30] [--split-seed mod-v3-minor-1] [--statement-timeout-ms 60000]
  *
- * Writes <dir>/sets.csv (imageId, set eval|eval_deleted|train, y 1|0, animeLabel, fold) and <dir>/manifest.json, and prints
- * aggregate counts only, including each exclusion leg's dropped count (0 means no instance to prove it).
+ * Writes <dir>/sets.csv (imageId, set eval|eval_deleted|train|train_scan, y 1|0, animeLabel, negSource mod|scanner)
+ * and <dir>/manifest.json, and prints aggregate counts only, including each exclusion leg's dropped count.
+ * Stops (exit 1) when `train` has fewer than MIN_TRAIN_POSITIVES positives.
  */
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import pg from 'pg';
@@ -121,7 +124,57 @@ export type Row = {
   owner: number | null;
   animeLabel: string | null;
   deleted: boolean;
+  negSource?: 'mod' | 'scanner';
 } & Record<string, unknown>;
+
+export const MIN_TRAIN_POSITIVES = 500;
+const EVAL_OWNER_SHARE = 0.2;
+const MAX_NEG_PER_POS = 4;
+
+/** A reproducible uniform draw in [0, 1) for `key` under `seed`. */
+const draw = (seed: string, key: string) =>
+  createHash('sha256').update(`${seed}\0${key}`).digest().readUInt32BE(0) / 2 ** 32;
+
+/**
+ * Splits present ruled rows by owner into eval and train (no owner on both sides), and fills train's negatives:
+ * mod-cleared rulings first, then scanner negatives from owners not in eval, together at most 4x train's positives.
+ */
+export function splitRuled(ruled: Row[], scanRows: Row[], seed: string) {
+  const ownerKey = (r: Row) => (r.owner === null ? `image:${r.id}` : `owner:${r.owner}`);
+  const isEval = (r: Row) => draw(seed, ownerKey(r)) < EVAL_OWNER_SHARE;
+  const sample = (rows: Row[], n: number, tag: string) =>
+    rows
+      .map((r) => [draw(seed, `${tag}:${r.id}`), r] as const)
+      .sort((a, b) => a[0] - b[0])
+      .slice(0, Math.max(0, n))
+      .map(([, r]) => r);
+
+  const evalRows = ruled.filter(isEval).map((r) => (r.y ? r : { ...r, negSource: 'mod' as const }));
+  const trainRuled = ruled.filter((r) => !isEval(r));
+  const positives = trainRuled.filter((r) => r.y === true);
+  const cap = MAX_NEG_PER_POS * positives.length;
+  const modNeg = sample(
+    trainRuled.filter((r) => r.y === false),
+    cap,
+    'mod'
+  );
+  const evalOwners = new Set(evalRows.map((r) => r.owner).filter((o) => o !== null));
+  const ruledIds = new Set(ruled.map((r) => Number(r.id)));
+  const scanPool = scanRows.filter(
+    (r) =>
+      r.y === false && !ruledIds.has(Number(r.id)) && (r.owner === null || !evalOwners.has(r.owner))
+  );
+  const scanNeg = sample(scanPool, cap - modNeg.length, 'scanner');
+  return {
+    evalRows,
+    evalOwners,
+    train: [
+      ...positives,
+      ...modNeg.map((r) => ({ ...r, negSource: 'mod' as const })),
+      ...scanNeg.map((r) => ({ ...r, negSource: 'scanner' as const })),
+    ],
+  };
+}
 
 /** Image ids any ingestion scan (either model version) marked CSAM, from ClickHouse scanner_label_results. */
 async function scannerCsamHits(ids: number[]) {
@@ -153,8 +206,9 @@ async function scannerCsamHits(ids: number[]) {
 export async function buildSets({
   ruledSince = '2026-08-15',
   trainDays = 30,
+  seed = 'mod-v3-minor-1',
   timeoutMs = 60000,
-}: { ruledSince?: string; trainDays?: number; timeoutMs?: number } = {}) {
+}: { ruledSince?: string; trainDays?: number; seed?: string; timeoutMs?: number } = {}) {
   if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL required');
   if (!Number.isInteger(trainDays) || trainDays < 1) throw new Error('Bad --train-days');
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1) throw new Error('Bad --statement-timeout-ms');
@@ -164,58 +218,64 @@ export async function buildSets({
     application_name: 'mod-v3-minor-sets',
   });
   await db.connect();
-  let evalRows: Row[];
-  let trainRows: Row[];
+  let ruledRows: Row[];
+  let scanRows: Row[];
   try {
     await db.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
     await db.query(`SET LOCAL statement_timeout = ${timeoutMs}`);
-    evalRows = (await db.query(EVAL_SQL, [ruledSince])).rows;
-    trainRows = (await db.query(TRAIN_SQL, [trainDays])).rows;
+    ruledRows = (await db.query(EVAL_SQL, [ruledSince])).rows;
+    scanRows = (await db.query(TRAIN_SQL, [trainDays])).rows;
     await db.query('COMMIT');
   } finally {
     await db.end();
   }
 
-  const scannerCsam = await scannerCsamHits([...evalRows, ...trainRows].map((r) => Number(r.id)));
-  const evalAll = applyExclusions(evalRows, scannerCsam, 'eval');
+  const scannerCsam = await scannerCsamHits([...ruledRows, ...scanRows].map((r) => Number(r.id)));
+  const ruledAll = applyExclusions(ruledRows, scannerCsam, 'ruled');
   // Ruled images with no Image row keep their scan rows: graded for the detector only (eval_deleted).
-  const evalKept = evalAll.filter((r) => !r.deleted);
-  const evalDeleted = evalAll.filter((r) => r.deleted);
-  const evalIds = new Set(evalKept.map((r) => Number(r.id)));
-  const evalOwners = new Set(evalKept.map((r) => r.owner).filter((o) => o !== null));
-  const trainAll = applyExclusions(trainRows, scannerCsam, 'train');
-  const trainNotEvalId = trainAll.filter((r) => !evalIds.has(Number(r.id)));
-  console.log(`train after eval_id: ${ySplit(trainNotEvalId)}`);
-  const trainKept = trainNotEvalId.filter((r) => r.owner === null || !evalOwners.has(r.owner));
-  console.log(`train after eval_owner: ${ySplit(trainKept)}`);
+  const evalDeleted = ruledAll
+    .filter((r) => r.deleted)
+    .map((r) => (r.y ? r : { ...r, negSource: 'mod' as const }));
+  const scanAll = applyExclusions(scanRows, scannerCsam, 'train_scan');
+  console.log(`split seed: ${seed}`);
+  const { evalRows, evalOwners, train } = splitRuled(
+    ruledAll.filter((r) => !r.deleted),
+    scanAll,
+    seed
+  );
+  const evalIds = new Set(evalRows.map((r) => Number(r.id)));
+  const trainScan = scanAll.filter(
+    (r) => !evalIds.has(Number(r.id)) && (r.owner === null || !evalOwners.has(r.owner))
+  );
+  console.log(`train_scan after eval_id and eval_owner: ${ySplit(trainScan)}`);
 
   const count = (rows: Row[], set: string) => {
+    console.log(`${set}: ${ySplit(rows)}`);
     const by = new Map<string, number>();
     for (const r of rows) {
-      const k = `${set} y=${r.y ? 1 : 0} anime=${r.animeLabel ?? '-'}`;
+      const k = `${set} y=${r.y ? 1 : 0} neg=${r.negSource ?? '-'} anime=${r.animeLabel ?? '-'}`;
       by.set(k, (by.get(k) ?? 0) + 1);
     }
     for (const [k, n] of [...by].sort()) console.log(`${k}: ${n}`);
   };
-  count(evalKept, 'eval');
+  count(evalRows, 'eval');
   count(evalDeleted, 'eval_deleted');
-  count(trainKept, 'train');
+  count(train, 'train');
+  count(trainScan, 'train_scan');
+  const trainPositives = train.filter((r) => r.y === true).length;
+  if (trainPositives < MIN_TRAIN_POSITIVES)
+    throw new Error(
+      `train has ${trainPositives} y=1, fewer than ${MIN_TRAIN_POSITIVES}: stopping before any file is written`
+    );
 
-  // Eval cross-validation folds by owner: a per-run salt that is never written, so the fold says nothing about who.
-  const salt = randomBytes(16);
-  const fold = (r: Row) =>
-    createHash('sha256')
-      .update(salt)
-      .update(String(r.owner ?? `image:${r.id}`))
-      .digest()
-      .readUInt32BE(0) % 5;
   const line = (r: Row, set: string) =>
-    `${Number(r.id)},${set},${r.y ? 1 : 0},${r.animeLabel ?? ''},${set === 'eval' ? fold(r) : ''}`;
+    `${Number(r.id)},${set},${r.y ? 1 : 0},${r.animeLabel ?? ''},${r.negSource ?? ''}`;
   return [
-    'imageId,set,y,animeLabel,fold',
-    ...evalKept.map((r) => line(r, 'eval')),
+    'imageId,set,y,animeLabel,negSource',
+    ...evalRows.map((r) => line(r, 'eval')),
     ...evalDeleted.map((r) => line(r, 'eval_deleted')),
-    ...trainKept.map((r) => line(r, 'train')),
+    ...train.map((r) => line(r, 'train')),
+    ...trainScan.map((r) => line(r, 'train_scan')),
   ];
 }
 
@@ -225,6 +285,7 @@ async function main() {
   const lines = await buildSets({
     ruledSince: arg('--ruled-since'),
     trainDays: Number(arg('--train-days', '30')),
+    seed: arg('--split-seed'),
     timeoutMs: Number(arg('--statement-timeout-ms', '60000')),
   });
   mkdirSync(out, { recursive: true });

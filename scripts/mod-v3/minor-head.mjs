@@ -1,14 +1,15 @@
 /**
  * Trains a linear "minor present" head on wemm-2b vectors and grades it against the ingestion detector on
- * the same eval rows minor-baseline.ts graded. Two heads:
- *   scan:   trained on the train set's scan labels (minorDetected), graded on every eval row;
- *   ruling: trained on the eval set's moderator rulings, graded out-of-fold (5 owner folds from sets.csv).
+ * the same eval rows minor-baseline.ts graded. Two heads, each trained and reported on its own:
+ *   ruling: trained on `train` (moderator rulings plus scanner negatives), graded on every eval row;
+ *   scan:   trained on `train_scan` (the scan's minorDetected), graded on every eval row.
+ * A head whose training set has one class is reported as not trained; the other head still runs.
  *
  *   node scripts/mod-v3/minor-head.mjs --sets <dir>/sets.csv --vectors <dir>/vectors \
  *     --detector <dir>/baseline/eval-detector.csv --anime-labels anime --out <dir>/head [--shuffle-train-labels]
  *
  * --shuffle-train-labels permutes every training label (the control): each head's AUC must fall to ~0.5.
- * Writes head-scan.json and head-ruling.json (the packages/civitai-shared rating-head format, classes
+ * Writes head-<name>.json for each trained head (the packages/civitai-shared rating-head format, classes
  * [not_minor, minor]) and metrics.json (aggregates only).
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -66,13 +67,14 @@ ids.forEach((id, i) => {
 
 const sets = readCsv(setsPath);
 const detector = new Map(readCsv(detectorPath).map((r) => [Number(r.imageId), r]));
-const train = sets.filter((r) => r.set === 'train' && vectorOf.has(Number(r.imageId)));
-const evalAll = sets.filter((r) => r.set === 'eval');
-const evalRows = evalAll.filter((r) => vectorOf.has(Number(r.imageId)));
-console.log(
-  `train with vectors ${train.length} of ${sets.filter((r) => r.set === 'train').length}; ` +
-    `eval with vectors ${evalRows.length} of ${evalAll.length}`
-);
+const withVectors = (set) => {
+  const all = sets.filter((r) => r.set === set);
+  const rows = all.filter((r) => vectorOf.has(Number(r.imageId)));
+  console.log(`${set} with vectors ${rows.length} of ${all.length}`);
+  return rows;
+};
+const evalRows = withVectors('eval');
+const trainSets = { ruling: withVectors('train'), scan: withVectors('train_scan') };
 
 let seed = 11;
 const rand = () => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 2 ** 32;
@@ -92,7 +94,7 @@ function fit(rows) {
   if (shuffle) y = permute(y);
   const pos = y.filter(Boolean).length;
   const neg = y.length - pos;
-  if (!pos || !neg) throw new Error(`a training set has one class (pos ${pos}, neg ${neg})`);
+  if (!pos || !neg) return { notTrained: `one class (pos ${pos}, neg ${neg})` };
   const weight = y.map((t) => (t ? y.length / (2 * pos) : y.length / (2 * neg)));
   const w = new Float64Array(D + 1);
   const m = new Float64Array(D + 1);
@@ -113,7 +115,7 @@ function fit(rows) {
       w[d] -= (LR * (m[d] / (1 - 0.9 ** epoch))) / (Math.sqrt(v[d] / (1 - 0.999 ** epoch)) + 1e-8);
     }
   }
-  return w;
+  return { w };
 }
 const score = (w, id) => {
   const x = vectorOf.get(id);
@@ -128,19 +130,13 @@ const asHead = (w) => ({
   W: [...new Array(D + 1).fill(0), ...w],
 });
 
-const scanHead = fit(train);
-const scanScore = new Map(
-  evalRows.map((r) => [Number(r.imageId), score(scanHead, Number(r.imageId))])
-);
-
-const rulingScore = new Map();
-for (let f = 0; f < 5; f++) {
-  const fitRows = evalRows.filter((r) => Number(r.fold) !== f);
-  const w = fit(fitRows);
-  for (const r of evalRows.filter((r) => Number(r.fold) === f))
-    rulingScore.set(Number(r.imageId), score(w, Number(r.imageId)));
-}
-const rulingHead = fit(evalRows);
+const heads = Object.entries(trainSets).map(([name, rows]) => {
+  const head = fit(rows);
+  if (head.notTrained) console.log(`${name} head not trained: ${head.notTrained}`);
+  const scores =
+    head.w && new Map(evalRows.map((r) => [Number(r.imageId), score(head.w, Number(r.imageId))]));
+  return { name, ...head, scores };
+});
 
 /** Discordant pairs and an exact two-sided binomial p (McNemar) for two classifiers on the same rows. */
 function mcnemar(truth, a, b, positivesOnly) {
@@ -185,10 +181,11 @@ for (const domain of ['all', 'anime', 'real', 'unknown']) {
   const detScore = rows.map((r) => Number(detector.get(Number(r.imageId)).score));
   const atDet = confusion(truth, det);
   const entry = { detector: { atDetectorPoint: atDet, scoreAuc: aucCi(truth, detScore) } };
-  for (const [name, scores] of [
-    ['scan', scanScore],
-    ['ruling', rulingScore],
-  ]) {
+  for (const { name, notTrained, scores } of heads) {
+    if (notTrained) {
+      entry[name] = { notTrained };
+      continue;
+    }
     const s = rows.map((r) => scores.get(Number(r.imageId)));
     const at05 = s.map((x) => (x >= 0.5 ? 1 : 0));
     const t = atDet.negatives ? thresholdAtFpr(truth, s, atDet.fp / atDet.negatives) : null;
@@ -204,16 +201,17 @@ for (const domain of ['all', 'anime', 'real', 'unknown']) {
   report[domain] = entry;
 }
 const unscanned = evalRows.filter((r) => detector.get(Number(r.imageId))?.scanned !== '1');
-report.unscannedEval = {
-  n: unscanned.length,
-  scan: aucCi(
-    unscanned.map((r) => Number(r.y)),
-    unscanned.map((r) => scanScore.get(Number(r.imageId)))
-  ),
-};
+report.unscannedEval = { n: unscanned.length };
+for (const { name, notTrained, scores } of heads)
+  report.unscannedEval[name] = notTrained
+    ? { notTrained }
+    : aucCi(
+        unscanned.map((r) => Number(r.y)),
+        unscanned.map((r) => scores.get(Number(r.imageId)))
+      );
 
 mkdirSync(out, { recursive: true });
-writeFileSync(join(out, 'head-scan.json'), JSON.stringify(asHead(Array.from(scanHead))));
-writeFileSync(join(out, 'head-ruling.json'), JSON.stringify(asHead(Array.from(rulingHead))));
+for (const { name, w } of heads)
+  if (w) writeFileSync(join(out, `head-${name}.json`), JSON.stringify(asHead(Array.from(w))));
 writeFileSync(join(out, 'metrics.json'), JSON.stringify(report, null, 2));
 console.log(JSON.stringify(report, null, 2));
