@@ -993,16 +993,20 @@ describe('mature charge: Blue first, never Green', () => {
         { air: 'urn:air:other:blob:civitai:blob@safe-1', caption: 'a' },
         { air: 'urn:air:other:blob:civitai:blob@spicy-2', caption: 'b' },
       ];
-      await expect(
-        submitTrainingBatch(
-          client,
-          [
-            { ...baseRun(), items, currencies: ['blue', 'green'] },
-            { ...baseRun(), epochs: 12, items, currencies: ['blue', 'green'] },
-          ],
-          { checkText }
-        )
-      ).rejects.toBeInstanceOf(MatureRepriceError);
+      const err = await submitTrainingBatch(
+        client,
+        [
+          { ...baseRun(), items, currencies: ['blue', 'green'] },
+          { ...baseRun(), epochs: 12, items, currencies: ['blue', 'green'] },
+        ],
+        { checkText }
+      ).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(MatureRepriceError);
+      // So the Data step can mark the image the server counted, whatever its tile said.
+      expect((err as MatureRepriceError).ratings).toEqual({
+        verdicts: {},
+        levels: { [items[0].air]: 'PG', [items[1].air]: 'R' },
+      });
       expect(submitWorkflow.mock.calls.length).toBe(before);
       expect(headBlob).toHaveBeenCalledTimes(2);
       for (const [args] of headBlob.mock.calls) expect(args.query?.workflowId).toBeUndefined();
@@ -2485,6 +2489,47 @@ describe('per-image repeats', () => {
     ]);
   });
 
+  it("stages a repeat under its blob's extension, not the file name's", async () => {
+    submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-jpeg-rep' } });
+    await submitTraining(client, {
+      ...baseRun(),
+      items: [
+        {
+          air: 'urn:air:other:other:orchestrator:blob@K.jpg',
+          caption: '',
+          repeats: 2,
+          ext: 'jpeg',
+        },
+      ],
+    });
+    expect(wireItems().map((i: { path?: string }) => i.path)).toEqual([
+      'repeat_0001_1.jpg',
+      'repeat_0001_2.jpg',
+    ]);
+  });
+
+  it('refuses a file type the orchestrator would refuse, before spending Buzz', async () => {
+    const calls = submitWorkflow.mock.calls.length;
+    const blob = (name: string) => `urn:air:other:other:orchestrator:blob@${name}`;
+    await expect(
+      submitTrainingBatch(
+        client,
+        [
+          {
+            ...baseRun(),
+            items: [
+              { air: blob('a.gif'), caption: '' },
+              { air: blob('b.GIF'), caption: '' },
+              { air: blob('c.png'), caption: '' },
+            ],
+          },
+        ],
+        { checkText }
+      )
+    ).rejects.toThrow("2 files are .gif, which training can't use. Remove them to start.");
+    expect(submitWorkflow.mock.calls.length).toBe(calls);
+  });
+
   it.each([
     [
       'a client-sent path on a plain run',
@@ -2585,12 +2630,59 @@ describe('the size of one Start', () => {
     expect(submitWorkflow.mock.calls.length).toBe(calls);
   });
 
-  it('control: five runs of 2,000 items each are submitted', async () => {
+  it('refuses more items than the orchestrator takes, before spending Buzz', async () => {
+    const calls = submitWorkflow.mock.calls.length;
+    await expect(
+      submitTrainingBatch(client, [{ ...baseRun(), items: items(1001) }], { checkText })
+    ).rejects.toThrow('A dataset can hold at most 1,000 files. Remove 1 to start.');
+    expect(submitWorkflow.mock.calls.length).toBe(calls);
+  });
+
+  it('counts every repeat copy toward the orchestrator limit', async () => {
+    const repeated = items(501).map((item) => ({ ...item, repeats: 2, ext: 'png' }));
+    await expect(
+      submitTrainingBatch(client, [{ ...baseRun(), items: repeated }], { checkText })
+    ).rejects.toThrow(/at most 1,000 files, counting each repeat\. Remove 2 /);
+  });
+
+  it('counts a blob named twice once, as the submit sends it', async () => {
+    const run = { ...baseRun(), items: [...items(1000), ...items(1)] };
+    submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-dup-1000' } });
+    await submitTrainingBatch(client, [run], { checkText });
+    expect(
+      submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input.trainingData.items
+    ).toHaveLength(1000);
+  });
+
+  it('counts both images of an edit pair toward the orchestrator limit', async () => {
+    const pairs = (n: number) =>
+      Array.from({ length: n }, (_, i) => [
+        { air: `blob-start-${i}`, caption: '', path: `control_1/pair_${i}.png` },
+        { air: `blob-result-${i}`, caption: 'add a hat', path: `main/pair_${i}.png` },
+      ]).flat();
+    const editRun = (n: number): TrainingRunInput => ({
+      ...baseRun(),
+      ecosystem: 'flux2klein',
+      modelVariant: '9b',
+      editTraining: true,
+      items: pairs(n),
+    });
+    await expect(submitTrainingBatch(client, [editRun(501)], { checkText })).rejects.toThrow(
+      'An edit dataset can hold at most 500 pairs. Remove 1 to start.'
+    );
+    submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-500-pairs' } });
+    await submitTrainingBatch(client, [editRun(500)], { checkText });
+    expect(
+      submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input.trainingData.items
+    ).toHaveLength(1000);
+  });
+
+  it('control: five runs of 1,000 items each are submitted', async () => {
     submitWorkflow.mockResolvedValue({ data: { id: 'wf-full', cost: { total: 0 } } });
     try {
       const batch = await submitTrainingBatch(
         client,
-        Array.from({ length: 5 }, () => ({ ...baseRun(), items: items(2000) })),
+        Array.from({ length: 5 }, () => ({ ...baseRun(), items: items(1000) })),
         { checkText }
       );
       expect(batch.workflowIds).toHaveLength(5);

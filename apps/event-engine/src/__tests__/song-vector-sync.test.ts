@@ -14,7 +14,7 @@ const SCHEMA = `
     "postId" int, "userId" int DEFAULT 7, "nsfwLevel" int DEFAULT 1,
     "sortAt" timestamp DEFAULT '2026-11-01', ingestion text DEFAULT 'Scanned',
     "tosViolation" boolean DEFAULT false, "blockedFor" text, "needsReview" text,
-    minor boolean DEFAULT false, poi boolean DEFAULT false);
+    minor boolean DEFAULT false, "acceptableMinor" boolean DEFAULT false, poi boolean DEFAULT false);
   CREATE TABLE "Track" ("imageId" int PRIMARY KEY, genre text);
   CREATE TABLE "TrackLyrics" ("imageId" int PRIMARY KEY, text text);
   CREATE TABLE "EntityModeration" ("entityType" text, "entityId" int, status text,

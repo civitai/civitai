@@ -14,7 +14,7 @@ const SCHEMA = `
   CREATE TABLE "Image" (id int PRIMARY KEY, url text, type text, "nsfwLevel" int DEFAULT 1,
     "userId" int DEFAULT 7, "postId" int DEFAULT 1, "sortAt" timestamp DEFAULT '2026-11-01',
     ingestion text DEFAULT 'Scanned', "tosViolation" boolean DEFAULT false, "blockedFor" text,
-    "needsReview" text, minor boolean DEFAULT false, poi boolean DEFAULT false, "sizeKB" int,
+    "needsReview" text, minor boolean DEFAULT false, "acceptableMinor" boolean DEFAULT false, poi boolean DEFAULT false, "sizeKB" int,
     width int, height int, metadata jsonb DEFAULT '{}');
   CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, details jsonb NOT NULL DEFAULT '{}',
     images jsonb NOT NULL DEFAULT '[]');
