@@ -46,6 +46,7 @@ var trpcProcedures = map[string]string{
 	EndpointAsPosts:     Procedure,
 	EndpointModelGetAll: ProcedureModelGetAll,
 	EndpointInfinite:    ProcedureInfinite,
+	EndpointHomeBlock:   ProcedureHomeBlock,
 }
 
 // handBackOff reports whether a request on endpoint that this service does not answer is answered with

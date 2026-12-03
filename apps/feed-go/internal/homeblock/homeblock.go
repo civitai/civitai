@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
@@ -321,6 +322,12 @@ func truthy(v any) bool {
 	return true
 }
 
+// plainString reports whether s is UTF-8 holding neither U+2028 nor U+2029: a string the superjson
+// writer here writes byte for byte as JSON.stringify does.
+func plainString(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsAny(s, "\u2028\u2029")
+}
+
 // errValue is the `home-block-value` fallback.
 func errValue(format string, args ...any) error {
 	return fallback.Newf("home-block-value", format, args...)
@@ -336,10 +343,17 @@ func errValue(format string, args ...any) error {
 //   - a Date with nanoseconds below a millisecond (msgpackr never writes one; JS truncates it), or
 //     outside the years toISOString writes with four digits;
 //   - a msgpack bin (msgpackr reads a Buffer);
-//   - a `__proto__` member: JS assigns it as the prototype in superjson's walk, so it leaves the answer.
+//   - a `__proto__` member: JS assigns it as the prototype in superjson's walk, so it leaves the answer;
+//   - a string or member name that is not UTF-8 (msgpackr's form of a lone surrogate), or that holds
+//     U+2028 or U+2029, which JSON.stringify writes raw and the writer here escapes.
 func wireValue(v any) (any, error) {
 	switch t := v.(type) {
-	case nil, string, bool:
+	case nil, bool:
+		return t, nil
+	case string:
+		if !plainString(t) {
+			return nil, errValue("a string")
+		}
 		return t, nil
 	case float64:
 		if math.IsNaN(t) || math.IsInf(t, 0) || (t == 0 && math.Signbit(t)) {
@@ -356,8 +370,8 @@ func wireValue(v any) (any, error) {
 	case jspack.Obj:
 		out := make(superjson.Object, 0, len(t))
 		for _, kv := range t {
-			if kv.K == "__proto__" {
-				return nil, errValue("a __proto__ member")
+			if kv.K == "__proto__" || !plainString(kv.K) {
+				return nil, errValue("a member name")
 			}
 			w, err := wireValue(kv.V)
 			if err != nil {
