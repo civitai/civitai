@@ -1,8 +1,7 @@
 import { Prisma } from '@prisma/client';
 import * as z from 'zod';
 import { dbRead, dbWrite } from '~/server/db/client';
-import { imageResourcesCache } from '~/server/redis/caches';
-import { createImageResources } from '~/server/services/image.service';
+import { refreshImageResources } from '~/server/services/image.service';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { booleanString } from '~/utils/zod-helpers';
 
@@ -95,15 +94,9 @@ export default WebhookEndpoint(async (req, res) => {
       for (const modelVersionId of stale)
         if (samples.length < 25) samples.push({ imageId, modelVersionId });
 
-      if (!params.dryRun) {
-        await dbWrite.imageResourceNew.deleteMany({
-          where: { imageId, modelVersionId: { in: stale }, detected: true },
-        });
-        // Rewrites meta.unmatchedResources too, which is what the post editor reads for its
-        // "could not be matched" list -- without it the warning keeps naming the removed model.
-        await createImageResources({ imageId });
-        await imageResourcesCache.refresh(imageId);
-      }
+      // Also rewrites meta.unmatchedResources, which the post editor's "could not be matched"
+      // list reads -- without it the warning keeps naming the removed model.
+      if (!params.dryRun) await refreshImageResources(imageId);
     }
 
     cursor = batch[batch.length - 1].imageId + 1;
