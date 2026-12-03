@@ -578,12 +578,25 @@ const recordSubmitFailures = middleware(async ({ next }) => {
 });
 
 /**
- * The account the App Blocks flags are evaluated for, as the author gate reads it: a scoped token
- * withholds moderator status from `ctx.user`, and without it a moderator on `civitai login` reads
- * as having Apps off. Use it only for these flag reads; `ctx.user` stays the viewer.
+ * The App Blocks opt-in bits: outside `Full`, and granted only to a client allowed them
+ * (`civitai login`).
  */
+const APP_BLOCKS_OPT_IN_SCOPES = TokenScope.AppBlocksSubmit | TokenScope.AppBlocksDevTunnel;
+
+/**
+ * The account the blocks router's App Blocks flags are evaluated for. A scoped token withholds
+ * moderator status from `ctx.user`; for a first-party credential (a browser session, a personal
+ * API key, or a token carrying an App Blocks opt-in bit) the flags read the account instead, as
+ * the author gate does. Any other credential reads as `ctx.user`.
+ */
+function flagAccount(ctx: Context & { user: SessionUser }): SessionUser;
+function flagAccount(ctx: Context): SessionUser | undefined;
 function flagAccount(ctx: Context) {
-  return appBlocksAuthorAccount(ctx);
+  const firstParty =
+    ctx.subject == null ||
+    ctx.subject.type === 'apiKey' ||
+    (ctx.tokenScope & APP_BLOCKS_OPT_IN_SCOPES) !== 0n;
+  return firstParty ? appBlocksAuthorAccount(ctx) : ctx.user;
 }
 
 /**
@@ -2864,7 +2877,7 @@ export const blocksRouter = router({
       const { authorizeDevTunnelStart, devTunnelRefusalError } = await import(
         '~/server/services/blocks/dev-tunnel-access.service'
       );
-      const gate = await authorizeDevTunnelStart(flagAccount(ctx) ?? ctx.user, input.blockId);
+      const gate = await authorizeDevTunnelStart(flagAccount(ctx), input.blockId);
       if (!gate.ok) throw devTunnelRefusalError(gate.refusal);
       const { startDevTunnel } = await import('~/server/services/blocks/dev-tunnel.service');
       try {

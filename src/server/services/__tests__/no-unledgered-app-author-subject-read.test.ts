@@ -5,10 +5,10 @@ import { countAll, productionSources, walk } from './source-ratchet.harness';
 /**
  * `ctx.appBlocksAuthorSubject` is the request's account with its moderator flag, which a scoped
  * key or an app token withholds from `ctx.user` (`withModeratorRightsFor`). Read anywhere but the
- * App Blocks author gates and the App Blocks flag reads on author paths, it would hand moderator
- * rights back to that credential. So its readers
- * are a ledger, per file and per occurrence in the syntax tree (comments are not in it): this fails
- * when a read is added or one disappears. Add a reader only for those, and update the ledger here.
+ * App Blocks author gates and the blocks router's App Blocks flag reads, it would hand moderator
+ * rights back to that credential. So its readers are a ledger, per file and per occurrence in the
+ * syntax tree (comments are not in it): this fails when a read is added or one disappears. Add a
+ * reader only for those, and update the ledger here.
  */
 
 const files = productionSources(['src/**/*.{ts,tsx}']);
