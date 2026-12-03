@@ -31,8 +31,8 @@ each is one check, not its shards; skipped on a labelled PR too). `Related unit 
 the PR's changes plus the smoke set (repo-scan names and the tree-scanning tests listed in `scripts/ci/smoke-scanners.txt`); when its step summary says **Deferred to batch** it
 ran the smoke set only (the change was one the import graph cannot follow, or the selection was over
 its cap), and the PR's unit coverage is the next main batch. With the `full-ci` label the PR's own
-run is unchanged (`Related unit tests + smoke (PR)` included; the shards never run in a PR run since
-2026-12): the full run is the dispatched one, once, on the commit the label was added on. Adding the label leaves a
+run is unchanged (`Related unit tests + smoke (PR)` included; the shards never run in a PR run):
+the full run is the dispatched one, once, on the commit the label was added on. Adding the label leaves a
 `Start full CI on label` check; the Lint run it dispatches (and the batch suite runs) is NOT in the PR's
 checks list (`gh pr checks` lists pull_request runs only). Dispatched runs are on the head commit's
 check-runs and in the Actions tab, and that check's summary links them. Adding any other label leaves only a
@@ -63,8 +63,8 @@ and geometry suites) on the branch head straight away, and every main batch suit
 reaches, ready or draft (`.github/workflows/full-ci.yml`). The `Start full CI on label` summary says, per workflow, whether it was
 dispatched and why. Later pushes do not re-run it. The label is a trigger: `full-ci.yml` removes it
 as soon as it has dispatched, so its presence says nothing about a verdict; add it again to ask
-again, for a later commit or after a red (a re-add in the ~15-40 s before the removal is a no-op:
-GitHub fires no `labeled` event for a label already on the PR). **The verdict is the
+again, for a later commit or after a red (a re-add while the dispatch job is still running is a
+no-op: GitHub fires no `labeled` event for a label already on the PR). **The verdict is the
 `full-ci / unit` commit status** the dispatched Lint run posts on the commit it tests (`pending`,
 then `success`, `failure`, or `error` when cancelled), which `gh pr checks` does list; the green
 `Start full CI on label` check only says it dispatched. The dispatched unit and

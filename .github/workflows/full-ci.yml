@@ -14,9 +14,9 @@ name: Full CI on label
 # the dispatch's outcome (`always()`; a failed removal warns and never fails the job). So adding
 # the label is a button: every add starts one full run on the head at that moment, whatever the
 # last run's verdict, and pushes after it get the normal PR run. To test a later commit, or again
-# after a red, add it again. A re-add while the dispatch job is still running (the ~15-40 s
-# before the removal) is a no-op: GitHub fires no `labeled` event for a label the PR already
-# has, so add it again once it is gone. The removal uses GITHUB_TOKEN, whose `unlabeled` event
+# after a red, add it again. A re-add while the dispatch job is still running is a no-op:
+# GitHub fires no `labeled` event for a label the PR already has, so add it again once it is
+# gone. The removal uses GITHUB_TOKEN, whose `unlabeled` event
 # starts no workflow (and no workflow listens for `unlabeled`; full-ci-label.test.ts). It is its
 # own job, holding only `pull-requests: write` and checking out nothing, so the job that runs
 # the PR's own scripts (the dispatch job) never holds PR-write.
@@ -85,10 +85,8 @@ name: Full CI on label
 #
 # ── NO CHECK FOR THE PR'S OWN RUN ─────────────────────────────────────────────────────────────
 #
-# This job used to poll the PR's Lint run on the head commit for expanded `Unit tests (<n>)` jobs
-# and dispatch nothing when it found one (a PR opened WITH the label ran the shards itself). A
-# pull_request run evaluates lint.yml from the PR's merge ref, which carries `main`'s lint.yml, and
-# that never runs the shards on a PR, so the poll could only ever answer "dispatch". Removed.
+# The PR's own Lint run evaluates lint.yml from the PR's merge ref and never runs the shards, so a
+# poll of it for them could only answer "dispatch": this job dispatches without one.
 #
 # When it dispatches Lint on a PR that is not a draft, the PR run on that commit has run (or
 # is running) `Typecheck test files` and `Package unit tests`. So the dispatch passes `skip_passed` and skips

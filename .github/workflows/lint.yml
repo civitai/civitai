@@ -213,19 +213,12 @@ name: Lint
 # any other label overlays the PR's real check results). That dispatch sets `skip_passed`, so
 # it skips the suites the PR run on the same commit passed (the `passed` job).
 #
-# 🔴 THE PR's OWN RUNS NEVER RUN THE UNIT OR COMPONENT SHARDS, LABEL OR NOT (since 2026-12).
-# Until then a PR run carrying the label ran all nine shards on EVERY push until a unit run
-# passed. Measured over 24h of Lint runs (2026-12-01/02: 896 runs, 572 of them pull_request;
-# jobs read for a sample of 43 of those): 15 of the 43 carried the label and ran the shards, at
-# ~1.6 runner-hours each (~1.4 of it the shards) against ~0.3 for an unlabeled PR run. 9 of the
-# 15 were CANCELLED part-way by the author's next push (no verdict, hours spent), 4 were red
-# (in this window `main`'s own batch was red on a unit shard 4 times in 11), which kept the
-# label on and re-ran the shards on the next push, and 2 passed. Scaled to the 572, that is
-# ~270 shard runner-hours a day (~215 net of the `related-tests` runs labelled PRs now get, as
-# re-measured in review), the largest single block of this workflow's. A labelled PR
-# run now runs what an unlabeled one does (`related-tests` included). The label's draft-gate
-# lift on `typecheck-tests` and `packages` is kept, but it now applies only to a PR run whose
-# event payload still carries the label (a PR opened with it), since full-ci.yml removes it.
+# 🔴 THE PR's OWN RUNS NEVER RUN THE UNIT OR COMPONENT SHARDS, LABEL OR NOT. A labelled PR run
+# re-ran all nine shards on every push until a unit run passed, which was this workflow's
+# largest block of runner-hours, so PR runs never run them. A labelled PR run runs what an
+# unlabeled one does (`related-tests` included). The label's draft-gate lift on
+# `typecheck-tests` and `packages` applies only to a PR run whose event payload still carries
+# the label (a PR opened with it), since full-ci.yml removes it.
 #
 # THE LABEL IS A TRIGGER: full-ci.yml removes it as soon as it has dispatched, so each add is
 # one full run on the head at that moment, whatever the last run's verdict. Its presence or
@@ -233,8 +226,8 @@ name: Lint
 # check (it only dispatched). THE VERDICT IS THE `full-ci / unit` COMMIT STATUS the dispatched
 # run posts on that commit (`pending`, then `success` / `failure` / `error`; the
 # `full-ci-status` jobs), which the PR's checks list shows. A re-add while the dispatcher is
-# still running (the ~15-40 s before it removes the label) is a no-op: GitHub fires no `labeled`
-# event for a label the PR already has. Add it again after the label is gone.
+# still running is a no-op: GitHub fires no `labeled` event for a label the PR already has. Add
+# it again after the label is gone.
 #
 # THE TRADE, stated plainly: pushes made AFTER the label was added get no full-suite run of
 # their own. The verdict is for the commit the label was added on; to test a later commit, or
@@ -895,14 +888,14 @@ jobs:
     #
     # ── BURST: AT MOST 3 OF THE 6 SHARDS AT ONCE, EXCEPT IN THE MAIN BATCH ──
     #
-    # Each `full-ci` dispatch (about a hundred a day, 2026-12) used to put six unit shards, three
-    # component shards and the other jobs on the org's concurrent-job limit in one instant, which
-    # queued every other repository's jobs behind them. `max-parallel: 3` halves that burst for
-    # every dispatch but the bot's batch on `main`, whose wall time is the delay before a commit
-    # on `main` gets its unit verdict (the batch contract) and keeps all six. It saves no
-    # runner-minutes: the same shards run, in two waves, so a full-ci run's unit verdict takes
-    # roughly twice as long (two shard durations, ~15-30 min, instead of one). `component`
-    # takes 2 of its 3 the same way. The `max-parallel` value is per run, not across runs.
+    # A dispatch that starts every shard at once puts six unit shards, three component shards and
+    # the other jobs on the org's concurrent-job limit in one instant, queueing every other
+    # repository's jobs behind them. `max-parallel: 3` halves that burst for every dispatch but
+    # the bot's batch on `main`, whose wall time is the delay before a commit on `main` gets its
+    # unit verdict (the batch contract) and keeps all six. It saves no runner-minutes: the same
+    # shards run, in two waves, so a capped run's unit verdict takes roughly two shard durations
+    # instead of one. `component` takes 2 of its 3 the same way. The `max-parallel` value is per
+    # run, not across runs.
     strategy:
       fail-fast: false
       max-parallel: ${{ (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && inputs.only == 'unit' && github.ref == 'refs/heads/main') && 6 || 3 }}
@@ -1884,10 +1877,8 @@ jobs:
       # phone viewport. See `test/geometry-setup.tsx` for what it loads and why it is a separate
       # project from `component`.
       #
-      # It was report-only on pull requests (`continue-on-error` keyed on `pull_request`, plus a
-      # `Report-only results` annotation step). This job no longer runs on a PR, so both clauses
-      # could never fire and were removed (2026-12): on every dispatch and in the batch a red
-      # geometry step reds the job, as it already did there.
+      # Geometry is a blocking verdict wherever it runs: no job-level or suite-step
+      # continue-on-error.
       #
       # Gated on the Chromium install rather than on `component`: it must run after a red
       # component suite, and must not run, and fail a second time, when setup never finished.
@@ -2276,8 +2267,7 @@ jobs:
   # `pending` when it starts, then `success` or `failure` from the unit and component jobs, or
   # `error` when the run was cancelled. A commit status IS listed in the PR's checks. Main-batch
   # and hand dispatches carry no `pr` and post nothing. scripts/ci/full-ci-status.mjs decides the
-  # state; scripts/__tests__/full-ci-label.test.ts pins both jobs. (Same job names, context and
-  # script as the status step first drafted in civitai#11082, which can drop its copy.)
+  # state; scripts/__tests__/full-ci-label.test.ts pins both jobs.
   full-ci-status-pending:
     name: full-ci / unit pending (full-ci dispatch)
     runs-on: ubuntu-latest

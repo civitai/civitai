@@ -26,10 +26,9 @@ import { BATCH_WORKFLOWS, dispatchArgs } from '../ci/unit-batched.mjs';
 // INVARIANT GUARD, not a regression test. It pins the shape of the change that added the label;
 // the behaviour behind that shape was proven on a live throwaway PR when it shipped (see the PR
 // that added this file): another label started only the dispatcher's one skipped check and no
-// Lint or App suites run; `full-ci` dispatched both, with all four unit shards; a later push ran
-// the shards in the PR run; removing the label went back to ESLint only on a draft. (Since
-// 2026-12 a PR run never runs the unit or component shards, labelled or not: the label's
-// dispatch is the one full run. Pinned below.)
+// Lint or App suites run; `full-ci` dispatched both, with all four unit shards. A PR run never
+// runs the unit or component shards, labelled or not: the label's dispatch is the one full run
+// (pinned below).
 //
 // The shape matters because the obvious alternative was built first and was wrong: `labeled` in
 // lint.yml / apps.yml makes EVERY label start a run whose skipped jobs carry the same names as
@@ -144,10 +143,9 @@ describe('the full-ci label', () => {
   );
 
   // lint.yml's batched suites never run on a pull_request event, labelled or not: a labelled PR
-  // run used to run all nine shards on every push until a unit run passed, which was the largest
-  // block of this workflow's runner-hours (lint.yml header). The label's one full run is
+  // run would re-run all nine shards on every push (lint.yml header). The label's one full run is
   // full-ci.yml's dispatch. Both event conjuncts at the top level of the `if`, so neither can sit
-  // inside an `||`, and no clause may read the label (a label clause is how PR runs came back).
+  // inside an `||`, and no clause may read the label (a label clause would bring PR runs back).
   it.each(['unit', 'component', 'component-ledger'])(
     'lint.yml:%s is a batch suite: no push, no pull_request, labelled or not',
     (id) => {
@@ -398,9 +396,9 @@ describe('the full-ci label', () => {
     expect(listeners).toEqual([]);
   });
 
-  // THE LABEL IS A TRIGGER (2026-12): full-ci.yml removes it once it has dispatched, so lint.yml
-  // keeps no label state. The `full-ci-done` job (removal after a passing unit run) is gone; the
-  // `pr` input now only names the PR the `full-ci / unit` status is posted for.
+  // THE LABEL IS A TRIGGER: full-ci.yml removes it once it has dispatched, so lint.yml keeps no
+  // label state: no job edits pull requests or labels, and the `pr` input only names the PR the
+  // `full-ci / unit` status is posted for.
   describe('lint.yml holds no label state', () => {
     const doc = load('lint.yml');
     const inputs = (
@@ -466,10 +464,10 @@ describe('the full-ci label', () => {
   });
 
   // A full-ci dispatch posts `full-ci / unit` on the commit it tests: `pending` at start, the
-  // verdict at the end. It is the PR's only visible full-ci verdict (the label is removed seconds
-  // after the add, and the dispatched run's check-runs are not in the PR's checks). Only a
+  // verdict at the end. It is the PR's only visible full-ci verdict (the label is removed right
+  // after the dispatch, and the dispatched run's check-runs are not in the PR's checks). Only a
   // dispatch carrying `pr` (the main batch never passes it), only `statuses: write`, and SHA/PR
-  // reach the shell through env. Same job names and context as civitai#11082's draft.
+  // reach the shell through env.
   describe('lint.yml, the `full-ci / unit` status', () => {
     const jobs = load('lint.yml').jobs ?? {};
     const pending = jobs['full-ci-status-pending'] ?? {};
@@ -624,7 +622,9 @@ describe('the full-ci label', () => {
 
   // BURST: a dispatched run starts at most half its shards at once, except the bot's batch on
   // `main`, whose wall time is the batch contract. Pinned whole: dropping the batch exemption,
-  // the cap, or widening it to the full matrix each fails here.
+  // the cap, or widening it to the full matrix each fails here. self-hosted-runner-gate.test.ts
+  // evaluates the expression for dispatch contexts; this pin also holds what no case there
+  // isolates (the `event_name` and `inputs.only` conjuncts, and a pull_request context).
   describe('lint.yml, `max-parallel` on the shard matrices', () => {
     const doc = load('lint.yml');
     const BATCH =
@@ -903,8 +903,8 @@ describe('the full-ci label', () => {
     });
 
     // The PR run evaluates lint.yml from the merge ref, so it never runs the shards: a poll of
-    // it for expanded `Unit tests (<n>)` jobs could only ever answer "dispatch". It is gone, with
-    // its classifier script; the checkout fetches only what the step reads.
+    // it for expanded `Unit tests (<n>)` jobs could only ever answer "dispatch". The dispatcher
+    // has no such poll or classifier, and its checkout fetches only what the step reads.
     it("does not poll the PR's own Lint run", () => {
       const steps = jobs[0].steps ?? [];
       const run = steps.map((st) => st.run ?? '').join('\n');

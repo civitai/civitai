@@ -61,8 +61,8 @@ describe('decide', () => {
     });
   });
 
-  // The component suite is not a suite here any more: green component jobs on a PR run (one
-  // from before PR runs stopped running them) must not skip anything in the dispatch.
+  // The component suite is not one of these suites (no PR run runs it): green component jobs on
+  // a PR run must not skip anything in the dispatch.
   it('has no component suite, so a green component run skips nothing', () => {
     expect(Object.keys(SUITES).sort()).toEqual(['packages', 'typecheck_tests']);
     expect(decide([finished(COMPONENT.map((n) => done(n, 'success')))])).toEqual({
