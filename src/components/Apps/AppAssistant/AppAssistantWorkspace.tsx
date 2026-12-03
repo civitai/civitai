@@ -153,6 +153,11 @@ import {
   ForkStatus,
   useAppFork,
 } from '~/components/Apps/AppAssistant/AppAssistantFork';
+import {
+  useAppWork,
+  WorkArrivalCard,
+  WorkStatus,
+} from '~/components/Apps/AppAssistant/AppAssistantWork';
 import { APP_ASSISTANT_DAILY_BUZZ_CAP } from '~/shared/constants/app-assistant.constants';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { FORK_SETUP_MESSAGE } from '~/shared/constants/app-fork.constants';
@@ -309,6 +314,7 @@ export function AppAssistantWorkspace({
   remoteRunner = false,
   userId = null,
   hibernate = false,
+  workOnApp = false,
   allBuildsHref,
 }: {
   canPreview: boolean;
@@ -327,6 +333,11 @@ export function AppAssistantWorkspace({
    * an app's menu, and the assistant's `list_apps` and `wake_app`. Off, none of it is read or shown.
    */
   hibernate?: boolean;
+  /**
+   * "Work on this app" (the `app-blocks-work-on-app` flag): an arrival on `?work=<slug>` opens the
+   * app's team copy (`AppAssistantWork`). Off, `?work=` is ignored.
+   */
+  workOnApp?: boolean;
   /**
    * Where the viewer's full app list lives (the build page's `?view=apps`), for an author. Set, the
    * app switcher always shows and its list ends with an "All builds" link there; it is the only
@@ -561,6 +572,33 @@ export function AppAssistantWorkspace({
   const wakeRef = useRef<(app: string) => Promise<WakeResult>>(() =>
     Promise.reject(new WakeSeedError('Not ready', 'unavailable'))
   );
+
+  // "WORK ON THIS APP" — `?work=<slug>`: the team's copy of the app is opened (started if paused,
+  // woken if asleep) or created with its files, and a fresh one gets a new chat. See
+  // `AppAssistantWork`. `startByHand` is defined further down, so it is reached through a ref.
+  const startPausedRef = useRef<(sandbox: Sandbox) => void>(() => undefined);
+  const work = useAppWork({
+    enabled: workOnApp,
+    sandboxes,
+    hibernate,
+    sleeping: hibernate ? sleepingList.data : undefined,
+    open: (app) => openRef.current(app),
+    startPaused: (sandbox) => startPausedRef.current(sandbox),
+    onOpened: (sandbox, fresh) => {
+      if (fresh) newChatFor.current = sandbox.name;
+      else {
+        // The app's own chat, as a visit's pick of the recent app does.
+        const own = appChatOf(userIdRef.current, sandbox.app);
+        if (own) chatOnReady.current = own;
+        else {
+          chatCheckFor.current = sandbox.app;
+          checkOpenedChat(chatRef.current?.chatId ?? null);
+        }
+      }
+      setActiveName(sandbox.name);
+    },
+  });
+  const dismissWorkArrival = work.dismissArrival;
 
   // On the server runner, a reload (or opening an app) shows no preview until a reply starts one, so
   // the page looks for a live one itself (`probedApp`) and, finding none, offers the runner's Restart
@@ -1326,9 +1364,10 @@ export function AppAssistantWorkspace({
   const paneShown = !!session || (!!previewRestart && noLivePreview);
   const shownTab = paneShown ? tab : 'chat';
   // A visit opens the app worked on last, once, without starting it: starting pauses the running one.
-  // Not on a visit for a fork: the fork opens its own app, and this effect, running in the same
-  // commit with the pre-fork `activeName`, would otherwise open the recent app over it.
-  const forkClaimsActiveApp = fork.claimsActiveApp;
+  // Not on a visit for a fork or "Work on this app": each opens its own app, and this effect,
+  // running in the same commit with the earlier `activeName`, would otherwise open the recent app
+  // over it.
+  const forkClaimsActiveApp = fork.claimsActiveApp || work.claimsActiveApp;
   useEffect(() => {
     if (pickedOnLoad.current || !sandboxes.list.data) return;
     pickedOnLoad.current = true;
@@ -1490,6 +1529,8 @@ export function AppAssistantWorkspace({
       setSlot(null);
       // A message of the user's (or Set up itself) answers the fork's Set up card.
       dismissForkSetup();
+      // And the "Work on this app" card.
+      dismissWorkArrival();
       // A sent submit is told to the reply to this message, and to an edit of it, not after.
       submittedRef.current = heldSubmitAfterSend(submittedRef.current, edit);
       // A new turn: the chat's own asks for a reply after it start afresh.
@@ -1498,7 +1539,7 @@ export function AppAssistantWorkspace({
         keys.forEach((key) => key.endsWith(chat) && keys.delete(key));
       onBeforeSend(text, queue);
     },
-    [endResumeAsk, onBeforeSend, dismissForkSetup]
+    [endResumeAsk, onBeforeSend, dismissForkSetup, dismissWorkArrival]
   );
   const onChatReady = useCallback(() => setChatReady(true), []);
   const onChatOpened = useCallback(
@@ -1551,6 +1592,7 @@ export function AppAssistantWorkspace({
     },
     [startApp]
   );
+  startPausedRef.current = startByHand;
   // Picking a paused app starts it, which pauses the one that runs.
   const selectApp = (sandbox: Sandbox) => {
     if (sandbox.name !== activeName) followChat(sandbox.app, !!active);
@@ -2066,6 +2108,15 @@ export function AppAssistantWorkspace({
         retry={fork.retry}
         retrying={fork.retrying}
       />
+      <WorkStatus
+        creating={work.creating}
+        problem={work.problem}
+        retry={work.retry}
+        retrying={work.retrying}
+      />
+      {work.arrival && active?.app === work.arrival.app && (
+        <WorkArrivalCard arrival={work.arrival} />
+      )}
       {fork.setup && active?.app === fork.setup.app && (
         <ForkSetupCard
           parentName={fork.setup.parentName}
