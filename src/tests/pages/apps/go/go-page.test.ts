@@ -5,7 +5,8 @@ import '~/pages/apps/go/[listingId]';
 /**
  * `/apps/go/<listingId>` — the page half of the off-site visit redirect. The decision lives in
  * `app-listing-visit.service` (its own unit test); this pins what the PAGE does with it:
- * the store page gate runs first, a refusal is a 404, an accepted visit is a 302 (never a
+ * the store page gate runs first (a viewer without store access is sent to Request access or
+ * sign-in, a banned one gets a 404), a refused listing is a 404, an accepted visit is a 302 (never a
  * permanent redirect) to exactly the destination the service returned, and the request's own
  * query string is handed to the service untouched rather than used to build a destination.
  */
@@ -31,12 +32,15 @@ vi.mock('~/server/utils/app-visit-rate-limit', () => ({
 
 const STORE_ON = { appBlocks: true, appListings: true, canViewNsfw: false };
 
-function args(over: { features?: any; query?: Record<string, unknown> } = {}) {
+function args(
+  over: { features?: any; query?: Record<string, unknown>; user?: Record<string, unknown> } = {}
+) {
   return {
     features: over.features ?? STORE_ON,
-    session: null,
+    session: over.user ? { user: over.user } : null,
     isClient: false,
     ctx: {
+      resolvedUrl: '/apps/go/apl_1?src=store_card',
       params: { listingId: 'apl_1' },
       query: over.query ?? { src: 'store_card' },
       req: { headers: { host: 'civitai.com' } },
@@ -99,12 +103,29 @@ describe('/apps/go/<listingId> page', () => {
     expect(await capturedResolver.fn!(args())).toEqual({ notFound: true });
   });
 
-  it('404s before any lookup when the viewer has no store access', async () => {
-    const result = await capturedResolver.fn!(
-      args({ features: { appBlocks: false, appListings: false } })
-    );
-    expect(result).toEqual({ notFound: true });
+  it('🔴 no store access: Request access (signed in), sign-in (signed out), 404 (banned), before any lookup', async () => {
+    const features = { appBlocks: false, appListings: false };
+    expect(await capturedResolver.fn!(args({ features, user: { id: 7 } }))).toEqual({
+      redirect: {
+        destination:
+          '/apps/build?request-access=1&returnTo=%2Fapps%2Fgo%2Fapl_1%3Fsrc%3Dstore_card',
+        permanent: false,
+      },
+    });
+    expect(await capturedResolver.fn!(args({ features }))).toEqual({
+      redirect: {
+        destination:
+          '/login?returnUrl=%2Fapps%2Fgo%2Fapl_1%3Fsrc%3Dstore_card&reason=perform-action',
+        permanent: false,
+      },
+    });
+    expect(
+      await capturedResolver.fn!(
+        args({ features, user: { id: 9, bannedAt: new Date('2026-09-01T00:00:00Z') } })
+      )
+    ).toEqual({ notFound: true });
     expect(mockResolveVisit).not.toHaveBeenCalled();
+    expect(mockRateLimit).not.toHaveBeenCalled();
   });
 
   it('429s an actor over the per-minute limit, before any listing lookup', async () => {

@@ -939,6 +939,9 @@ func run(log *slog.Logger) error {
 	if err := mc.ValidateImagesOAuthKey(keyMissFillOn(cfg)); err != nil {
 		return err
 	}
+	if err := mc.ValidateSearchOAuthKey(keyMissFillOn(cfg)); err != nil {
+		return err
+	}
 	if err := mc.ValidateOwnList(); err != nil {
 		return err
 	}
@@ -1217,6 +1220,9 @@ func run(log *slog.Logger) error {
 		InfiniteServeCredential: cfg.InfiniteServeCredential,
 		// FEED_GO_SEARCH_SERVE_CREDENTIAL: an API key's site search decided here, as the wrapper decides it.
 		SearchServeCredential: sc.ServeCredential,
+		// FEED_GO_SEARCH_SERVE_OAUTH_KEY: site search's keys the app never caches, read from the primary
+		// and decided under REST_SCOPE_ENFORCE (RestScopeEnforce, above).
+		SearchServeOAuthKey: mc.SearchServeOAuthKey,
 		// FEED_GO_SEARCH_ANSWER_INVALID: the route's 400 / 404 / 403 to a request it refuses, written here.
 		SearchAnswerInvalid: sc.AnswerInvalid,
 		// FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION: the backend's 4xx passed through as Node passes it.
@@ -1452,7 +1458,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_SEARCH_ANSWER_BODY_PARSER", sc.AnswerBodyParser,
 		"FEED_GO_SEARCH_STRIP_UNKNOWN_KEYS", sc.StripUnknownKeys,
 		"FEED_GO_SEARCH_ANSWER_BANNED", sc.AnswerBanned,
-		"FEED_GO_SEARCH_SERVE_CREDENTIAL", sc.ServeCredential)
+		"FEED_GO_SEARCH_SERVE_CREDENTIAL", sc.ServeCredential,
+		"FEED_GO_SEARCH_SERVE_OAUTH_KEY", mc.SearchServeOAuthKey, "REST_SCOPE_ENFORCE", mc.RestScopeEnforce)
 	log.Info("public tRPC answers' write format", "TRPC_WRITE_DEVALUE", cfg.WriteDevalue)
 	log.Info("blocked-region requests answered here (451) instead of handed back", "FEED_GO_ANSWER_REGION_BLOCKED", cfg.AnswerRegionBlocked)
 	// pprof only on the internal listener, and only with FEED_GO_PPROF set (default off).

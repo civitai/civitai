@@ -312,6 +312,7 @@ describe('runnerPageTools', () => {
         'capture_app_screenshots',
         'set_app_icon',
         'publish_app_source',
+        'update_listing_text',
         'app_activity',
         'list_apps',
         'wake_app',

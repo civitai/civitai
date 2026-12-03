@@ -1,4 +1,9 @@
-import type { ChatToolCall, ChatToolResult } from '@civitai/components-chat/civitai-chat';
+import type {
+  BeforeSendDetail,
+  ChatToolCall,
+  ChatToolResult,
+  CivitaiChat,
+} from '@civitai/components-chat/civitai-chat';
 import {
   LISTING_FIXES,
   listingProblemCodeOf,
@@ -296,8 +301,12 @@ export interface SubmitCardsDeps {
    * a sent card whose listing still needs something has a button that asks App Assistant to help.
    */
   sent?(receipt: SubmitReceipt, app: string): void;
-  /** Sends {@link LISTING_FOLLOW_UP_MESSAGE} as the user's message. */
-  followUp?(): void;
+  /**
+   * Sends {@link LISTING_FOLLOW_UP_MESSAGE} as the user's message. Resolves whether it went (or
+   * waits to go): `false`, or a rejection, gives the card's button back so the user can press
+   * it again. The chat says why a message did not go itself (`sendAsUser`).
+   */
+  followUp?(): Promise<boolean>;
 }
 
 /** A sent submit the page holds for the next reply, and whether a message has carried it yet. */
@@ -316,6 +325,39 @@ export function heldSubmitAfterSend(held: HeldSubmit | null, edit: boolean): Hel
 export const LISTING_FOLLOW_UP_BUTTON = 'Help me finish the listing';
 export const LISTING_FOLLOW_UP_MESSAGE =
   'I sent my app for review. Help me finish its store listing.';
+
+/** What {@link sendAsUser} needs of the chat: its `send()` and its `before-send` event. */
+export type UserMessageChat = Pick<
+  CivitaiChat,
+  'send' | 'addEventListener' | 'removeEventListener'
+>;
+
+/**
+ * Sends `text` as the user's message, and resolves whether it went (or waits to go).
+ *
+ * The chat's `send()` resolves the same way whether the message went or not: it says nothing
+ * when a reply is running, keeps the message in the box while the chat holds, and toasts a
+ * refused Buzz grant. What tells them apart is its `before-send` event, which fires only for a
+ * message about to go, and which the page may cancel (`preventDefault`) or keep back to send
+ * later (`queue`). So: it went exactly when a `before-send` for these words fired and was not
+ * cancelled. A reply that then fails is the chat's to show and retry; the message itself went.
+ */
+export async function sendAsUser(chat: UserMessageChat | null, text: string): Promise<boolean> {
+  if (!chat) return false;
+  let event: Event | null = null;
+  const listener = (e: Event) => {
+    if ((e as CustomEvent<BeforeSendDetail>).detail?.text === text) event = e;
+  };
+  chat.addEventListener('before-send', listener);
+  try {
+    await chat.send(text);
+  } finally {
+    chat.removeEventListener('before-send', listener);
+  }
+  // Read after `send()` resolved, so every listener (the page's included) has had its say.
+  const seen = event as Event | null;
+  return !!seen && !seen.defaultPrevented;
+}
 
 /** The heading over the recommended listing items on a sent card. */
 export const LISTING_RECOMMENDED_HEADING = 'Recommended for your store listing:';
@@ -401,9 +443,20 @@ export function createSubmitCards({ prepare, send, sent, followUp }: SubmitCards
       help.textContent = LISTING_FOLLOW_UP_BUTTON;
       help.style.cssText = BUTTON_STYLE;
       help.setAttribute('data-testid', 'app-assistant-submit-listing-follow-up');
+      // Disabled while it is sent, and for good once it went: one press, one message. A message
+      // that did not go (the chat was replying or holding, the page kept it back, or the send
+      // threw) gives the button back, so the user can ask again.
       help.addEventListener('click', () => {
+        if (help.disabled) return;
         help.disabled = true;
-        followUp();
+        new Promise<boolean>((resolve) => resolve(followUp())).then(
+          (went) => {
+            if (!went) help.disabled = false;
+          },
+          () => {
+            help.disabled = false;
+          }
+        );
       });
       out.push(help);
     }

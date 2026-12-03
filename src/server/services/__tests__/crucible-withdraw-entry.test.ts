@@ -1,4 +1,3 @@
-import type { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as BuzzService from '~/server/services/buzz.service';
 import type * as CrucibleEntryAccepted from '~/server/services/crucible-entry-accepted';
@@ -7,6 +6,7 @@ import { dbMock, loggingMock } from '~/__tests__/mocks';
 
 const refundMultiAccountTransaction = vi.fn();
 const afterPostsPublish = vi.fn();
+const afterPostsUnpublish = vi.fn();
 const revokeCrucibleEntry = vi.fn();
 
 vi.mock('~/server/services/crucible-entry-accepted', async (importOriginal) => ({
@@ -17,6 +17,7 @@ vi.mock('~/server/services/crucible-entry-accepted', async (importOriginal) => (
 vi.mock('~/server/services/post.service', async (importOriginal) => ({
   ...(await importOriginal<typeof PostService>()),
   afterPostsPublish,
+  afterPostsUnpublish,
 }));
 
 const { syncReviewsOfMovedPosts } = vi.hoisted(() => ({ syncReviewsOfMovedPosts: vi.fn() }));
@@ -55,21 +56,26 @@ beforeEach(() => {
   lockCrucible.mockResolvedValue([{ id: 7 }]);
   updateEntries.mockResolvedValue({ count: 1 });
   afterPostsPublish.mockResolvedValue(undefined);
+  afterPostsUnpublish.mockResolvedValue(undefined);
   dbMock.dbWrite.$queryRaw.mockResolvedValue([{ id: 300, userId: ENTRANT }]);
 });
 
 describe('withdrawCrucibleEntry', () => {
-  it('releases the reviews of only the entry posts it revealed, not ones already public', async () => {
-    dbMock.dbWrite.$queryRaw.mockResolvedValue([
-      { id: 300, userId: ENTRANT, hidden: true },
-      { id: 301, userId: ENTRANT, hidden: false },
-    ]);
-
+  it("returns the entry's scheduled post to the entrant's drafts once the image is detached", async () => {
     await withdraw();
 
-    expect(syncReviewsOfMovedPosts).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ change: 'publish', postIds: [300] })
+    // The SQL itself runs against Postgres in crucible-takedown.sql.behavior.test.ts.
+    const [, imageFilter] = dbMock.dbWrite.$queryRaw.mock.calls[0] as [
+      unknown,
+      { values: unknown[] }
+    ];
+    expect(imageFilter.values).toEqual([70]);
+    expect(updateEntries.mock.invocationCallOrder[0]).toBeLessThan(
+      dbMock.dbWrite.$queryRaw.mock.invocationCallOrder[0]
     );
+    expect(afterPostsUnpublish).toHaveBeenCalledWith([{ postId: 300, userId: ENTRANT }]);
+    expect(afterPostsPublish).not.toHaveBeenCalled();
+    expect(syncReviewsOfMovedPosts).not.toHaveBeenCalled();
   });
 
   it('detaches the image under the crucible row lock, keeping the row and its fee', async () => {
@@ -88,10 +94,6 @@ describe('withdrawCrucibleEntry', () => {
     expect(dbMock.dbWrite.crucibleEntry.delete).not.toHaveBeenCalled();
     expect(refundMultiAccountTransaction).not.toHaveBeenCalled();
     expect(result).toEqual({ entryId: 5, crucibleId: 7 });
-    // The entry's hidden post is published now rather than at the crucible's end.
-    const [, imageFilter] = dbMock.dbWrite.$queryRaw.mock.calls[0] as [unknown, Prisma.Sql];
-    expect(imageFilter.values).toEqual([70]);
-    expect(afterPostsPublish).toHaveBeenCalledWith([{ postId: 300, userId: ENTRANT }]);
     expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
       expect.objectContaining({ name: 'crucible-entry-withdrawn', entryId: 5, imageId: 70 })
     );

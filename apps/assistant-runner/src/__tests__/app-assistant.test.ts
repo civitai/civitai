@@ -163,6 +163,7 @@ describe('App Assistant’s tools on the runner', () => {
       'start_preview',
       'stop_preview',
       'submit_for_review',
+      'update_listing_text',
       'use_open_app',
     ]);
     // The page's prompt, shared: the same rules, and the remote mode's word on the preview.

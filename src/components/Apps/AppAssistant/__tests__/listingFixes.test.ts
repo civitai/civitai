@@ -93,21 +93,23 @@ describe('listing problem → fix ledger', () => {
       'missing-icon': 'tool:set_app_icon',
       'missing-cover': 'tool:generate_app_cover',
       'no-screenshots': 'tool:capture_app_screenshots',
-      'empty-description': 'manifest:description',
-      'empty-tagline': 'manifest:tagline',
-      'empty-category': 'manifest:category',
+      'empty-description': 'tool:update_listing_text',
+      'empty-tagline': 'tool:update_listing_text',
+      'empty-category': 'tool:update_listing_text',
       'blocked-media': 'needs_user',
       'scanning-media': 'wait',
       'hidden-mature-rating': 'needs_user',
       'sfw-slot-mature': 'needs_user',
       'no-source-repo': 'tool:publish_app_source',
-      'no-issue-tracker': 'manifest:bugs',
+      'no-issue-tracker': 'tool:update_listing_text',
     });
     expect(GENERATE_APP_COVER).toBe('generate_app_cover');
-    // A needs_user fix says where the user goes; a manifest fix says how it reaches the listing.
+    // A needs_user fix says where the user goes; a manifest key (set directly, or through
+    // update_listing_text's card) says how it reaches the listing.
     for (const fix of Object.values(LISTING_FIXES)) {
       if (fix.by === 'needs_user') expect(fix.how).toMatch(/Media tab/);
-      if (fix.by === 'manifest') expect(fix.how).toMatch(/when a version with it is approved/);
+      if (fix.by === 'manifest' || (fix.by === 'tool' && fix.tool === 'update_listing_text'))
+        expect(fix.how).toMatch(/when a version with it is approved/);
     }
   });
 
@@ -186,7 +188,7 @@ describe('the submit receipt the next reply is told', () => {
         'The user submitted my-app 0.2.0 for review (no new submit until it is reviewed). Its store listing still needs:',
         '- missing-cover (blocking) [generate_app_cover]: Offer one with generate_app_cover (price shown; the user’s press pays).',
         '- no-screenshots [capture_app_screenshots]: Offer them with capture_app_screenshots (free; the user picks).',
-        '- empty-tagline [manifest]: Set "tagline" (one short line) in block.manifest.json; the listing gets it when a version with it is approved.',
+        '- empty-tagline [update_listing_text]: Offer a tagline with update_listing_text; the listing gets it when a version with it is approved.',
       ].join('\n')
     );
   });

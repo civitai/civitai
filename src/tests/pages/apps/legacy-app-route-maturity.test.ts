@@ -91,3 +91,58 @@ describe('legacy app route SSR — R/X apps follow the site and the browsing lev
     expect(await run('civitai.red', PG_VIEWER)).toEqual(REDIRECT_TO_SLUG);
   });
 });
+
+/**
+ * A viewer WITHOUT store access is sent to Request access before the id is read, so the answer is
+ * the same for an id with an approved listing and one with none. Until the request-access redirect
+ * this was a 404.
+ */
+describe('legacy app route SSR — no store access', () => {
+  const ANOTHER_ID = 'apb_01HZNOSUCHAPP';
+  function runWithout(user: Record<string, unknown> | null, appBlockId = APP_BLOCK_ID) {
+    if (!capturedResolver.fn) throw new Error('resolver not captured');
+    return capturedResolver.fn({
+      features: { canViewNsfw: true },
+      ctx: {
+        params: { appBlockId },
+        resolvedUrl: `/apps/${appBlockId}`,
+        req: { headers: { host: 'civitai.com' } },
+      },
+      session: user ? { user } : null,
+    });
+  }
+
+  beforeEach(() => {
+    findListing.mockReset();
+    findListing.mockResolvedValue({ slug: SLUG, contentRating: 'pg' });
+  });
+
+  it('🔴 signed in: Request access with returnTo, for a real id and a missing one alike, without a lookup', async () => {
+    expect(await runWithout(PG_VIEWER)).toEqual({
+      redirect: {
+        destination: `/apps/build?request-access=1&returnTo=%2Fapps%2F${APP_BLOCK_ID}`,
+        permanent: false,
+      },
+    });
+    findListing.mockResolvedValue(null);
+    expect(await runWithout(PG_VIEWER, ANOTHER_ID)).toEqual({
+      redirect: {
+        destination: `/apps/build?request-access=1&returnTo=%2Fapps%2F${ANOTHER_ID}`,
+        permanent: false,
+      },
+    });
+    expect(findListing).not.toHaveBeenCalled();
+  });
+
+  it('signed out: sign-in, back to the same URL; banned: 404', async () => {
+    expect(await runWithout(null)).toEqual({
+      redirect: {
+        destination: `/login?returnUrl=%2Fapps%2F${APP_BLOCK_ID}&reason=perform-action`,
+        permanent: false,
+      },
+    });
+    expect(await runWithout({ ...PG_VIEWER, bannedAt: new Date('2026-09-01T00:00:00Z') })).toEqual(
+      NOT_FOUND
+    );
+  });
+});

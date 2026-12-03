@@ -89,14 +89,6 @@ export const PRESET_MODEL_CONFIG: Record<string, PresetModelConfig> = {
     sizes: PRESET_MODEL_GRAPH_SIZES.Seedream,
     resolution: '2K',
   },
-  OpenAI2: {
-    engine: 'openai',
-    baseModel: 'OpenAI',
-    ecosystem: 'OpenAI',
-    versionId: 2880272,
-    maxReferenceImages: 7,
-    sizes: PRESET_MODEL_GRAPH_SIZES.OpenAI2,
-  },
   OpenAI25Flare: {
     engine: 'openai',
     baseModel: 'OpenAI',
