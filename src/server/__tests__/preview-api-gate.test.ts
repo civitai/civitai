@@ -405,8 +405,7 @@ const CALL = /\b(getSessionFromBearerToken|getBearerTokenUser)\s*\(/g;
 function scanBearerCallers() {
   const files = globSync('{src,apps,packages,scripts}/**/*.{ts,tsx,js,mjs,cjs,svelte}', {
     cwd: ROOT,
-    exclude: (f) =>
-      /node_modules|\.svelte-kit|(^|[\\/])dist([\\/]|$)/.test(typeof f === 'string' ? f : f.name),
+    exclude: (f: string) => /node_modules|\.svelte-kit|(^|[\\/])dist([\\/]|$)/.test(f),
   })
     .map((f) => f.split(path.sep).join('/'))
     .filter(

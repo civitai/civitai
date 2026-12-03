@@ -68,10 +68,11 @@ describe('resolveAuthGuard', () => {
 describe('preview API gate', () => {
   // The gate's own Flipt answer, so only the exemptions decide.
   const refuse = async () => false;
-  const devDbPreview = {
+  const devDbPreview: NodeJS.ProcessEnv = {
+    NODE_ENV: 'test',
     IS_PREVIEW: 'true',
     DATABASE_ENVIRONMENT: 'non-production',
-  } as NodeJS.ProcessEnv;
+  };
   const session = regular as Parameters<typeof isPreviewApiAllowed>[1];
   const opts = (checkAccess = refuse, env: NodeJS.ProcessEnv = devDbPreview) => ({
     env,
@@ -129,7 +130,7 @@ describe('preview API gate', () => {
   ];
 
   it.each(envs)('IS_PREVIEW=%s DATABASE_ENVIRONMENT=%s: gated=%s', async (p, d, gated) => {
-    const env = { IS_PREVIEW: p, DATABASE_ENVIRONMENT: d } as NodeJS.ProcessEnv;
+    const env: NodeJS.ProcessEnv = { NODE_ENV: 'test', IS_PREVIEW: p, DATABASE_ENVIRONMENT: d };
     expect(isDevDatabasePreview(env)).toBe(gated);
     expect(await isPreviewApiAllowed('/api/v1/me', anon, opts(refuse, env))).toBe(!gated);
     expect(await isPreviewApiAllowed('/api/v1/me', session, opts(refuse, env))).toBe(!gated);
