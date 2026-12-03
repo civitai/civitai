@@ -17,7 +17,7 @@
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
   import { LINK_CLASS } from '$lib/format';
   import { page } from '$app/state';
-  import { NOT_AVAILABLE, browseSchema, type LabScore } from '$lib/v3-lab';
+  import { NOT_AVAILABLE, browseSchema, type LabRunView } from '$lib/v3-lab';
   import Agreement from './Agreement.svelte';
   import BrowseFilters from './BrowseFilters.svelte';
   import Daily from './Daily.svelte';
@@ -44,33 +44,15 @@
 
   // Held here, not read from `form`: SvelteKit clears `form` on any navigation, and changing a browse
   // filter must not throw away a run that already counted against the limits.
-  type LastRun = {
-    headSha: string | null;
-    scores: LabScore[];
-    classes: string[];
-    refused: number[];
-    stopped: boolean;
-    rejected: boolean;
-    contextFailed: boolean;
-  };
-  let lastRun = $state<LastRun | null>(null);
+  let lastRun = $state<LabRunView | null>(null);
 
   const runAndKeep: SubmitFunction = () => {
     submitting = true;
     lastRun = null;
     return async ({ result }) => {
       try {
-        if (result.type === 'success' && result.data?.scores) lastRun = result.data as LastRun;
-        else if (result.type === 'failure' && result.data?.refused?.length)
-          lastRun = {
-            headSha: null,
-            scores: [],
-            classes: [],
-            refused: result.data.refused,
-            stopped: false,
-            rejected: false,
-            contextFailed: false,
-          };
+        // A refusal of the whole request carries no per-id list, so only a success sets a run.
+        if (result.type === 'success' && result.data?.scores) lastRun = result.data as LabRunView;
         await applyAction(result);
         await invalidateAll();
       } finally {
@@ -118,7 +100,7 @@
       {:else}could not read{/if}
     </dd>
   </dl>
-  {#if !matched}
+  {#if data.enabled && data.canBrowse && !data.headError && !matched}
     <ErrorAlert message="Scoring is refused until the Lab's head and the producers' head match." />
   {/if}
 

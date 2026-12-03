@@ -3,8 +3,8 @@ import { scoreRatingHead } from '@civitai/shared/rating-head';
 import { env } from '$env/dynamic/private';
 import { dbWrite } from '../db';
 import { getOrchestratorClient, isGoneStatus, isOrchestratorConfigured } from '../orchestrator';
-import type { LabContext, LabScore } from '$lib/v3-lab';
-import { v3AllowedIds } from './allowed';
+import type { LabContext, LabRunView, LabScore } from '$lib/v3-lab';
+import { routedToGeneral } from './v3-route';
 import { readLabContext } from './context';
 import { loadLabHead, producerHeadSha } from './head';
 import {
@@ -39,18 +39,7 @@ export type LabRefusal =
   | ReserveRefusal;
 
 export type RunLabResult =
-  | {
-      ok: true;
-      headSha: string;
-      classes: string[];
-      scores: LabScore[];
-      refused: number[];
-      stopped: boolean;
-      /** The orchestrator refused a submit (a 4xx), which stopped the batch. */
-      rejected: boolean;
-      /** The V1/V2/Knights read failed; the scores stand without it. */
-      contextFailed: boolean;
-    }
+  | ({ ok: true } & LabRunView)
   | { ok: false; reason: LabRefusal; refused: number[] };
 
 /**
@@ -71,7 +60,7 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
   if (producer.kind === 'split') return { ok: false, reason: 'producers-split', refused: [] };
   if (producer.sha !== lab.sha) return { ok: false, reason: 'head-drift', refused: [] };
 
-  const allowed = await v3AllowedIds(imageIds);
+  const allowed = await routedToGeneral(imageIds);
   const images = allowed.size
     ? await dbWrite
         .selectFrom('Image')
@@ -104,13 +93,21 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
   const done = new Set<number>();
   const heldMidBatch = new Set<number>();
   let stopped = false;
-  let rejected = false;
+  let rejectedId: number | null = null;
   for (const run of reserved.runs) {
-    if (!stopped && (Date.now() - started > BATCH_BUDGET_MS || (await isTripped(db))))
-      stopped = true;
-    // 🔴 Re-checked per image, right before its submit: a hold can land while the batch runs.
     const url = urlById.get(run.imageId);
-    const held = !stopped && !!url && !(await v3AllowedIds([run.imageId])).has(run.imageId);
+    let held = false;
+    if (!stopped && url) {
+      try {
+        if (Date.now() - started > BATCH_BUDGET_MS || (await isTripped(db))) stopped = true;
+        // 🔴 Re-checked per image, right before its submit: a hold can land while the batch runs.
+        else held = !(await routedToGeneral([run.imageId])).has(run.imageId);
+      } catch (e) {
+        // Nothing was sent for this run: settle it as not sent, so it is never swept as abandoned.
+        console.error('[v3-lab] pre-submit check failed', { runId: run.id, error: e });
+        stopped = true;
+      }
+    }
     if (held) heldMidBatch.add(run.imageId);
     if (stopped || held || !url) {
       await settleRun(db, run.id, { notSent: held || !url ? 'held' : 'stopped' });
@@ -119,7 +116,7 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
     const { outcome, workflow } = await embedOne(url);
     if (!(await settleRun(db, run.id, outcome)))
       console.error('[v3-lab] run row did not settle', { runId: run.id, outcome });
-    if ('rejected' in outcome) rejected = true;
+    if ('rejected' in outcome) rejectedId = run.imageId;
     if ('unknown' in outcome || 'rejected' in outcome) stopped = true;
     if ('rejected' in outcome) continue;
     done.add(run.imageId);
@@ -129,7 +126,7 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
 
   // And again before anything is shown, for every id the batch did not already refuse: a stopped or
   // failed one gets the refused wording too once it is held.
-  const stillAllowed = await v3AllowedIds(eligible.filter((id) => !heldMidBatch.has(id)));
+  const stillAllowed = await routedToGeneral(eligible.filter((id) => !heldMidBatch.has(id)));
   // The context is optional per row: a failed read must not throw away embeddings already paid for.
   let contextFailed = false;
   const context = await readLabContext(
@@ -156,14 +153,16 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
       });
     } else scores.push({ imageId: id, state: done.has(id) ? 'failed' : 'skipped' });
   }
+  // The batch flags speak only for rows still shown: one tied to an id refused at display would say
+  // that id passed the gate before it was held.
   return {
     ok: true,
     headSha: lab.sha,
     classes: lab.head.classes,
     scores,
     refused: inOrder(),
-    stopped,
-    rejected,
+    stopped: scores.some((s) => s.state === 'skipped'),
+    rejected: rejectedId !== null && !refused.has(rejectedId),
     contextFailed,
   };
 }

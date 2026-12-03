@@ -9,7 +9,5 @@ import { V3_LAB_RUN, browseSchema } from '$lib/v3-lab';
 export const GET: RequestHandler = async ({ url, locals }) => {
   requirePermission(locals, V3_LAB_RUN);
   const filters = parseQueryKeys(url, browseSchema);
-  return json(
-    filters.ref ? await getDisagreements(filters) : { rows: [], more: false, capped: false }
-  );
+  return json(await getDisagreements(filters));
 };

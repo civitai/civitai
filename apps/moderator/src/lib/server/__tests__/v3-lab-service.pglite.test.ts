@@ -57,7 +57,8 @@ vi.mock('../clickhouse', () => ({
       query_params: { limit?: number; offset?: number };
     }) => {
       h.queries.push(query);
-      const list = query.includes('ORDER BY createdAt DESC, subjectId');
+      const list =
+        query.includes('ORDER BY createdAt DESC, subjectId') || query.startsWith('SELECT 1 FROM');
       return {
         json: async () =>
           list
@@ -306,8 +307,37 @@ describe('runLab', () => {
         RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT p_image_id NOT IN (2, ${MINOR}) $$;`);
     };
     const result = await runLab(MODERATOR, [1, 2]);
-    expect(result).toMatchObject({ ok: true, stopped: true, refused: [2] });
+    // `stopped` would say 2 passed the gate before its hold: no shown row was left unsent.
+    expect(result).toMatchObject({ ok: true, stopped: false, refused: [2] });
     expect(result.ok && result.scores.map((s) => s.imageId)).toEqual([1]);
+  });
+
+  it('does not report a rejection whose image is refused at display', async () => {
+    h.nextSubmit = ['REJECT'];
+    h.onSubmit = async () => {
+      await mainPg.exec(`CREATE OR REPLACE FUNCTION label_store.v3_allowed(p_image_id integer)
+        RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT p_image_id NOT IN (1, ${MINOR}) $$;`);
+    };
+    const during = await runLab(MODERATOR, [1]);
+    expect(during).toMatchObject({
+      ok: true,
+      scores: [],
+      refused: [1],
+      rejected: false,
+      stopped: false,
+    });
+  });
+
+  it('settles a run whose pre-submit check failed as not sent, so it never trips the breaker', async () => {
+    // The gate's second call, the per-run check, errors; the first and the final one answer.
+    await mainPg.exec(`CREATE SEQUENCE IF NOT EXISTS gate_calls; SELECT setval('gate_calls', 1, false);
+      CREATE OR REPLACE FUNCTION label_store.v3_route(p_type text, p_id text) RETURNS text
+      LANGUAGE sql VOLATILE AS $$ SELECT CASE WHEN nextval('gate_calls') = 2
+        THEN (p_id || 'x')::int::text ELSE 'general' END $$;`);
+    const result = await runLab(MODERATOR, [1]);
+    expect(h.submits).toHaveLength(0);
+    expect(result).toMatchObject({ ok: true, scores: [{ imageId: 1, state: 'skipped' }] });
+    expect(await auditStatus()).toEqual({ 1: 'submit-failed:not-sent' });
   });
 
   // The refused list keeps paste order: one that a hold caught mid-batch, listed after the rest,
@@ -485,10 +515,28 @@ describe('getDisagreements', () => {
     });
   });
 
-  it('shows nothing while the allow-list routine does not exist', async () => {
+  // Without the gate every row is filtered out; an empty list would read as a clean window.
+  it('fails, rather than shows an empty list, while the gate routine does not exist', async () => {
     await mainPg.exec('DROP FUNCTION label_store.v3_route(text, text)');
     h.listRows = [row('1')];
-    expect((await getDisagreements(filters)).rows).toEqual([]);
+    await expect(getDisagreements(filters)).rejects.toThrow('v3_route');
+  });
+
+  it('leaves out a subject id past int4 instead of failing the page', async () => {
+    h.listRows = [row('9999999999'), row('1')];
+    expect((await getDisagreements(filters)).rows.map((r) => r.imageId)).toEqual([1]);
+  });
+
+  it('does not call exactly 5000 rows capped', async () => {
+    h.listRows = Array.from({ length: 5000 }, (_, i) => ({
+      ...row('1'),
+      question: `v3.s${i}.rating`,
+    }));
+    expect(await getDisagreements({ ...filters, page: 100 })).toMatchObject({
+      rows: { length: 50 },
+      more: false,
+      capped: false,
+    });
   });
 });
 

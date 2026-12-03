@@ -29,6 +29,22 @@ export type LabScore =
   /** Not submitted: the breaker tripped or the batch stopped partway. */
   | { imageId: number; state: 'skipped' };
 
+/** What one run shows. `stopped` and `rejected` speak only for ids still shown. */
+export type LabRunView = {
+  headSha: string;
+  classes: string[];
+  scores: LabScore[];
+  refused: number[];
+  /** Some shown ids were not submitted because the batch stopped. */
+  stopped: boolean;
+  /** The orchestrator refused a shown id's submit, which stopped the batch. */
+  rejected: boolean;
+  /** The V1/V2/Knights read failed; the scores stand without it. */
+  contextFailed: boolean;
+};
+
+export const EMPTY_DISAGREEMENTS: DisagreementPage = { rows: [], more: false, capped: false };
+
 export const V3_LAB_PATH = '/images/v3-lab';
 /** Running AND browsing: the page path alone reaches neither. */
 export const V3_LAB_RUN = 'image.v3Lab.run';

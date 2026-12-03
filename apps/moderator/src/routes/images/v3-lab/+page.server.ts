@@ -7,7 +7,7 @@ import { getAgreement, getBrowseOptions, getDaily } from '$lib/server/v3-lab/bro
 import { loadLabHead, producerHeadSha } from '$lib/server/v3-lab/head';
 import { labDb, resetBreaker, trippedRuns } from '$lib/server/v3-lab/runs';
 import { labEnabled, runLab, type LabRefusal } from '$lib/server/v3-lab/service';
-import { V3_LAB_LIMITS, V3_LAB_RUN, browseSchema } from '$lib/v3-lab';
+import { V3_LAB_LIMITS, V3_LAB_RUN, browseSchema, type LabRunView } from '$lib/v3-lab';
 
 // Reads only the keys these panels use, so paging the disagreement list (its own endpoint, `./list`)
 // does not rerun them.
@@ -109,15 +109,8 @@ export const actions: Actions = {
         error: REFUSAL[result.reason],
         refused: result.refused,
       });
-    return {
-      headSha: result.headSha,
-      classes: result.classes,
-      scores: result.scores,
-      refused: result.refused,
-      stopped: result.stopped,
-      rejected: result.rejected,
-      contextFailed: result.contextFailed,
-    };
+    const { ok: _ok, ...view } = result;
+    return view satisfies LabRunView;
   }),
 
   resetBreaker: async ({ request, locals }) => {

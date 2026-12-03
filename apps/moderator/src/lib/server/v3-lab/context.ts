@@ -6,7 +6,7 @@ import type { LabContext } from '$lib/v3-lab';
 
 /**
  * V1's level, the mod lock, the V2 shadow axes and the Knights' settled answer for each image.
- * Call only with ids `v3AllowedIds` passed.
+ * Call only with ids `routedToGeneral` passed.
  */
 export async function readLabContext(imageIds: number[]): Promise<Map<number, LabContext>> {
   if (!imageIds.length) return new Map();

@@ -6,10 +6,11 @@ import {
   type Browse,
   type BrowseOptions,
   type DailyRow,
+  EMPTY_DISAGREEMENTS,
   type DisagreementPage,
   type DisagreementRow,
 } from '$lib/v3-lab';
-import { v3AllowedIds } from './allowed';
+import { routedToGeneral, v3RoutePresent } from './v3-route';
 import { V3_TABLE } from './head';
 
 type Query = { query: string; query_params: Record<string, unknown> };
@@ -96,6 +97,9 @@ const MAX_SCAN = 5_000;
 export async function getDisagreements(
   filters: Scoped & Pick<Browse, 'page'>
 ): Promise<DisagreementPage> {
+  if (!filters.ref) return EMPTY_DISAGREEMENTS;
+  // Without the gate every row would be filtered out, and the panel would read as an empty window.
+  if (!(await v3RoutePresent())) throw new Error('label_store.v3_route is not applied');
   const { from, params } = scoped(filters);
   const skip = (filters.page - 1) * PAGE_SIZE;
   const shown: DisagreementRow[] = [];
@@ -120,7 +124,7 @@ export async function getDisagreements(
         createdAt: clickhouseDate(String(r.createdAt)),
       }))
       .filter((r) => Number.isSafeInteger(r.imageId) && r.imageId > 0);
-    const allowed = await v3AllowedIds([...new Set(parsed.map((r) => r.imageId))]);
+    const allowed = await routedToGeneral([...new Set(parsed.map((r) => r.imageId))]);
     for (const r of parsed) {
       const key = `${r.imageId}:${r.question}`;
       if (!allowed.has(r.imageId) || seen.has(key)) continue;
@@ -133,6 +137,11 @@ export async function getDisagreements(
     if (rows.length < CHUNK)
       return { rows: shown.slice(skip, skip + PAGE_SIZE), more: false, capped: false };
   }
-  // Past the cap nothing is reachable: say so rather than let an end of reading pass for an end of list.
-  return { rows: shown.slice(skip, skip + PAGE_SIZE), more: false, capped: true };
+  // Past the cap nothing is reachable: say so, if anything lies past it, rather than let an end of
+  // reading pass for an end of list.
+  const past = await run({
+    query: `SELECT 1 FROM ${from} AND v1Value != '' AND value != v1Value LIMIT 1 OFFSET {offset:UInt32}`,
+    query_params: { ...params, offset: MAX_SCAN },
+  });
+  return { rows: shown.slice(skip, skip + PAGE_SIZE), more: false, capped: past.length > 0 };
 }
