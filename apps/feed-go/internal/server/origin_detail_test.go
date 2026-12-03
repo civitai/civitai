@@ -67,7 +67,7 @@ func TestBearerOriginNamesTheBranch(t *testing.T) {
 	resolver, _ := bearerResolver(t)
 	s := &Server{Resolver: resolver}
 	computes := 0
-	fn := s.bearerOrigin(func(context.Context, *http.Request) (*computed, error) { computes++; return &computed{}, nil })
+	fn := s.bearerOrigin(EndpointAsPosts, func(context.Context, *http.Request) (*computed, error) { computes++; return &computed{}, nil })
 	r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/"+Procedure+"?input=%7B%7D", nil)
 	r.Header.Set("Authorization", "Bearer github:secret") // a download token: no session
 	_, err := fn(context.Background(), r)

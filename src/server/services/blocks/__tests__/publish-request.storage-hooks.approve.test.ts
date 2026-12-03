@@ -98,6 +98,7 @@ vi.mock('~/utils/bundle-s3', () => ({
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as AppDeveloperTermsService from '~/server/services/blocks/app-developer-terms.service';
+import { VERIFIED_REVIEW_BUILD } from './review-build-gate.fixture';
 // Publish paths here run as a developer who accepted the App Developer Terms.
 vi.mock('~/server/services/blocks/app-developer-terms.service', async (importOriginal) => ({
   ...(await importOriginal<typeof AppDeveloperTermsService>()),
@@ -276,6 +277,7 @@ function pendingRequest(args: {
     appBlockId: null,
     fileSummary: { files: args.files, added: [], removed: [], changed: [] },
     deployState: null,
+    ...VERIFIED_REVIEW_BUILD,
   });
 }
 

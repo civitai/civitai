@@ -358,6 +358,9 @@ off: the `input-<key>` / `input-unknown-key` fallback; DESIGN.md §14.2.7). A `n
 the schema) is read as absent only behind `FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR` (default off: the
 `input-unknown-key` fallback), and `withTags` computed only behind
 `FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS` (default off: the `input-withTags` fallback; DESIGN.md §14.2.8).
+The `accept_types` and `deletedUser` keys (outside the schema, sent by a client outside this repo) are
+read as absent only behind `FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS` (default off: the
+`input-unknown-key` fallback; DESIGN.md §14.2.9).
 On the model page's carousel
 (`prioritizedUserIds` with a `modelVersionId`) a version-showcase miss that is a bust's debounce marker
 or a lag-flagged version is decided as the app's lookup decides it (the flagged version on the primary)

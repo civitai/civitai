@@ -24,6 +24,11 @@ import JSZip from 'jszip';
 
 import { NsfwLevel } from '~/server/common/enums';
 import type * as AppDeveloperTermsService from '~/server/services/blocks/app-developer-terms.service';
+import { VERIFIED_REVIEW_BUILD } from './review-build-gate.fixture';
+import {
+  MODERATOR_HIDDEN_PENDING_WHERE,
+  MODERATOR_VISIBLE_PENDING_WHERE,
+} from '~/shared/constants/app-review-build-gate';
 // Publish paths here run as a developer who accepted the App Developer Terms; a test that needs the
 // refusal overrides the stub.
 vi.mock('~/server/services/blocks/app-developer-terms.service', async (importOriginal) => ({
@@ -931,6 +936,112 @@ describe('submitVersion', () => {
     expect(mockDbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
   });
 
+  // THE BUILD GATE: the author's own version whose APP build failed is replaced by a new submit —
+  // but only once the new one has passed every check, right before its create.
+  describe("resubmit over the author's own build-failed version", () => {
+    const failedOwn = {
+      id: 'pubreq_failed',
+      submittedByUserId: 42,
+      fileSummary: {},
+      deployState: 'preview-build-failed',
+      deployDetail: JSON.stringify({ buildFailure: { cause: 'app' } }),
+    };
+    const retired = () =>
+      mockDbWrite.appBlockPublishRequest.updateMany.mock.calls.filter(
+        (c: unknown[]) =>
+          (c[0] as { where?: { id?: string }; data?: { status?: string } }).where?.id ===
+            'pubreq_failed' && (c[0] as { data?: { status?: string } }).data?.status === 'withdrawn'
+      );
+
+    it('replaces it after the checks, before the review repo moves and the request is created', async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue(failedOwn);
+      mockDbWrite.appBlockPublishRequest.updateMany.mockResolvedValue({ count: 1 });
+      const result = await submitVersion({
+        bundleBuffer: await makeValidBundle(),
+        submittedByUserId: 42,
+        submitterIsModerator: false,
+      });
+      expect(result.publishRequestId).toBeDefined();
+      expect(retired()).toHaveLength(1);
+      expect(retired()[0][0]).toMatchObject({
+        where: { id: 'pubreq_failed', status: 'pending', deployState: 'preview-build-failed' },
+      });
+      const retiredAt =
+        mockDbWrite.appBlockPublishRequest.updateMany.mock.invocationCallOrder[
+          mockDbWrite.appBlockPublishRequest.updateMany.mock.calls.indexOf(retired()[0])
+        ];
+      // After the checks, before the review repo is overwritten (and so before the create).
+      expect(retiredAt).toBeLessThan(mockForgejo.commitFiles.mock.invocationCallOrder[0]);
+      expect(retiredAt).toBeLessThan(
+        mockDbWrite.appBlockPublishRequest.create.mock.invocationCallOrder[0]
+      );
+    });
+
+    it('a resubmit refused by a later step leaves the failed version in place', async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue(failedOwn);
+      mockDbWrite.appBlockPublishRequest.updateMany.mockResolvedValue({ count: 1 });
+      mockS3Send.mockRejectedValue(new Error('bundle store unavailable'));
+      await expect(
+        submitVersion({
+          bundleBuffer: await makeValidBundle(),
+          submittedByUserId: 42,
+          submitterIsModerator: false,
+        })
+      ).rejects.toThrow();
+      expect(retired()).toHaveLength(0);
+      expect(mockDbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+    });
+
+    it('still pending but no longer build-failed (a rebuild passed): a conflict, before the review repo moves', async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue(failedOwn);
+      mockDbWrite.appBlockPublishRequest.updateMany.mockResolvedValue({ count: 0 });
+      mockDbWrite.appBlockPublishRequest.findUnique.mockResolvedValue({ status: 'pending' });
+      await expect(
+        submitVersion({
+          bundleBuffer: await makeValidBundle(),
+          submittedByUserId: 42,
+          submitterIsModerator: false,
+        })
+      ).rejects.toThrow(/you already have a pending submission for slug .* \(pubreq_failed\)/);
+      expect(mockDbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+      // The slug's review source still holds the pending version's code.
+      expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
+    });
+
+    it('withdrawn or decided meanwhile: nothing to replace, and the submit goes in', async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue(failedOwn);
+      mockDbWrite.appBlockPublishRequest.updateMany.mockResolvedValue({ count: 0 });
+      mockDbWrite.appBlockPublishRequest.findUnique.mockResolvedValue({ status: 'withdrawn' });
+      const result = await submitVersion({
+        bundleBuffer: await makeValidBundle(),
+        submittedByUserId: 42,
+        submitterIsModerator: false,
+      });
+      expect(result.publishRequestId).toBeDefined();
+      expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledTimes(1);
+    });
+
+    it("CONTROL: another author's build-failed version is not replaced", async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue({
+        ...failedOwn,
+        submittedByUserId: 7,
+      });
+      await expect(
+        submitVersion({
+          bundleBuffer: await makeValidBundle(),
+          submittedByUserId: 42,
+          submitterIsModerator: false,
+        })
+      ).rejects.toThrow(/already has a pending submission from another user/);
+      expect(retired()).toHaveLength(0);
+    });
+  });
+
   // -------------------------------------------------------------------------
   // 🔴 The cross-queue submit guard. `one_pending_per_slug` is partial-unique on
   // `AppBlockPublishRequest` only; while that was the sole re-review surface for an
@@ -1784,7 +1895,33 @@ describe('listPendingRequests', () => {
     // findMany should have been called with orderBy submittedAt asc.
     const arg = mockDbRead.appBlockPublishRequest.findMany.mock.calls[0][0];
     expect(arg.orderBy).toEqual({ submittedAt: 'asc' });
-    expect(arg.where).toEqual({ status: 'pending' });
+    // Pending, AND what the build gate lets moderators see (its own suite pins which rows).
+    expect(arg.where).toEqual({ status: 'pending', ...MODERATOR_VISIBLE_PENDING_WHERE });
+  });
+
+  it("the 'unverified' view lists what the build gate keeps out of the queue", async () => {
+    const { listPendingRequests } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([]);
+    await listPendingRequests({ view: 'unverified' });
+    const arg = mockDbRead.appBlockPublishRequest.findMany.mock.calls[0][0];
+    expect(arg.where).toEqual({ status: 'pending', ...MODERATOR_HIDDEN_PENDING_WHERE });
+  });
+
+  it('each row carries its build gate, from the stored preview columns', async () => {
+    const { listPendingRequests } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
+      row({ id: 'pubreq_live', deployState: 'preview-live', deployDetail: null }),
+      row({ id: 'pubreq_none', deployState: null, deployDetail: null }),
+      row({ id: 'pubreq_old', deployState: 'preview-failed', deployDetail: '{}' }),
+    ]);
+    const result = await listPendingRequests({});
+    expect(result.items.map((r: { id: string; buildGate: string }) => [r.id, r.buildGate])).toEqual(
+      [
+        ['pubreq_live', 'verified'],
+        ['pubreq_none', 'awaiting-build'],
+        ['pubreq_old', 'needs-attention'],
+      ]
+    );
   });
 
   it('paginates using cursor', async () => {
@@ -2096,6 +2233,8 @@ describe('approveRequest', () => {
       bundleKey: 'bundles/sha.zip',
       submittedByUserId: 42,
       appBlockId: null,
+      // The build gate: its review build passed (approveRequest refuses otherwise).
+      ...VERIFIED_REVIEW_BUILD,
       ...over,
     };
   }
@@ -3638,7 +3777,8 @@ describe('approveRequest', () => {
     const approveFixture = async () => {
       // The replica row carries nothing: the gate must read the primary.
       mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
-        pendingRequest({ deployState: null, deployDetail: null })
+        // A verified build, no preview: the boot check's own gate is what these cases exercise.
+        pendingRequest({ deployState: null })
       );
       mockDbRead.appBlock.findFirst.mockResolvedValue(null);
       mockBundleBuffer.current = await makeValidBundle();
@@ -5220,6 +5360,7 @@ describe('approveRequest — provenance trailers and version tag (Forgejo over H
       sourceDirty: false,
       submittedByUserId: 42,
       appBlockId: null,
+      ...VERIFIED_REVIEW_BUILD,
       ...over,
     };
   }

@@ -1,3 +1,4 @@
+import { reviewBuildApproveRefusal } from '~/shared/constants/app-review-build-gate';
 import { Alert, Box, Button, Chip, Group, Stack, Text, Textarea } from '@mantine/core';
 import {
   IconArrowRight,
@@ -194,7 +195,13 @@ export function ReviewActionBar({
     request.previewBootCheck,
     holdOverrideReason
   );
-  const approveGated = splitStateUnknown || floorBlocked || holdBlocked || bootOverrideMissing;
+  // THE BUILD GATE: a pending version whose review build has not passed cannot be approved (the
+  // server refuses it too: `assertReviewBuildVerified`). A payload without the field (an older
+  // server) leaves it to the server.
+  const buildGate = mode === 'pending' ? request.buildGate ?? null : null;
+  const buildBlocked = buildGate != null && buildGate !== 'verified';
+  const approveGated =
+    splitStateUnknown || floorBlocked || holdBlocked || bootOverrideMissing || buildBlocked;
 
   const approveMut = trpc.blocks.approveRequest.useMutation({
     onSuccess: async (result) => {
@@ -378,6 +385,11 @@ export function ReviewActionBar({
         {floorBlocked && (
           <Alert color="orange" variant="light" data-testid="apps-review-approve-floor">
             {listingFloorApproveRefusal(floorMissing)}
+          </Alert>
+        )}
+        {buildBlocked && buildGate && (
+          <Alert color="red" variant="light" data-testid="apps-review-approve-build-gate">
+            {reviewBuildApproveRefusal(buildGate)}
           </Alert>
         )}
         {bootFailed && (

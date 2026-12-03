@@ -203,7 +203,7 @@ describe('Submit for review', () => {
       await expect
         .poll(() => card.querySelector('[role="status"]')?.textContent)
         .toBe(
-          'Submitted Prompt Randomizer 0.1.0 for review. A moderator reviews it before it goes live in the App Store.'
+          'Submitted Prompt Randomizer 0.1.0 for review. It is built first; once the build passes, a moderator reviews it before it goes live in the App Store.'
         );
       expect(fetchImpl).toHaveBeenCalledTimes(1);
       const [url, init] = fetchImpl.mock.calls[0];
@@ -280,7 +280,7 @@ describe('Submit for review', () => {
       await expect
         .poll(() => card.querySelector('[role="status"]')?.textContent)
         .toBe(
-          'Submitted Prompt Randomizer 0.1.0 for review. A moderator reviews it before it goes live in the App Store.'
+          'Submitted Prompt Randomizer 0.1.0 for review. It is built first; once the build passes, a moderator reviews it before it goes live in the App Store.'
         );
       const next = card.querySelector('[data-testid="app-assistant-submit-listing-next-step"]');
       expect(next?.textContent).toBe(nextStep);

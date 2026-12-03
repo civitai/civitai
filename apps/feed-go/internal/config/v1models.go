@@ -158,6 +158,13 @@ type V1Models struct {
 	// (ValidateSearchOAuthKey). Inert without FEED_GO_SEARCH_SERVE_CREDENTIAL (the route then reads no
 	// API key at all).
 	SearchServeOAuthKey bool
+	// SearchServeScopedKey is FEED_GO_SEARCH_SERVE_SCOPED_KEY (default off): on the PUBLIC
+	// `/api/search/*` route only, an API key the principal cache holds that is not a full-scope personal
+	// key (a scoped key, a `System` key, a `User` key holding Full plus another bit) is decided as the
+	// route's wrapper decides it under the app's REST_SCOPE_ENFORCE (server.searchResolve), instead of
+	// handing it back (`bearer-scoped-key`). It needs REST_SCOPE_ENFORCE set (Validate) and adds no
+	// primary read (so no miss fill and no eval-mode override). Inert without FEED_GO_SEARCH_SERVE_CREDENTIAL (the route then reads no API key).
+	SearchServeScopedKey bool
 	// AnswerUnknownKey is FEED_GO_V1_ANSWER_UNKNOWN_KEY (default off): on the PUBLIC `/api/v1/images`,
 	// `/api/v1/models` and `/api/v1/models/[id]` routes, an API key the primary has no ApiKey row for
 	// (FEED_GO_BEARER_KEY_MISS_FILL's read found none) is answered signed out with the credentialed
@@ -373,6 +380,8 @@ func LoadV1Models() V1Models {
 		ImagesServeOAuthKey: boolEnv("FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY", false),
 		// Site search's keys the app never caches, decided under REST_SCOPE_ENFORCE.
 		SearchServeOAuthKey: boolEnv("FEED_GO_SEARCH_SERVE_OAUTH_KEY", false),
+		// Site search's cached keys short of a full-scope personal key, decided under REST_SCOPE_ENFORCE.
+		SearchServeScopedKey: boolEnv("FEED_GO_SEARCH_SERVE_SCOPED_KEY", false),
 		// API keys with no ApiKey row, answered signed out on the three public v1 routes.
 		AnswerUnknownKey:  boolEnv("FEED_GO_V1_ANSWER_UNKNOWN_KEY", false),
 		ParityImages:      boolEnv("FEED_GO_SERVE_PARITY_V1_IMAGES", false),
@@ -537,6 +546,9 @@ func (c V1Models) Validate(bearerAuth bool) error {
 	}
 	if c.SearchServeOAuthKey && !c.RestScopeEnforceSet {
 		return errors.New("FEED_GO_SEARCH_SERVE_OAUTH_KEY is on without REST_SCOPE_ENFORCE: site search answers an OAuth key signed out or as its user as the app's REST_SCOPE_ENFORCE decides it, so set it as the app's pods have it")
+	}
+	if c.SearchServeScopedKey && !c.RestScopeEnforceSet {
+		return errors.New("FEED_GO_SEARCH_SERVE_SCOPED_KEY is on without REST_SCOPE_ENFORCE: site search answers a scoped API key signed out or as its user as the app's REST_SCOPE_ENFORCE decides it, so set it as the app's pods have it")
 	}
 	if c.ImagesServeKeyScope && !c.RestScopeEnforceSet {
 		return errors.New("FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE is on without REST_SCOPE_ENFORCE: a key short of the images route's scope is answered as the app's REST_SCOPE_ENFORCE decides it, so set it as the app's pods have it")

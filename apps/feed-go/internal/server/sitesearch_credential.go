@@ -29,7 +29,8 @@ import (
 //   - any other key (scoped, System, Full plus an opt-in bit) is `bearer-scoped-key`: with no `scope`
 //     a key short of Full is anonymous under REST_SCOPE_ENFORCE=enforce and its user otherwise, and a
 //     non-full key's user reads with no owner or moderator view while still keying the user's rate
-//     window and browsing level. Handed back: REST_SCOPE_ENFORCE is read here only for the keys below;
+//     window and browsing level. Handed back, unless FEED_GO_SEARCH_SERVE_SCOPED_KEY decides it under
+//     REST_SCOPE_ENFORCE (searchResolve);
 //   - every key the resolver cannot decide keeps its own `bearer-*` hand-back (a cache miss, a revoked
 //     or expiring key, a due lastUsedAt write without FEED_GO_BEARER_LAST_USED_WRITE, a system
 //     account's write key, ...); with FEED_GO_BEARER_AUTH off every one is `bearer-token`;
@@ -112,12 +113,17 @@ func (s *Server) searchRegionCredential(r *http.Request) error {
 	return handBack
 }
 
-// searchResolve is the compute's session: the resolver's answer, and on the public route with
-// SearchServeOAuthKey, a key the app never caches (an OAuth client's key, an `Access` token) read from
-// its primary row (auth.ResolveOptions.Uncacheable) and decided as MixedAuthEndpoint and the handler
-// decide it. Such a key is never isFullScopeUserKey, and the route passes no `scope`, so
-// applySessionScope holds it to TokenScope.Full under the app's REST_SCOPE_ENFORCE (session-scope.ts,
-// api-auth-session.ts):
+// searchResolve is the compute's session: the resolver's answer, and on the public route a key short of
+// a full-scope personal key (the `bearer-scoped-key` hand-back carrying the key) decided as
+// MixedAuthEndpoint and the handler decide it, when its switch is on:
+//
+//   - SearchServeOAuthKey: a key the app never caches (an OAuth client's key, an `Access` token), read
+//     from its primary row (auth.ResolveOptions.Uncacheable) and marked Uncacheable;
+//   - SearchServeScopedKey: a key the principal cache holds (a scoped key, a `System` key, a `User`
+//     key holding Full plus another bit).
+//
+// Such a key is never isFullScopeUserKey, and the route passes no `scope`, so applySessionScope holds it
+// to TokenScope.Full under the app's REST_SCOPE_ENFORCE (session-scope.ts, api-auth-session.ts):
 //
 //   - `enforce` and short of Full: the session is null and, `insufficient` defaulting to 'anonymous',
 //     the search runs signed out (nil). Never refused;
@@ -126,19 +132,21 @@ func (s *Server) searchRegionCredential(r *http.Request) error {
 //   - `off` / `report` (a short key only logged): its user as getBearerTokenUser read it.
 //
 // Either user is a key user (keyUser): restOwnerOrModeratorViewer reads no one and restModeratorViewer
-// withholds the moderator flag (sitesearch.Session.KeyUser). A key that stands for no session is
-// already signed out, and every other key keeps its own hand-back: a cached scoped key
-// (`bearer-scoped-key`, not marked Uncacheable), a due lastUsedAt write without
-// FEED_GO_BEARER_LAST_USED_WRITE, an expiring key, and so on. Off, or on a shadow sample (whose
-// credential is redacted before this), the key is `bearer-key-uncacheable` as before.
+// withholds the moderator flag (sitesearch.Session.KeyUser). withholdsModerator's one exception, the
+// system user (-1) on its own keys, never reaches this: the principal read refuses a userId below 1
+// (`bearer-key-cache-shape`). A key that stands for no session is already signed out, and every other
+// key keeps its own hand-back: a due lastUsedAt write without FEED_GO_BEARER_LAST_USED_WRITE, an
+// expiring key, and so on. With its switch off, or on a shadow sample (whose credential is redacted
+// before this), a key never cached is `bearer-key-uncacheable` and a cached one `bearer-scoped-key`.
 func (s *Server) searchResolve(ctx context.Context, r *http.Request, serving bool) (user *auth.SessionUser, keyUser bool, err error) {
-	oauth := serving && s.SearchServeOAuthKey
-	user, err = s.Resolver.ResolveWith(ctx, r, auth.ResolveOptions{Uncacheable: oauth})
-	if err == nil || !oauth {
+	user, err = s.Resolver.ResolveWith(ctx, r, auth.ResolveOptions{Uncacheable: serving && s.SearchServeOAuthKey})
+	if err == nil || !serving {
 		return user, false, err
 	}
 	k, ok := auth.ScopedKeyOf(err)
-	if !ok || !k.Uncacheable || k.User == nil {
+	// A key marked Uncacheable was read only because SearchServeOAuthKey asked for it; a cached one is
+	// decided only with SearchServeScopedKey.
+	if !ok || k.User == nil || (!k.Uncacheable && !s.SearchServeScopedKey) {
 		return nil, false, err
 	}
 	if s.RestScopeEnforce == "enforce" {
