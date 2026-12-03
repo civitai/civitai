@@ -154,7 +154,6 @@ func TestBuildBaseModelPaths(t *testing.T) {
 	}
 }
 
-// Asking for None also takes a model on a non-commercial base, whatever it stores.
 // Every optional filter, each with its bound value in order.
 func TestBuildFilters(t *testing.T) {
 	no, yes := false, true
