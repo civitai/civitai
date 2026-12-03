@@ -224,6 +224,17 @@ const gradeOn = (setRows, gradedHeads) => {
 };
 report.holdout = gradeOn(evalRows, heads);
 report.oof = gradeOn(ruledRows, [oofHead]);
+// Desk: head only, not a comparison. Every present ruled row, scanned or not, so the cleared class clears the floor.
+report.oofHeadOnly = {
+  label: 'head only, not a comparison',
+  n: ruledRows.length,
+  rulingOof: oofNotTrained
+    ? { notTrained: oofNotTrained }
+    : aucCi(
+        ruledRows.map((r) => Number(r.y)),
+        ruledRows.map((r) => oofScores.get(Number(r.imageId)))
+      ),
+};
 const unscanned = evalRows.filter((r) => detector.get(Number(r.imageId))?.scanned !== '1');
 report.unscannedEval = { n: unscanned.length };
 for (const { name, notTrained, scores } of heads)

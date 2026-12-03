@@ -12,7 +12,8 @@
  * Writes <dir>/sets.csv (imageId, set eval|eval_deleted|train|train_scan, y 1|0, animeLabel, negSource mod|scanner,
  * fold 0-4 by owner for eval and train)
  * and <dir>/manifest.json, and prints aggregate counts only, including each exclusion leg's dropped count.
- * Stops (exit 1) when `train` has fewer than MIN_TRAIN_POSITIVES positives.
+ * Stops (exit 1) before writing when `train` has fewer than MIN_TRAIN_POSITIVES positives. minor-baseline's
+ * in-memory mode only grades the detector, so it is not stopped.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -114,6 +115,11 @@ WITH src AS (
   ORDER BY si."imageId", f."flaggedAt" DESC, f.id DESC
 )
 SELECT src.id, src.y, img."userId" AS owner, src."animeLabel", false AS deleted,
+  -- A minor ruling at any date, not only since --ruled-since: such an image is never a scanner negative.
+  EXISTS (
+    SELECT 1 FROM "ModActivity" ma
+    WHERE ma."entityType" = 'image' AND ma."entityId" = src.id AND ma.activity IN ('minor:true', 'minor:false')
+  ) AS "everRuled",
   ${legColumns}
 FROM src JOIN "Image" img ON img.id = src.id
 CROSS JOIN LATERAL (SELECT src.id AS id, img."pHash" AS "pHash") ghost
@@ -163,7 +169,10 @@ export function splitRuled(ruled: Row[], scanRows: Row[], seed: string) {
   const ruledIds = new Set(ruled.map((r) => Number(r.id)));
   const scanPool = scanRows.filter(
     (r) =>
-      r.y === false && !ruledIds.has(Number(r.id)) && (r.owner === null || !evalOwners.has(r.owner))
+      r.y === false &&
+      !ruledIds.has(Number(r.id)) &&
+      r.everRuled !== true &&
+      (r.owner === null || !evalOwners.has(r.owner))
   );
   const scanNeg = sample(scanPool, cap - modNeg.length, 'scanner');
   return {
@@ -263,12 +272,6 @@ export async function buildSets({
   count(evalDeleted, 'eval_deleted');
   count(train, 'train');
   count(trainScan, 'train_scan');
-  const trainPositives = train.filter((r) => r.y === true).length;
-  if (trainPositives < MIN_TRAIN_POSITIVES)
-    throw new Error(
-      `train has ${trainPositives} y=1, fewer than ${MIN_TRAIN_POSITIVES}: stopping before any file is written`
-    );
-
   // Out-of-fold folds by owner over eval and train: a per-run salt that is never written, so a fold says nothing about who.
   const salt = randomBytes(16);
   const fold = (r: Row) =>
@@ -299,6 +302,11 @@ async function main() {
     seed: arg('--split-seed'),
     timeoutMs: Number(arg('--statement-timeout-ms', '60000')),
   });
+  const trainPositives = lines.filter((l) => /^\d+,train,1,/.test(l)).length;
+  if (trainPositives < MIN_TRAIN_POSITIVES)
+    throw new Error(
+      `train has ${trainPositives} y=1, fewer than ${MIN_TRAIN_POSITIVES}: stopping before any file is written`
+    );
   mkdirSync(out, { recursive: true });
   const csvPath = join(out, 'sets.csv');
   writeFileSync(csvPath, lines.join('\n') + '\n');

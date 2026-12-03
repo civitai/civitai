@@ -84,6 +84,11 @@ describe('minor-head.mjs', () => {
     const oof = metrics.oof.all.rulingOof.at05;
     expect(oof.tp + oof.fn + oof.fp + oof.tn).toBe(ruledCount(rows));
     expect(oof).toMatchObject({ tp: 30, fp: 0 });
+    // Desk: a head-only line over every present ruled row, labelled so nobody reads it as a comparison.
+    expect(metrics.oofHeadOnly).toMatchObject({
+      label: 'head only, not a comparison',
+      n: ruledCount(rows),
+    });
   });
 
   it('scores each ruled row with a head that never saw it', () => {

@@ -42,8 +42,20 @@ describe('splitRuled (desk ruling: train labels from mod rulings, owner split)',
     expect(evalRows.filter((r) => !r.y).every((r) => r.negSource === 'mod')).toBe(true);
   });
 
-  it('never samples a ruled image as a scanner negative', () => {
-    expect(train.filter((r) => r.negSource === 'scanner' && r.id === 1)).toEqual([]);
+  it('never samples a ruled image as a scanner negative, whenever it was ruled', () => {
+    // The pool is smaller than the cap, so every eligible scanner row is sampled.
+    const small = Array.from({ length: 20 }, (_, o) => row(o + 1, o, true));
+    const pool = [
+      ...small.map((r) => ({ ...r, y: false })), // ruled since --ruled-since, re-seen by the scan
+      { ...row(500, 900, false), everRuled: true }, // ruled before --ruled-since
+      ...Array.from({ length: 5 }, (_, i) => row(600 + i, 901 + i, false)),
+    ];
+    const t = splitRuled(small, pool, 'test-seed').train;
+    expect(t.filter((r) => r.y).length).toBeGreaterThan(5);
+    expect(t.filter((r) => r.negSource === 'scanner').map((r) => r.id)).toEqual(
+      expect.arrayContaining([600, 601, 602, 603, 604])
+    );
+    expect(t.filter((r) => r.negSource === 'scanner').length).toBe(5);
   });
 
   it('is reproducible under the same seed and moves with another', () => {
