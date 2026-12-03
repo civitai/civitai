@@ -33,7 +33,7 @@ type maskGoldenFile struct {
 	HTML  []map[string]json.RawMessage `json:"html"`
 }
 
-func loadMaskGolden(t *testing.T) (*Data, *maskGoldenFile, map[string]*Filter) {
+func loadMaskGolden(t *testing.T) (*maskGoldenFile, map[string]*Filter) {
 	t.Helper()
 	d, err := Shipped()
 	if err != nil {
@@ -59,13 +59,13 @@ func loadMaskGolden(t *testing.T) (*Data, *maskGoldenFile, map[string]*Filter) {
 		}
 		filters[name] = f
 	}
-	return d, &g, filters
+	return &g, filters
 }
 
 // Every comment-shaped html case answers maskHtml's output under every list configuration, or, only
 // where the golden says so (non-ASCII text under an allow entry outside ASCII), is handed back.
 func TestMaskHTMLGolden(t *testing.T) {
-	_, g, filters := loadMaskGolden(t)
+	g, filters := loadMaskGolden(t)
 	masked, handedBack := 0, 0
 	for i, c := range g.HTML {
 		var input string
@@ -115,7 +115,7 @@ func TestMaskHTMLGolden(t *testing.T) {
 // the managed lists. An input the corpus file stores with a lone surrogate (which encoding/json reads
 // as U+FFFD) is not the text Node cleaned and is skipped; a stored text never holds one.
 func TestCleanCorpusGolden(t *testing.T) {
-	_, g, filters := loadMaskGolden(t)
+	g, filters := loadMaskGolden(t)
 	raw, err := os.ReadFile("../../testdata/golden/" + g.Corpus.File)
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +165,7 @@ func TestCleanCorpusGolden(t *testing.T) {
 // The overlap rule, pinned on its own: TextCensor censors an overlapping match from the previous end
 // on but with its own full matchLength, so the text grows. Node's answer, read off the golden by hand.
 func TestCleanOverlapLengthens(t *testing.T) {
-	_, _, filters := loadMaskGolden(t)
+	_, filters := loadMaskGolden(t)
 	got, err := filters["shipped"].Clean("pornography and porn")
 	if err != nil {
 		t.Fatal(err)

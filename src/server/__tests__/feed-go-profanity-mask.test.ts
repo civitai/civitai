@@ -72,9 +72,8 @@ describe('feed-go profanity mask golden', () => {
   });
 
   it('is written over the Unicode corpus as it stands', () => {
-    const inputs: string[] = JSON.parse(
-      readFileSync(join(GOLDEN_DIR, golden.corpus.file), 'utf8')
-    ).corpus.inputs;
+    const inputs: string[] = JSON.parse(readFileSync(join(GOLDEN_DIR, golden.corpus.file), 'utf8'))
+      .corpus.inputs;
     expect(inputs.length).toBe(golden.corpus.count);
     expect(createHash('sha256').update(JSON.stringify(inputs)).digest('hex')).toBe(
       golden.corpus.sha256
