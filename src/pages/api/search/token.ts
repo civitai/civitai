@@ -28,7 +28,7 @@ export default MixedAuthEndpoint(async function handler(req, res, user) {
   if (requestDomainBrowsingLevelCap({ user, features, req }) !== undefined)
     return res.status(200).json({ token: null });
 
-  const minted = mintSearchToken({
+  const minted = await mintSearchToken({
     id: restOwnerOrModeratorViewer(req, user)?.id,
     isModerator: restModeratorViewer(req, user)?.isModerator,
     browsingLevelCap: null,

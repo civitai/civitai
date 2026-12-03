@@ -282,6 +282,75 @@ describe('POST /api/search/multi-search', () => {
   );
 });
 
+describe('search keys mid-rotation (SEARCH_TOKEN_API_KEY_NEXT)', () => {
+  const query = { queries: [{ indexUid: MODELS_SEARCH_INDEX, q: '' }] };
+  const sentKeys = () =>
+    fetchMock.mock.calls.map(([, init]) => init.headers.Authorization.replace('Bearer ', ''));
+
+  /** The backend accepts only the `known` keys and answers any other with `refusal`. */
+  const backendKnows = (known: string[], refusal = { status: 403, code: 'invalid_api_key' }) =>
+    fetchMock.mockImplementation(async (_url: string, init: { headers: Record<string, string> }) =>
+      known.includes(init.headers.Authorization.replace('Bearer ', ''))
+        ? new Response(JSON.stringify({ results: [{ indexUid: MODELS_SEARCH_INDEX, hits: [] }] }))
+        : new Response(JSON.stringify({ code: refusal.code }), { status: refusal.status })
+    );
+
+  it.each([401, 403])(
+    'a key the backend no longer knows (%i) is resent once with the other key, which then holds',
+    async (refusedStatus) => {
+      const [current, next] = [`route-old-${refusedStatus}`, `route-new-${refusedStatus}`];
+      setEnv({ SEARCH_TOKEN_API_KEY: current, SEARCH_TOKEN_API_KEY_NEXT: next });
+      backendKnows([next], { status: refusedStatus, code: 'invalid_api_key' });
+
+      expect((await post(['multi-search'], query)).status).toBe(200);
+      expect((await post(['multi-search'], query)).status).toBe(200);
+      expect(sentKeys()).toEqual([current, next, next]);
+
+      // A rollback to the old master: the pair goes back the same way.
+      backendKnows([current], { status: refusedStatus, code: 'invalid_api_key' });
+      fetchMock.mockClear();
+      expect((await post(['multi-search'], query)).status).toBe(200);
+      expect((await post(['multi-search'], query)).status).toBe(200);
+      expect(sentKeys()).toEqual([next, current, current]);
+    }
+  );
+
+  it.each([
+    [500, 'internal', 503],
+    [404, 'index_not_found', 404],
+    [403, 'invalid_search_filter', 502],
+    [401, 'missing_authorization_header', 502],
+  ])('a %i %s is not resent', async (upstreamStatus, code, answered) => {
+    setEnv({
+      SEARCH_TOKEN_API_KEY: `route-old-${code}`,
+      SEARCH_TOKEN_API_KEY_NEXT: `route-new-${code}`,
+    });
+    backendKnows([], { status: upstreamStatus, code });
+    expect((await post(['multi-search'], query)).status).toBe(answered);
+    expect(sentKeys()).toEqual([`route-old-${code}`]);
+  });
+
+  it('without a next key, a refused key is not resent', async () => {
+    setEnv({ SEARCH_TOKEN_API_KEY: 'route-only', SEARCH_TOKEN_API_KEY_NEXT: undefined });
+    backendKnows([]);
+    expect((await post(['multi-search'], query)).status).toBe(502);
+    expect(sentKeys()).toEqual(['route-only']);
+  });
+
+  it('a backend that refuses both keys leaves the pair on the current key', async () => {
+    setEnv({ SEARCH_TOKEN_API_KEY: 'route-old-both', SEARCH_TOKEN_API_KEY_NEXT: 'route-new-both' });
+    backendKnows([]);
+    expect((await post(['multi-search'], query)).status).toBe(502);
+    expect((await post(['multi-search'], query)).status).toBe(502);
+    expect(sentKeys()).toEqual([
+      'route-old-both',
+      'route-new-both',
+      'route-old-both',
+      'route-new-both',
+    ]);
+  });
+});
+
 describe('search backend unavailable', () => {
   const query = { queries: [{ indexUid: MODELS_SEARCH_INDEX, q: 'x' }] };
 

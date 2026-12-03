@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { createHmac } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 import {
   ARTICLES_SEARCH_INDEX,
@@ -190,15 +191,15 @@ describe('buildSearchRules: the site content level', () => {
 });
 
 describe('mintSearchToken', () => {
-  it('returns null while no signing key is configured', () => {
+  it('returns null while no signing key is configured', async () => {
     setEnv({ SEARCH_TOKEN_API_KEY: undefined, SEARCH_TOKEN_API_KEY_UID: undefined });
-    expect(mintSearchToken({ id: 42 })).toBeNull();
+    expect(await mintSearchToken({ id: 42 })).toBeNull();
 
     setEnv({ SEARCH_TOKEN_API_KEY: 'parent-key', SEARCH_TOKEN_API_KEY_UID: undefined });
-    expect(mintSearchToken({ id: 42 })).toBeNull();
+    expect(await mintSearchToken({ id: 42 })).toBeNull();
   });
 
-  it('signs the viewer rules with the configured key uid and a one-hour expiry', () => {
+  it('signs the viewer rules with the configured key uid and a one-hour expiry', async () => {
     setEnv({
       SEARCH_TOKEN_API_KEY: 'parent-key',
       SEARCH_TOKEN_API_KEY_UID: PARENT_UID,
@@ -206,13 +207,91 @@ describe('mintSearchToken', () => {
     });
     // Signing refuses an expiry in the past, so the clock has to be the real one.
     const now = Date.now();
-    const minted = mintSearchToken({ id: 42 }, now);
+    const minted = await mintSearchToken({ id: 42 }, now);
 
     expect(minted?.expiresAt).toBe(now + SEARCH_TOKEN_TTL_MS);
     const payload = decodePayload(minted!.token);
     expect(payload.apiKeyUid).toBe(PARENT_UID);
     expect(payload.exp).toBe(Math.floor((now + SEARCH_TOKEN_TTL_MS) / 1000));
     expect(payload.searchRules).toEqual(buildSearchRules({ id: 42 }));
+  });
+});
+
+describe('mintSearchToken while the search keys are rotated', () => {
+  const HOST = 'http://search.test';
+  const signedWith = (token: string, key: string) => {
+    const [header, payload, signature] = token.split('.');
+    return (
+      createHmac('sha256', key).update(`${header}.${payload}`).digest('base64url') === signature
+    );
+  };
+
+  /** The backend: accepts `accepted` keys, refuses any other as unknown. Records each key probed. */
+  function stubBackend(accepted: string[]) {
+    const probed: string[] = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const key = new Headers(init?.headers).get('Authorization')?.replace('Bearer ', '') ?? '';
+      probed.push(key);
+      expect(url).toBe(`${HOST}/indexes/${BROWSER_SEARCH_INDEXES[0]}/search`);
+      expect(JSON.parse(String(init?.body))).toEqual({ limit: 0 });
+      return accepted.includes(key)
+        ? Response.json({ hits: [], estimatedTotalHits: 0 })
+        : Response.json(
+            { message: 'The provided API key is invalid.', code: 'invalid_api_key' },
+            { status: 403 }
+          );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return { fetchMock, probed };
+  }
+
+  const keysEnv = (current: string, next?: string) =>
+    setEnv({
+      SEARCH_TOKEN_API_KEY: current,
+      SEARCH_TOKEN_API_KEY_NEXT: next,
+      SEARCH_TOKEN_API_KEY_UID: PARENT_UID,
+      NEXT_PUBLIC_SEARCH_HOST: HOST,
+      SEARCH_INTERNAL_HOST: undefined,
+    });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('signs with the next key once the probe finds the current one refused', async () => {
+    keysEnv('mint-old-1', 'mint-new-1');
+    const { probed } = stubBackend(['mint-new-1']);
+
+    const minted = await mintSearchToken({ id: 42 });
+    expect(probed).toEqual(['mint-old-1', 'mint-new-1']);
+    expect(signedWith(minted!.token, 'mint-new-1')).toBe(true);
+
+    // The switch holds, and the next mint inside the interval sends no probe.
+    const again = await mintSearchToken({ id: 42 });
+    expect(signedWith(again!.token, 'mint-new-1')).toBe(true);
+    expect(probed).toHaveLength(2);
+  });
+
+  it('keeps the current key while the backend accepts it', async () => {
+    keysEnv('mint-old-2', 'mint-new-2');
+    const { probed } = stubBackend(['mint-old-2', 'mint-new-2']);
+    const minted = await mintSearchToken({ id: 42 });
+    expect(probed).toEqual(['mint-old-2']);
+    expect(signedWith(minted!.token, 'mint-old-2')).toBe(true);
+  });
+
+  it('keeps the current key when the backend refuses both', async () => {
+    keysEnv('mint-old-3', 'mint-new-3');
+    const { probed } = stubBackend([]);
+    const minted = await mintSearchToken({ id: 42 });
+    expect(probed).toEqual(['mint-old-3', 'mint-new-3']);
+    expect(signedWith(minted!.token, 'mint-old-3')).toBe(true);
+  });
+
+  it('without a next key, signs with the one key and probes nothing', async () => {
+    keysEnv('mint-only-4');
+    const { fetchMock } = stubBackend([]);
+    const minted = await mintSearchToken({ id: 42 });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(signedWith(minted!.token, 'mint-only-4')).toBe(true);
   });
 });
 

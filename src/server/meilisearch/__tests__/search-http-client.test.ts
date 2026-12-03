@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { allowConnection } from '~/__tests__/network-guard';
 import * as searchHttpClient from '~/server/meilisearch/search-http-client';
 import * as metrics from '~/server/prom/meili-client.metrics';
+import { SearchKeyPair } from '~/server/meilisearch/search-key-pair';
 
 const { searchClientConfig } = searchHttpClient;
 const { meiliClientBackendCalls } = metrics;
@@ -389,5 +390,105 @@ describe('searchClient without SEARCH_CLIENT_INTERNAL_HOST', () => {
 
     expect(calls.map((c) => c.url)).toEqual([`${PUBLIC}/indexes/models/search`]);
     expect((await meiliClientBackendCalls.get()).values).toEqual([]);
+  });
+});
+
+describe('searchClient while the search keys are rotated (SEARCH_API_KEY_NEXT)', () => {
+  const OLD = 'old-key';
+  const NEW = 'new-key';
+  const sentKeys = () =>
+    calls.map((c) => new Headers(c.init.headers).get('Authorization')?.replace('Bearer ', ''));
+
+  function rotatingClient(keys: SearchKeyPair, internalHost: string | undefined) {
+    return new MeiliSearch(
+      searchClientConfig({
+        host: PUBLIC,
+        internalHost,
+        apiKey: keys.current,
+        keys,
+        timeoutsDisabled: () => false,
+        probe: async () => 'ok',
+      })
+    );
+  }
+
+  /** The backend accepts only the `known` keys and answers any other with `refusal`. */
+  const backendKnows = (known: string[], refusal = { status: 403, code: 'invalid_api_key' }) =>
+    serve(async (_url, init) =>
+      known.includes(new Headers(init.headers).get('Authorization')?.replace('Bearer ', '') ?? '')
+        ? json({ hits: [] })
+        : json({ message: 'refused', code: refusal.code, type: 'auth', link: '' }, refusal.status)
+    );
+
+  describe.each([
+    ['with SEARCH_CLIENT_INTERNAL_HOST', INTERNAL],
+    ['without SEARCH_CLIENT_INTERNAL_HOST', undefined],
+  ])('%s', (_label, internalHost) => {
+    it('a key the backend no longer knows is resent once with the other key, which then holds', async () => {
+      const keys = new SearchKeyPair('test', OLD, NEW);
+      const search = rotatingClient(keys, internalHost);
+      backendKnows([NEW]);
+
+      await expect(search.index('models').search('cat')).resolves.toEqual({ hits: [] });
+      await search.index('models').search('cat');
+      expect(sentKeys()).toEqual([OLD, NEW, NEW]);
+      expect(keys.activeSlot).toBe('next');
+
+      // A rollback to the old master: the pair goes back the same way.
+      backendKnows([OLD]);
+      calls.length = 0;
+      await search.index('models').search('cat');
+      expect(sentKeys()).toEqual([NEW, OLD]);
+      expect(keys.activeSlot).toBe('current');
+    });
+
+    it.each([
+      [500, 'internal'],
+      [404, 'index_not_found'],
+      [403, 'invalid_search_filter'],
+      [401, 'missing_authorization_header'],
+    ])('a %i %s is thrown as it came, not resent', async (status, code) => {
+      const keys = new SearchKeyPair('test', OLD, NEW);
+      backendKnows([], { status, code });
+      await expect(
+        rotatingClient(keys, internalHost).index('models').search('cat')
+      ).rejects.toMatchObject({
+        httpStatus: status,
+        code,
+      });
+      expect(sentKeys()).toEqual([OLD]);
+      expect(keys.activeSlot).toBe('current');
+    });
+
+    it('a backend that refuses both keys leaves the pair on the current key', async () => {
+      const keys = new SearchKeyPair('test', OLD, NEW);
+      backendKnows([]);
+      await expect(
+        rotatingClient(keys, internalHost).index('models').search('cat')
+      ).rejects.toBeInstanceOf(MeiliSearchApiError);
+      expect(sentKeys()).toEqual([OLD, NEW]);
+      expect(keys.activeSlot).toBe('current');
+    });
+  });
+
+  it('without a next key the config is the one-key config, and a refusal is not resent', async () => {
+    const keys = new SearchKeyPair('test', OLD, undefined);
+    expect(
+      searchClientConfig({
+        host: PUBLIC,
+        internalHost: undefined,
+        apiKey: OLD,
+        keys,
+        timeoutsDisabled: () => false,
+      })
+    ).toEqual({ host: PUBLIC, apiKey: OLD });
+
+    backendKnows([]);
+    await expect(
+      rotatingClient(keys, INTERNAL).index('models').search('cat')
+    ).rejects.toMatchObject({
+      httpStatus: 403,
+    });
+    expect(sentKeys()).toEqual([OLD]);
   });
 });

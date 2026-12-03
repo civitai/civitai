@@ -49,7 +49,7 @@ func TestSearchIndexStamper(t *testing.T) {
 				t.Fatal(err)
 			}
 			sc := config.SiteSearch{Host: srv.URL, APIKey: "k-query-3", ParityFacetCounts: tc.facet, MetadataAPIKey: tc.metaKey}
-			st, err := searchIndexStamper(sc, query)
+			st, err := searchIndexStamper(sc, query, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -73,7 +73,7 @@ func TestSearchIndexStamper(t *testing.T) {
 	}
 
 	// No backend configured: no reader, whatever the key.
-	if st, err := searchIndexStamper(config.SiteSearch{ParityFacetCounts: true, MetadataAPIKey: "k-meta-7"}, nil); err != nil || st != nil {
+	if st, err := searchIndexStamper(config.SiteSearch{ParityFacetCounts: true, MetadataAPIKey: "k-meta-7"}, nil, nil); err != nil || st != nil {
 		t.Fatalf("no backend: reader %v, err %v; want none", st, err)
 	}
 }

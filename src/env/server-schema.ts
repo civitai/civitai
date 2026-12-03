@@ -676,6 +676,11 @@ export const serverSchema = z
     // search through /api/search).
     SEARCH_TOKEN_API_KEY: z.string().optional(),
     SEARCH_TOKEN_API_KEY_UID: z.string().optional(),
+    // The values SEARCH_API_KEY and SEARCH_TOKEN_API_KEY take after the backend's master key is
+    // rotated (the uids stay the same). Set, each client uses whichever of the two the backend
+    // accepts (`search-key-pair.ts`). Unset = the one key only.
+    SEARCH_API_KEY_NEXT: z.string().optional(),
+    SEARCH_TOKEN_API_KEY_NEXT: z.string().optional(),
     // Server-only address of the search backend for /api/search's own calls, for a deployment where
     // the server can reach it more directly than the browser-facing NEXT_PUBLIC_SEARCH_HOST. Same
     // backend, same key. Unset = NEXT_PUBLIC_SEARCH_HOST.

@@ -2,6 +2,9 @@ import type { TokenIndexRules } from 'meilisearch';
 import { MeiliSearch } from 'meilisearch';
 import { indexBrowsingLevelClause } from '~/components/Search/search-filters';
 import { env } from '~/env/server';
+import type { SearchKeyProbeResult } from '~/server/meilisearch/search-key-pair';
+import { isInvalidApiKey, searchTokenKeys } from '~/server/meilisearch/search-key-pair';
+import { outboundFetch } from '~/server/utils/fetch-timeout';
 import {
   ARTICLES_SEARCH_INDEX,
   BOUNTIES_SEARCH_INDEX,
@@ -81,15 +84,46 @@ export function buildSearchRules(
   );
 }
 
-/** `null` when no signing key is configured: the browser then searches through `/api/search`. */
-export function mintSearchToken(
+const SEARCH_TOKEN_KEY_PROBE_TIMEOUT_MS = 2_000;
+
+/**
+ * Whether the backend accepts `key`: a `limit: 0` search of the first index tokens grant, which
+ * the signing key must be able to read for its tokens to work at all.
+ */
+export async function probeSearchTokenKey(key: string): Promise<SearchKeyProbeResult> {
+  const host = (env.SEARCH_INTERNAL_HOST ?? env.NEXT_PUBLIC_SEARCH_HOST ?? '').replace(/\/+$/, '');
+  const index = BROWSER_SEARCH_INDEXES[0];
+  if (!host || !index) return 'error';
+  try {
+    const res = await outboundFetch(`${host}/indexes/${encodeURIComponent(index)}/search`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      body: JSON.stringify({ limit: 0 }),
+      timeoutMs: SEARCH_TOKEN_KEY_PROBE_TIMEOUT_MS,
+    });
+    const body = (await res.json().catch(() => undefined)) as { code?: unknown } | undefined;
+    if (res.ok) return 'ok';
+    return isInvalidApiKey(res.status, body?.code) ? 'invalid' : 'error';
+  } catch {
+    return 'error';
+  }
+}
+
+/**
+ * `null` when no signing key is configured: the browser then searches through `/api/search`.
+ * While the keys are rotated (SEARCH_TOKEN_API_KEY_NEXT), the token is signed with the key the
+ * backend accepts, checked at most every 30 s before signing (`SearchKeyPair.verify`).
+ */
+export async function mintSearchToken(
   viewer?: SearchTokenViewer,
   now = Date.now()
-): { token: string; expiresAt: number } | null {
-  const apiKey = env.SEARCH_TOKEN_API_KEY;
+): Promise<{ token: string; expiresAt: number } | null> {
+  const keys = searchTokenKeys();
   const apiKeyUid = env.SEARCH_TOKEN_API_KEY_UID;
-  if (!apiKey || !apiKeyUid || !env.NEXT_PUBLIC_SEARCH_HOST) return null;
+  if (!keys.current || !apiKeyUid || !env.NEXT_PUBLIC_SEARCH_HOST) return null;
 
+  await keys.verify(probeSearchTokenKey);
+  const apiKey = keys.key as string;
   const expiresAt = now + SEARCH_TOKEN_TTL_MS;
   const client = new MeiliSearch({ host: env.NEXT_PUBLIC_SEARCH_HOST, apiKey });
   const token = client.generateTenantToken(apiKeyUid, buildSearchRules(viewer), {

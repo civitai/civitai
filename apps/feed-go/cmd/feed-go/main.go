@@ -905,6 +905,7 @@ func run(log *slog.Logger) error {
 		if err != nil {
 			return err
 		}
+		mcl.SetNextAPIKey(mc.SearchAPIKeyNext, log)
 		// The Node app's circuit settings; a rejected call (circuit open, concurrency cap) is handed
 		// back as `v1-models-query` and counted here.
 		mcl.SetCircuit(mc.CircuitTripThreshold, mc.CircuitWindow, mc.CircuitCooldown)
@@ -1049,11 +1050,12 @@ func run(log *slog.Logger) error {
 		if err != nil {
 			return err
 		}
+		cl.SetNextAPIKey(sc.APIKeyNext, log)
 		searchDeps.Upstream = cl
 		// FEED_GO_SEARCH_PARITY_FACET_COUNTS: the replay's churn check reads each index's updatedAt from
 		// the same backend as the search calls, with FEED_GO_SEARCH_METADATA_API_KEY when set, else the
 		// search calls' own key (searchIndexStamper).
-		stamps, err := searchIndexStamper(sc, cl)
+		stamps, err := searchIndexStamper(sc, cl, log)
 		if err != nil {
 			return err
 		}

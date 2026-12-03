@@ -7,6 +7,7 @@ import { createLogger } from '~/utils/logging';
 import { sleep } from '~/server/utils/errorHandling';
 import type { JobContext } from '~/server/jobs/job';
 import { searchClientConfig } from '~/server/meilisearch/search-http-client';
+import { searchApiKeys } from '~/server/meilisearch/search-key-pair';
 import { fetchTimeoutsDisabled } from '~/server/utils/fetch-timeout';
 import {
   registerCounterWithLabels,
@@ -23,6 +24,7 @@ export const searchClient = shouldConnectToSearch
         host: env.SEARCH_HOST as string,
         internalHost: env.SEARCH_CLIENT_INTERNAL_HOST,
         apiKey: env.SEARCH_API_KEY,
+        keys: searchApiKeys(),
         timeoutsDisabled: fetchTimeoutsDisabled,
       })
     )
