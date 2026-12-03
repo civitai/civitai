@@ -10,7 +10,8 @@ import type { Prisma } from '@prisma/client';
 import type { Workflow } from '@civitai/orchestration-client';
 import { TRPCError } from '@trpc/server';
 import archiver from 'archiver';
-import { PassThrough, pipeline } from 'stream';
+import { PassThrough, pipeline, Readable } from 'stream';
+import type { ReadableStream as NodeReadableStream } from 'stream/web';
 import { env } from '~/env/server';
 import { UploadType } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
@@ -28,21 +29,27 @@ import { isTrainingModerationApproved } from '~/server/services/orchestrator/tra
 import {
   isStudioDatasetPlaceholder,
   studioDatasetVisibility,
+  trainingDataShareRestricted,
 } from '~/server/services/training-data-restricted.service';
-import { submitTrainingDataScanSafe } from '~/server/services/training-data-scan.service';
+import {
+  resolveTrainingDataSource,
+  submitTrainingDataScanSafe,
+} from '~/server/services/training-data-scan.service';
 import { ScanResultCode } from '~/shared/utils/prisma/enums';
 import { bytesToKB } from '~/utils/number-helpers';
 import { getGetUrlByKey, getUploadBucket, getUploadS3Client } from '~/utils/s3-utils';
 import { registerFileLocation } from '~/utils/storage-resolver';
 import { buildUploadKey } from '~/utils/upload-key';
 import { backoffDelay } from '~/utils/backoff';
+import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
 import { studioRunOfVersion } from '~/server/services/orchestrator/training/studio-run-link';
 
 /**
- * A Training Studio run trains on orchestrator blobs, never a zip, so publishing it creates a
- * 0-byte `Training Data` row (see `createDraftModelFromWorkflow`). This turns that row into the
- * run's real dataset: every blob plus a same-named `.txt` caption — the layout the Studio's own
- * dataset download and "Import .zip" use — stored where the in-app trainer stores its zips.
+ * Publishing a run from the Studio creates a 0-byte `Training Data` row (see
+ * `createDraftModelFromWorkflow`). This turns that row into the run's real dataset: for a Studio run,
+ * every blob plus a same-named `.txt` caption — the layout the Studio's own dataset download and
+ * "Import .zip" use — and for an in-app trainer run, a copy of the zip it trained on. Either is stored
+ * where the in-app trainer stores its zips.
  *
  * The blobs live only as long as the workflow does, so this runs soon after publish; a row whose
  * workflow is already gone is marked `unavailable` and keeps its placeholder.
@@ -65,6 +72,8 @@ export type StudioDatasetArchive =
       /** Every item of an approved run is in the zip, each rated: the only zip that can be
        *  shared. */
       complete?: boolean;
+      /** Set when the run trained on an in-app trainer zip: the `Training Data` file copied. */
+      sourceFileId?: number;
       at: string;
     }
   | { status: 'unavailable'; reason: string; at: string };
@@ -332,6 +341,121 @@ async function uploadDatasetZip({
   };
 }
 
+type StoredDataset = Pick<
+  Awaited<ReturnType<typeof uploadDatasetZip>>,
+  'url' | 'bytes' | 'included' | 'captions' | 'nsfwLevel' | 'fullyRated' | 'backend'
+>;
+
+type ClassicDatasetFile = {
+  id: number;
+  url: string;
+  sizeKB: number;
+  /** The source's own version is restricted (`trainingDataShareRestricted`); the new version does
+   *  not carry those flags, so the copy must never be shareable. */
+  restricted: boolean;
+  metadata: {
+    numImages?: unknown;
+    numCaptions?: unknown;
+    nsfwLevel?: unknown;
+    fullyRated?: unknown;
+  };
+};
+
+/**
+ * The in-app trainer's `Training Data` file a run trained on, for a run published through the Studio:
+ * every in-app trainer step names it in `metadata.modelFileId`. Only the owner's own live zip, and
+ * only when it records this run.
+ */
+async function getClassicDatasetFile(
+  workflow: Workflow,
+  workflowId: string,
+  userId: number
+): Promise<ClassicDatasetFile | null> {
+  const steps = (workflow.steps ?? []) as { metadata?: { modelFileId?: unknown } | null }[];
+  const fileId = steps.map((step) => step.metadata?.modelFileId).find(Number.isInteger);
+  if (typeof fileId !== 'number') return null;
+
+  // primary: `metadata` is TOASTed jsonb, which the replica can return empty after an UPDATE.
+  const source = await dbWrite.modelFile.findUnique({
+    where: { id: fileId },
+    select: {
+      id: true,
+      url: true,
+      sizeKB: true,
+      type: true,
+      dataPurged: true,
+      metadata: true,
+      modelVersionId: true,
+      modelVersion: { select: { model: { select: { userId: true } } } },
+    },
+  });
+  const metadata = (source?.metadata ?? {}) as ClassicDatasetFile['metadata'] & {
+    trainingResults?: { workflowId?: unknown };
+  };
+  if (
+    !source ||
+    source.type !== 'Training Data' ||
+    source.sizeKB <= 0 ||
+    source.dataPurged ||
+    source.modelVersion.model.userId !== userId ||
+    metadata.trainingResults?.workflowId !== workflowId
+  )
+    return null;
+  const restricted = await trainingDataShareRestricted(dbWrite, source.modelVersionId);
+  return { id: source.id, url: source.url, sizeKB: source.sizeKB, restricted, metadata };
+}
+
+// With the job's 4-minute work budget, stays inside its 10-minute lock.
+const SOURCE_ZIP_TIMEOUT_MS = 5 * 60 * 1000;
+
+/**
+ * Copies the run's own zip to this version's key rather than pointing both rows at one object: the
+ * delete refcount (`deleteModelFileObject`) would then keep either row's purge from ever removing it.
+ */
+async function copyDatasetZip({
+  source,
+  key,
+}: {
+  source: ClassicDatasetFile;
+  key: string;
+}): Promise<StoredDataset> {
+  const sourceUrl = await resolveTrainingDataSource(source.id, source.url);
+  const response = await fetch(sourceUrl, { signal: fetchTimeoutSignal(SOURCE_ZIP_TIMEOUT_MS) });
+  if (!response.ok || !response.body)
+    throw new Error(`training data zip unreadable: ${response.status}`);
+  const bytes = Number(response.headers.get('content-length'));
+  if (!(bytes > 0)) throw new Error('training data zip has no length');
+
+  const useB2 = !!env.S3_UPLOAD_B2_ENDPOINT;
+  const s3 = getUploadS3Client(useB2 ? 'b2' : 'default');
+  const bucket = getUploadBucket(useB2 ? 'b2' : 'default');
+  const { partSize, queueSize } = deriveUploadPartGeometry({ expectedBytes: bytes });
+  await new Upload({
+    client: s3,
+    params: {
+      Bucket: bucket,
+      Key: key,
+      Body: Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>),
+      ContentType: 'application/zip',
+    },
+    partSize,
+    queueSize: Math.min(queueSize, MAX_UPLOAD_QUEUE_SIZE),
+    leavePartsOnError: false,
+  }).done();
+
+  const { url } = await getGetUrlByKey(key, { s3, bucket });
+  const { numImages, numCaptions, nsfwLevel, fullyRated } = source.metadata;
+  return {
+    url: url.split('?')[0],
+    bytes,
+    included: typeof numImages === 'number' ? numImages : 0,
+    captions: typeof numCaptions === 'number' ? numCaptions : 0,
+    nsfwLevel: typeof nsfwLevel === 'number' ? nsfwLevel : undefined,
+    fullyRated: fullyRated === true,
+    backend: useB2 ? 'backblaze' : 'cloudflare',
+  };
+}
+
 export type StudioDatasetArchiveResult =
   | { fileId: number; outcome: 'archived'; items: number; skipped: number }
   | { fileId: number; outcome: 'unavailable'; reason: string }
@@ -399,36 +523,51 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
         return markUnavailable('workflow no longer exists');
       throw error;
     }
-    const dataset = getStudioDatasetItems(workflow);
-    if (!dataset?.items.length) {
-      if (ownerClosed) throw new Error('run read with the service token has no blob dataset');
-      return markUnavailable('run has no blob dataset');
-    }
-
-    const { baseUrl } = createOrchestratorClient(token).getConfig();
-    if (!baseUrl) throw new Error('orchestrator endpoint is not configured');
-
     const key = buildUploadKey(
       UploadType.TrainingImages,
       model.userId,
       `${file.modelVersionId}_training_data.zip`
     );
-    const { items, total } = dataset;
-    const getToken = ownerClosed ? getSystemOrchestratorToken : async () => token;
-    const stored = await uploadDatasetZip({ items, baseUrl, getToken, workflowId, key });
+    const dataset = getStudioDatasetItems(workflow);
+    let stored: StoredDataset;
+    let archived: StudioDatasetArchive;
+    if (dataset?.items.length) {
+      const { baseUrl } = createOrchestratorClient(token).getConfig();
+      if (!baseUrl) throw new Error('orchestrator endpoint is not configured');
+
+      const { items, total } = dataset;
+      const getToken = ownerClosed ? getSystemOrchestratorToken : async () => token;
+      const zipped = await uploadDatasetZip({ items, baseUrl, getToken, workflowId, key });
+      stored = zipped;
+      archived = {
+        status: 'archived',
+        items: zipped.included,
+        skipped: zipped.skipped,
+        ...(zipped.blocked > 0 && { blocked: zipped.blocked }),
+        complete:
+          zipped.skipped === 0 &&
+          zipped.included === total &&
+          zipped.fullyRated &&
+          isTrainingModerationApproved(workflow),
+        at: new Date().toISOString(),
+      };
+    } else {
+      const source = await getClassicDatasetFile(workflow, workflowId, model.userId);
+      if (!source) {
+        if (ownerClosed) throw new Error('run read with the service token has no blob dataset');
+        return markUnavailable('run has no blob dataset');
+      }
+      stored = await copyDatasetZip({ source, key });
+      archived = {
+        status: 'archived',
+        items: stored.included,
+        skipped: 0,
+        complete: stored.fullyRated && !source.restricted && isTrainingModerationApproved(workflow),
+        sourceFileId: source.id,
+        at: new Date().toISOString(),
+      };
+    }
     const sizeKB = bytesToKB(stored.bytes);
-    const archived: StudioDatasetArchive = {
-      status: 'archived',
-      items: stored.included,
-      skipped: stored.skipped,
-      ...(stored.blocked > 0 && { blocked: stored.blocked }),
-      complete:
-        stored.skipped === 0 &&
-        stored.included === total &&
-        stored.fullyRated &&
-        isTrainingModerationApproved(workflow),
-      at: new Date().toISOString(),
-    };
 
     const swapped = await dbWrite.$transaction(async (tx) => {
       // Locked and re-read: the owner's sharing choice can be written while this ran. Conditional on
@@ -494,7 +633,7 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
       { fileId: file.id, modelVersionId: file.modelVersionId, url: stored.url },
       'studio-dataset-archive'
     );
-    return { fileId, outcome: 'archived', items: stored.included, skipped: stored.skipped };
+    return { fileId, outcome: 'archived', items: archived.items, skipped: archived.skipped };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (ownerClosed) {
