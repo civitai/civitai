@@ -54,7 +54,7 @@ const ySplit = (rows: Row[]) => {
 };
 
 /**
- * Drops every row any exclusion leg or the scanner CSAM leg marks, and prints aggregate counts only:
+ * Drops every row any exclusion leg or the scanner CSAM leg marks, or whose label is null, and prints aggregate counts only:
  * the source split by y, what each leg alone would drop by y, and what is left after each leg in order.
  */
 export function applyExclusions(
@@ -66,6 +66,8 @@ export function applyExclusions(
   const legs: [string, (r: Row) => boolean][] = [
     ...EXCLUSION_LEGS.map(([leg]): [string, (r: Row) => boolean] => [leg, (r) => r[leg] === true]),
     ['scanner_csam_hit', (r) => scannerCsam.has(Number(r.id))],
+    // A null scan label (train's minorDetected) is unknown, not a negative.
+    ['unknown_label', (r) => r.y === null],
   ];
   log(`${set} source: ${ySplit(rows)}`);
   for (const [leg, hit] of legs) log(`${set} leg ${leg} alone drops: ${ySplit(rows.filter(hit))}`);

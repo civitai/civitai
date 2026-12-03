@@ -34,10 +34,14 @@ describe('applyExclusions trace', () => {
     expect(lines).toContain('train after scanner_csam_hit: y=0 1 y=1 0');
   });
 
-  it('counts a null scan label apart from y=0', () => {
+  it('drops a null scan label as unknown rather than keeping it as a negative', () => {
     const lines: string[] = [];
-    applyExclusions([row(1, null), row(2, false)], new Set(), 'train', (l) => lines.push(l));
+    const kept = applyExclusions([row(1, null), row(2, false)], new Set(), 'train', (l) =>
+      lines.push(l)
+    );
+    expect(kept.map((r) => r.id)).toEqual([2]);
     expect(lines).toContain('train source: y=0 1 y=1 0 y=null 1');
+    expect(lines).toContain('train after unknown_label: y=0 1 y=1 0');
   });
 
   it('prints counts only, never an id', () => {
