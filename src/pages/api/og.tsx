@@ -71,6 +71,7 @@ import {
   isImageNotFlagged,
   minorMatureHidden,
 } from '~/server/common/image-visibility';
+import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
 
 // --- Schema & Types ---
 
@@ -1214,7 +1215,7 @@ async function getMilestoneCardElement(raw: string) {
 
 // --- Main handler ---
 
-export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'GET') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
@@ -1329,3 +1330,5 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
   }
 }
+
+export default withPreviewApiGate(handler);

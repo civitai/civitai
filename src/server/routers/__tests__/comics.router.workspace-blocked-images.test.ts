@@ -3,7 +3,7 @@ import { signalClient } from '~/utils/signal-client';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { BlockedReason, NsfwLevel, OnboardingSteps } from '~/server/common/enums';
 import { comicsRouter } from '../comics.router';
-import { ownerMediaAllowedWhere } from '~/server/common/image-visibility';
+import { notHeldForReviewWhere, ownerMediaAllowedWhere } from '~/server/common/image-visibility';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 // A panel signal would reach the signals service.
@@ -323,7 +323,19 @@ describe("the owner's project list", () => {
       include: { chapters: { include: { panels: { where: { OR: unknown[] } } } } };
     };
     expect(include.chapters.include.panels.where.OR[1]).toEqual({
-      image: { AND: [expect.anything(), ownerMediaAllowedWhere()] },
+      image: { AND: [expect.anything(), ownerMediaAllowedWhere(), notHeldForReviewWhere(OWNER)] },
+    });
+  });
+
+  it("takes no thumbnail from the owner's own held panel on a scoped key", async () => {
+    dbMock.dbRead.comicProject.findMany.mockResolvedValue([] as never);
+    await callerFor(UPLOADER, true).getMyProjects();
+    const { include } = dbMock.dbRead.comicProject.findMany.mock.calls.at(-1)![0] as {
+      include: { chapters: { include: { panels: { where: { OR: unknown[] } } } } };
+    };
+    // No owner exception: a held panel is passed over as anyone's would be.
+    expect(include.chapters.include.panels.where.OR[1]).toEqual({
+      image: { AND: [expect.anything(), ownerMediaAllowedWhere(), notHeldForReviewWhere()] },
     });
   });
 });

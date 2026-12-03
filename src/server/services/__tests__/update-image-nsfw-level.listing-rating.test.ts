@@ -437,6 +437,24 @@ describe("policy: a rating write doesn't move a blocked row's level; re-blocking
       expect(await levelOf(IMAGE_ID + 2)).toBe(NsfwLevel.R);
     });
 
+    // An exchanged token names an image the hub never looks up, so this is what it gets for one that is gone.
+    it('refuses an image that does not exist, writing nothing and naming only the id it was sent', async () => {
+      const missing = IMAGE_ID + 50;
+      dbMock.dbWrite.image.findMany.mockResolvedValue([] as never);
+      await expect(
+        setImagesNsfwLevel({
+          items: [{ imageId: missing, nsfwLevel: NsfwLevel.PG13 }],
+          userId: MOD,
+          csamReview: true,
+        })
+      ).rejects.toThrow(
+        new RegExp(
+          `^Image ${missing} is blocked: lift the block before rating it\\. Already rated: none\\.$`
+        )
+      );
+      expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+    });
+
     it('re-blocking the batch to 32 is not refused', async () => {
       await expect(rateAll(NsfwLevel.Blocked)).resolves.toEqual(rows.map((row) => row.id));
     });

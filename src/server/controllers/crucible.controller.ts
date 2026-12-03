@@ -99,6 +99,7 @@ export const getInfiniteCruciblesHandler = async ({
     isModerator: ctx.user?.isModerator ?? false,
     viewerId: ctx.user?.id,
     isGreen: !!ctx.features?.isGreen,
+    ownRowsExempt: isSessionOrFullUserKey(ctx),
   });
   return { items: await withEntryCounts(items), nextCursor };
 };

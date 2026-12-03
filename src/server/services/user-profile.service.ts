@@ -599,7 +599,7 @@ export const updateUserProfile = async ({
   /** The moderator view the editor's profile read had (`actsAsModerator`). */
   asModerator?: boolean;
   domain?: ColorDomain;
-  /** Without it a save touching the redesign's page fields is refused, and hidden tabs stay as stored. */
+  /** Without it a save touching the redesign's page fields is refused, and hidden tabs and section widths stay as stored. */
   profileRedesign?: boolean;
   /** Who saved it: a moderator may save another user's profile, and is answered as a viewer. */
   sessionUserId: number;

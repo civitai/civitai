@@ -19,6 +19,7 @@ import type {
 } from '~/shared/constants/block-scope.constants';
 import type { BlockWorkflowErrorCode } from '~/server/services/blocks/workflow-graph';
 import type { InlineComfyRefusedCode } from '~/server/services/blocks/inline-comfy.service';
+import type { WorkflowFailureErrorCode } from '~/server/services/blocks/workflow-failure';
 import { detectGraphFormat } from '~/components/AppBlocks/resourceFileParse';
 import {
   civitaiHostedImageUrlSchema,
@@ -1218,6 +1219,13 @@ export type BlockWorkflowSnapshot = {
    * 🔴 WIRE CONTRACT: additive; mirrored by `@civitai/app-sdk`.
    */
   ratingPending?: true;
+  /**
+   * Why the request was refused, or why the workflow did not succeed. On a workflow
+   * whose orchestrator status is `failed` or `expired` (submit reply and every poll),
+   * it is the failing step's own message when that is plain prose, otherwise
+   * `'The generation failed on Civitai (no reason was given)'`; see `errorCode`.
+   * Absent on a canceled workflow.
+   */
   error?: string;
   /**
    * A stable, machine-readable companion to `error`, for a block to branch on.
@@ -1257,6 +1265,13 @@ export type BlockWorkflowSnapshot = {
    *
    * `'prompt-policy-refused'` / `'prompt-check-unavailable'` — the site's prompt check refused the
    * prompt, or could not run. Submit only, before anything is reserved.
+   *
+   * On a workflow that `failed` or `expired` in the orchestrator, every kind:
+   * `'no_provider'` — no worker could take the job (capacity, or a resource or setting no
+   * worker supports right now); retrying later can succeed. `'content_refused'` — the
+   * provider refused the content. `'timed_out'` — the workflow or its step ran out of
+   * time. `'step_failed'` — any other failure. A `kind:'workflow'` snapshot also keeps
+   * each failed step's own `steps[].error`.
    */
   errorCode?:
     | TrainingQuoteErrorCode
@@ -1268,7 +1283,8 @@ export type BlockWorkflowSnapshot = {
     | typeof CONFIRMED_STEP_DAILY_LIMIT_ERROR_CODE
     | typeof SOURCE_SCAN_PENDING_ERROR_CODE
     | typeof PROMPT_POLICY_REFUSED_ERROR_CODE
-    | typeof PROMPT_CHECK_UNAVAILABLE_ERROR_CODE;
+    | typeof PROMPT_CHECK_UNAVAILABLE_ERROR_CODE
+    | WorkflowFailureErrorCode;
   // The buzz account that primarily funded this generation (the accountType of
   // the largest realized debit). OPTIONAL + additive: existing consumers that
   // don't read it are unaffected. Only the account TYPE is surfaced — nothing

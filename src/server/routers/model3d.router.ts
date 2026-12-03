@@ -92,13 +92,19 @@ const reviewsRouter = router({
 const moderationRouter = router({
   setNsfwLevel: moderatorProcedure
     .input(setModel3DNsfwLevelSchema)
-    .mutation(({ input, ctx }) => setModel3DNsfwLevel({ ...input, user: ctx.user })),
+    .mutation(({ input, ctx }) =>
+      setModel3DNsfwLevel({ ...input, user: ctx.user, asOwner: isSessionOrFullUserKey(ctx) })
+    ),
   toggleFlag: moderatorProcedure
     .input(toggleModel3DFlagSchema)
-    .mutation(({ input, ctx }) => toggleModel3DFlag({ ...input, user: ctx.user })),
+    .mutation(({ input, ctx }) =>
+      toggleModel3DFlag({ ...input, user: ctx.user, asOwner: isSessionOrFullUserKey(ctx) })
+    ),
   restore: moderatorProcedure
     .input(restoreModel3DSchema)
-    .mutation(({ input, ctx }) => restoreModel3D({ ...input, user: ctx.user })),
+    .mutation(({ input, ctx }) =>
+      restoreModel3D({ ...input, user: ctx.user, asOwner: isSessionOrFullUserKey(ctx) })
+    ),
 });
 
 const reportsRouter = router({
@@ -181,15 +187,21 @@ export const model3dRouter = router({
   upsert: guardedProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(upsertModel3DSchema)
-    .mutation(({ input, ctx }) => upsertModel3D({ input, user: ctx.user })),
+    .mutation(({ input, ctx }) =>
+      upsertModel3D({ input, user: ctx.user, asOwner: isSessionOrFullUserKey(ctx) })
+    ),
   publish: protectedProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(publishModel3DSchema)
-    .mutation(({ input, ctx }) => publishModel3D({ input, user: ctx.user })),
+    .mutation(({ input, ctx }) =>
+      publishModel3D({ input, user: ctx.user, asOwner: isSessionOrFullUserKey(ctx) })
+    ),
   unpublish: protectedProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(unpublishModel3DSchema)
-    .mutation(({ input, ctx }) => unpublishModel3D({ input, user: ctx.user })),
+    .mutation(({ input, ctx }) =>
+      unpublishModel3D({ input, user: ctx.user, asOwner: isSessionOrFullUserKey(ctx) })
+    ),
   delete: protectedProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(deleteModel3DSchema)
@@ -216,6 +228,7 @@ export const model3dRouter = router({
         input,
         user: ctx.user,
         browsingLevel: relatedPostsBrowsingLevel(ctx, input.browsingLevel),
+        asOwner: isSessionOrFullUserKey(ctx),
       })
     ),
 

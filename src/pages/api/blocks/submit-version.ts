@@ -1,5 +1,6 @@
 import type { NextApiResponse } from 'next';
 import { AppDeveloperTermsNotAcceptedError } from '~/shared/constants/app-developer-terms.constants';
+import { ReplaceDuringApproveError } from '~/shared/utils/publish-request-replaced';
 import { isProd } from '~/env/other';
 import {
   submitVersionParseErrorMessage,
@@ -160,11 +161,18 @@ export default AuthedEndpoint(
         ...(result.actionsRunSourceRecorded === undefined
           ? {}
           : { actionsRunSourceRecorded: result.actionsRunSourceRecorded }),
+        // The author's own version in review that this submission replaced, when there was one.
+        ...(result.replaced ? { replaced: result.replaced } : {}),
       });
     } catch (err) {
       // Service throws plain Errors with human-readable messages (bundle too
       // large, missing manifest, invalid blockId / version / name, etc).
       // Surface as 400 so the form can render them inline.
+      // The version this would replace is being approved right now: nothing changed; submit again.
+      if (err instanceof ReplaceDuringApproveError) {
+        res.status(409).json({ message: err.message, code: err.code });
+        return;
+      }
       if (err instanceof AppDeveloperTermsNotAcceptedError) {
         res.status(403).json({ message: err.message });
         return;

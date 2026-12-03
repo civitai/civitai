@@ -102,7 +102,7 @@ func TestOriginKeyEnvelopeUndecidedViewer(t *testing.T) {
 	ctx := withRefusedOriginKey(auth.WithResolved(context.Background(), nil, fallback.New("bearer-key-cache-miss")))
 	_, perr := trpc.ParseInput(r)
 	fb := envelopeFallback(r, perr)
-	if got := fallback.Reason(s.originKeyEnvelope(ctx, r, fb)); got != "bearer-key-cache-miss" {
+	if got := fallback.Reason(s.originKeyEnvelope(ctx, r, EndpointInfinite, fb)); got != "bearer-key-cache-miss" {
 		t.Fatalf("reason %q, want bearer-key-cache-miss", got)
 	}
 	if refusedOriginKey(context.Background()) || !refusedOriginKey(ctx) {

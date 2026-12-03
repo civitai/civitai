@@ -203,6 +203,7 @@ import type {
 } from '~/server/schema/blocks/workflow.schema';
 import { getClientSafeError } from '~/server/trpc/client-safe-error';
 import type { Context } from '~/server/createContext';
+import { appBlocksAuthorAccount, isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
 import type { OutputUnlockDeps } from '~/server/services/blocks/block-output-unlock.service';
 import {
   allowMatureContentForCeiling,
@@ -577,6 +578,26 @@ const recordSubmitFailures = middleware(async ({ next }) => {
 });
 
 /**
+ * The App Blocks opt-in bits: outside `Full`, and granted only to a client allowed them
+ * (`civitai login`).
+ */
+const APP_BLOCKS_OPT_IN_SCOPES = TokenScope.AppBlocksSubmit | TokenScope.AppBlocksDevTunnel;
+
+/**
+ * The account the blocks router's App Blocks flags are evaluated for. A scoped token withholds
+ * moderator status from `ctx.user`; for a first-party credential (a browser session, a full-scope
+ * personal key, or a token carrying an App Blocks opt-in bit) the flags read the account instead,
+ * as the author gate does.
+ */
+function flagAccount(ctx: Context & { user: SessionUser }): SessionUser;
+function flagAccount(ctx: Context): SessionUser | undefined;
+function flagAccount(ctx: Context) {
+  const firstParty =
+    isSessionOrFullUserKey(ctx) || (ctx.tokenScope & APP_BLOCKS_OPT_IN_SCOPES) !== 0n;
+  return firstParty ? appBlocksAuthorAccount(ctx) : ctx.user;
+}
+
+/**
  * H-2: every blocks router procedure gates on the Flipt flag. When the
  * substrate is dark:
  *   - listForModel returns an empty array (existing public callers see
@@ -585,14 +606,9 @@ const recordSubmitFailures = middleware(async ({ next }) => {
  *
  * The check runs first thing so a flag flip can shut the substrate down
  * without redeploying.
- *
- * H2: evaluated with the request user's context (`ctx.user`) so the live
- * `moderators`-segmented Flipt flag resolves ON for a moderator and OFF for a
- * non-mod / anon caller — same eval the client gate uses. `ctx.user` is the
- * server-side session user, so `isModerator` can't be spoofed by the client.
  */
 const enforceAppBlocksFlag = middleware(async ({ ctx, next, type }) => {
-  if (await isAppBlocksEnabled({ user: ctx.user })) return next();
+  if (await isAppBlocksEnabled({ user: flagAccount(ctx) })) return next();
   if (type === 'query') {
     // listForModel and friends — return empty rather than throw, so callers
     // that always render the slot don't surface an error.
@@ -2859,7 +2875,7 @@ export const blocksRouter = router({
       const { authorizeDevTunnelStart, devTunnelRefusalError } = await import(
         '~/server/services/blocks/dev-tunnel-access.service'
       );
-      const gate = await authorizeDevTunnelStart(ctx.user, input.blockId);
+      const gate = await authorizeDevTunnelStart(flagAccount(ctx), input.blockId);
       if (!gate.ok) throw devTunnelRefusalError(gate.refusal);
       const { startDevTunnel } = await import('~/server/services/blocks/dev-tunnel.service');
       try {
@@ -2913,7 +2929,7 @@ export const blocksRouter = router({
     .mutation(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
       const { isAppBlocksDevTunnelEnabled } = await import('~/server/services/app-blocks-flag');
-      if (!(await isAppBlocksDevTunnelEnabled({ user: ctx.user }))) {
+      if (!(await isAppBlocksDevTunnelEnabled({ user: flagAccount(ctx) }))) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Dev tunnels are not available' });
       }
       const { stopDevTunnel, stopDevTunnelForUserBlock } = await import(
@@ -2938,7 +2954,7 @@ export const blocksRouter = router({
     .query(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
       const { isAppBlocksDevTunnelEnabled } = await import('~/server/services/app-blocks-flag');
-      if (!(await isAppBlocksDevTunnelEnabled({ user: ctx.user }))) {
+      if (!(await isAppBlocksDevTunnelEnabled({ user: flagAccount(ctx) }))) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Dev tunnels are not available' });
       }
       const { getActiveDevTunnel } = await import('~/server/services/blocks/dev-tunnel.service');
@@ -2964,7 +2980,7 @@ export const blocksRouter = router({
     .query(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
       const { isAppBlocksDevTunnelEnabled } = await import('~/server/services/app-blocks-flag');
-      if (!(await isAppBlocksDevTunnelEnabled({ user: ctx.user }))) {
+      if (!(await isAppBlocksDevTunnelEnabled({ user: flagAccount(ctx) }))) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Dev tunnels are not available' });
       }
       const { getDevTunnelDnsReadiness } = await import(

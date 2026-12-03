@@ -21,6 +21,7 @@ import { FilterChip } from '~/components/Filters/FilterChip';
 import { StagedFiltersFooter } from '~/components/Filters/StagedFiltersFooter';
 import { useStagedFilters } from '~/components/Filters/useStagedFilters';
 import { IsClient } from '~/components/IsClient/IsClient';
+import { ModelTagFilter } from '~/components/Model/Infinite/ModelTagFilter';
 import { useModelQueryParams } from '~/components/Model/model.utils';
 import {
   COMMERCIAL_USE_FILTERS,
@@ -75,10 +76,11 @@ export function DumbModelFiltersDropdown({
   maxPopoverHeight,
   hideEarlyAccess = false,
   showPublishedRange = false,
+  showTagFilter = false,
   ...buttonProps
 }: Props & {
   filters: Partial<ModelFilterSchema>;
-  setFilters: (filters: Partial<ModelFilterSchema>) => void;
+  setFilters: (filters: ModelFilterState) => void;
 }) {
   const currentUser = useCurrentUser();
   const isModerator = currentUser?.isModerator;
@@ -92,13 +94,18 @@ export function DumbModelFiltersDropdown({
   } = useModelQueryParams();
 
   const localMode = filterMode === 'local';
-  const committedFilters = useMemo<Partial<ModelFilterSchema>>(
-    () => (localMode ? filters : { ...query, period, hidden }),
-    [localMode, filters, query, period, hidden]
+  const committedFilters = useMemo<ModelFilterState>(
+    () =>
+      localMode
+        ? showTagFilter
+          ? { ...filters, tag: query.tag }
+          : filters
+        : { ...query, period, hidden },
+    [localMode, showTagFilter, filters, query, period, hidden]
   );
 
   const handleApply = useCallback(
-    (next: Partial<ModelFilterSchema>) => {
+    (next: ModelFilterState) => {
       if (localMode) setFilters(next);
       else setQueryFilters(next);
     },
@@ -129,6 +136,7 @@ export function DumbModelFiltersDropdown({
       publishedFrom: undefined,
       publishedTo: undefined,
       availability: undefined,
+      ...(showTagFilter && { tag: undefined }),
     };
 
     if (!localMode)
@@ -156,7 +164,7 @@ export function DumbModelFiltersDropdown({
         publishedTo: undefined,
       });
     setFilters(reset);
-  }, [localMode, setFilters, setQueryFilters]);
+  }, [localMode, showTagFilter, setFilters, setQueryFilters]);
 
   const {
     opened,
@@ -203,6 +211,7 @@ export function DumbModelFiltersDropdown({
   const filterLength =
     (mergedFilters.types?.length ?? 0) +
     (mergedFilters.baseModels?.length ?? 0) +
+    (showTagFilter && mergedFilters.tag ? 1 : 0) +
     (mergedFilters.status?.length ?? 0) +
     (showCheckpointType && mergedFilters.checkpointType ? 1 : 0) +
     (!hideEarlyAccess && mergedFilters.earlyAccess ? 1 : 0) +
@@ -506,6 +515,12 @@ export function DumbModelFiltersDropdown({
           </FilterChip>
         </Group>
       </Stack>
+      {showTagFilter && (
+        <Stack gap={0}>
+          <Divider label="Tag" className="text-sm font-bold" mb={4} />
+          <ModelTagFilter value={mergedFilters.tag} onChange={(tag) => patchPending({ tag })} />
+        </Stack>
+      )}
       <Stack gap={0}>
         <Divider label="Base model" className="text-sm font-bold" mb={4} />
         <BaseModelFilterSelect
@@ -645,4 +660,9 @@ type Props = Omit<ButtonProps, 'onClick' | 'children' | 'rightIcon'> & {
   hideEarlyAccess?: boolean;
   // Only the feeds that pass `publishedFrom`/`publishedTo` on to the query offer the range.
   showPublishedRange?: boolean;
+  // Only the /models feed offers its `?tag=` as a picker; the setter must write `tag` to the URL.
+  showTagFilter?: boolean;
 };
+
+/** The dropdown's filters, plus the URL's `tag` where the picker shows. */
+type ModelFilterState = Partial<ModelFilterSchema> & { tag?: string };
