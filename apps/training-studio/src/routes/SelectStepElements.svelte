@@ -47,6 +47,7 @@
     versionStatusKey,
     runCard,
     cardSupportsKohya,
+    customOnlyOnKohya,
     kohyaSeedCard,
     runEngine,
     runSupportsKohya,
@@ -817,6 +818,8 @@
           {/if}
           {#if isCustom(primary)}
             {@render customAirInput(primary, 0)}
+          {:else if kohyaEnabled && runEngine(primary) !== 'kohya' && customOnlyOnKohya(card)}
+            <p class="mt-2 text-xs text-dark-2">To train on a custom {card.name} checkpoint, switch the engine to Kohya.</p>
           {/if}
         </div>
       {/if}
