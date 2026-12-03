@@ -208,11 +208,15 @@ export function buildCandidatesQuery({
   collectionIds,
   targetCollectionId,
   windowDays,
+  asOf,
 }: {
   collectionIds: number[];
   targetCollectionId: number;
   windowDays: number;
+  /** The window's end, for a replay of a past day. Unset: now. */
+  asOf?: Date;
 }) {
+  const end = asOf ? Prisma.sql`${asOf}::timestamptz` : Prisma.sql`now()`;
   return Prisma.sql`
     WITH cand AS (
       SELECT DISTINCT ON (ci."imageId")
@@ -222,7 +226,8 @@ export function buildCandidatesQuery({
       WHERE ci."collectionId" = ANY(${collectionIds}::int[])
         AND ci.status = 'ACCEPTED'
         AND ci."imageId" IS NOT NULL
-        AND COALESCE(ci."reviewedAt", ci."createdAt") >= now() - ${intervalDays(windowDays)}
+        AND COALESCE(ci."reviewedAt", ci."createdAt") >= ${end} - ${intervalDays(windowDays)}
+        ${asOf ? Prisma.sql`AND COALESCE(ci."reviewedAt", ci."createdAt") < ${end}` : Prisma.empty}
       ORDER BY ci."imageId", COALESCE(ci."reviewedAt", ci."createdAt") DESC
     )
     -- Only reactions since curation: the score's age clock starts at curatedAt, so counting older
