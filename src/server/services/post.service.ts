@@ -130,6 +130,7 @@ import {
   imagesForModelVersionsCache,
   enqueueImageIngestion,
   queueImageSearchIndexUpdate,
+  removeImageResource,
   requeueUnverifiedImages,
   deleteImagesWithOutcome,
 } from '~/server/services/image.service';
@@ -2866,42 +2867,10 @@ export const addResourceToPostImage = async ({
   return creditResourcesToImages({ imageIds, modelVersions: [modelVersion], user });
 };
 
-export const removeResourceFromPostImage = async ({
+export const removeResourceFromPostImage = ({
   id: imageId,
   modelVersionId,
-  user,
-}: RemoveResourceFromPostImageInput & { user: SessionUser }) => {
-  const image = await dbRead.image.findFirst({
-    where: { id: imageId },
-    select: { postId: true },
-  });
-
-  if (!image) throw throwNotFoundError('Image not found.');
-  // TODO add check for isOnSite and return
-
-  const deleted = await dbWrite.imageResourceNew.delete({
-    where: { imageId_modelVersionId: { imageId, modelVersionId } },
-  });
-
-  await queueImageSearchIndexUpdate({
-    ids: [imageId],
-    action: SearchIndexUpdateQueueAction.Update,
-  });
-
-  // TODO are these necessary?
-  // - Cache Busting
-
-  await imageResourcesCache.refresh(imageId);
-  await bustCacheTag(`images-user:${user.id}`);
-  await bustCacheTag(`images-modelVersion:${modelVersionId}`);
-
-  if (!!image.postId) {
-    await preventReplicationLag('postImages', image.postId);
-    await bustCachesForPosts(image.postId);
-  }
-
-  return deleted;
-};
+}: RemoveResourceFromPostImageInput) => removeImageResource({ imageId, modelVersionId });
 
 type Editor = {
   user: SessionUser;

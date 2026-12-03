@@ -218,7 +218,7 @@ import {
 } from '~/server/redis/caches';
 import type { RedisKeyTemplateSys } from '~/server/redis/client';
 import { redis, REDIS_KEYS, REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
-import { createCachedObject, queryCacheRaw } from '~/server/utils/cache-helpers';
+import { bustCacheTag, createCachedObject, queryCacheRaw } from '~/server/utils/cache-helpers';
 import {
   bustVersionShowcasesForImages,
   bustVersionShowcasesForPosts,
@@ -5705,12 +5705,27 @@ export const removeImageResource = async ({
   modelVersionId,
 }: RemoveImageResourceSchema) => {
   try {
+    const image = await dbRead.image.findFirst({
+      where: { id: imageId },
+      select: { userId: true, postId: true },
+    });
+    if (!image) throw throwNotFoundError('Image not found.');
+
     const resource = await dbWrite.imageResourceNew.delete({
       where: { imageId_modelVersionId: { imageId, modelVersionId } },
     });
-    // if (!resource) throw throwNotFoundError(`No image resource with id ${id}`);
 
+    await queueImageSearchIndexUpdate({
+      ids: [imageId],
+      action: SearchIndexUpdateQueueAction.Update,
+    });
     await imageResourcesCache.refresh(imageId);
+    await bustCacheTag(`images-user:${image.userId}`);
+    await bustCacheTag(`images-modelVersion:${modelVersionId}`);
+    if (image.postId) {
+      await preventReplicationLag('postImages', image.postId);
+      await bustCachesForPosts(image.postId);
+    }
 
     return resource;
   } catch (error) {
