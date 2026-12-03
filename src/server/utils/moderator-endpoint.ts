@@ -43,7 +43,7 @@ import type { Session, SessionUser } from '~/types/session';
 //   an exchanged token    — `Authorization: Bearer` with a hub access token for THIS endpoint, minted
 //                          from the moderator's session for one client (moderator-exchange-token.ts).
 //                          Only an endpoint whose definition sets `exchange` reads one; it is used once,
-//                          for one item. Any other token is refused.
+//                          for the one item it names. Any other token is refused.
 //
 // 🔒 These are mutating POSTs authenticated by a cookie, so CSRF is only prevented by the session
 // cookie being `SameSite=Lax` (`server/auth/civ-cookie.ts`): a browser will not attach it to a

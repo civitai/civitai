@@ -101,7 +101,7 @@ export async function checkModeratorExchangeToken(
  */
 export async function claimExchangeJti(jti: string): Promise<'claimed' | 'replay' | 'unavailable'> {
   // On the system Redis, not the cache cluster: the cache can evict a key before its expiry, and a token
-  // accepted a second time could rate any image, since it names none.
+  // accepted a second time could rate its image again.
   const key = `${REDIS_SYS_KEYS.RETOOL_ENDPOINT.EXCHANGE_JTI}:${jti}` as const;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
