@@ -1,3 +1,4 @@
+import { isAceStepEcosystem } from '@civitai/shared/training-audio';
 import {
   parseAiToolkitOptions,
   trainingIgnoredWarnings,
@@ -293,7 +294,7 @@ export const buildAiToolkitTrainingStep = (
   if (
     samplesOverrides &&
     samplesOverrides.length > 0 &&
-    (aiToolkitParams.ecosystem === 'ace_step_15' || aiToolkitParams.ecosystem === 'ace_step_15_xl')
+    isAceStepEcosystem(aiToolkitParams.ecosystem)
   ) {
     (
       trainingInput as AiToolkitTrainingInput & {

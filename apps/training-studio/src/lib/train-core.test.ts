@@ -465,6 +465,92 @@ describe('keep-training base model pin', () => {
   });
 });
 
+describe('ACE-Step sample prompts', () => {
+  const tagged =
+    'koronba, <CAPTION>\nA fast chiptune track.\n</CAPTION>\n<LYRICS>\n[Verse]\nla la\n</LYRICS>\n<DURATION>\n86\n</DURATION>\n<LANGUAGE>\nja\n</LANGUAGE>';
+  const run = (ecosystem: string, prompts: string[]) => ({
+    ...baseRun(),
+    ecosystem,
+    modelVariant: ecosystem === 'ace_step_15_xl' ? 'base' : undefined,
+    trigger: 'koronba',
+    prompts,
+  });
+
+  it('sends the caption as the prompt and the other tags as overrides, on every ACE-Step model', async () => {
+    for (const ecosystem of ['ace_step_15', 'ace_step_15_xl']) {
+      submitWorkflow.mockResolvedValueOnce({ data: { id: `wf-${ecosystem}` } });
+      await submitTraining(client, run(ecosystem, [tagged, 'koronba, ambient drone']));
+      const input = submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input;
+      expect(input.samples.prompts).toEqual([
+        'koronba, A fast chiptune track.',
+        'koronba, ambient drone',
+      ]);
+      expect(input.samplesOverrides).toEqual([
+        { lyrics: '[Verse]\nla la', duration: 86, language: 'ja' },
+        {},
+      ]);
+    }
+  });
+
+  it('sends no overrides when no prompt is tagged, and leaves other audio models alone', async () => {
+    submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-plain' } });
+    await submitTraining(client, run('ace_step_15_xl', ['koronba, ambient drone']));
+    expect(submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input).not.toHaveProperty(
+      'samplesOverrides'
+    );
+
+    submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-yue2' } });
+    await submitTraining(client, run('yue2', [tagged]));
+    const yue2 = submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input;
+    expect(yue2).not.toHaveProperty('samplesOverrides');
+    expect(yue2.samples.prompts).toEqual(['A fast chiptune track.\n[Lyrics]\n[Verse]\nla la']);
+  });
+
+  describe('keep training', () => {
+    const source = (input: Record<string, unknown>) => ({
+      data: {
+        steps: [
+          {
+            $type: 'training',
+            input: {
+              engine: 'ai-toolkit',
+              ecosystem: 'ace_step_15_xl',
+              modelVariant: 'base',
+              epochs: 10,
+              steps: 2000,
+              ...input,
+            },
+            output: { epochs: [{ epochNumber: 10, model: { id: 'blob-10', available: true } }] },
+          },
+        ],
+      },
+    });
+    const opts = { workflowId: 'wf-src', fromEpoch: 10, addEpochs: 5 };
+
+    it('splits the tags out of a source run that sent them in the prompt', async () => {
+      getWorkflow.mockResolvedValue(source({ samples: { prompts: [tagged] } }));
+      submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-next' } });
+      await continueTraining(client, opts, { checkText });
+      const input = submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input;
+      expect(input.samples).toEqual({ prompts: ['koronba, A fast chiptune track.'] });
+      expect(input.samplesOverrides).toEqual([
+        { lyrics: '[Verse]\nla la', duration: 86, language: 'ja' },
+      ]);
+    });
+
+    it("keeps a source run's own overrides", async () => {
+      const samples = { prompts: ['koronba, A fast chiptune track.'] };
+      const samplesOverrides = [{ lyrics: 'hey', duration: 30 }];
+      getWorkflow.mockResolvedValue(source({ samples, samplesOverrides }));
+      submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-next' } });
+      await continueTraining(client, opts, { checkText });
+      const input = submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input;
+      expect(input.samples).toEqual(samples);
+      expect(input.samplesOverrides).toEqual(samplesOverrides);
+    });
+  });
+});
+
 describe('keep-training a published run', () => {
   it("starts unpublished, with no link to the source run's model", async () => {
     getWorkflow.mockResolvedValue({
