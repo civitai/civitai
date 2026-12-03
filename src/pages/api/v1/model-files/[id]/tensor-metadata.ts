@@ -148,14 +148,9 @@ async function handler(
     //    badge) and read from the row fetched above; a file the job hasn't stored falls back to
     //    the FULL fetch.
     //
-    // HOT-PATH DECODE GUARD: even with the summary stored on the row, a panel-open viewer hits
-    // the FULL path on every model-page view, and the redis blob is brotli-compressed
-    // (#2649) so each full read pays an async brotli-decompress + a SYNCHRONOUS ~335 KB
-    // msgpack `unpack()` on the shared event loop. For a popular file that repeats per
-    // request and concentrates into the api-primary 504 waves. `getFullTensorAnalysisCached`
-    // wraps the redis-backed fetch in a bounded in-process LRU of the DECODED object, so a
-    // hot model is decoded at most once per pod (the redis blob stays compressed; we only
-    // remove the repeated hot-path decode).
+    // A full read pays a brotli decompress and a synchronous msgpack unpack on the shared event
+    // loop, so `getFullTensorAnalysisCached` holds the decoded analysis in a bounded per-pod LRU;
+    // the redis blob stays compressed.
     const fetchFull = () =>
       getFullTensorAnalysisCached(id, () =>
         fetchThroughCache(
@@ -179,6 +174,9 @@ async function handler(
         const { tensors, ...parsed } = await fetchFull();
         summary = parsed;
       }
+      // A file retyped since the job read it keeps its stored estimate; serve it only where the
+      // estimate applies today.
+      if (!estimateVram) summary = { ...summary, vramEstimate: null };
       res.setHeader('Cache-Control', TENSOR_METADATA_CACHE_CONTROL);
       return res.status(200).json(summary);
     }

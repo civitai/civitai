@@ -207,6 +207,21 @@ describe('/api/v1/model-files/[id]/tensor-metadata summary stored on the file', 
   });
 
   it.each([
+    ['still a checkpoint weight file', 'Checkpoint', { gb: 12 }],
+    ['since moved to a type with no estimate', 'LORA', null],
+  ])('serves the stored VRAM estimate only for a file %s', async (_case, modelType, expected) => {
+    mockFindUnique.mockResolvedValue({
+      ...fileRow({ ...summary, vramEstimate: { gb: 12 }, version: 1 }),
+      modelVersion: { model: { type: modelType } },
+    });
+
+    const res = await invoke({ id: '3057178', summaryOnly: 'true' });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.vramEstimate).toEqual(expected);
+  });
+
+  it.each([
     ['no stored summary', null],
     ['a summary from another version', { tensorCount: 99, version: 0 }],
     ['a read the host failed', { error: 'range: 503', retryable: true, version: 1 }],
