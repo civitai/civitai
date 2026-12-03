@@ -236,7 +236,7 @@ const CACHE_WRITERS: CacheRow[] = [
     ],
   },
   {
-    key: 'packed:caches:profile-pictures:v4:<userId>',
+    key: 'packed:caches:profile-pictures:v5:<userId>',
     writer: {
       file: 'src/server/services/user.service.ts',
       pattern: /export async function getProfilePicturesForUsers\(/,
@@ -335,7 +335,7 @@ describe('every cache key the deleted handler rebuilt keeps a Node writer', () =
       'system:blocked-browsing-tags',
       'packed:caches:basic-users:<userId>',
       'packed:caches:user-cosmetics:<userId>',
-      'packed:caches:profile-pictures:v4:<userId>',
+      'packed:caches:profile-pictures:v5:<userId>',
       'packed:caches:cosmetics2:Image:<imageId>',
       'packed:caches:cosmetics2:event:v2:Image:<imageId>',
       'packed:caches:thumbnails:<imageId>',
