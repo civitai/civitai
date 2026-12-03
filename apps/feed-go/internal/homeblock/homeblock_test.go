@@ -197,6 +197,12 @@ func TestServeHandsBack(t *testing.T) {
 	nan := append([]byte{0xde, 0x00, 0x01, 0xa1, 'n', 0xcb}, f64(math.NaN())...)
 	// {"t": "\ud800"} as msgpackr packs it: the surrogate's code unit in the 3-byte UTF-8 form.
 	loneSurrogate := []byte{0xde, 0x00, 0x01, 0xa1, 't', 0xa3, 0xed, 0xa0, 0x80}
+	// {"id": 7, "v": 5n} and {"id": 7, "v": 2n ** 64n - 1n} as msgpackr packs a BigInt (int64 0xd3 /
+	// uint64 0xcf; a plain number past 32 bits is a float64 0xcb). msgpackr reads them back as BigInt,
+	// which superjson writes as a string with a `bigint` annotation; the bytes were written by msgpackr
+	// 1.11 itself.
+	bigInt := []byte{0xde, 0x00, 0x02, 0xa2, 'i', 'd', 0x07, 0xa1, 'v', 0xd3, 0, 0, 0, 0, 0, 0, 0, 0x05}
+	bigUint := []byte{0xde, 0x00, 0x02, 0xa2, 'i', 'd', 0x07, 0xa1, 'v', 0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
 	// A 96-bit timestamp carrying nanoseconds below a millisecond (msgpackr never writes one).
 	subMilli := append([]byte{0xde, 0x00, 0x01, 0xa1, 'd', 0xc7, 0x0c, 0xff, 0x00, 0x00, 0x00, 0x01}, 0, 0, 0, 0, 0x69, 0x2c, 0x1b, 0x80)
 	cases := []struct {
@@ -240,6 +246,8 @@ func TestServeHandsBack(t *testing.T) {
 		// msgpackr writes a lone surrogate in a 3-byte form that is not UTF-8 (and reads it back as three
 		// U+FFFD, which JSON.stringify writes raw); the writer here would write three \ufffd escapes.
 		{"a lone surrogate in an entry string", []row{feedRow}, map[string][]byte{key: loneSurrogate}, nil, nil, "home-block-value"},
+		{"a BigInt (int64) in the entry", []row{feedRow}, map[string][]byte{key: bigInt}, nil, nil, "home-block-value"},
+		{"a BigInt (uint64) in the entry", []row{feedRow}, map[string][]byte{key: bigUint}, nil, nil, "home-block-value"},
 	}
 	for _, c := range cases {
 		d, db, rdb := store(c.rows, c.entries)
