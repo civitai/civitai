@@ -272,7 +272,7 @@ describe('compMembershipGift', () => {
     await expect(compMembershipGift(valid({ months: 12 }))).resolves.toMatchObject({ months: 12 });
   });
 
-  // Justin, 2026-12-03 (site limiters PR1): moderator caps are tunable; the panel shows the
+  // Decided in civitai/civitai#11485: moderator caps are tunable; the panel shows the
   // dry run's compLimit, so it must be the enforced number, not a code copy.
   it('a usage-limits override moves the cap, and the dry run reports it', async () => {
     dbMock.dbRead.keyValue.findUnique.mockResolvedValue({

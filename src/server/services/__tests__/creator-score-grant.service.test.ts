@@ -210,8 +210,8 @@ describe('daily cap per moderator', () => {
     expect(trackModActivity).not.toHaveBeenCalled();
   });
 
-  // Justin, 2026-12-03 (site limiters PR1): the moderator caps are tunable like any other limit.
-  // Before, the entry could be `configurable: false`; don't put that back without asking him.
+  // Decided in civitai/civitai#11485: the moderator caps are tunable like any other limit.
+  // Before, the entry could be `configurable: false`; putting that back is a product decision, not a cleanup.
   // A moderator cap guards handing out value: no override may lift it. Two layers hold this: the
   // registry refuses `disabled` on an abuse limit, and the service enforces `limit`, never `applies`.
   it('an override cannot disable the cap', async () => {

@@ -191,7 +191,7 @@ function countActiveUserChallenges(userId: number): Promise<number> {
 }
 
 /** Throws if the user has created `challenges.daily` or more User-source challenges in the last
- * 24h. Anti-spam guard against rapid create->delete churn (deleted rows drop out of this count). */
+ * 24h. Bounds the creation rate only: a deleted challenge drops out of this count. */
 export async function assertUnderDailyCreateLimit(
   userId: number
 ): Promise<{ limit: number; recentCount: number }> {

@@ -78,7 +78,7 @@ export async function mintSupportMembershipCode({
   });
   if (!target || target.deletedAt) throw throwNotFoundError(`No live user with id ${forUserId}.`);
 
-  // Resolved before the lock: the config read is not held under it.
+  // Outside the lock, so a slow config read never holds it.
   const { limit: dailyLimit } = await resolveUsageLimit('moderation.membership-codes', undefined);
 
   return dbWrite.$transaction(async (tx) => {

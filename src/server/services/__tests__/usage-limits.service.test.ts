@@ -228,7 +228,7 @@ describe('getUsageLimits', () => {
   });
 });
 
-// Justin, 2026-12-03 (site limiters PR1): every listed limit stays, and each one is shown, under
+// Decided in civitai/civitai#11485: every listed limit stays, and each one is shown, under
 // "More limits", or hidden, managed from the usage-limits row.
 describe('getUsageLimits display', () => {
   beforeEach(() => {

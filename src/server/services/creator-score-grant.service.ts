@@ -100,7 +100,7 @@ export async function grantCreatorScore({
   });
   if (!target || target.deletedAt) throw throwNotFoundError(`No live user with id ${userId}.`);
 
-  // Resolved before the lock: the config read is not held under it.
+  // Outside the lock, so a slow config read never holds it.
   const { limit: dailyLimit } = await resolveUsageLimit(
     'moderation.creator-score-grants',
     undefined

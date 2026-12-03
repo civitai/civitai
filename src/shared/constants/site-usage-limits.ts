@@ -716,7 +716,7 @@ export const siteUsageLimitDefs = [
     reportsCounts: true,
   },
   {
-    // p99 of per-user-day auto-label items over 14 days (1,133 on 2026-10-26), rounded up.
+    // Sized from the per-user daily peak of auto-labelled items.
     // Reserved and given back by the auto-label service, per UTC day.
     id: 'auto-label.daily-items',
     area: 'training',
