@@ -51,6 +51,7 @@ const MODERATOR_FLAG_GATES = [
   'getShopSectionsWithItems',
   'purchaseCosmeticShopItem',
   'createStickerPlacement',
+  'placeFlagHats',
 ];
 const MODERATOR_FLAG_CALL = new RegExp(
   `\\b(${MODERATOR_FLAG_GATES.join('|')})${TYPE_ARGS}\\(`,
