@@ -872,4 +872,22 @@ describe('install settings writes while impersonating', () => {
       expect(write()).toHaveBeenCalledTimes(1);
     }
   );
+
+  // The cases above use a moderator caller, who skips the owner check; this pins a plain owner.
+  it('a plain owner is refused while impersonated and updates their own install otherwise', async () => {
+    mockDbWriteModelFindUnique.mockReset();
+    mockDbWriteModelFindUnique.mockResolvedValue({ userId: 100 } as never);
+    const owner = (impersonatedBy?: number) =>
+      blocksRouter.createCaller({ ...authedCtx(100, false), impersonatedBy } as never);
+    const update = (c: ReturnType<typeof owner>) =>
+      c.updateSettings({ blockInstanceId: 'bi_1', settings: { theme: 'dark' } });
+
+    await expect(update(owner(5))).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockDbWriteModelFindUnique).not.toHaveBeenCalled();
+    expect(mockUpdateSettings).not.toHaveBeenCalled();
+
+    await expect(update(owner())).resolves.toEqual({ ok: true });
+    expect(mockDbWriteModelFindUnique).toHaveBeenCalledTimes(1);
+    expect(mockUpdateSettings).toHaveBeenCalledTimes(1);
+  });
 });
