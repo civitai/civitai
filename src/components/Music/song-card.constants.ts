@@ -16,9 +16,13 @@ export const MUSIC_FEED_COLUMN_WIDTH = 213;
 const PROFILE_SONG_MIN_COLUMN_WIDTH = 240;
 export const PROFILE_SONG_SIDE_PADDING = 12;
 
-/** The profile Music tab's columns widen from the minimum to fill `width`, flush with the toolbar. */
-export function profileSongColumnWidth(width: number, gap = 16) {
-  if (width <= 0) return PROFILE_SONG_MIN_COLUMN_WIDTH;
+/** The profile's song columns widen from the minimum to fill `width`, flush with the toolbar. */
+export function profileSongColumns(width: number, gap = 16) {
+  if (width <= 0) return { count: 1, width: PROFILE_SONG_MIN_COLUMN_WIDTH };
   const count = Math.max(1, Math.floor((width + gap) / (PROFILE_SONG_MIN_COLUMN_WIDTH + gap)));
-  return Math.floor((width - (count - 1) * gap) / count);
+  return { count, width: Math.floor((width - (count - 1) * gap) / count) };
+}
+
+export function profileSongColumnWidth(width: number, gap = 16) {
+  return profileSongColumns(width, gap).width;
 }

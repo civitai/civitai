@@ -14,6 +14,7 @@ import { IntersectionObserverProvider } from '~/components/IntersectionObserver/
 import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { MyImagesSection } from './MyImagesSection';
+import { UNTITLED_SONG } from '~/components/Music/SongCard';
 import { MusicSection } from './MusicSection';
 import { MyModelsSection } from './MyModelsSection';
 import { OnSaleSection } from './OnSaleSection';
@@ -27,6 +28,7 @@ const h = vi.hoisted(() => ({
   flags: {} as Record<string, boolean>,
   audioCount: 1,
   songQueries: [] as (boolean | undefined)[],
+  overviewGate: Promise.resolve() as Promise<unknown>,
 }));
 // A real react-query query, so a disabled one reports isLoading=false like production does.
 function useFakeQuery(enabled?: boolean) {
@@ -75,7 +77,14 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
       },
     },
     'userProfile.overview': {
-      useQuery: () => ({ data: { audioCount: h.audioCount }, isLoading: false }),
+      useQuery: () =>
+        useQuery({
+          queryKey: ['profile-overview', h.audioCount],
+          queryFn: async () => {
+            await h.overviewGate;
+            return { audioCount: h.audioCount };
+          },
+        }),
     },
   }),
 }));
@@ -94,9 +103,12 @@ vi.mock('~/components/Cards/ModelCardContext', async (importOriginal) => ({
 // The cards and grid are not under test; the section body is what must (not) show up.
 // `renderBody` lets the View all cases below render the grid inside.
 vi.mock('~/components/Profile/ProfileSection', () => ({
-  ProfileSection: ({ children }: { children: React.ReactNode }) =>
+  ProfileSection: ({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) =>
     h.renderBody ? (
-      <div data-testid="section-body">{children}</div>
+      <div data-testid="section-body">
+        {action}
+        {children}
+      </div>
     ) : (
       <div data-testid="section-body" style={{ height: 120 }} />
     ),
@@ -177,6 +189,7 @@ beforeEach(() => {
   h.flags = {};
   h.audioCount = 1;
   h.songQueries = [];
+  h.overviewGate = Promise.resolve();
 });
 
 // First visit renders at once (no cached size) and, being far below the fold, is reported out of
@@ -291,5 +304,31 @@ describe('MusicSection', () => {
     await settle();
     expect(host().firstElementChild).toBeNull();
     expect(h.songQueries.some(Boolean)).toBe(false);
+  });
+
+  test("shows one row of the creator's newest songs, with View all songs to the Music tab", async () => {
+    h.flags = { music: true };
+    h.renderBody = true;
+    h.items = Array.from({ length: 3 }, (_, i) => ({ id: i + 1, type: 'audio', user: user }));
+    const screen = await mount(MusicSection, `music-body-${providerCount++}`, 0);
+    await expect.element(screen.getByText(UNTITLED_SONG).first()).toBeVisible();
+    // One row: the 600px host fits two columns of at least 240px.
+    await expect.poll(() => screen.getByText(UNTITLED_SONG).elements().length).toBe(2);
+    expect(
+      screen.getByRole('link', { name: 'View all songs' }).element().getAttribute('href')
+    ).toBe('/user/someone/music');
+  });
+
+  test('waits for the overview, then shows the songs', async () => {
+    h.flags = { music: true };
+    h.renderBody = true;
+    h.items = [{ id: 1, type: 'audio', user: user }];
+    let release!: () => void;
+    h.overviewGate = new Promise<void>((r) => (release = r));
+    const screen = await mount(MusicSection, `music-pending-${providerCount++}`, 0);
+    await settle();
+    expect(host().firstElementChild).not.toBeNull();
+    release();
+    await expect.element(screen.getByText(UNTITLED_SONG)).toBeVisible();
   });
 });

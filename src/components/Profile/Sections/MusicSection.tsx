@@ -5,10 +5,7 @@ import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLe
 import { useInViewDynamic } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import { SongListProviders } from '~/components/Music/FeedSongList';
 import { SongCard } from '~/components/Music/SongCard';
-import {
-  profileSongColumnWidth,
-  songCardHeightForWidth,
-} from '~/components/Music/song-card.constants';
+import { profileSongColumns, songCardHeightForWidth } from '~/components/Music/song-card.constants';
 import { useSongList } from '~/components/Music/useSongList';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import type { ProfileSectionProps } from '~/components/Profile/ProfileSection';
@@ -20,7 +17,7 @@ import { ImageSort } from '~/server/common/enums';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import { trpc } from '~/utils/trpc';
 
-// Enough for one row on the widest profile body.
+// The most columns SongRow fills; raise it if the profile body widens or the column minimum shrinks.
 const MUSIC_SECTION_LIMIT = 8;
 const GAP = 16;
 
@@ -28,8 +25,7 @@ const GAP = 16;
 function SongRow({ songs }: { songs: ImagesInfiniteModel[] }) {
   const [width, setWidth] = useState(0);
   const ref = useResizeObserver<HTMLDivElement>((entry) => setWidth(entry.contentRect.width));
-  const columnWidth = profileSongColumnWidth(width, GAP);
-  const columns = Math.max(1, Math.floor((width + GAP) / (columnWidth + GAP)));
+  const { count: columns, width: columnWidth } = profileSongColumns(width, GAP);
 
   return (
     <div
@@ -51,12 +47,14 @@ export const MusicSection = ({ user }: ProfileSectionProps) => {
   const { data: overview } = trpc.userProfile.overview.useQuery({ username: user.username });
   const hasSongs = (overview?.audioCount ?? 0) > 0;
   const browsingLevel = useBrowsingLevelDebounced();
-  const { songs, isLoading } = useSongList(
+  const { songs, isLoading: songsLoading } = useSongList(
     { userId: user.id, sort: ImageSort.Newest, limit: MUSIC_SECTION_LIMIT, browsingLevel },
     { enabled: inView && !!features.music && hasSongs }
   );
 
   if (!features.music || (overview && !hasSongs)) return null;
+  // Until the overview says whether there are songs, the list query is off but not empty.
+  const isLoading = !overview || songsLoading;
   const isNullState = !isLoading && !songs.length;
   if (isNullState && inView) return null;
 
