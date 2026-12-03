@@ -94,6 +94,28 @@ describe('getAllTagsHandler with a modelId', () => {
     }
   });
 
+  describe('to its owner on a scoped key', () => {
+    // A read-scoped API key: the owner's view of their poi model is withheld, their drafts are not.
+    const scoped = (user: unknown) =>
+      getAllTagsHandler({
+        input: { modelId: MODEL_ID, limit: 20 } as never,
+        ctx: { ...ctx(user), apiKeyId: 9, tokenScope: 1n } as unknown as HandlerCtx,
+      });
+
+    it('answers their own poi model as having no tags, as a session does not', async () => {
+      modelIs({ poi: true });
+      expect((await scoped({ id: OWNER })).items).toEqual([]);
+      expect(getTags).not.toHaveBeenCalled();
+      modelIs({ poi: true });
+      expect((await call({ id: OWNER })).items).toEqual(TAGS);
+    });
+
+    it('still serves their own draft model', async () => {
+      modelIs({ status: 'Draft' });
+      expect((await scoped({ id: OWNER })).items).toEqual(TAGS);
+    });
+  });
+
   it('control: serves a published model to anyone', async () => {
     for (const user of [null, STRANGER]) {
       modelIs({});

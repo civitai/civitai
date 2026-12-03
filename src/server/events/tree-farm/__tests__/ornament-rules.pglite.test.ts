@@ -28,22 +28,30 @@ async function hang(o: {
   cosmeticId: number;
   imageId: number;
   status?: string;
+  removedBy?: string;
   daysAgo?: number;
 }) {
   const data = ornamentPlacementData({ cosmeticId: o.cosmeticId, pose, treeId: 1 });
   await h.prisma.$executeRaw`
-    INSERT INTO "Placement" (surface, "targetType", "targetId", "placerId", free, status, data, "createdAt")
-    VALUES ('sticker', 'image', ${o.imageId}, ${o.placer}, true, ${o.status ?? 'approved'},
+    INSERT INTO "Placement" (surface, "targetType", "targetId", "placerId", free, status, "removedBy", data, "createdAt")
+    VALUES ('sticker', 'image', ${o.imageId}, ${o.placer}, true, ${o.status ?? 'approved'}, ${
+    o.removedBy ?? null
+  },
       ${JSON.stringify(data)}::jsonb, now() - ${o.daysAgo ?? 0}::int * interval '1 day')
   `;
 }
 
-const hungToday = async (placer: number, cosmeticId: number) => {
+// Hangs are written at now(), so the event start is moved instead of the clock.
+const LAUNCHED = new Date(Date.now() - 60 * 60 * 1000);
+const IN_PREVIEW = new Date(Date.now() + 60 * 60 * 1000);
+
+const hungToday = async (placer: number, cosmeticId: number, startsAt = LAUNCHED) => {
   const [row] = await h.prisma.$queryRaw<{ hung: boolean }[]>`
     SELECT EXISTS (
       SELECT 1 FROM "Placement" p WHERE ${hungTodaySql(
         Prisma.sql`${placer}`,
-        Prisma.sql`${cosmeticId}`
+        Prisma.sql`${cosmeticId}`,
+        startsAt
       )}
     ) AS hung
   `;
@@ -67,6 +75,7 @@ beforeAll(async () => {
       "placerId" INT NOT NULL,
       free BOOLEAN NOT NULL,
       status TEXT NOT NULL,
+      "removedBy" TEXT,
       data JSONB NOT NULL DEFAULT '{}',
       "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now()
     );
@@ -94,6 +103,29 @@ describe('once a day per ornament', () => {
   it('a taken-down ornament still used its day', async () => {
     await hang({ placer: PLACER + 1, cosmeticId: ORNAMENT, imageId: 2, status: 'removed' });
     expect(await hungToday(PLACER + 1, ORNAMENT)).toBe(true);
+  });
+
+  // The preview reset takes every preview ornament off, as the tree's owner, hours before launch on
+  // the same UTC day. If that counted, a tester could not hang the ornament again on launch day.
+  it('a preview hang the reset took off does not use the day; a moderator takedown still does', async () => {
+    await hang({
+      placer: PLACER + 3,
+      cosmeticId: ORNAMENT,
+      imageId: 4,
+      status: 'removed',
+      removedBy: 'owner',
+    });
+    expect(await hungToday(PLACER + 3, ORNAMENT, IN_PREVIEW)).toBe(false);
+    // After launch the same takedown keeps the day: the reset only ever runs before it.
+    expect(await hungToday(PLACER + 3, ORNAMENT, LAUNCHED)).toBe(true);
+    await hang({
+      placer: PLACER + 4,
+      cosmeticId: ORNAMENT,
+      imageId: 5,
+      status: 'removed',
+      removedBy: 'moderator',
+    });
+    expect(await hungToday(PLACER + 4, ORNAMENT, IN_PREVIEW)).toBe(true);
   });
 
   it("yesterday's hang does not count today", async () => {

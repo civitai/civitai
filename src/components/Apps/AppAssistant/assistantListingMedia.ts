@@ -14,6 +14,7 @@ import {
   CARD_STYLE,
   SECONDARY_STYLE,
   line,
+  tellAssistant,
 } from '~/components/Apps/AppAssistant/assistantCards';
 
 /**
@@ -45,6 +46,9 @@ export const nothingCaptured = (failures: string[]) =>
 export const openAppToCapture = (app: string) =>
   `Open ${app} to capture it, then ask App Assistant for screenshots again.`;
 export const DECLINE_TEXT = 'Not now';
+/** What the page says in the chat, as the user, once a press added screenshots: the next step follows. */
+export const screenshotsAddedChatMessage = (count: number) =>
+  `I added ${count} screenshot${count === 1 ? '' : 's'} to the store listing.`;
 
 /** Captures an offer's views from the open app (`captureOfferedScreenshots` on the page's deps). */
 export type CaptureOffered = (
@@ -119,11 +123,14 @@ export function createScreenshotCards({
   capture,
   keep,
   currentApp,
+  tell,
 }: {
   capture: CaptureOffered;
   keep: KeepScreenshots;
   /** The app open now: only its sandbox can be captured. */
   currentApp: () => string | null;
+  /** Sends a chat message as the user: told {@link screenshotsAddedChatMessage} once a press added them. */
+  tell?: (text: string) => void;
 }): MediaCards {
   const cards = new Map<string, ShotCard>();
   const live = new Set<string>();
@@ -217,13 +224,16 @@ export function createScreenshotCards({
     show(card, line(SCREENSHOTS_ADDING, 'status'));
     const stop = new AbortController();
     const release = guardPress(stop, false);
+    let said: string;
     try {
-      done(card, await keep(card.offer, kept, stop.signal), 'status');
+      said = await keep(card.offer, kept, stop.signal);
     } catch (error) {
-      done(card, coverErrorMessage(error), 'alert');
+      return done(card, coverErrorMessage(error), 'alert');
     } finally {
       release();
     }
+    done(card, said, 'status');
+    tellAssistant(tell, screenshotsAddedChatMessage(kept.length));
   };
 
   const cardFor = (offer: ScreenshotOffer) => {
@@ -276,6 +286,8 @@ export const iconGenerateButton = (buzz: number) => `Generate icon (~${buzz} Buz
 export const ICON_DECLINED = 'No icon was set. Ask App Assistant again whenever you want one.';
 export const ICON_SETTING = 'Setting your icon…';
 export const ICON_MAKING = 'Generating your icon…';
+/** What the page says in the chat, as the user, once a press set the icon. */
+export const ICON_SET_CHAT_MESSAGE = 'I set the new icon on the store listing.';
 export const ICON_OFFER_NOT_LIVE =
   'This offer is from an earlier visit. Ask App Assistant again for an icon.';
 
@@ -317,10 +329,13 @@ export function createIconCards({
   crop,
   setCropped,
   make,
+  tell,
 }: {
   crop: CropOffered;
   setCropped: SetCropped;
   make: MakeIcon;
+  /** Sends a chat message as the user: told {@link ICON_SET_CHAT_MESSAGE} once a press set the icon. */
+  tell?: (text: string) => void;
 }): MediaCards {
   const cards = new Map<string, IconCard>();
   const live = new Set<string>();
@@ -394,6 +409,7 @@ export function createIconCards({
           ? await make(offer, stop.signal)
           : await setCropped(offer, card.crop!.file, stop.signal);
       done(card, said, 'status');
+      tellAssistant(tell, ICON_SET_CHAT_MESSAGE);
     } catch (error) {
       if (error instanceof IconPriceRoseError && offer.source === 'generate') {
         // Nothing was generated. Offered again at the new price, which only a press accepts.

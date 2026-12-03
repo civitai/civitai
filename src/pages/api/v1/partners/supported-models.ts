@@ -1,9 +1,8 @@
-import { Prisma } from '@prisma/client';
-import { chunk } from 'lodash-es';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import * as z from 'zod';
 import { Tracker } from '~/server/clickhouse/client';
 import { dbWrite } from '~/server/db/client';
+import { upsertPartnerRunStrategies } from '~/server/services/partner-run-strategy';
 import { PartnerEndpoint } from '~/server/utils/endpoint-helpers';
 import type { Partner } from '~/shared/utils/prisma/models';
 
@@ -38,31 +37,10 @@ export default PartnerEndpoint(
       await dbWrite.runStrategy.deleteMany({ where: { partnerId: partner.id } });
 
     if (method !== 'DELETE') {
-      // Split into batches of 1000
-      const batches = chunk(
-        results.data.filter((x) => x.runUrl != null),
-        1000
+      const entries = results.data.flatMap(({ modelVersionId, runUrl }) =>
+        runUrl != null ? [{ modelVersionId, runUrl }] : []
       );
-
-      for (const batch of batches) {
-        // Set new entries
-        await dbWrite.$executeRaw`
-          INSERT INTO "RunStrategy" ("modelVersionId", "url", "partnerId")
-          SELECT "modelVersionId", "url", "partnerId"
-          FROM (
-            VALUES ${Prisma.join(
-              batch.map(
-                ({ modelVersionId, runUrl }) =>
-                  Prisma.sql`(${modelVersionId}, ${runUrl}, ${partner.id})`
-              )
-            )}
-          ) t ("modelVersionId", "url", "partnerId")
-          JOIN "ModelVersion" mv ON mv.id = t."modelVersionId"
-          JOIN "Model" m ON m.id = mv."modelId"
-          WHERE m."allowCommercialUse" && ARRAY['Rent'::"CommercialUse", 'Sell'::"CommercialUse"]
-          ON CONFLICT ("partnerId", "modelVersionId") DO UPDATE SET "url" = excluded."url"
-        `;
-      }
+      await upsertPartnerRunStrategies(dbWrite, partner.id, entries);
     }
 
     const track = new Tracker(req, res);

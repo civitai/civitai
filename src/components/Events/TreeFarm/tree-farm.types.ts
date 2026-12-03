@@ -79,6 +79,7 @@ export const TREE_FARM_ART = {
   hero: 'bcbf8217-9cd7-4961-8067-30c7ce91f6bb',
   home: 'ad87f140-179c-4771-914c-89fcfae4bc47',
   og: '12edfa87-5b44-401d-99ac-e510d2878c9f',
+  starter: '3c8af7c3-d271-4257-954a-005285b98ff4',
 } as const;
 
 /** Header and banner art per band, pixel-aligned so a crossfade only changes the light. */

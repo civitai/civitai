@@ -1,4 +1,5 @@
 import { withListingFixes } from './listing-fixes';
+import { sourcePublishAllowed } from './source-publish';
 import type { AssistantTool, ToolResult } from './tool';
 
 /**
@@ -98,6 +99,18 @@ export interface ReviewSubmission {
   deployState: string | null;
   /** Why an approved version failed to build or deploy (sanitized build output), else null. */
   deployProblem: string | null;
+  /**
+   * A PENDING version's build check (civitai's build gate): `checking`, `passed`, or `failed`
+   * (the app's own build failed: moderators will not review it until a fixed version is
+   * submitted). `buildOutput` is the redacted build-log excerpt, `failed` only. Absent from an
+   * older civitai or on a decided submission.
+   */
+  buildCheck?: {
+    state: 'checking' | 'passed' | 'failed';
+    headline: string;
+    failedStep: string | null;
+    buildOutput: string | null;
+  } | null;
 }
 
 export interface ReviewFeedback {
@@ -137,6 +150,12 @@ export interface AppFeedbackSource {
   userFeedback(app: string, query: UserFeedbackQuery): Promise<UserFeedbackPage | null>;
 }
 
+/** The status of the user's listing for `app` through `source`, or null when there is none. */
+export const listingStatusFrom =
+  (source: AppFeedbackSource) =>
+  async (app: string): Promise<string | null> =>
+    (await source.review(app))?.listing.status ?? null;
+
 // ── One source over civitai's own author reads (the page's tRPC calls, civitai's services) ──────
 
 /** A row of civitai's `appListings.listMine` (`MyAppListing`), as far as this reads it. */
@@ -160,6 +179,13 @@ export interface ListingHistoryRow {
   approvalNotes: string | null;
   deployState: string | null;
   deployDetail: string | null;
+  /** civitai's `reviewBuildAuthorView` for a pending version (absent from an older civitai). */
+  reviewBuild?: {
+    state: string;
+    headline: string;
+    failedStepLabel: string | null;
+    excerpt: string | null;
+  } | null;
 }
 
 /** An item of civitai's `appFeedback.listForListing` (`OwnerFeedbackDto`), as far as this reads it. */
@@ -202,6 +228,19 @@ const itemStatus = (raw: string | null): FeedbackItemStatus =>
  * session, civitai's internal endpoint with the run grant's user). The app is looked up by its key
  * among `listMine`'s rows ONLY, so a key naming someone else's listing finds nothing.
  */
+const BUILD_CHECK_STATES = ['checking', 'passed', 'failed'] as const;
+
+/** civitai's author view of a pending version's build check, or null when absent or unknown. */
+function buildCheckOf(view: ListingHistoryRow['reviewBuild']): ReviewSubmission['buildCheck'] {
+  if (!view || !(BUILD_CHECK_STATES as readonly string[]).includes(view.state)) return null;
+  return {
+    state: view.state as (typeof BUILD_CHECK_STATES)[number],
+    headline: view.headline,
+    failedStep: view.failedStepLabel ?? null,
+    buildOutput: view.state === 'failed' ? view.excerpt ?? null : null,
+  };
+}
+
 export function createAppFeedbackSource(reads: AuthorReads): AppFeedbackSource {
   const listingOf = async (app: string) =>
     (await reads.listMine()).find((row) => row.slug === app) ?? null;
@@ -219,8 +258,9 @@ export function createAppFeedbackSource(reads: AuthorReads): AppFeedbackSource {
             blocking: p.severity === 'blocking',
           })),
         },
-        submissions: history.slice(0, REVIEW_SUBMISSIONS_LIMIT).map(
-          (entry): ReviewSubmission => ({
+        submissions: history.slice(0, REVIEW_SUBMISSIONS_LIMIT).map((entry): ReviewSubmission => {
+          const buildCheck = buildCheckOf(entry.reviewBuild);
+          return {
             kind: entry.source === 'listing' ? 'listing' : 'version',
             version: entry.version,
             status: entry.status,
@@ -230,8 +270,10 @@ export function createAppFeedbackSource(reads: AuthorReads): AppFeedbackSource {
             approvalNotes: entry.approvalNotes,
             deployState: entry.deployState,
             deployProblem: entry.deployDetail,
-          })
-        ),
+            // Only for a pending version a civitai with the build gate reported on.
+            ...(buildCheck ? { buildCheck } : {}),
+          };
+        }),
       };
     },
     async userFeedback(app, { status, limit, cursor }) {
@@ -383,7 +425,11 @@ export function createFeedbackTools({
       const review = await guarded(() => source.review(app));
       const latest = review.submissions[0];
       // Each with what fixes it (`listing-fixes.ts`): a tool of the assistant's, the manifest, or the user.
-      const problems = withListingFixes(review.listing.problems);
+      // Publishing the source is a fix only for an approved listing (civitai refuses it before).
+      const problems = withListingFixes(
+        review.listing.problems,
+        sourcePublishAllowed(review.listing.status)
+      );
       const shown = (blocking: boolean) =>
         problems
           .filter((p) => p.blocking === blocking)
@@ -395,7 +441,8 @@ export function createFeedbackTools({
               n +
               Number(!!s.rejectionReason) +
               Number(!!s.approvalNotes) +
-              Number(!!s.deployProblem),
+              Number(!!s.deployProblem) +
+              Number(!!s.buildCheck?.buildOutput),
             0
           )
         )
@@ -415,11 +462,25 @@ export function createFeedbackTools({
           ...(s.approvalNotes ? { untrustedApprovalNotes: clip(s.approvalNotes) } : {}),
           ...(s.deployState ? { deployState: s.deployState } : {}),
           ...(s.deployProblem ? { untrustedDeployProblem: clip(s.deployProblem) } : {}),
+          ...(s.buildCheck
+            ? {
+                buildCheck: {
+                  state: s.buildCheck.state,
+                  summary: s.buildCheck.headline,
+                  ...(s.buildCheck.failedStep ? { failedStep: s.buildCheck.failedStep } : {}),
+                  ...(s.buildCheck.buildOutput
+                    ? { untrustedBuildOutput: clip(s.buildCheck.buildOutput) }
+                    : {}),
+                },
+              }
+            : {}),
         })),
         notice: UNTRUSTED_FEEDBACK_NOTICE,
         note:
           review.submissions.length === 0
             ? 'No submission has been reviewed for this app yet.'
+            : latest?.status === 'pending' && latest.buildCheck?.state === 'failed'
+            ? "The latest submission's build failed because of a problem in the app, so moderators will not review it (it is not a rejection). Explain the error in buildCheck.untrustedBuildOutput to the user in plain words and say exactly what you would change; change the app only once they agree, and once the fix passes report_ready, offer to send the fixed version with submit_for_review (it replaces the failed one)."
             : latest?.status === 'rejected'
             ? 'The latest submission was rejected. Explain the reason to the user in plain words and tell them exactly what you would change for it (and for any cannotPublishYet item); change the app only once they agree, and once the fix passes report_ready, offer to send it for review again with submit_for_review.'
             : review.listing.problems.length

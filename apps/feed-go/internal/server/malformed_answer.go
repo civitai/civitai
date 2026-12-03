@@ -89,11 +89,17 @@ func keyScopeOr(err, fb error) error {
 }
 
 // inputEnvelopeError is endpoint's answer to a ParseInput refusal err: an absent input
-// (noInputAfterViewer), any other refusal envelopeFallback's.
+// (noInputAfterViewer), a `json` that is not an object on image.getInfinite's refused-Origin path with
+// a scoped key (originKeyEnvelope), any other refusal envelopeFallback's.
 func (s *Server) inputEnvelopeError(ctx context.Context, r *http.Request, endpoint string, err error) error {
 	fb := envelopeFallback(r, err)
-	if branch, _ := trpc.EnvelopeBranch(err); branch == "no-input" {
+	branch, _ := trpc.EnvelopeBranch(err)
+	switch {
+	case branch == "no-input":
 		return s.noInputAfterViewer(ctx, r, endpoint, fb)
+	case branch == "json-not-object" && endpoint == EndpointInfinite && refusedOriginKey(ctx) &&
+		isKind(fb, nodeanswer.TRPCMalformed):
+		return s.originKeyEnvelope(ctx, r, fb)
 	}
 	return fb
 }
