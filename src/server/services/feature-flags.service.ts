@@ -113,6 +113,10 @@ const featureFlags = createFeatureFlags({
   // gallery feed; its own flag, so each can be turned on or killed alone. Enable only once the edge
   // routes `/api/trpc-go/image.getInfinite`. `[]` = DARK, fails CLOSED when absent or Flipt is down.
   feedGoTransportInfinite: { availability: [], fliptKey: 'feed-go-transport-infinite' },
+  // Sends `placement.getRemixGalleryCardSummaries` (signed in) to `/api/trpc-go`, as the feed flags
+  // do; its own flag. Enable only once the edge routes `/api/trpc-go/placement.getRemixGalleryCardSummaries`
+  // to the Go feed service and it serves the procedure. `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportRemixCards: { availability: [], fliptKey: 'feed-go-transport-remix-cards' },
   // Client shadow compare (`~/utils/faro/shadowCompare`): a signed-in browser sends an allowlisted
   // feed query to both the `/api/trpc` route and the Go transport path and beacons whether the two
   // raw responses were byte-identical; the app uses the `/api/trpc` answer. Only for a procedure
