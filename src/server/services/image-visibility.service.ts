@@ -1,4 +1,5 @@
 import { ownerViewerId } from '~/server/auth/full-user-credential';
+import { moderatorWithheldSql } from '@civitai/shared/retracted-media-tier';
 import { Prisma } from '@prisma/client';
 import { imageBlockedForConditions } from '~/server/common/image-visibility';
 import { reportListedImageSql } from '~/server/services/report-listed-visibility';
@@ -123,7 +124,8 @@ export { reportListedImageSql };
 
 /**
  * Who may fetch a single image by id, as SQL over `"Image" i` with `"Post" p` LEFT JOINed on
- * `i."postId"`. Moderators see everything. An image with a post needs it published and not
+ * `i."postId"`. A moderator (`actsAsModerator`) sees every image but a csam hold and what
+ * `moderatorWithheldSql` withholds. An image with a post needs it published and not
  * Private (or the viewer to own it), on a model the viewer may see or a post the viewer wrote
  * (`postModelVisibleSql`). A postless image needs the
  * viewer to own it, or to be the cover of a readable article, or an image of a viewable bounty. A
@@ -182,7 +184,13 @@ export function imageVisibilityConditions({
     seesReportListed,
     ownerSeesReportListed,
   });
-  if (isModerator) return [reportListedVisible];
+  // A moderator skips the gates below, review holds included, but not what the CSAM review withholds
+  // (a csam hold among it), grant or not: its reviewers use the moderator app's held media.
+  if (isModerator)
+    return [
+      reportListedVisible,
+      Prisma.sql`NOT ${Prisma.raw(moderatorWithheldSql('i', { csamReview: false }))}`,
+    ];
   return [
     reportListedVisible,
     // No collection-manager exception: a held entry is not judgeable until review clears it.

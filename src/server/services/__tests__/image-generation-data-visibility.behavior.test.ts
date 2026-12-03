@@ -1,4 +1,5 @@
 import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
+import { WITHHELD_RULE_TABLES_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -102,6 +103,7 @@ beforeAll(async () => {
     ${postModelTablesSql};
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
+  await db.exec(WITHHELD_RULE_TABLES_SQL);
   const raw = pgliteRaw(db);
   // Tagged-template calls, and `managesPostCollection`'s single prebuilt `Prisma.sql` argument.
   (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(
@@ -414,8 +416,9 @@ describe('getImageGenerationData visibility', () => {
       expect(await sees(SELF, { scopedToken: true })).toBe(false);
     });
 
-    it('is served to a moderator', async () => {
-      expect(await sees(MOD)).toBe(true);
+    // A csam hold is the CSAM review's, withheld from moderators too (`moderatorWithheldSql`).
+    it(`is ${hold === 'csam' ? 'not served' : 'served'} to a moderator`, async () => {
+      expect(await sees(MOD)).toBe(hold !== 'csam');
     });
 
     // Control: the manager loses the row to the hold, not to the collection.
