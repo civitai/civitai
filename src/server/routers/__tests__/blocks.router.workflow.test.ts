@@ -1169,14 +1169,21 @@ describe('delegate block tokens (mintOrigin: delegate)', () => {
     ]);
   });
 
-  it('a retry with the same key after an ambiguous failure counts the workflow once', async () => {
+  it('a retry with the same key after an ambiguous failure runs within the cap and counts once', async () => {
     mockVerifyBlockToken.mockResolvedValue(delegateClaims());
     happyVersionLookup();
     happyUser();
+    // 60 cap: 25 spent, then 25 held by the ambiguous attempt, leaves 10, under one 25 generation.
+    whatIfThen(async () => ({ id: 'wf_k0', status: 'unassigned', cost: { total: 25 }, steps: [] }));
+    await submit({ idempotencyKey: 'k0' });
     whatIfThen(async () => {
       throw new Error('socket hang up');
     });
     await expect(submit()).rejects.toBeDefined();
+    // Past the window in which the first submit may still be in flight.
+    await runnerPg.current!.query(
+      `UPDATE block_delegate_attempts SET created_at = now() - interval '11 minutes' WHERE state = 'unknown'`
+    );
     whatIfThen(async () => ({
       id: 'wf_agent',
       status: 'unassigned',
@@ -1188,6 +1195,7 @@ describe('delegate block tokens (mintOrigin: delegate)', () => {
     expect(rows.map((r) => [r.state, r.workflow_id]).sort()).toEqual([
       ['refunded', 'wf_agent'],
       ['submitted', 'wf_agent'],
+      ['submitted', 'wf_k0'],
     ]);
   });
 

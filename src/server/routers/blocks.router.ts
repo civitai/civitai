@@ -1814,10 +1814,12 @@ async function reserveBlockBuzzSpendForClaims(
   claims: BlockTokenClaims,
   userId: number,
   cost: number,
-  runner?: RunnerSubmit
+  runner?: RunnerSubmit,
+  /** A delegate submit's orchestrator external id: a same-key retry replaces its `unknown` attempt. */
+  delegateExternalId?: string
 ): Promise<BlockBuzzReservation> {
   if (claims.mintOrigin === 'delegate') {
-    const leg = await reserveDelegateLeg(claims, userId, cost);
+    const leg = await reserveDelegateLeg(claims, userId, cost, delegateExternalId);
     try {
       return { ...(await reservePlatformAndConsentLegs(claims, userId, cost)), delegate: leg };
     } catch (e) {
@@ -1909,7 +1911,8 @@ async function refundRunnerLeg(leg: RunnerLeg): Promise<boolean> {
 async function reserveDelegateLeg(
   claims: BlockTokenClaims,
   userId: number,
-  cost: number
+  cost: number,
+  externalId: string | undefined
 ): Promise<{ attemptId: string }> {
   const clientId = claims.delegateClientId;
   if (!clientId) throw new TRPCError({ code: 'FORBIDDEN', message: 'delegate submit refused' });
@@ -1921,6 +1924,7 @@ async function reserveDelegateLeg(
       appBlockId: claims.appBlockId,
       amount: Math.ceil(cost),
       now: new Date(),
+      externalId,
     });
   } catch (error) {
     logToAxiom({
@@ -8973,7 +8977,13 @@ export const blocksRouter = router({
       // (no money moved → a genuine retry must be allowed to re-run) then re-throw.
       let reservation: Awaited<ReturnType<typeof reserveBlockBuzzSpendForClaims>>;
       try {
-        reservation = await reserveBlockBuzzSpendForClaims(claims, userId, cost);
+        reservation = await reserveBlockBuzzSpendForClaims(
+          claims,
+          userId,
+          cost,
+          undefined,
+          blockExternalId
+        );
       } catch (e) {
         if (genClaimKey) await releaseGenIdempotency(genClaimKey);
         throw e;
@@ -13749,7 +13759,13 @@ async function submitStepWorkflow(opts: {
   // redis error; release the claim first.
   let reservation: Awaited<ReturnType<typeof reserveBlockBuzzSpendForClaims>>;
   try {
-    reservation = await reserveBlockBuzzSpendForClaims(claims, userId, reserveBuzz);
+    reservation = await reserveBlockBuzzSpendForClaims(
+      claims,
+      userId,
+      reserveBuzz,
+      undefined,
+      blockExternalId
+    );
   } catch (e) {
     if (genClaimKey) await releaseGenIdempotency(genClaimKey);
     throw e;
@@ -14712,7 +14728,13 @@ async function submitPassThroughStepWorkflow(opts: {
   // (2) Reserve the CEILING against the per-user cumulative cap.
   let reservation: Awaited<ReturnType<typeof reserveBlockBuzzSpendForClaims>>;
   try {
-    reservation = await reserveBlockBuzzSpendForClaims(claims, userId, ceiling);
+    reservation = await reserveBlockBuzzSpendForClaims(
+      claims,
+      userId,
+      ceiling,
+      undefined,
+      blockExternalId
+    );
   } catch (e) {
     if (genClaimKey) await releaseGenIdempotency(genClaimKey);
     throw e;
@@ -15423,7 +15445,13 @@ async function submitMultiStepWorkflow(opts: {
   // (2) Reserve against the per-user cumulative cap.
   let reservation: Awaited<ReturnType<typeof reserveBlockBuzzSpendForClaims>>;
   try {
-    reservation = await reserveBlockBuzzSpendForClaims(claims, userId, reserveBuzz);
+    reservation = await reserveBlockBuzzSpendForClaims(
+      claims,
+      userId,
+      reserveBuzz,
+      undefined,
+      blockExternalId
+    );
   } catch (e) {
     if (genClaimKey) await releaseGenIdempotency(genClaimKey);
     throw e;

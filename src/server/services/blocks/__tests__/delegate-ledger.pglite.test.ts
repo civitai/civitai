@@ -40,17 +40,25 @@ const NOW = new Date('2026-12-03T12:00:00Z');
 let pg: PGlite;
 const db = pgliteKysely(() => pg);
 
-const reserve = (amount: number, over: { appBlockId?: string } = {}) =>
+const reserve = (amount: number, over: { appBlockId?: string; externalId?: string } = {}) =>
   reserveDelegateAttempt(db, {
     userId: USER,
     clientId: CLIENT,
     appBlockId: over.appBlockId ?? APP_BLOCK,
     amount,
     now: NOW,
+    externalId: over.externalId,
   });
 
 const used = () =>
   delegateGrantReads(db).capUsed(USER, CLIENT, new Date(NOW.getTime() - 7 * 86_400_000));
+
+/** Make an attempt older than the retry-settled window: reserved 11 minutes before NOW. */
+const age = (id: string) =>
+  pg.query(`UPDATE block_delegate_attempts SET created_at = $2 WHERE attempt_id = $1`, [
+    id,
+    new Date(NOW.getTime() - 11 * 60_000),
+  ]);
 
 const rowOf = async (id: string) =>
   (
@@ -138,12 +146,70 @@ describe('reserveDelegateAttempt', () => {
     expect(await used()).toBe(60);
 
     const release = { attemptId: retry, externalId: 'ext_k1', workflowId: 'wf_k1' };
-    expect(await releaseSupersededDelegateAttempts(db, release)).toBe(1);
+    // Still young: its submit may be in flight, so both keep counting.
+    expect(await releaseSupersededDelegateAttempts(db, release)).toEqual({
+      unknown: 0,
+      duplicate: false,
+    });
+    expect(await used()).toBe(60);
+    await age(ambiguous);
+    await age(other);
+    expect(await releaseSupersededDelegateAttempts(db, release)).toEqual({
+      unknown: 1,
+      duplicate: false,
+    });
     expect((await rowOf(ambiguous)).state).toBe('refunded');
     // Another key's ambiguous attempt is a different workflow: it keeps counting.
     expect((await rowOf(other)).state).toBe('unknown');
     expect(await used()).toBe(40);
-    expect(await releaseSupersededDelegateAttempts(db, release)).toBe(0);
+    expect(await releaseSupersededDelegateAttempts(db, release)).toEqual({
+      unknown: 0,
+      duplicate: false,
+    });
+  });
+
+  it('a same-key retry may use the headroom its ambiguous attempt holds, and only that', async () => {
+    const spent = await reserve(40);
+    const ambiguous = await reserve(50, { externalId: 'ext_k1' });
+    if (!spent.ok || !ambiguous.ok) throw new Error('reserve');
+    await transitionDelegateAttempt(db, ambiguous.attemptId, 'reserved', 'unknown');
+    // Young: its submit may still be in flight, so the retry gets no credit yet.
+    expect(await reserve(50, { externalId: 'ext_k1' })).toEqual({ ok: false, refusal: 'cap' });
+    await age(ambiguous.attemptId);
+    // 100 cap, 90 counted: one 50 generation is over half of what is left.
+    expect(await reserve(50, { externalId: 'ext_other' })).toEqual({ ok: false, refusal: 'cap' });
+    expect(await reserve(50)).toEqual({ ok: false, refusal: 'cap' });
+    expect(await reserve(61, { externalId: 'ext_k1' })).toEqual({ ok: false, refusal: 'cap' });
+    expect((await reserve(50, { externalId: 'ext_k1' })).ok).toBe(true);
+  });
+
+  it('a second attempt submitted as a workflow an older attempt holds is refunded, once', async () => {
+    const first = await reserve(30, { externalId: 'ext_k1' });
+    const second = await reserve(30, { externalId: 'ext_k1' });
+    if (!first.ok || !second.ok) throw new Error('reserve');
+    await pg.query(
+      `UPDATE block_delegate_attempts SET created_at = created_at + interval '1 second' WHERE attempt_id = $1`,
+      [second.attemptId]
+    );
+    const on = { workflowId: 'wf_k1', externalId: 'ext_k1' };
+    await transitionDelegateAttempt(db, first.attemptId, 'reserved', 'submitted', on);
+    await transitionDelegateAttempt(db, second.attemptId, 'reserved', 'submitted', on);
+    expect(await used()).toBe(60);
+
+    // The older attempt keeps the workflow whichever finalizer runs first.
+    const forFirst = { attemptId: first.attemptId, ...on };
+    expect(await releaseSupersededDelegateAttempts(db, forFirst)).toEqual({
+      unknown: 0,
+      duplicate: false,
+    });
+    const forSecond = { attemptId: second.attemptId, ...on };
+    expect(await releaseSupersededDelegateAttempts(db, forSecond)).toEqual({
+      unknown: 0,
+      duplicate: true,
+    });
+    expect((await rowOf(first.attemptId)).state).toBe('submitted');
+    expect((await rowOf(second.attemptId)).state).toBe('refunded');
+    expect(await used()).toBe(30);
   });
 
   it('a row moves once: the second writer of the same move is told it lost', async () => {
@@ -274,6 +340,23 @@ describe('sweepDelegateAttempts', () => {
     ]);
     expect(await sweepDelegateAttempts(db, NOW)).toMatchObject({ unknown: 1 });
     expect((await rowOf(r.attemptId)).state).toBe('unknown');
+    expect(await used()).toBe(25);
+  });
+
+  it('refunds an unknown attempt its same-key retry superseded, once it is old enough', async () => {
+    const ambiguous = await reserve(25, { externalId: 'ext_k1' });
+    const retry = await reserve(25, { externalId: 'ext_k1' });
+    if (!ambiguous.ok || !retry.ok) throw new Error('reserve');
+    await transitionDelegateAttempt(db, ambiguous.attemptId, 'reserved', 'unknown');
+    await transitionDelegateAttempt(db, retry.attemptId, 'reserved', 'submitted', {
+      workflowId: 'wf_k1',
+    });
+    await pg.query(`UPDATE block_delegate_attempts SET created_at = $1`, [NOW]);
+    expect(await sweepDelegateAttempts(db, NOW)).toMatchObject({ retried: 0 });
+    expect(await used()).toBe(50);
+    await age(ambiguous.attemptId);
+    expect(await sweepDelegateAttempts(db, NOW)).toMatchObject({ retried: 1 });
+    expect((await rowOf(ambiguous.attemptId)).state).toBe('refunded');
     expect(await used()).toBe(25);
   });
 

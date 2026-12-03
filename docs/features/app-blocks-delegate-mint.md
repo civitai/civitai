@@ -15,7 +15,8 @@ Lets an agent with no browser act inside exactly one App Block for a user. Ships
    the body; it comes from the binding. The mint shares its admission (rate limits, exact scope,
    restricted users, flags) with the runner mint (`offline-mint-admission.ts`).
 4. The block token reaches only the seams that admit delegate tokens, and each re-checks the grant
-   per request (`checkDelegateGrantLive`): binding, app block, consent and cap headroom.
+   per request (`checkDelegateGrantLive`): the flag, the binding and the consent. Cap headroom is
+   checked when a submit reserves its attempt, under the consent row lock.
 
 ## Spend
 
@@ -24,10 +25,12 @@ cap; spend is counted by the same reader as the runner ledger (`readOfflineCapUs
 reconcile job settles `submitted` rows to the workflow's actual charge.
 
 A `reserved` row whose submit never moved it becomes `unknown` after 30 minutes: the submit may
-have reached the orchestrator, so it is never refunded automatically. An `unknown` row keeps
+have reached the orchestrator, so it is refunded only as below. An `unknown` row keeps
 counting its full reservation against the cap (over-counting, never under-counting). An ambiguous
 submit failure also leaves the attempt `unknown`, with its external id. The submit requires an
-idempotency key and the orchestrator dedupes on it, so the agent retries with the same key: when the
-retry is submitted, the earlier `unknown` attempts under that external id are refunded and the one
-workflow is counted once. An `unknown` attempt nothing retries alarms once it is an hour old and
-every six hours after, and is resolved by hand.
+idempotency key and the orchestrator dedupes on it, but that dedupe is not verified atomic against a
+first submit still in flight, so a same-key retry is trusted to be the same workflow only once the
+`unknown` attempt is ten minutes old. From then on, the retry may use the headroom that attempt holds,
+and when the retry is submitted (or at the next sweep) the `unknown` attempt is refunded, so the one
+workflow is counted once. Two attempts recorded with the same workflow id keep only the older. An
+`unknown` attempt nothing retries alarms once it is an hour old and every six hours after, and is resolved by hand.

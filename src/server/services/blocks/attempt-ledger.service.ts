@@ -13,8 +13,7 @@ import { isWorkflowOwnedBy } from '~/server/services/orchestrator/assert-workflo
 // The attempt ledgers behind offline spend: `runner_run_attempts` (recipe runners) and
 // `block_delegate_attempts` (delegate agents). Postgres is the authority on what a client may spend
 // under a user's offline cap. The two tables differ in their columns and in which states a submit
-// passes through; the consent lock, the guarded state move and the settle of a submitted attempt
-// are this one module, so a fix to any of them lands in both.
+// passes through.
 
 export type AttemptState =
   | 'reserved'

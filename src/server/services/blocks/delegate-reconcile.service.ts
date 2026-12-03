@@ -10,6 +10,7 @@ import {
 import {
   DELEGATE_LEDGER,
   listDelegateAttempts,
+  releaseRetriedDelegateAttempts,
   transitionDelegateAttempt,
   type DelegateAttemptRow,
   type DelegateAttemptState,
@@ -57,7 +58,8 @@ export async function reconcileDelegateAttempts(
 
 /**
  * Stale `reserved` attempts (the submit never moved them) -> `unknown`, never refunded: the
- * submit may have reached the orchestrator. Alarms on every `unknown` older than an hour, which is
+ * submit may have reached the orchestrator. An `unknown` attempt whose same-key retry was
+ * submitted is refunded once it is old enough to trust the dedupe. Alarms on every `unknown` older than an hour, which is
  * resolved by hand, then again every six hours while it stays `unknown`. Both keep counting
  * against the user's cap meanwhile.
  */
@@ -77,6 +79,7 @@ export async function sweepDelegateAttempts(db: Kysely<DB>, now = new Date()) {
       });
     }
   }
+  const retried = await releaseRetriedDelegateAttempts(db, now, BATCH);
   const unknownStale = await alarmStaleUnknownAttempts(DELEGATE_LEDGER, db, now);
-  return { unknown, unknownStale };
+  return { unknown, retried, unknownStale };
 }
