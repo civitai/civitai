@@ -72,7 +72,6 @@ afterAll(async () => {
 });
 
 describe('auto-feature candidates and the shared image gate', () => {
-  // A video skips the gate's post checks (published, not Private) unless the gate reads it too.
   it('drops every candidate the gate does not mark servable, videos included, and copies of held images', async () => {
     const q = buildCandidatesQuery({
       collectionIds: [SOURCE],
@@ -100,8 +99,8 @@ describe('auto-feature candidates and the shared image gate', () => {
     expect(kept.map((r) => r.imageId)).toEqual([CONTROL, LATER_BATCH]);
   });
 
-  // Ruled for civitai/civitai#11125: the candidate query itself must refuse a block marker on every
-  // candidate. Don't drop it as redundant with the gate.
+  // Ruled for civitai/civitai#11125: the candidate query itself refuses a block marker, so a change to
+  // the gate view cannot alone let a blocked candidate through.
   it('refuses a Scanned video with a block marker; an unblocked video stays (the control)', async () => {
     const q = buildCandidatesQuery({
       collectionIds: [SOURCE],
