@@ -134,7 +134,7 @@ async function select<T extends { imageId: number }>(
   }: { dryRun: boolean; collectionId: number; userId: number; deps?: SelectorDeps }
 ): Promise<SelectorResult<T>> {
   if (flag === false) return { status: 'off', candidates };
-  // Unset or blank skips; `none` is an explicit empty list.
+  // A live gate never runs unless the private list is configured; `none` opts out explicitly.
   const excludedTagIds = parseExcludedTagIds(deps.config.excludedTagIds);
   if (!excludedTagIds) return { status: 'skip', reason: 'unconfigured', candidates };
   const selector = flag === null ? null : loadSelectorConfig(deps.config);
