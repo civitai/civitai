@@ -3,7 +3,7 @@ import { dbRead, dbWrite } from '~/server/db/client';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import type { ImageReferenceInput } from '~/server/schema/image.schema';
 import { profileImageSelect } from '~/server/selectors/image.selector';
-import { withServableImage } from '~/server/common/image-visibility';
+import { imageRestrictionSelect, withServableImage } from '~/server/common/image-visibility';
 import { resolveCoverImageId } from '~/server/services/cover-image.service';
 import { isImageOwner } from '~/server/services/util.service';
 import { updateServiceOfferingNsfwLevels } from '~/server/services/nsfwLevels.service';
@@ -84,13 +84,13 @@ export const serviceOfferingSelect = {
   updatedAt: true,
   happyCount: true,
   reviewCount: true,
-  coverImage: { select: { ...profileImageSelect, modelRestricted: true } },
+  coverImage: { select: { ...profileImageSelect, ...imageRestrictionSelect } },
 } satisfies Prisma.ServiceOfferingSelect;
 
 /** What only the seller and moderators see: the seller's own rating and the content check. */
 const ownServiceOfferingSelect = {
   ...serviceOfferingSelect,
-  coverImage: { select: { ...profileImageSelect, needsReview: true, tosViolation: true } },
+  coverImage: { select: { ...profileImageSelect, ...imageRestrictionSelect, tosViolation: true } },
   declaredNsfwLevel: true,
   ingestion: true,
   sellerAffirmation: true,

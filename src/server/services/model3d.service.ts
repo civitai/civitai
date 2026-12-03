@@ -67,7 +67,11 @@ import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-tok
 import { getWorkflow } from '~/server/services/orchestrator/workflows';
 import { maxNsfwLevel } from '~/shared/constants/orchestrator.constants';
 import { NsfwLevel } from '~/server/common/enums';
-import { imageNotRestrictedWhere, withServableImage } from '~/server/common/image-visibility';
+import {
+  imageNotRestrictedWhere,
+  imageRestrictionSelect,
+  withServableImage,
+} from '~/server/common/image-visibility';
 import { handlePolyGenWorkflowResult } from '~/server/services/orchestrator/handlers/polyGen.handler';
 import {
   getPolyGenPostBlock,
@@ -1320,9 +1324,7 @@ export const getModel3DByPostId = async ({
               id: true,
               url: true,
               name: true,
-              userId: true,
-              nsfwLevel: true,
-              modelRestricted: true,
+              ...imageRestrictionSelect,
             },
           },
         },

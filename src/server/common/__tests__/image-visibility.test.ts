@@ -2,9 +2,12 @@ import { describe, it, expect } from 'vitest';
 import {
   imageReviewedSql,
   isImageReviewed,
+  isImageServable,
   KNIGHTS_VOTE_NSFW_LEVEL_REASON,
   withServableImage,
 } from '~/server/common/image-visibility';
+import { BlockedReason } from '~/server/common/enums';
+import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 
 const render = (alias?: string) => {
   const sql = alias ? imageReviewedSql(alias) : imageReviewedSql();
@@ -126,6 +129,9 @@ describe('withServableImage', () => {
     nsfwLevel,
     modelRestricted,
     userId: UPLOADER,
+    blockedFor: null,
+    needsReview: null,
+    ingestion: ImageIngestionStatus.Scanned,
   });
   const row = (cover: ReturnType<typeof image> | null, hero = image(4)) => ({
     id: 9,
@@ -165,5 +171,55 @@ describe('withServableImage', () => {
   it('judges each key on its own when nested', () => {
     const served = withServableImage(withServableImage(row(image(1)), 'cover', 6), 'hero', 6);
     expect([served.cover, served.hero]).toEqual([image(1), null]);
+  });
+});
+
+describe('isImageServable', () => {
+  const UPLOADER = 5;
+  const row = (over: Partial<Parameters<typeof isImageServable>[0]> = {}) => ({
+    nsfwLevel: 1,
+    modelRestricted: false,
+    userId: UPLOADER,
+    blockedFor: null,
+    needsReview: null,
+    ingestion: ImageIngestionStatus.Scanned,
+    ...over,
+  });
+  const B = 32;
+  // Who is served: [uploader, stranger, signed-out, moderator, moderator with minorHoldVisible]
+  const cases: [string, ReturnType<typeof row>, boolean[]][] = [
+    ['clean', row(), [true, true, true, true, true]],
+    ['Blocked, no reason', row({ nsfwLevel: B }), [true, false, false, false, false]],
+    ['Blocked, moderated', row({ nsfwLevel: B, blockedFor: BlockedReason.Moderated }), [true, false, false, false, false]],
+    ['Blocked, CSAM', row({ nsfwLevel: B, blockedFor: BlockedReason.CSAM }), [false, false, false, false, false]],
+    [
+      'Blocked, moderated, csam review',
+      row({ nsfwLevel: B, blockedFor: BlockedReason.Moderated, needsReview: 'csam' }),
+      [false, false, false, false, false],
+    ],
+    [
+      'Blocked ingestion, no reason',
+      row({ nsfwLevel: B, ingestion: ImageIngestionStatus.Blocked }),
+      [false, false, false, false, false],
+    ],
+    ['below Blocked, CSAM', row({ blockedFor: BlockedReason.CSAM }), [false, false, false, false, false]],
+    ['below Blocked, csam review', row({ needsReview: 'csam' }), [true, false, false, false, false]],
+    ['below Blocked, minor review', row({ needsReview: 'minor' }), [true, false, false, false, true]],
+    ['Blocked, minor review', row({ nsfwLevel: B, needsReview: 'minor' }), [true, false, false, false, false]],
+    [
+      'restricted mature, minor review',
+      row({ nsfwLevel: 4, modelRestricted: true, needsReview: 'minor' }),
+      [true, false, false, false, false],
+    ],
+  ];
+
+  it.each(cases)('%s', (_, image, expected) => {
+    expect([
+      isImageServable(image, UPLOADER),
+      isImageServable(image, 6),
+      isImageServable(image, undefined),
+      isImageServable(image, 7),
+      isImageServable(image, 7, { minorHoldVisible: true }),
+    ]).toEqual(expected);
   });
 });

@@ -50,7 +50,7 @@ import {
 import {
   imageNotRestrictedWhere,
   imageRestrictionSelect,
-  isImageNotRestricted,
+  isImageServable,
   withServableImage,
 } from '~/server/common/image-visibility';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
@@ -1002,6 +1002,7 @@ export const comicsRouter = router({
       const isOwner = project.userId === ctx.user.id;
       const isModerator = ctx.user.isModerator === true;
       if (!isOwner && !isModerator) throw throwAuthorizationError();
+      const workspaceView = { minorHoldVisible: isModerator };
 
       const projectRefs = await dbWrite.comicProjectReference.findMany({
         where: { projectId: project.id },
@@ -1038,7 +1039,7 @@ export const comicsRouter = router({
       for (const ref of references) {
         ref.images = ref.images.filter(
           (ri) =>
-            isImageNotRestricted(ri.image, ctx.user.id) &&
+            isImageServable(ri.image, ctx.user.id, workspaceView) &&
             (!ctx.features.isGreen ||
               !ri.image.nsfwLevel ||
               hasSafeBrowsingLevel(ri.image.nsfwLevel))
@@ -1097,9 +1098,10 @@ export const comicsRouter = router({
       const { chapters: _chapters, ...projectRest } = project;
       return {
         ...withServableImage(
-          withServableImage(projectRest, 'coverImage', ctx.user.id),
+          withServableImage(projectRest, 'coverImage', ctx.user.id, workspaceView),
           'heroImage',
-          ctx.user.id
+          ctx.user.id,
+          workspaceView
         ),
         chapters,
         references,
@@ -1169,7 +1171,9 @@ export const comicsRouter = router({
       });
 
       if (!chapter) throw throwNotFoundError();
-      withholdRestrictedPanelImages([chapter], ctx.user.id);
+      withholdRestrictedPanelImages([chapter], ctx.user.id, {
+        minorHoldVisible: ctx.user.isModerator === true,
+      });
 
       // Same green-domain mature-content stripping as `getProject`.
       if (ctx.features.isGreen) {
@@ -2563,6 +2567,7 @@ export const comicsRouter = router({
               project: { select: { userId: true, baseModel: true } },
             },
           },
+          image: { select: imageRestrictionSelect },
           references: {
             include: {
               reference: {
@@ -2630,7 +2635,8 @@ export const comicsRouter = router({
           status: panel.status,
           prompt: panel.prompt,
           enhancedPrompt: panel.enhancedPrompt,
-          imageUrl: panel.imageUrl,
+          imageUrl:
+            panel.image && !isImageServable(panel.image, ctx.user!.id) ? null : panel.imageUrl,
           workflowId: panel.workflowId,
           errorMessage: panel.errorMessage,
           metadata: panel.metadata,

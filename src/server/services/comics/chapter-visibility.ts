@@ -1,4 +1,8 @@
-import { isImageServable, type RestrictableImage } from '~/server/common/image-visibility';
+import {
+  isImageServable,
+  type RestrictableImage,
+  type ServableOptions,
+} from '~/server/common/image-visibility';
 import {
   BlockedByUsers,
   BlockedUsers,
@@ -34,11 +38,12 @@ export const isPanelTainted = ({ image }: ReaderPanel) =>
  */
 export function withholdRestrictedPanelImages(
   chapters: { panels: { imageUrl: string | null; image: RestrictableImage | null }[] }[],
-  viewerId?: number
+  viewerId?: number,
+  options?: ServableOptions
 ) {
   for (const { panels } of chapters) {
     for (const panel of panels) {
-      if (panel.image && !isImageServable(panel.image, viewerId)) {
+      if (panel.image && !isImageServable(panel.image, viewerId, options)) {
         panel.imageUrl = null;
         panel.image = null;
       }

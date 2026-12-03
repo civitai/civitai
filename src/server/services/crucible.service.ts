@@ -148,6 +148,7 @@ import { visibleEntryImageSql } from '~/server/services/crucible-entry-sql';
 import {
   imageNotRestrictedSql,
   imageNotRestrictedWhere,
+  imageRestrictionSelect,
   isImageServable,
   withServableImage,
 } from '~/server/common/image-visibility';
@@ -6223,9 +6224,8 @@ export const getUserActiveCrucibles = async ({
           image: {
             select: {
               url: true,
-              modelRestricted: true,
-              userId: true,
               ...crucibleCoverScanSelect,
+              ...imageRestrictionSelect,
             },
           },
           _count: {

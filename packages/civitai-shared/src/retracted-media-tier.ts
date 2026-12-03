@@ -49,6 +49,15 @@ export function retractedImageWhereSql(image: string, { cdnLeg = false } = {}): 
 /** At most this many other rows on a url are read; a url with more is refused (`siblingsServable`). */
 export const URL_SIBLING_CAP = 50;
 
+/** A row blocked with no reason recorded, over the "Image" row aliased `image`: one leg of
+ *  `csamRowSql`. */
+export const unreasonedBlockSql = (image: string) =>
+  `(${image}."blockedFor" IS NULL AND ${image}.ingestion = 'Blocked')`;
+
+/** TS twin of `unreasonedBlockSql`, for a row already fetched. */
+export const isUnreasonedBlock = (row: { blockedFor: string | null; ingestion: string }) =>
+  row.blockedFor === null && row.ingestion === 'Blocked';
+
 /**
  * The CSAM signals read off one "Image" row aliased `image`: marked as CSAM (`heldImageSql`, in the
  * CSAM queue or blocked as CSAM; `csamSignalImageSql`, a CSAM hash, scan flag, hold or vote), blocked
@@ -62,7 +71,7 @@ function csamRowSql(image: string): string {
   return `(
     COALESCE(${heldImageSql(image)}, false)
     OR ${csamSignalImageSql(image)}
-    OR (${image}."blockedFor" IS NULL AND ${image}.ingestion = 'Blocked')
+    OR ${unreasonedBlockSql(image)}
     OR ${heldUserSql(`${image}."userId"`)}
     OR EXISTS (
       SELECT 1 FROM "Post" cp
