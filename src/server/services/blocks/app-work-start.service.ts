@@ -57,6 +57,7 @@ import type { SessionUser } from '~/types/session';
 
 const WORK_START_WINDOWS: StartWindows = {
   limitIds: WORK_START_LIMIT_IDS,
+  label: 'consumeWorkStart',
   keyBase: REDIS_KEYS.BLOCKS.WORK_RATE_LIMIT,
   rateLimitedMessage: workRateLimitedMessage,
   busyMessage: WORK_BUSY_MESSAGE,

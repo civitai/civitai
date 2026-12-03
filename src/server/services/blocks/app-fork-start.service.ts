@@ -50,7 +50,8 @@ import {
 } from '~/server/redis/client';
 import { throwAppRateLimited } from '~/server/utils/app-rate-limit';
 import { resolveUserAppLimit } from '~/server/services/blocks/user-app-caps.service';
-import { getUsageLimitDef, type UsageLimitId } from '~/shared/constants/usage-limits';
+import { getUsageLimitDef } from '~/shared/constants/usage-limits';
+import type { AppUsageLimitId } from '~/shared/constants/app-usage-limits';
 import { boundedClusterCall, takeClusterWindowCount } from '~/server/utils/cluster-window-count';
 import { forkSeedExclusionReason } from '~/server/services/blocks/fork-seed-exclusions';
 import { MANIFEST_PATH } from '~/server/services/blocks/app-source-repo.plan';
@@ -477,7 +478,9 @@ export async function readForkSession(forkSlug: string): Promise<ForkSession | n
 /** The rolling windows one kind of start is counted in, and what its refusals say. */
 export type StartWindows = {
   /** Two usage-limit registry ids, hourly then daily, each a rolling window. */
-  limitIds: readonly [UsageLimitId, UsageLimitId];
+  limitIds: readonly [AppUsageLimitId, AppUsageLimitId];
+  /** The cache-guard label the counter reads are logged and measured under, one per kind. */
+  label: 'consumeForkStart' | 'consumeWorkStart';
   /** The Redis key prefix the per-user, per-window counters live under. */
   keyBase: typeof REDIS_KEYS.BLOCKS.FORK_RATE_LIMIT | typeof REDIS_KEYS.BLOCKS.WORK_RATE_LIMIT;
   /** The refusal past a cap, naming the user's resolved hourly and daily limits. */
@@ -507,7 +510,7 @@ export async function consumeStartWindows(user: SessionUser, windows: StartWindo
     const key = `${windows.keyBase}:${userId}:${windowSeconds}` as const;
     let count: number;
     try {
-      count = await takeClusterWindowCount('consumeStartWindows', key, windowSeconds);
+      count = await takeClusterWindowCount(windows.label, key, windowSeconds);
     } catch {
       throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: windows.busyMessage });
     }
@@ -516,7 +519,7 @@ export async function consumeStartWindows(user: SessionUser, windows: StartWindo
     }
     if (count > max) {
       // A failed TTL read falls back to the whole window: the wait is at most that.
-      const ttl = await boundedClusterCall('consumeStartWindows', () => redis.ttl(key)).catch(
+      const ttl = await boundedClusterCall(windows.label, () => redis.ttl(key)).catch(
         () => windowSeconds
       );
       throwAppRateLimited(id, ttl > 0 ? ttl : windowSeconds, message, {
@@ -532,6 +535,7 @@ export async function consumeStartWindows(user: SessionUser, windows: StartWindo
 /** A fork start's windows ({@link FORK_START_LIMIT_IDS}). */
 const FORK_START_WINDOWS: StartWindows = {
   limitIds: FORK_START_LIMIT_IDS,
+  label: 'consumeForkStart',
   keyBase: REDIS_KEYS.BLOCKS.FORK_RATE_LIMIT,
   rateLimitedMessage: forkRateLimitedMessage,
   busyMessage: FORK_BUSY_MESSAGE,
