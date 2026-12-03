@@ -18,6 +18,8 @@ internal/browsing 98
 internal/chread 93
 internal/chwrite 96
 internal/clock 100
+# commentv3: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/commentv3 80
 internal/config 78
 internal/dbpool 95
 internal/devalue 91
