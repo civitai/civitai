@@ -13,6 +13,7 @@ import {
   CLIENT_CREDENTIALS_ONLY_SCOPES,
   readApiKeyScope,
   RUNNER_ONLY_SCOPES,
+  SESSION_EXCHANGE_ONLY_SCOPES,
   TokenScopePresets,
 } from '~/shared/constants/token-scope.constants';
 import {
@@ -132,6 +133,8 @@ export async function getSessionFromBearerToken(key: string, options: BearerToke
     return null;
   }
   if (!options.allowRunnerMint && (tokenScope & RUNNER_ONLY_SCOPES) !== 0n) return null;
+  // Only an exchanged JWT carries these, and only the moderator endpoint that opts in reads it.
+  if ((tokenScope & SESSION_EXCHANGE_ONLY_SCOPES) !== 0n) return null;
 
   // Update lastUsedAt (debounced — at most once per hour per key, fire-and-forget)
   if (await claimLastUsedWrite(apiKey, now)) {

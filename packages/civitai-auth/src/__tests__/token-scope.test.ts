@@ -13,6 +13,7 @@ import {
   LEGACY_TOKEN_SCOPE_MASK,
   parseTokenScope,
   readApiKeyScope,
+  SESSION_EXCHANGE_ONLY_SCOPES,
 } from '../token-scope';
 
 describe('TokenScope bitmask (shared contract — must not drift)', () => {
@@ -62,7 +63,8 @@ describe('AppBlocksDevTunnel (opt-in scope — NOT part of Full)', () => {
         TokenScope.WorkerRegister |
         TokenScope.DownloadLink |
         TokenScope.AppsRead |
-        TokenScope.AppDataRead
+        TokenScope.AppDataRead |
+        TokenScope.ModerationImageRating
     );
   });
 
@@ -223,8 +225,8 @@ describe('AppsRead and AppDataRead (opt-in user scopes past bit 30 — NOT part 
     }
   });
 
-  it('raise ALL_SCOPES to 2^33 - 1, positive', () => {
-    expect(ALL_SCOPES).toBe(8589934591n);
+  it('raise ALL_SCOPES to 2^33 - 1 below bit 33, positive', () => {
+    expect(ALL_SCOPES & ((1n << 33n) - 1n)).toBe(8589934591n);
   });
 
   it('are user scopes: consentable, and not client-only or worker-only', () => {
@@ -264,6 +266,32 @@ describe('RunnerMint (recipe-runner only — refused by every grant and parser)'
 
   it('has no label, so no scope picker or consent list built from the labels offers it', () => {
     expect(tokenScopeLabel(TokenScope.RunnerMint)).toBeUndefined();
+  });
+});
+
+describe('ModerationImageRating (session token exchange only)', () => {
+  it('is bit 34 = 17179869184', () => {
+    expect(TokenScope.ModerationImageRating).toBe(17179869184n);
+  });
+
+  it('is in ALL_SCOPES, so a stored mask carrying it round-trips', () => {
+    expect(ALL_SCOPES).toBe(25769803775n);
+    expect(parseTokenScope(TokenScope.ModerationImageRating)).toBe(17179869184n);
+    expect(parseTokenScope('17179869185')).toBe(TokenScope.ModerationImageRating | 1n);
+  });
+
+  it('is outside Full and every preset, and has no label', () => {
+    expect(TokenScope.Full & TokenScope.ModerationImageRating).toBe(0n);
+    for (const [name, preset] of Object.entries(TokenScopePresets)) {
+      expect(preset & TokenScope.ModerationImageRating, `preset ${name}`).toBe(0n);
+    }
+    expect(tokenScopeLabel(TokenScope.ModerationImageRating)).toBeUndefined();
+  });
+
+  it('is its own mask, not a non-user scope and not a client_credentials scope', () => {
+    expect(SESSION_EXCHANGE_ONLY_SCOPES).toBe(17179869184n);
+    expect(NON_USER_SCOPES & TokenScope.ModerationImageRating).toBe(0n);
+    expect(CLIENT_CREDENTIALS_MAX_SCOPE & TokenScope.ModerationImageRating).toBe(0n);
   });
 });
 
