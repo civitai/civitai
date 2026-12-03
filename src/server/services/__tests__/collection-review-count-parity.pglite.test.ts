@@ -96,6 +96,7 @@ const {
   getPendingReviewCount,
   getCollectionItemsByCollectionId,
 } = await import('~/server/services/collection.service');
+const { getAllImages } = await import('~/server/services/image.service');
 
 const OWNER = 100;
 const UPLOADER = 200;
@@ -103,6 +104,10 @@ const MODERATOR = 300;
 const REVIEWED = 9001; // owned by OWNER; every item submitted by UPLOADER
 const OWN_UPLOADS = 9002; // owned by UPLOADER, holding the same images
 const MODERATED = 9003; // owned by MODERATOR, holding the same images
+const CURATOR = 400;
+const STRANGER = 500;
+const PUBLIC_SHOWCASE = 9004; // owned by CURATOR, readable by anyone; every item ACCEPTED
+const SHOWCASE = { clean: 60, blocked: 61, blockMarkerOnly: 62 } as const;
 
 const restrictedLevel = levels.find((l) =>
   isMinorContentRestricted({ minor: true, nsfwLevel: l })
@@ -321,5 +326,70 @@ describe('the review counts match the review listing', () => {
     expect(await listedImageIds({ id: UPLOADER, isModerator: false }, OWN_UPLOADS)).toEqual(
       ALL_IDS
     );
+  });
+});
+
+// Another user's blocked image in a public collection, read by a stranger: neither the collection
+// listing nor the image read it hydrates through may serve it. The blocked row is a block as a
+// moderator writes it; the marker-only row is otherwise servable, so only the block-marker clause
+// refuses it.
+describe('a stranger reading a public collection', () => {
+  beforeAll(async () => {
+    await holder.db.exec(`
+      ALTER TABLE "CollectionItem" ADD COLUMN "note" text;
+      INSERT INTO "Collection" ("id","userId","type","read") VALUES
+        (${PUBLIC_SHOWCASE}, ${CURATOR}, 'Image', 'Public');
+      INSERT INTO "Post" ("id") VALUES
+        (${SHOWCASE.clean}), (${SHOWCASE.blocked}), (${SHOWCASE.blockMarkerOnly});
+      INSERT INTO "Image" ("id","postId","nsfwLevel","ingestion","blockedFor") VALUES
+        (${SHOWCASE.clean}, ${SHOWCASE.clean}, ${NsfwLevel.PG}, 'Scanned', NULL),
+        (${SHOWCASE.blocked}, ${SHOWCASE.blocked}, ${NsfwLevel.Blocked}, 'Blocked', 'CSAM'),
+        (${SHOWCASE.blockMarkerOnly}, ${SHOWCASE.blockMarkerOnly}, ${NsfwLevel.PG}, 'Scanned', 'CSAM');
+      INSERT INTO "CollectionItem" ("id","collectionId","imageId","status","addedById") VALUES
+        (1000 + ${SHOWCASE.clean}, ${PUBLIC_SHOWCASE}, ${SHOWCASE.clean}, 'ACCEPTED', ${UPLOADER}),
+        (1000 + ${SHOWCASE.blocked}, ${PUBLIC_SHOWCASE}, ${SHOWCASE.blocked}, 'ACCEPTED', ${UPLOADER}),
+        (1000 + ${SHOWCASE.blockMarkerOnly}, ${PUBLIC_SHOWCASE}, ${SHOWCASE.blockMarkerOnly}, 'ACCEPTED', ${UPLOADER});
+    `);
+  });
+
+  const stranger = { id: STRANGER, isModerator: false };
+
+  beforeEach(() => {
+    // A non-review listing reads its collection from the replica.
+    dbMock.dbRead.collection.findUniqueOrThrow.mockImplementation((async ({
+      where,
+    }: {
+      where: { id: number };
+    }) => ({ id: where.id, type: 'Image', mode: null })) as never);
+  });
+
+  it('the collection listing serves only the clean image', async () => {
+    const { items } = await getCollectionItemsByCollectionId({
+      input: {
+        collectionId: PUBLIC_SHOWCASE,
+        statuses: [CollectionItemStatus.ACCEPTED],
+        limit: 50,
+        browsingLevel: ALL,
+      } as never,
+      user: stranger as never,
+    });
+    // An item whose image does not hydrate is dropped, not served empty.
+    expect(items.map((item) => (item as { data?: { id?: number } }).data?.id)).toEqual([
+      SHOWCASE.clean,
+    ]);
+  });
+
+  it('the image read with that collectionId serves only the clean image', async () => {
+    const { items } = await getAllImages({
+      collectionId: PUBLIC_SHOWCASE,
+      limit: 50,
+      period: 'AllTime',
+      periodMode: 'stats',
+      sort: 'Newest',
+      browsingLevel: ALL,
+      include: [],
+      user: stranger,
+    } as unknown as Parameters<typeof getAllImages>[0]);
+    expect(items.map((i) => i.id)).toEqual([SHOWCASE.clean]);
   });
 });
