@@ -36,7 +36,9 @@ const caches = vi.hoisted(() => {
 vi.mock('~/server/redis/caches', () => caches);
 
 const { patchCosmetic } = await import('~/server/services/cosmetic-edit.service');
-const { updateCosmetic } = await import('~/server/services/cosmetic.service');
+const { getPaginatedCosmetics, updateCosmetic } = await import(
+  '~/server/services/cosmetic.service'
+);
 const { upsertCosmetic } = await import('~/server/services/cosmetic-shop.service');
 
 const MOD = 7;
@@ -141,7 +143,7 @@ describe('merging an edit into stored data', () => {
 });
 
 describe('a new image', () => {
-  // Condition 3: the creator upload check runs before the UPDATE.
+  // The Creator Shop upload checks run before the UPDATE.
   it('a url that is not a Civitai upload is refused and the row is unchanged', async () => {
     await seed({ id: 1, type: 'Badge', data: BADGE });
     const attempt = save({
@@ -216,7 +218,7 @@ describe('the other catalog routes merge data too', () => {
   });
 });
 
-// Condition 2: a creator's shop cosmetic changes through its shop item, on every catalog route.
+// A creator's shop cosmetic changes through its shop item, on every catalog route.
 describe("a creator's shop cosmetic", () => {
   const CREATOR = 99;
   beforeEach(async () => {
@@ -262,7 +264,7 @@ describe("a creator's shop cosmetic", () => {
   });
 });
 
-// Condition 4: ids, field names, and old and new values for name, url and window only.
+// The audit row: ids, field names, and old and new values for name, url and window only.
 describe('the audit row', () => {
   it('names what changed and carries old and new values for name, url and window only', async () => {
     await seed({ id: 1, type: 'Badge', data: BADGE, name: 'Old' });
@@ -365,5 +367,26 @@ describe("a CSS frame's values", () => {
     const cssFrame = 'linear-gradient(45deg, #ffc146 5%, #eb4338 95%)';
     await save({ id: 1, type: 'ContentDecoration', data: { set: { cssFrame } } });
     expect((await row(1)).data).toEqual({ cssFrame, glow: true, texture });
+  });
+});
+
+describe('the master list filter', () => {
+  const filterFor = async (name: string) => {
+    dbMock.dbRead.cosmetic.findMany.mockResolvedValue([]);
+    dbMock.dbRead.cosmetic.count.mockResolvedValue(0);
+    await getPaginatedCosmetics({ name, limit: 20, page: 1 } as never);
+    return (dbMock.dbRead.cosmetic.findMany.mock.calls.at(-1)?.[0] as { where: unknown }).where;
+  };
+
+  it('finds a cosmetic by its id as well as by name', async () => {
+    expect(await filterFor('123')).toEqual({
+      OR: [{ name: { contains: '123', mode: 'insensitive' } }, { id: 123 }],
+    });
+  });
+
+  it('matches only names for text', async () => {
+    expect(await filterFor('ddd')).toEqual({
+      OR: [{ name: { contains: 'ddd', mode: 'insensitive' } }],
+    });
   });
 });

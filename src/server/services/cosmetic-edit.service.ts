@@ -8,7 +8,11 @@ import {
   getCosmeticArtworkUrl,
   queueCosmeticPerceptualHash,
 } from '~/server/services/cosmetic-phash.service';
-import { assertCatalogMayEdit, validateStickerCosmetic } from '~/server/services/cosmetic.service';
+import {
+  asObject,
+  assertCatalogMayEdit,
+  validateStickerCosmetic,
+} from '~/server/services/cosmetic.service';
 import { assertCosmeticArtworkUpload } from '~/server/services/creator-shop.service';
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 
@@ -20,9 +24,6 @@ type Row = {
   availableStart: Date | null;
   availableEnd: Date | null;
 };
-
-const asObject = (data: Prisma.JsonValue) =>
-  data && typeof data === 'object' && !Array.isArray(data) ? data : {};
 
 /** `timestamp without time zone` holds UTC wall time here; read it back as that instant. */
 const utcIso = (value: Date | null) => value?.toISOString() ?? null;
@@ -55,7 +56,7 @@ export async function patchCosmetic(
   if (current.type !== type)
     throw throwBadRequestError(`Cosmetic ${id} is a ${current.type}, not a ${type}`);
 
-  const stored = asObject(current.data) as Record<string, unknown>;
+  const stored = asObject(current.data);
   const set = Object.fromEntries(
     Object.entries(data?.set ?? {}).filter(([key, value]) => !isEqual(stored[key], value))
   );

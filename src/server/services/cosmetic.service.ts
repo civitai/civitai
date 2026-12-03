@@ -229,7 +229,7 @@ export const getPaginatedCosmetics = async (input: GetPaginatedCosmeticsInput) =
   if (search) {
     const byName = { name: { contains: search, mode: 'insensitive' as const } };
     // A number also finds the cosmetic with that id.
-    where.OR = /^d{1,9}$/.test(search) ? [byName, { id: Number(search) }] : [byName];
+    where.OR = /^\d{1,9}$/.test(search) ? [byName, { id: Number(search) }] : [byName];
   }
   if (input.types && input.types.length) where.type = { in: input.types };
   const items = await dbRead.cosmetic.findMany({
@@ -620,7 +620,7 @@ async function refreshEntityDecorationCaches(type: CosmeticEntity, ids: number[]
   await eventDecorationEntityCaches[type].refresh(ids);
 }
 
-function asObject(value: unknown): Record<string, unknown> {
+export function asObject(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
@@ -1079,11 +1079,6 @@ export async function assertCatalogMayEdit(id: number, fields: string[]) {
     );
 }
 
-const asDataObject = (value: unknown): Record<string, unknown> =>
-  value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-
 /**
  * The update behind the REST `cosmetic.update` and `upsertCosmetic`. A `data` it is given merges into
  * the stored one key by key, and `unsetData` drops keys, so keys the caller never sent survive.
@@ -1106,9 +1101,9 @@ export async function updateCosmetic({
     where: { id },
     select: { type: true, data: true },
   });
-  const set = asDataObject(dataSet);
+  const set = asObject(dataSet);
   const merged = touchesData
-    ? omit({ ...asDataObject(existing?.data), ...set }, unsetData)
+    ? omit({ ...asObject(existing?.data), ...set }, unsetData)
     : existing?.data;
   await validateStickerCosmetic({
     id,

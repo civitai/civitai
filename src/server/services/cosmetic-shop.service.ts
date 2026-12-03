@@ -15,7 +15,7 @@ import {
   isItemOfEvent,
   isEventShopItemData,
 } from '~/server/events/event-shop-item';
-import { refreshOwnedStickerCache } from '~/server/redis/caches';
+import { cosmeticCache, refreshOwnedStickerCache } from '~/server/redis/caches';
 import { dbReadFallbackCounter } from '~/server/prom/client';
 import { logToAxiom } from '~/server/logging/client';
 import { homeBlockCacheBust } from '~/server/services/home-block-cache.service';
@@ -453,10 +453,10 @@ export const upsertCosmeticShopItem = async ({
   if (archived && item.cosmeticId != null) await delistPacksContaining(item.cosmeticId);
 
   if (videoUrl && item.cosmeticId != null) {
-    await upsertCosmetic({
-      id: item.cosmeticId,
-      videoUrl,
-    });
+    // The shop item's own preview video: a write through the catalog route would be refused for a
+    // creator's cosmetic after the item above has already saved.
+    await dbWrite.cosmetic.update({ where: { id: item.cosmeticId }, data: { videoUrl } });
+    await cosmeticCache.refresh([item.cosmeticId]);
   }
 
   return item;

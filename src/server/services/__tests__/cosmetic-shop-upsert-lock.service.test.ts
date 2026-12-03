@@ -112,3 +112,18 @@ describe('saving a creator listing from the cosmetic-store editor', () => {
     );
   });
 });
+
+describe("the listing's preview video", () => {
+  it("saves on a creator's cosmetic, which the catalog routes refuse to change", async () => {
+    // A creator's cosmetic with a shop item: the catalog routes refuse anything but its window.
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([{ id: 7 }] as never);
+    const videoUrl = 'https://image.civitai.com/x/preview.mp4';
+
+    await save({ videoUrl });
+
+    expect(dbMock.dbWrite.cosmetic.update).toHaveBeenCalledWith({
+      where: { id: 7 },
+      data: { videoUrl },
+    });
+  });
+});
