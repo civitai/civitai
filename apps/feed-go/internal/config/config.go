@@ -497,6 +497,13 @@ type Config struct {
 	// sort answers. Inert without FEED_GO_INFINITE_SERVE_CREDENTIAL. Off, the refused-Origin path's
 	// `bearer-scoped-key` hand-back carries the safe detail `origin`.
 	InfiniteServeCredentialPaths bool
+	// GetAllServeCredential is FEED_GO_GETALL_SERVE_CREDENTIAL (default off): on model.getAll, an API
+	// key that is not a full-scope personal key is decided as createContext and enforceTokenScope decide
+	// it (server.Server.GetAllServeCredential) instead of the `bearer-scoped-key` hand-back, on every path
+	// that reads the key (the compute, the refused-Origin path, the no-input, `page` and null answers):
+	// a key holding ModelsRead is answered as its user without the owner's or the moderator's view, a
+	// key without it gets the app's 403 FORBIDDEN. Inert without FEED_GO_BEARER_AUTH (no key is read).
+	GetAllServeCredential bool
 	// InfiniteServeIncludeMetaSelect is FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT (default off): an
 	// image.getInfinite `include` holding 'metaSelect' is answered with each image's imageMetaCache
 	// value as its `meta` (feed.InfinitePorts.MetaSelect). Off, it is the `input-include` fallback.
@@ -910,6 +917,7 @@ func Load() (*Config, error) {
 		InfiniteAnswerInputSort:             boolEnv("FEED_GO_INFINITE_ANSWER_INPUT_SORT", false),
 		InfiniteServeCredential:             boolEnv("FEED_GO_INFINITE_SERVE_CREDENTIAL", false),
 		InfiniteServeCredentialPaths:        boolEnv("FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS", false),
+		GetAllServeCredential:               boolEnv("FEED_GO_GETALL_SERVE_CREDENTIAL", false),
 		InfiniteServeIncludeMetaSelect:      boolEnv("FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", false),
 		V1ImagesIgnoreUnknownKeys:           boolEnv("FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", false),
 
