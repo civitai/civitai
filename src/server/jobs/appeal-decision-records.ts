@@ -16,7 +16,6 @@ import { csamInBlockedFor } from '~/server/common/image-visibility';
 import { immediateRemovalSql } from '~/server/utils/image-removal-mode';
 import { createJob } from './job';
 import { dbKV } from '~/server/db/db-helpers';
-import { kyselyWrite } from '~/server/db/kyselyDb';
 import { V3_CLICKHOUSE_TABLE } from '@civitai/db-queries/v3-shadow';
 import { TupleParam } from '@clickhouse/client';
 import { sweepV3Shadow, type V3SweepDeps } from './v3-shadow-sweep';
@@ -726,10 +725,7 @@ export async function recordRestoredLevels() {
   return { restored, corrected };
 }
 
-export async function runAppealDecisionRecords(
-  lookup?: RemovalLabelLookup,
-  v3Deps: V3SweepDeps = v3SweepDeps()
-) {
+export async function runAppealDecisionRecords(lookup?: RemovalLabelLookup, v3Deps?: V3SweepDeps) {
   // The store first: deleting a record also excludes its image from the store, under a vaguer reason.
   const storeExcluded = await sweepLabelStore().catch((e: Error) => {
     logToAxiom({
@@ -741,7 +737,7 @@ export async function runAppealDecisionRecords(
     return 0;
   });
   // Its own leg, so its failure fails the job (a stale erasure window must be loud), after the rest has run.
-  const v3 = await sweepV3Shadow(v3Deps).then(
+  const v3 = await (v3Deps ? Promise.resolve(v3Deps) : v3SweepDeps()).then(sweepV3Shadow).then(
     (counts) => ({ counts, error: null }),
     (error: Error) => ({ counts: null, error })
   );
@@ -765,9 +761,11 @@ export async function runAppealDecisionRecords(
 const V3_SWEEP_JOB_KEY = 'v3-shadow-sweep';
 const V3_SWEEP_FIRST_RUN_KEY = 'v3-shadow-sweep-first-run';
 
-function v3SweepDeps(): V3SweepDeps {
+// kyselyDb is loaded on first use: this module is imported by jobs whose tests mock env without the logging keys
+// kyselyDb reads at import.
+async function v3SweepDeps(): Promise<V3SweepDeps> {
   return {
-    db: kyselyWrite,
+    db: (await import('~/server/db/kyselyDb')).kyselyWrite,
     deleteClickHouse: async (subjects) => {
       // A skipped ClickHouse delete followed by the label_store delete would strand the rows: fail instead.
       if (!clickhouse) throw new Error('V3 shadow sweep: ClickHouse is not configured');
