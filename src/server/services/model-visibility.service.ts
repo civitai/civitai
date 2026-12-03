@@ -8,12 +8,19 @@ type ModelVisibilityRow = { status: ModelStatus; userId: number; poi: boolean };
 const modelVisibilitySelect = { status: true, userId: true, poi: true } as const;
 
 /**
- * Published or the viewer's own, and not `poi` unless theirs: `getModelHandler`'s rule without its
- * owner-block check. The caller lets moderators through.
+ * The viewer the poi rule reads, when it is not the request's user: `ownerOrModeratorViewer(ctx)`,
+ * so a scoped key or app token loses the owner's view of their own poi model while their drafts
+ * stay open. An object so that an absent viewer (`{ poi: undefined }`) is not read as "no override".
  */
-const isModelVisibleTo = (model: ModelVisibilityRow, viewer?: Viewer) =>
+type PoiView = { poi: Viewer };
+
+/**
+ * Published or the viewer's own, and not `poi` unless the poi viewer's: `getModelHandler`'s rule
+ * without its owner-block check. The caller lets moderators through.
+ */
+const isModelVisibleTo = (model: ModelVisibilityRow, viewer?: Viewer, view?: PoiView) =>
   (model.status === ModelStatus.Published || model.userId === viewer?.id) &&
-  canViewPoiModel(model.poi, model.userId, viewer);
+  canViewPoiModel(model.poi, model.userId, view ? view.poi : viewer);
 
 /**
  * Null unless `viewer` may see the model (`isModelVisibleTo`). A moderator sees every model, with
@@ -21,14 +28,15 @@ const isModelVisibleTo = (model: ModelVisibilityRow, viewer?: Viewer) =>
  */
 export async function getModelVisibleToViewer(
   modelId: number,
-  viewer?: Viewer
+  viewer?: Viewer,
+  view?: PoiView
 ): Promise<{ userId: number | null } | null> {
   if (viewer?.isModerator) return { userId: null };
   const model = await dbRead.model.findUnique({
     where: { id: modelId },
     select: modelVisibilitySelect,
   });
-  if (!model || !isModelVisibleTo(model, viewer)) return null;
+  if (!model || !isModelVisibleTo(model, viewer, view)) return null;
   return { userId: model.userId };
 }
 
@@ -36,9 +44,13 @@ export async function getModelVisibleToViewer(
  * Whether `viewer` may open the model as its page does: `getModelVisibleToViewer`, and not when its
  * owner has blocked the viewer (`getModelHandler`'s owner-block check). Moderators always may.
  */
-export async function canViewerOpenModel(modelId: number, viewer?: Viewer): Promise<boolean> {
+export async function canViewerOpenModel(
+  modelId: number,
+  viewer?: Viewer,
+  view?: PoiView
+): Promise<boolean> {
   if (viewer?.isModerator) return true;
-  const model = await getModelVisibleToViewer(modelId, viewer);
+  const model = await getModelVisibleToViewer(modelId, viewer, view);
   if (!model) return false;
   if (!viewer?.id || !model.userId || model.userId === viewer.id) return true;
   // Dynamic import, but not a cycle cut: the cycle guards count dynamic imports (docs/dev/import-cycles.md).

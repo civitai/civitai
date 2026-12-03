@@ -28,6 +28,8 @@ import {
 } from '~/server/services/blocks/publish-request.service';
 import { recordAppBlockBuildOutcome } from '~/server/prom/app-block-build.metrics';
 import {
+  bootCheckFailureExcerpt,
+  internalHosts,
   evaluateReviewBootCheck,
   syncBootCheckHold,
 } from '~/server/services/blocks/review-boot-check.service';
@@ -597,7 +599,11 @@ type ReviewWatchArgs = {
   sha: string;
   baseDetail: ReturnType<typeof parseReviewDetail>;
   /** What to do once the build stops holding a slot. Injectable for the watcher's tests. */
-  onSettled?: (publishRequestId: string, live: boolean) => void;
+  onSettled?: (
+    publishRequestId: string,
+    live: boolean,
+    opts?: { startAgentReview?: boolean }
+  ) => void;
   /** The preview was published to the shared static server (probe it there). */
   sharedServer?: boolean;
   /** The build published the preview itself: no apply Job (or its smoke test) ran. */
@@ -610,7 +616,7 @@ function reviewWatchContext(args: ReviewWatchArgs) {
   // slot (its build callback already ran, so nothing else would release it before the stale
   // window): release it before the queue moves on. A no-op for the active preview just marked.
   const onSettled = args.onSettled ?? reviewBuildSettled;
-  const settled = async (id: string, live: boolean) => {
+  const settled = async (id: string, live: boolean, opts?: { startAgentReview?: boolean }) => {
     try {
       await releaseSettledBuildSlot(id, {
         sha: args.sha,
@@ -619,7 +625,8 @@ function reviewWatchContext(args: ReviewWatchArgs) {
     } catch {
       /* never throws; the stale window is the backstop */
     }
-    onSettled(id, live);
+    if (opts) onSettled(id, live, opts);
+    else onSettled(id, live);
   };
   // Every write below is a WATCHER advancing write — it must only ever touch the
   // preview THIS watcher owns. The reachability wait can keep this watcher alive
@@ -684,26 +691,38 @@ async function settlePublishedReview(
         slug: args.slug,
         host,
         url: args.baseDetail.url,
+        sha: args.sha,
       })
     : null;
-  // Only the build whose guarded write matched (it owns the active preview) may move the hold.
+  // Only the build whose guarded write matched (it owns the active preview) may clear the hold.
   const syncHold = async (marked: number) => {
     if (boot && marked > 0)
       await syncBootCheckHold(args.publishRequestId, boot, { expectedSha: args.sha });
   };
   if (reachable && boot && !boot.live) {
-    // The app never sent BLOCK_READY. Not an apply failure (the deploy worked) and not counted
-    // as one; the replay mark is freed so a same-sha rebuild is not swallowed as a duplicate.
+    // An ENFORCED boot check found the app never sends BLOCK_READY: the APP's own failure under
+    // the build gate, so the author is shown the browser error and moderators never see the
+    // request in their queue (`preview-build-failed`, through the one classifier). Not an apply
+    // failure (the deploy worked) and not counted as one; the replay mark is freed so a same-sha
+    // rebuild is not swallowed as a duplicate.
     await clearReviewApplyMark(args.publishRequestId, args.sha);
-    const marked = await markReviewPreviewState(
-      args.publishRequestId,
-      'preview-failed',
-      { ...args.baseDetail, bootCheck: boot.bootCheck, error: boot.error },
-      guard
-    );
-    await syncHold(marked);
-    if (marked === 0) await unpublishOrphan();
-    await settled(args.publishRequestId, false);
+    // The build's pass is dropped: a build whose app never loads is not a passed build, so the
+    // gate must not read this request as verified (it reads `verifiedSha` before the state).
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars -- dropped on purpose (see above)
+    const { verifiedSha, verifiedAt, ...unverified } = args.baseDetail;
+    const failed = await settleFailedReviewBuild({
+      publishRequestId: args.publishRequestId,
+      baseDetail: { ...unverified, bootCheck: boot.bootCheck },
+      source: {
+        kind: 'boot-check',
+        excerpt: bootCheckFailureExcerpt(boot.bootCheck, { hosts: internalHosts() }),
+      },
+      guard,
+    });
+    // No hold is placed: the gate refuses Approve (`syncBootCheckHold`).
+    if (failed.marked === 0) await unpublishOrphan();
+    // Like any app build failure: no agent review is spent on a request moderators will not see.
+    await settled(args.publishRequestId, false, { startAgentReview: false });
   } else if (reachable) {
     const marked = await markReviewPreviewState(
       args.publishRequestId,
@@ -859,19 +878,6 @@ function notifyReviewable(publishRequestId: string): void {
   void import('~/server/services/blocks/review-autodeploy.service')
     .then((m) => m.notifyModsOfReviewableRequest(publishRequestId, 'build-passed'))
     .catch(() => undefined);
-}
-
-/** The platform's own service hosts, removed from a stored excerpt (redactBuildFailureExcerpt). */
-function internalHosts(): string[] {
-  const hosts: string[] = [];
-  for (const raw of [env.FORGEJO_BASE_URL]) {
-    try {
-      if (raw) hosts.push(new URL(raw).host);
-    } catch {
-      /* not a URL: nothing to remove */
-    }
-  }
-  return hosts;
 }
 
 /** The review image built but its deploy did not go live: a platform-class failure. */

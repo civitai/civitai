@@ -55,6 +55,12 @@ const TERMINAL_WORKFLOW = new Set(['succeeded', 'failed', 'expired', 'canceled']
 /** Advisory-lock class for one tree's publish, so the job's repair and a ship cannot both add it. */
 const TREE_PUBLISH_LOCK = 0x74ee0011;
 
+/** Takes one tree's publish lock for the rest of `tx`: the line's publish and the preview reset. */
+export const lockTreePublish = (
+  tx: Pick<Prisma.TransactionClient, '$executeRaw'>,
+  treeId: number
+) => tx.$executeRaw`SELECT pg_advisory_xact_lock(${TREE_PUBLISH_LOCK}::int, ${treeId}::int)`;
+
 const keys = {
   breaker: `${EVENT}:line:breaker`,
   heartbeat: `${EVENT}:line:heartbeat`,
@@ -381,7 +387,7 @@ async function publishTree(treeId: number) {
   const postId = await dbWrite
     .$transaction(
       async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${TREE_PUBLISH_LOCK}::int, ${treeId}::int)`;
+        await lockTreePublish(tx, treeId);
         const [tree] = await tx.$queryRaw<{ postId: number; imageId: number }[]>`
         SELECT "postId", "imageId" FROM "EventTree"
         WHERE id = ${treeId} AND status = 'shipped' AND "shipDoneAt" IS NULL

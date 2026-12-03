@@ -12,6 +12,7 @@ import {
   CARD_STYLE,
   SECONDARY_STYLE,
   line,
+  tellAssistant,
 } from '~/components/Apps/AppAssistant/assistantCards';
 import { MANIFEST_FILE } from '~/components/Apps/AppAssistant/assistantSubmit';
 import { callSandboxTool, toolResultOf } from '~/components/Apps/AppAssistant/previewTunnelStatus';
@@ -20,8 +21,8 @@ import { callSandboxTool, toolResultOf } from '~/components/Apps/AppAssistant/pr
  * The card an `update_listing_text` offer shows, on the page whichever side ran the reply. It reads
  * the open app's `block.manifest.json`, shows each key's old and new value, and refuses a value a
  * submit would refuse (`manifestListingTextError`, the manifest validator's own rule). Only the
- * user's press writes the file; nothing is submitted. After the write the page tells the assistant
- * (`onSaved`), which then offers submit_for_review: an on-site listing takes these keys only from
+ * user's press writes the file; nothing is submitted. After the write the card tells the assistant
+ * (`tell`, {@link listingTextSavedMessage}), which then offers submit_for_review: an on-site listing takes these keys only from
  * the manifest of an approved version.
  */
 
@@ -43,6 +44,8 @@ export interface ListingTextCardDeps {
   versionInReview?: (app: string) => Promise<boolean>;
   /** Told once a press wrote the file, with whether a version was waiting for review. */
   onSaved?: (app: string, saved: { versionInReview: boolean | null }) => void;
+  /** Sends a chat message as the user: told {@link listingTextSavedMessage} once a press saved. */
+  tell?: (text: string) => void;
 }
 
 export const LISTING_TEXT_LABELS: Record<ListingTextField, string> = {
@@ -372,8 +375,9 @@ export function createListingTextCards(deps: ListingTextCardDeps): ListingTextCa
     try {
       deps.onSaved?.(card.offer.app, { versionInReview: card.inReview });
     } catch {
-      // The file is written; telling the assistant is best effort, and the card says it is saved.
+      // The file is written; the hook is best effort, and the card says it is saved.
     }
+    tellAssistant(deps.tell, listingTextSavedMessage(card.inReview));
   };
 
   const cardFor = (offer: ListingTextOffer) => {

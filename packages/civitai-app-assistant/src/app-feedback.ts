@@ -1,4 +1,5 @@
 import { withListingFixes } from './listing-fixes';
+import { sourcePublishAllowed } from './source-publish';
 import type { AssistantTool, ToolResult } from './tool';
 
 /**
@@ -148,6 +149,12 @@ export interface AppFeedbackSource {
   review(app: string): Promise<ReviewFeedback | null>;
   userFeedback(app: string, query: UserFeedbackQuery): Promise<UserFeedbackPage | null>;
 }
+
+/** The status of the user's listing for `app` through `source`, or null when there is none. */
+export const listingStatusFrom =
+  (source: AppFeedbackSource) =>
+  async (app: string): Promise<string | null> =>
+    (await source.review(app))?.listing.status ?? null;
 
 // ── One source over civitai's own author reads (the page's tRPC calls, civitai's services) ──────
 
@@ -418,7 +425,11 @@ export function createFeedbackTools({
       const review = await guarded(() => source.review(app));
       const latest = review.submissions[0];
       // Each with what fixes it (`listing-fixes.ts`): a tool of the assistant's, the manifest, or the user.
-      const problems = withListingFixes(review.listing.problems);
+      // Publishing the source is a fix only for an approved listing (civitai refuses it before).
+      const problems = withListingFixes(
+        review.listing.problems,
+        sourcePublishAllowed(review.listing.status)
+      );
       const shown = (blocking: boolean) =>
         problems
           .filter((p) => p.blocking === blocking)

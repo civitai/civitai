@@ -142,7 +142,7 @@ func TestRawQueryListFilters(t *testing.T) {
 		next bool
 		col  string
 	}{{false, `gc."covered"`}, {true, `gc."coveredNext"`}} {
-		text, args, err := RawQuery(&RawInput{
+		text, args, err := RawQuery(&RawInput{IncludeWithheld: true,
 			Sort: SortHighestRated, AllowCommercialUse: []string{"Rent", "SellMerge"}, IDs: []int{5003},
 			EarlyAccess: true, PaidAccess: true, SupportsGeneration: true, CoverageNext: c.next, BrowsingLevel: 7,
 		})
@@ -167,7 +167,7 @@ func TestRawQueryListFilters(t *testing.T) {
 		}
 	}
 	// None set: none of the three clauses.
-	text, _, _ := RawQuery(&RawInput{Sort: SortHighestRated, BrowsingLevel: 7})
+	text, _, _ := RawQuery(&RawInput{IncludeWithheld: true, Sort: SortHighestRated, BrowsingLevel: 7})
 	for _, absent := range []string{`"allowCommercialUse" &&`, `"timeframeDays" IS NULL`, `"GenerationCoverage"`} {
 		if strings.Contains(text, absent) {
 			t.Errorf("unfiltered statement holds %q", absent)

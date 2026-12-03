@@ -261,6 +261,15 @@ async function getRungCosmetics(db: typeof dbRead | typeof dbWrite = dbRead) {
 
 type Rung = Awaited<ReturnType<typeof getRungCosmetics>>[number];
 
+/** Each rung's target and its cosmetic's start, from the primary: what the preview reset reports. */
+export async function getTreeFarmRungState() {
+  return (await getRungCosmetics(dbWrite)).map(({ rung, at, cosmetic }) => ({
+    rung: rung.id,
+    at,
+    availableStart: cosmetic?.availableStart ?? null,
+  }));
+}
+
 // A start set by hand for later does not count until it arrives.
 const hasOpened = (cosmetic: RungCosmetic | null, now = new Date()) =>
   !!cosmetic?.availableStart && cosmetic.availableStart <= now;

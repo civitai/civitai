@@ -3852,7 +3852,9 @@ export async function listPendingRequests(
         // `verified`, and the server refuses it otherwise.
         buildGate: reviewBuildGateOfRow({ deployState, deployDetail }),
         // The review boot check's result + mode (never the rest of the detail), for the action
-        // bar's notices and the fast lane. Approve itself is refused by the boot-check HOLD.
+        // bar's notices and the fast lane. Approve itself is refused by the build gate (an enforced
+        // failure is `preview-build-failed`), or by a boot-check hold or recorded failure left
+        // from before that (`checkReviewGatesBeforeApprove`).
         previewBootCheck: reviewBootCheckSummary(deployState, parseReviewDetail(deployDetail)),
         // Under a current `enforce` flag: no enforced pass yet ("Boot check not run").
         previewBootCheckUnverified: bootCheckNotVerified(
@@ -4234,10 +4236,10 @@ async function approveRequestUnderClaim(
       },
     });
   }
-  // 🔴 An enforced review boot check that failed is refused HERE, as a review hold
-  // (`BOOT_CHECK_HOLD_LABEL`, placed by the build watcher): the holds are read from the primary,
-  // and again under the app lock by claimApprove. Not from this row's preview detail, which a
-  // teardown or rebuild replaces.
+  // The app's review holds: read from the primary, and again under the app lock by claimApprove.
+  // An enforced review boot check that fails now is refused by the build gate above (it makes the
+  // request `preview-build-failed`); a boot-check hold (`BOOT_CHECK_HOLD_LABEL`) or a recorded
+  // failure left from before that is refused here.
   const { checkReviewGatesBeforeApprove, claimApprove } = await import(
     './publish-request-holds.service'
   );
@@ -7097,26 +7099,50 @@ export async function startClaimedReviewBuild(
  * reach moderators, and platform ones are diagnosed from the platform's own logs.
  */
 export type ModeratorBuildFailure = Omit<ReviewBuildFailureRecord, 'excerpt'>;
-export type ModeratorReviewPreviewDetail = Omit<ReviewPreviewDetail, 'buildFailure'> & {
+/**
+ * A boot check as a MODERATOR may read it: the result, mode and timing, never what the app's page
+ * printed (`firstError`, `messagesSeen`). An enforced failure's browser error is the author's, like
+ * a build log's excerpt; a moderator reads the result through `reviewBootCheckSummary`.
+ */
+export type ModeratorBootCheck = Omit<ReviewBootCheckRecord, 'firstError' | 'messagesSeen'>;
+export type ModeratorReviewPreviewDetail = Omit<
+  ReviewPreviewDetail,
+  'buildFailure' | 'bootCheck'
+> & {
   buildFailure?: ModeratorBuildFailure;
+  bootCheck?: ModeratorBootCheck;
 };
 
-/** The moderator projection of a preview detail: drops the build-log excerpt. */
+/**
+ * The moderator projection of a preview detail: drops the build-log excerpt and the boot check's
+ * page output (both author-only).
+ */
 export function reviewDetailForModerator(
   detail: ReviewPreviewDetail
 ): ModeratorReviewPreviewDetail {
-  const { buildFailure, ...rest } = detail;
-  if (!buildFailure) return rest;
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- dropped on purpose (author-only)
-  const { excerpt, ...structured } = buildFailure;
-  return { ...rest, buildFailure: structured };
+  const { buildFailure, bootCheck, ...rest } = detail;
+  const out: ModeratorReviewPreviewDetail = rest;
+  if (buildFailure) {
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars -- dropped on purpose (author-only)
+    const { excerpt, ...structured } = buildFailure;
+    out.buildFailure = structured;
+  }
+  if (bootCheck && typeof bootCheck === 'object') {
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars -- dropped on purpose (author-only)
+    const { firstError, messagesSeen, ...structured } = bootCheck;
+    out.bootCheck = structured;
+  }
+  return out;
 }
 
 export type ReviewStatusResult = {
   publishRequestId: string;
   status: string;
   state: ReviewPreviewState | null;
-  /** The MODERATOR's view of the detail: never the build-log excerpt (reviewDetailForModerator). */
+  /**
+   * The MODERATOR's view of the detail: never the build-log excerpt or the boot check's page
+   * output (reviewDetailForModerator).
+   */
   detail: ModeratorReviewPreviewDetail;
   updatedAt: Date | null;
   /**

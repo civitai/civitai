@@ -185,6 +185,9 @@ async function handler(
             ownList: !!data.hidden || !!data.followed || !!data.favorites,
             privateListing: data.availability === Availability.Private,
           }),
+          // An own list on a narrower key still reads as its owner's user, but not their owner
+          // view of POI and taken-down models.
+          ownerView: isSessionOrFullUserKey(getRequestCredential(req)),
           baseUrlOrigin,
           redCapable: isRedCapableHost(req.headers.host),
         }

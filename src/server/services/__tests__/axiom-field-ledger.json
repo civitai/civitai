@@ -892,6 +892,7 @@
     "apps/auth/src/lib/server/oauth/client-exchange.ts": 2,
     "apps/auth/src/lib/server/oauth/jwt-introspection.ts": 18,
     "apps/auth/src/lib/server/oauth/service-token.ts": 2,
+    "apps/auth/src/lib/server/oauth/session-exchange.ts": 3,
     "apps/auth/src/lib/server/oauth/user-exchange.ts": 3,
     "apps/auth/src/routes/login/[provider]/callback/+server.ts": 1,
     "apps/creator-studio/src/routes/api/auth/authorize/+server.ts": 1,
