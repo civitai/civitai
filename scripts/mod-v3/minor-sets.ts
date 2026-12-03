@@ -139,6 +139,14 @@ const EVAL_OWNER_SHARE = 0.2;
 const MAX_NEG_PER_POS = 4;
 
 /** A reproducible uniform draw in [0, 1) for `key` under `seed`. */
+/** The out-of-fold fold (0-4) by owner: every row of an owner, ruled or scanner negative, shares one fold. */
+export const foldOf = (salt: Buffer) => (r: Row) =>
+  createHash('sha256')
+    .update(salt)
+    .update(String(r.owner ?? `image:${r.id}`))
+    .digest()
+    .readUInt32BE(0) % 5;
+
 const draw = (seed: string, key: string) =>
   createHash('sha256').update(`${seed}\0${key}`).digest().readUInt32BE(0) / 2 ** 32;
 
@@ -275,14 +283,8 @@ export async function buildSets({
   count(evalDeleted, 'eval_deleted');
   count(train, 'train');
   count(trainScan, 'train_scan');
-  // Out-of-fold folds by owner over eval and train: a per-run salt that is never written, so a fold says nothing about who.
-  const salt = randomBytes(16);
-  const fold = (r: Row) =>
-    createHash('sha256')
-      .update(salt)
-      .update(String(r.owner ?? `image:${r.id}`))
-      .digest()
-      .readUInt32BE(0) % 5;
+  // A per-run salt that is never written, so a fold says nothing about who.
+  const fold = foldOf(randomBytes(16));
   const line = (r: Row, set: string) =>
     `${Number(r.id)},${set},${r.y ? 1 : 0},${r.animeLabel ?? ''},${r.negSource ?? ''},${
       set === 'eval' || set === 'train' ? fold(r) : ''

@@ -45,7 +45,8 @@ if (!setsPath || !vectorDir || !detectorPath || !out || !animeLabels.length) {
 const readCsv = (path) => {
   const [header, ...lines] = readFileSync(path, 'utf8').trim().split(/\r?\n/);
   const cols = header.split(',');
-  return lines.map((l) => Object.fromEntries(l.split(',').map((v, i) => [cols[i], v])));
+  const rows = lines.map((l) => Object.fromEntries(l.split(',').map((v, i) => [cols[i], v])));
+  return Object.assign(rows, { cols });
 };
 
 const idBuf = readFileSync(join(vectorDir, 'ids.i32'));
@@ -71,7 +72,7 @@ ids.forEach((id, i) => {
 const sets = readCsv(setsPath);
 // A sets.csv from before the owner folds has neither column: every fold would train on all rows and score none.
 for (const col of ['fold', 'negSource'])
-  if (!(col in (sets[0] ?? {}))) {
+  if (!sets.cols.includes(col)) {
     console.error(`sets.csv has no ${col} column: rebuild it with this minor-sets.ts`);
     process.exit(1);
   }

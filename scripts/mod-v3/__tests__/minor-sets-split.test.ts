@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { splitRuled, type Row } from '../minor-sets';
+import { foldOf, splitRuled, type Row } from '../minor-sets';
 
 const row = (id: number, owner: number, y: boolean): Row => ({
   id,
@@ -62,5 +62,18 @@ describe('splitRuled (desk ruling: train labels from mod rulings, owner split)',
     const ids = (t: Row[]) => t.map((r) => r.id).join();
     expect(ids(splitRuled(ruled, scan, 'test-seed').train)).toBe(ids(train));
     expect(ids(splitRuled(ruled, scan, 'other-seed').train)).not.toBe(ids(train));
+  });
+});
+
+describe('foldOf', () => {
+  // Desk ruling A: a fold keyed on anything but the owner would leak an owner across the out-of-fold split.
+  it('puts every row of an owner in one fold, and spreads owners over all five', () => {
+    const fold = foldOf(Buffer.from('fixed-test-salt'));
+    for (let o = 0; o < 50; o++)
+      expect(new Set([1, 2, 3].map((k) => fold(row(o * 100 + k, o, k === 1))))).toHaveProperty(
+        'size',
+        1
+      );
+    expect(new Set(Array.from({ length: 50 }, (_, o) => fold(row(o, o, true)))).size).toBe(5);
   });
 });
