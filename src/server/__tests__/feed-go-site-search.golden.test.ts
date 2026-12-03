@@ -244,7 +244,6 @@ describe('feed-go site-search: the shadow sample the route sends', () => {
         FEED_GO_SHADOW_SAMPLE_RATE: '1',
         FEED_GO_SHADOW_MAX_PER_SECOND: '1000',
       }),
-      enabled: () => false,
       enabledSiteSearch: () => true,
       random: () => 0,
       fetch: (async (url: string, init: RequestInit) => {

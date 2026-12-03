@@ -74,12 +74,24 @@ func (n *nodeStub) callCount() int {
 	return n.calls
 }
 
-// paritySrv is serveServer with the serve-side parity sampler on at rate 1 (every served answer).
+// paritySrv is serveServer with the serve-side parity sampler on at rate 1 (every served answer), and
+// image.getInfinite served with fn: the tRPC route these tests replay (parityRequest). The gallery
+// procedure (image.getImagesAsPostsInfinite) is not replayed: Node's implementation of it is deleted
+// (TestServeParityNeverReplaysTheGallery).
 func paritySrv(reg *prometheus.Registry, fn func(context.Context, *http.Request) (*computed, error), up http.Handler) (*Server, *proxyRecorder) {
 	fb := &proxyRecorder{}
 	s := serveServer(reg, fn, fb)
+	s.ServeInfinite = true
+	s.computeInfiniteFn = fn
 	s.Parity = &ServeParity{Rate: 1, Upstream: up, Queue: make(chan struct{}, 4), Timeout: 2 * time.Second, Random: func() float64 { return 0 }}
 	return s, fb
+}
+
+// parityRequest is publicRequest on image.getInfinite, the tRPC route paritySrv serves.
+func parityRequest() *http.Request {
+	r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/"+ProcedureInfinite+"?input=%7B%7D", nil)
+	r.Header.Set("Origin", "https://site.example")
+	return r
 }
 
 func parityOutcome(t *testing.T, reg *prometheus.Registry, endpoint, outcome string) float64 {
@@ -94,12 +106,12 @@ func compareCount(t *testing.T, reg *prometheus.Registry, endpoint, result, sour
 	return v
 }
 
-// parityTotal is every feed_go_serve_parity_total{feed_endpoint="as-posts"} series added up.
+// parityTotal is every feed_go_serve_parity_total{feed_endpoint="infinite"} series added up.
 func parityTotal(t *testing.T, reg *prometheus.Registry) float64 {
 	t.Helper()
 	sum := 0.0
 	for _, o := range ServeParityOutcomes {
-		sum += parityOutcome(t, reg, EndpointAsPosts, o)
+		sum += parityOutcome(t, reg, EndpointInfinite, o)
 	}
 	return sum
 }
@@ -111,12 +123,13 @@ func TestServeParityOffByDefault(t *testing.T) {
 		reg := prometheus.NewRegistry()
 		node := nodeAnswering(servedPayload)
 		s := serveServer(reg, served(nil), &proxyRecorder{})
+		s.ServeInfinite, s.computeInfiniteFn = true, served(nil)
 		if p != nil {
 			p.Upstream = node
 		}
 		s.Parity = p
 		w := httptest.NewRecorder()
-		s.ServeHTTP(w, publicRequest())
+		s.ServeInfiniteHTTP(w, parityRequest())
 		s.shadows.Wait()
 		if w.Code != http.StatusOK || node.callCount() != 0 || parityTotal(t, reg) != 0 {
 			t.Fatalf("parity %+v: code=%d replays=%d outcomes=%v, want 200, 0, 0", p, w.Code, node.callCount(), parityTotal(t, reg))
@@ -133,7 +146,7 @@ func TestServeParityReplaysOnceAfterTheResponse(t *testing.T) {
 	node := nodeAnswering(servedPayload)
 	node.gate = make(chan struct{})
 	s, fb := paritySrv(reg, served(nil), node)
-	r := publicRequest()
+	r := parityRequest()
 	r.Host = "civitai.example"
 	r.Header.Set("Cookie", "__Secure-civitai-token=abc")
 	r.Header.Set("Accept-Encoding", "br")
@@ -141,12 +154,12 @@ func TestServeParityReplaysOnceAfterTheResponse(t *testing.T) {
 	r.Header.Set("Tracestate", "vendor=x")
 	r.Header.Set("Baggage", "user=7")
 	w := httptest.NewRecorder()
-	s.ServeHTTP(w, r)
-	// ServeHTTP returned with the whole answer while the replay waits in Node: never on the latency path.
+	s.ServeInfiniteHTTP(w, r)
+	// ServeInfiniteHTTP returned with the whole answer while the replay waits in Node: never on the latency path.
 	if w.Code != http.StatusOK || w.Body.String() != `{"result":{"data":`+servedPayload+`}}` || fb.calls != 0 {
 		t.Fatalf("served code=%d body=%q proxied=%d, want Go's answer", w.Code, w.Body.String(), fb.calls)
 	}
-	if parityOutcome(t, reg, EndpointAsPosts, ParityCompared) != 0 {
+	if parityOutcome(t, reg, EndpointInfinite, ParityCompared) != 0 {
 		t.Fatal("compared before Node answered")
 	}
 	close(node.gate)
@@ -164,26 +177,26 @@ func TestServeParityReplaysOnceAfterTheResponse(t *testing.T) {
 			t.Fatalf("replay forwarded %s=%q", k, v)
 		}
 	}
-	if node.hosts[0] != "civitai.example" || node.urls[0] != "/api/trpc/"+Procedure+"?input=%7B%7D" {
+	if node.hosts[0] != "civitai.example" || node.urls[0] != "/api/trpc/"+ProcedureInfinite+"?input=%7B%7D" {
 		t.Fatalf("replay host=%q url=%q", node.hosts[0], node.urls[0])
 	}
-	if v := parityOutcome(t, reg, EndpointAsPosts, ParityCompared); v != 1 {
+	if v := parityOutcome(t, reg, EndpointInfinite, ParityCompared); v != 1 {
 		t.Fatalf("serve_parity{compared} = %v, want 1", v)
 	}
-	if v := compareCount(t, reg, EndpointAsPosts, "match", SourceServeParity); v != 1 {
+	if v := compareCount(t, reg, EndpointInfinite, "match", SourceServeParity); v != 1 {
 		t.Fatalf("compare{match,serve-parity} = %v, want 1", v)
 	}
-	if v := compareCount(t, reg, EndpointAsPosts, "match", SourceShadow); v != 0 {
+	if v := compareCount(t, reg, EndpointInfinite, "match", SourceShadow); v != 0 {
 		t.Fatalf("compare{match,shadow} = %v, want 0: a replay is not a shadow sample", v)
 	}
 	// Node sent no compared headers: Go's Cache-Control and Vary are missing in Node.
-	if v, _ := metricValue(t, reg, "feed_go_shadow_response_total", map[string]string{"feed_endpoint": EndpointAsPosts, "result": "mismatch", SourceLabel: SourceServeParity}); v != 1 {
+	if v, _ := metricValue(t, reg, "feed_go_shadow_response_total", map[string]string{"feed_endpoint": EndpointInfinite, "result": "mismatch", SourceLabel: SourceServeParity}); v != 1 {
 		t.Fatalf("response{mismatch,serve-parity} = %v, want 1", v)
 	}
 }
 
-// Each replayed route is counted under its own feed_endpoint, with its classifier: the gallery's
-// posts by postId, the flat pages by item id. A differing body is the diff it is, with its category
+// Each replayed route is counted under its own feed_endpoint, with its classifier: the flat pages by
+// item id. A differing body is the diff it is, with its category
 // under source="serve-parity".
 func TestServeParityPerEndpointClassification(t *testing.T) {
 	cases := []struct {
@@ -195,8 +208,6 @@ func TestServeParityPerEndpointClassification(t *testing.T) {
 		result       string
 		diffCategory string
 	}{
-		{EndpointAsPosts, func(s *Server) func(http.ResponseWriter, *http.Request) { return s.ServeHTTP }, Procedure,
-			`{"json":{"items":[{"postId":1,"title":"a"}]}}`, `{"json":{"items":[{"postId":2,"title":"a"}]}}`, "membership", "items.*.postId"},
 		{EndpointInfinite, func(s *Server) func(http.ResponseWriter, *http.Request) { return s.ServeInfiniteHTTP }, ProcedureInfinite,
 			`{"json":{"items":[{"id":1},{"id":2}]}}`, `{"json":{"items":[{"id":2},{"id":1}]}}`, "order", "items.*.id"},
 		{EndpointModelGetAll, func(s *Server) func(http.ResponseWriter, *http.Request) { return s.ServeModelGetAllHTTP }, ProcedureModelGetAll,
@@ -260,19 +271,19 @@ func TestServeParityReplayFailuresAreCountedNotServed(t *testing.T) {
 				s.Parity.Timeout = tc.timeout
 			}
 			w := httptest.NewRecorder()
-			s.ServeHTTP(w, publicRequest())
+			s.ServeInfiniteHTTP(w, parityRequest())
 			s.shadows.Wait()
 			if w.Code != http.StatusOK || w.Body.String() != `{"result":{"data":`+servedPayload+`}}` || fb.calls != 0 {
 				t.Fatalf("served code=%d body=%q proxied=%d: the replay changed the answer", w.Code, w.Body.String(), fb.calls)
 			}
-			if v := parityOutcome(t, reg, EndpointAsPosts, tc.outcome); v != 1 {
+			if v := parityOutcome(t, reg, EndpointInfinite, tc.outcome); v != 1 {
 				t.Fatalf("serve_parity{%s} = %v, want 1 (total %v)", tc.outcome, v, parityTotal(t, reg))
 			}
 			if v := parityTotal(t, reg); v != 1 {
 				t.Fatalf("serve_parity total = %v, want 1", v)
 			}
 			for _, r := range parityResults {
-				if v := compareCount(t, reg, EndpointAsPosts, r, SourceServeParity); v != 0 {
+				if v := compareCount(t, reg, EndpointInfinite, r, SourceServeParity); v != 0 {
 					t.Fatalf("compare{%s,serve-parity} = %v after a failed replay, want 0", r, v)
 				}
 			}
@@ -288,7 +299,7 @@ func TestServeParityShutdownIsNotATimeout(t *testing.T) {
 	node.gate = make(chan struct{}) // never closed: only the cancellation ends the replay
 	s, _ := paritySrv(reg, served(nil), node)
 	w := httptest.NewRecorder()
-	s.ServeHTTP(w, publicRequest())
+	s.ServeInfiniteHTTP(w, parityRequest())
 	deadline := time.Now().Add(5 * time.Second)
 	for node.callCount() == 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
@@ -301,10 +312,10 @@ func TestServeParityShutdownIsNotATimeout(t *testing.T) {
 	if err := s.Close(ctx); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if v := parityOutcome(t, reg, EndpointAsPosts, ParitySkippedClosing); v != 1 {
-		t.Fatalf("serve_parity{skipped_closing} = %v, want 1 (timeout=%v)", v, parityOutcome(t, reg, EndpointAsPosts, ParityTimeout))
+	if v := parityOutcome(t, reg, EndpointInfinite, ParitySkippedClosing); v != 1 {
+		t.Fatalf("serve_parity{skipped_closing} = %v, want 1 (timeout=%v)", v, parityOutcome(t, reg, EndpointInfinite, ParityTimeout))
 	}
-	if v := parityOutcome(t, reg, EndpointAsPosts, ParityTimeout); v != 0 {
+	if v := parityOutcome(t, reg, EndpointInfinite, ParityTimeout); v != 0 {
 		t.Fatalf("serve_parity{timeout} = %v, want 0", v)
 	}
 }
@@ -318,12 +329,12 @@ func TestServeParityQueueFullDrops(t *testing.T) {
 	s.Parity.Queue = make(chan struct{}, 1)
 	s.Parity.Queue <- struct{}{}
 	w := httptest.NewRecorder()
-	s.ServeHTTP(w, publicRequest())
+	s.ServeInfiniteHTTP(w, parityRequest())
 	s.shadows.Wait()
 	if w.Code != http.StatusOK || node.callCount() != 0 {
 		t.Fatalf("code=%d replays=%d, want 200, 0", w.Code, node.callCount())
 	}
-	if v := parityOutcome(t, reg, EndpointAsPosts, ParityDroppedQueue); v != 1 {
+	if v := parityOutcome(t, reg, EndpointInfinite, ParityDroppedQueue); v != 1 {
 		t.Fatalf("serve_parity{dropped_queue} = %v, want 1", v)
 	}
 	if len(s.Parity.Queue) != 1 {
@@ -349,15 +360,15 @@ func TestServeParitySkips(t *testing.T) {
 			reg := prometheus.NewRegistry()
 			node := nodeAnswering(servedPayload)
 			s, _ := paritySrv(reg, served(nil), node)
-			r := publicRequest()
+			r := parityRequest()
 			tc.setup(s, r)
 			w := httptest.NewRecorder()
-			s.ServeHTTP(w, r)
+			s.ServeInfiniteHTTP(w, r)
 			s.shadows.Wait()
 			if w.Code != http.StatusOK || node.callCount() != 0 {
 				t.Fatalf("code=%d replays=%d, want 200, 0", w.Code, node.callCount())
 			}
-			if v := parityOutcome(t, reg, EndpointAsPosts, tc.outcome); v != 1 {
+			if v := parityOutcome(t, reg, EndpointInfinite, tc.outcome); v != 1 {
 				t.Fatalf("serve_parity{%s} = %v, want 1", tc.outcome, v)
 			}
 		})
@@ -372,7 +383,7 @@ func TestServeParityUnsampledNoReplay(t *testing.T) {
 	s.Parity.Rate = 0.005
 	s.Parity.Random = func() float64 { return 0.005 }
 	w := httptest.NewRecorder()
-	s.ServeHTTP(w, publicRequest())
+	s.ServeInfiniteHTTP(w, parityRequest())
 	s.shadows.Wait()
 	if w.Code != http.StatusOK || node.callCount() != 0 || parityTotal(t, reg) != 0 {
 		t.Fatalf("code=%d replays=%d outcomes=%v, want 200, 0, 0", w.Code, node.callCount(), parityTotal(t, reg))
@@ -396,12 +407,12 @@ func TestServeParityNeverReplaysAFallback(t *testing.T) {
 			reg := prometheus.NewRegistry()
 			node := nodeAnswering(servedPayload)
 			s, fb := paritySrv(reg, tc.fn, node)
-			r := publicRequest()
+			r := parityRequest()
 			if tc.setup != nil {
 				tc.setup(r)
 			}
 			w := httptest.NewRecorder()
-			s.ServeHTTP(w, r)
+			s.ServeInfiniteHTTP(w, r)
 			s.shadows.Wait()
 			if fb.calls != 1 || node.callCount() != 0 || parityTotal(t, reg) != 0 {
 				t.Fatalf("proxied=%d replays=%d outcomes=%v, want 1, 0, 0", fb.calls, node.callCount(), parityTotal(t, reg))
@@ -419,11 +430,11 @@ func TestServeParityDevalueAnswerComparedAsSuperjson(t *testing.T) {
 	}
 	s, _ := paritySrv(reg, fn, nodeAnswering(servedPayload))
 	w := httptest.NewRecorder()
-	s.ServeHTTP(w, publicRequest())
+	s.ServeInfiniteHTTP(w, parityRequest())
 	s.shadows.Wait()
-	if v := compareCount(t, reg, EndpointAsPosts, "match", SourceServeParity); v != 1 {
+	if v := compareCount(t, reg, EndpointInfinite, "match", SourceServeParity); v != 1 {
 		t.Fatalf("compare{match,serve-parity} = %v, want 1 (outcomes compared=%v bad_body=%v)", v,
-			parityOutcome(t, reg, EndpointAsPosts, ParityCompared), parityOutcome(t, reg, EndpointAsPosts, ParityBadBody))
+			parityOutcome(t, reg, EndpointInfinite, ParityCompared), parityOutcome(t, reg, EndpointInfinite, ParityBadBody))
 	}
 }
 
@@ -454,10 +465,10 @@ func TestServeParityThroughAReverseProxy(t *testing.T) {
 	target, _ := url.Parse(upstream.URL)
 	reg := prometheus.NewRegistry()
 	s, _ := paritySrv(reg, served(nil), httputil.NewSingleHostReverseProxy(target))
-	r := publicRequest()
+	r := parityRequest()
 	r.Header.Set("Accept-Encoding", "br")
 	w := httptest.NewRecorder()
-	s.ServeHTTP(w, r)
+	s.ServeInfiniteHTTP(w, r)
 	s.shadows.Wait()
 	mu.Lock()
 	ae, reached := gotAE, hit
@@ -465,10 +476,10 @@ func TestServeParityThroughAReverseProxy(t *testing.T) {
 	if !reached || ae != "gzip" {
 		t.Fatalf("Node reached=%v saw Accept-Encoding %q, want the transport's own gzip", reached, ae)
 	}
-	if v := compareCount(t, reg, EndpointAsPosts, "match", SourceServeParity); v != 1 {
-		t.Fatalf("compare{match,serve-parity} = %v, want 1 (bad_body=%v)", v, parityOutcome(t, reg, EndpointAsPosts, ParityBadBody))
+	if v := compareCount(t, reg, EndpointInfinite, "match", SourceServeParity); v != 1 {
+		t.Fatalf("compare{match,serve-parity} = %v, want 1 (bad_body=%v)", v, parityOutcome(t, reg, EndpointInfinite, ParityBadBody))
 	}
-	if v, _ := metricValue(t, reg, "feed_go_shadow_response_total", map[string]string{"feed_endpoint": EndpointAsPosts, "result": "match", SourceLabel: SourceServeParity}); v != 1 {
+	if v, _ := metricValue(t, reg, "feed_go_shadow_response_total", map[string]string{"feed_endpoint": EndpointInfinite, "result": "match", SourceLabel: SourceServeParity}); v != 1 {
 		t.Fatalf("response{match,serve-parity} = %v, want 1", v)
 	}
 }

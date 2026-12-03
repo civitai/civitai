@@ -27,26 +27,12 @@ export const isPromotionRunDays = (days: unknown): days is PromotionRunDays =>
 
 /**
  * Where a sponsored item goes in a list: after the pinned items, or second when
- * there are none, so the list still opens on an organic item. The gallery server
- * and client both splice by this, and must agree.
+ * there are none, so the list still opens on an organic item. The gallery client
+ * splices by this, and the Go feed service's gallery (`sponsoredSlotIndex` in
+ * apps/feed-go/internal/feed) the same way: they must agree.
  */
 export const sponsoredSlotIndex = (pinnedCount: number, length: number) =>
   pinnedCount || Math.min(1, length);
-
-/**
- * The level a sponsored gallery post is fetched at: the viewer's level before
- * the gallery's current cap, held to what the run may be served at. Both
- * request levels arrive already clamped to the domain by `applyDomainFeature`.
- */
-export const sponsoredBrowsingLevel = ({
-  browsingLevel,
-  preCapBrowsingLevel,
-  servingLevel,
-}: {
-  browsingLevel: number;
-  preCapBrowsingLevel?: number;
-  servingLevel: number;
-}) => Flags.intersection(preCapBrowsingLevel ?? browsingLevel, servingLevel);
 
 /** What a buyer is told a decline costs them, from the host's percent and the fee in Buzz. */
 export const promotionDeclineTerms = (percent: number, fee: number) =>
