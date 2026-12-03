@@ -95,6 +95,7 @@ import { updateCreatorResourceCompensation } from '~/server/jobs/deliver-creator
 import { settleBlockAuthorFeesJob } from '~/server/jobs/settle-block-author-fees';
 import {
   reconcileRunnerAttemptsJob,
+  recipeRunnerLoopJob,
   sweepRunnerAttemptsJob,
 } from '~/server/jobs/recipe-runner-ledger';
 import { deliverLeaderboardCosmetics } from '~/server/jobs/deliver-leaderboard-cosmetics';
@@ -335,6 +336,7 @@ export const jobs: Job[] = [
   settleBlockAuthorFeesJob,
   reconcileRunnerAttemptsJob,
   sweepRunnerAttemptsJob,
+  recipeRunnerLoopJob,
   confirmMutes,
   botAccountDetection,
   linkedAccountReview,

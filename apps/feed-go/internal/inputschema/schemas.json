@@ -1275,6 +1275,8 @@
       "paidAccess",
       "hidePaid",
       "onSale",
+      "priceMin",
+      "priceMax",
       "ids",
       "modelVersionIds",
       "supportsGeneration",
@@ -1954,6 +1956,22 @@
           "onSale"
         ],
         "message": "Invalid input"
+      },
+      "priceMin": {
+        "expected": "number",
+        "code": "invalid_type",
+        "path": [
+          "priceMin"
+        ],
+        "message": "Invalid input: expected number, received array"
+      },
+      "priceMax": {
+        "expected": "number",
+        "code": "invalid_type",
+        "path": [
+          "priceMax"
+        ],
+        "message": "Invalid input: expected number, received array"
       },
       "supportsGeneration": {
         "code": "invalid_union",
@@ -3816,6 +3834,8 @@
       "period",
       "periodMode",
       "poiOnly",
+      "priceMax",
+      "priceMin",
       "publishedFrom",
       "publishedTo",
       "query",

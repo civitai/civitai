@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type * as ServerDomain from '~/server/utils/server-domain';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 // Module scope, not a test body: from a body this transform is charged to one test's 60s
 // budget. See vitest.config.mts.
 import '~/pages/apps/run/[slug]/[[...path]]';
@@ -212,5 +213,148 @@ describe("run-page SSR — R/X apps follow the viewer's browsing level", () => {
     mockResolvePageBlockBySlug.mockResolvedValue({ ...PAGE, contentRating: 'r' });
     const result = await (await loadResolver())(makeCtx('civitai.com', 'cool-app', X_VIEWER));
     expect(result).toEqual({ notFound: true });
+  });
+});
+
+/**
+ * 🔴 THE LISTING'S VISIBILITY LEVEL (`pageAppRunVisibleTo`). An approved app whose listing is
+ * restricted to moderators, testers or its owner 404s for everyone else, exactly as a missing
+ * slug does — and BEFORE the browsing-level notice, which would name the app's rating. Before
+ * this gate the page checked only the block's approved status, so all of these rendered.
+ *
+ * The level is answered through the shared db mock's `$queryRaw` (only the backing-listing
+ * read gets a row), so the real gate, reader and role lookup run.
+ */
+describe("run-page SSR — the listing's visibility level", () => {
+  const OWNER = { id: 7301, showNsfw: true, browsingLevel: 15 };
+  const STRANGER = { id: 7302, showNsfw: true, browsingLevel: 15 };
+  const MODERATOR = { id: 7303, showNsfw: true, browsingLevel: 15, isModerator: true };
+
+  function listingLevel(visibility: string | null) {
+    dbMock.dbRead.$queryRaw.mockImplementation((async (query: { text?: string }) =>
+      query?.text?.includes('SELECT al."visibility" FROM "app_listings" al')
+        ? [{ visibility }]
+        : []) as never);
+  }
+
+  beforeEach(() => {
+    mockResolvePageBlockBySlug.mockReset().mockResolvedValue({ ...PAGE, contentRating: 'g' });
+    dbMock.dbRead.$queryRaw.mockReset();
+    dbMock.dbRead.appBlock.findUnique.mockReset().mockResolvedValue({
+      id: PAGE.appBlockId,
+      app: { userId: OWNER.id },
+      appListing: null,
+    });
+  });
+
+  it('🔴 a moderators-only listing 404s for a signed-out viewer and another signed-in user', async () => {
+    listingLevel('moderators');
+    const resolver = await loadResolver();
+    expect(await resolver(makeCtx('civitai.com'))).toEqual({ notFound: true });
+    expect(await resolver(makeCtx('civitai.com', 'cool-app', STRANGER))).toEqual({
+      notFound: true,
+    });
+  });
+
+  it('🔴 a private listing 404s for another user but runs for its owner and a moderator', async () => {
+    listingLevel('private');
+    const resolver = await loadResolver();
+    expect(await resolver(makeCtx('civitai.com', 'cool-app', STRANGER))).toEqual({
+      notFound: true,
+    });
+    expect((await resolver(makeCtx('civitai.com', 'cool-app', OWNER))).props.appBlockId).toBe(
+      PAGE.appBlockId
+    );
+    expect((await resolver(makeCtx('civitai.com', 'cool-app', MODERATOR))).props.appBlockId).toBe(
+      PAGE.appBlockId
+    );
+  });
+
+  it('🔴 a refused viewer gets the 404, never the browsing-level notice naming the rating', async () => {
+    listingLevel('moderators');
+    mockResolvePageBlockBySlug.mockResolvedValue({ ...PAGE, contentRating: 'r' });
+    expect(await (await loadResolver())(makeCtx('civitai.red', 'cool-app', PG_VIEWER))).toEqual({
+      notFound: true,
+    });
+  });
+
+  /**
+   * 🔴 STORE ACCESS vs THE APP'S AUDIENCE. The request-access redirect is for a viewer with no
+   * store access at all; a viewer WITH store access whom this listing's level excludes still gets
+   * the bare 404 a missing slug gets (invariant guard: green before the redirect too; the
+   * missing-slug side is 'still 404s a missing app' above).
+   */
+  it('🔴 a viewer WITH store access whom a restricted listing excludes still gets the bare 404', async () => {
+    const resolver = await loadResolver();
+    for (const level of ['moderators', 'private']) {
+      listingLevel(level);
+      expect(await resolver(makeCtx('civitai.com', 'cool-app', STRANGER))).toEqual({
+        notFound: true,
+      });
+    }
+  });
+
+  /**
+   * 🔴 NO EXISTENCE ORACLE for a viewer WITHOUT store access: a public app, a moderators-only app
+   * and a slug that does not exist give the same redirect, which differs only in the returnTo
+   * echoing the URL asked for — and nothing about the slug is even read.
+   */
+  describe('a viewer without store access', () => {
+    const NO_STORE = { canViewNsfw: true };
+    const ctxWithout = (slug: string, user: Record<string, unknown> | null) => ({
+      features: NO_STORE,
+      ctx: {
+        params: { slug },
+        resolvedUrl: `/apps/run/${slug}?from=share`,
+        req: { headers: { host: 'civitai.com' } },
+      },
+      session: user ? { user } : null,
+    });
+    const requestAccess = (slug: string) => ({
+      redirect: {
+        destination: `/apps/build?request-access=1&returnTo=%2Fapps%2Frun%2F${slug}%3Ffrom%3Dshare`,
+        permanent: false,
+      },
+    });
+
+    it('🔴 public, restricted and missing slugs all redirect identically to Request access', async () => {
+      const resolver = await loadResolver();
+      listingLevel('public');
+      expect(await resolver(ctxWithout('cool-app', STRANGER))).toEqual(requestAccess('cool-app'));
+      listingLevel('moderators');
+      expect(await resolver(ctxWithout('mods-app', STRANGER))).toEqual(requestAccess('mods-app'));
+      mockResolvePageBlockBySlug.mockResolvedValue(null);
+      expect(await resolver(ctxWithout('no-such-app', STRANGER))).toEqual(
+        requestAccess('no-such-app')
+      );
+      expect(mockResolvePageBlockBySlug).not.toHaveBeenCalled();
+      expect(dbMock.dbRead.$queryRaw).not.toHaveBeenCalled();
+    });
+
+    it('signed out: sign-in, back to the same URL; banned: the 404 as before', async () => {
+      const resolver = await loadResolver();
+      expect(await resolver(ctxWithout('cool-app', null))).toEqual({
+        redirect: {
+          destination:
+            '/login?returnUrl=%2Fapps%2Frun%2Fcool-app%3Ffrom%3Dshare&reason=perform-action',
+          permanent: false,
+        },
+      });
+      expect(
+        await resolver(
+          ctxWithout('cool-app', { ...STRANGER, bannedAt: new Date('2026-09-01T00:00:00Z') })
+        )
+      ).toEqual({ notFound: true });
+    });
+  });
+
+  it('a public or unset level, or no listing row, runs for a signed-out viewer as before', async () => {
+    const resolver = await loadResolver();
+    for (const visibility of ['public', null]) {
+      listingLevel(visibility);
+      expect((await resolver(makeCtx('civitai.com'))).props.appBlockId).toBe(PAGE.appBlockId);
+    }
+    dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
+    expect((await resolver(makeCtx('civitai.com'))).props.appBlockId).toBe(PAGE.appBlockId);
   });
 });

@@ -16,6 +16,7 @@ export type ImageRow = {
   blockedFor: string | null;
   needsReview: string | null;
   minor: boolean;
+  acceptableMinor: boolean;
   poi: boolean;
   sizeKB: number | null;
   width: number | null;
@@ -38,6 +39,7 @@ const RULES: Rule[] = [
   { column: 'postId', isNull: false },
   { column: 'needsReview', isNull: true },
   { column: 'minor', equals: false },
+  { column: 'acceptableMinor', equals: false },
   { column: 'poi', equals: false },
   { column: 'nsfwLevel', bitClear: BLOCKED_LEVEL },
 ];
@@ -73,7 +75,7 @@ function metadataNumber(key: string, max: string, type: 'int' | 'float8') {
 }
 
 export const IMAGE_ROW_COLUMNS = `i.id, i.url, i.type, i."nsfwLevel", i."userId", i."postId", i."sortAt",
-  i.ingestion, i."tosViolation", i."blockedFor", i."needsReview", i.minor, i.poi, i."sizeKB",
+  i.ingestion, i."tosViolation", i."blockedFor", i."needsReview", i.minor, i."acceptableMinor", i.poi, i."sizeKB",
   COALESCE(i.width, ${metadataNumber('width', '2147483647', 'int')}) AS width,
   COALESCE(i.height, ${metadataNumber('height', '2147483647', 'int')}) AS height,
   ${metadataNumber('duration', '1e9', 'float8')} AS duration`;

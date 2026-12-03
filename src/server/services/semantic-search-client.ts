@@ -343,7 +343,8 @@ export type OrderMatches = (ids: number[], text: string) => Promise<number[]>;
  */
 function withMatchesFirst(
   source: CandidateSource,
-  narrows: ((filter: CandidateFilter, text: string) => CandidateFilter)[],
+  /** A narrow that returns nothing is skipped. */
+  narrows: ((filter: CandidateFilter, text: string) => CandidateFilter | undefined)[],
   { window = MAX_FIRST_MATCHES, order }: { window?: number; order?: OrderMatches } = {}
 ): CandidateSource {
   let matches: ReturnType<CandidateSource> | undefined;
@@ -356,6 +357,7 @@ function withMatchesFirst(
       for (const narrow of narrows) {
         if (found.length >= window) break;
         const filter = narrow(args.filter, text);
+        if (!filter) continue;
         const read = await readInOrder(
           source,
           {
@@ -470,18 +472,23 @@ export function withPreferredTagFirst(
 
 /**
  * The query's possible keyword values: the whole query and each word, lowercased, as tags are
- * stored. A multi-word tag matches only as the whole query.
+ * stored, without double quotes. A multi-word tag matches only as the whole query.
  */
 export function queryKeywords(text: string) {
-  const whole = text.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const whole = text
+    .replace(/["\u201c\u201d]/g, ' ')
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
   return [...new Set([whole.join(' '), ...whole])].filter(Boolean);
 }
 
 /**
  * The points holding every query word in `key` first. Embeddings rank meaning, so a query that is a
  * model's name, or a word of it, otherwise loses to look-alike names and spellings. With
- * `orKeywordKey`, so does a point whose keyword field holds the query or one of its words, after
- * the `key` matches: a common word ("style") is a tag on more points than the window holds.
+ * `orKeywordKey`, so does a point whose keyword field holds the query, then one holding one of its
+ * words, after the `key` matches: a common word ("style") is a tag on more points than the window holds.
  */
 export function withWordMatchesFirst(
   source: CandidateSource,
@@ -495,11 +502,20 @@ export function withWordMatchesFirst(
       ...filter,
       allWords: { key, text, ...(orAnyOf && { orAnyOf: orAnyOf(text) }) },
     });
+  if (!orKeywordKey) return withMatchesFirst(source, [words()], options);
+  // A keyword equal to the whole query before one equal to any word: one common word ("village" of
+  // "syrup village") tags more points than the window holds. A one-word query has the one pass.
+  const wholeQuery = words((text) => ({
+    key: orKeywordKey,
+    values: queryKeywords(text).slice(0, 1),
+  }));
   return withMatchesFirst(
     source,
-    orKeywordKey
-      ? [words(), words((text) => ({ key: orKeywordKey, values: queryKeywords(text) }))]
-      : [words()],
+    [
+      words(),
+      (filter, text) => (queryKeywords(text).length > 1 ? wholeQuery(filter, text) : undefined),
+      words((text) => ({ key: orKeywordKey, values: queryKeywords(text) })),
+    ],
     options
   );
 }

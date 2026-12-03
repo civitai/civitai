@@ -1,5 +1,4 @@
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
-import { TRPCError } from '@trpc/server';
 import type { CustomComfyStep, Workflow } from '@civitai/orchestration-client';
 import type { Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
@@ -21,7 +20,7 @@ import {
   TERMINAL_SNAPSHOT_STATUSES,
 } from '~/server/services/blocks/workflow.service';
 import { isWorkflowOwnedBy } from '~/server/services/orchestrator/assert-workflow-owner';
-import { cancelWorkflow, getWorkflow } from '~/server/services/orchestrator/workflows';
+import { cancelWorkflow } from '~/server/services/orchestrator/workflows';
 
 // The recipe runner's ledger jobs. Runner tokens cannot poll, and a runner submit writes no settle
 // record, so these are the only paths that settle or release a runner attempt.
@@ -48,16 +47,16 @@ export interface RunnerReconcileDeps {
   /** The `block_workflows` read model. */
   markWorkflowStatus(workflowId: string, status: string): Promise<unknown>;
   reverseAuthorFee(workflowId: string, terminalStatus: string): Promise<unknown>;
+  /** Mirrors a final attempt to the recipe-run it serves, if any. Never throws. */
+  mirrorFinal?(attemptId: string, state: RunnerAttemptState, workflow: Workflow): Promise<void>;
 }
 
 const liveDeps: RunnerReconcileDeps = {
   getWorkflow: async (workflowId) => {
-    try {
-      return await getWorkflow({ client: internalOrchestratorClient, path: { workflowId } });
-    } catch (error) {
-      if (error instanceof TRPCError && error.code === 'NOT_FOUND') return null;
-      throw error;
-    }
+    const { readWorkflowOrNull } = await import(
+      '~/server/services/blocks/recipe-runner-loop.service'
+    );
+    return readWorkflowOrNull(workflowId);
   },
   cancelWorkflow: async (workflowId) =>
     cancelWorkflow({ workflowId, client: internalOrchestratorClient, throwOnError: true }),
@@ -72,6 +71,12 @@ const liveDeps: RunnerReconcileDeps = {
       '~/server/services/blocks/author-fee-charge.service'
     );
     return reverseBlockAuthorFee({ workflowId, terminalStatus });
+  },
+  mirrorFinal: async (attemptId, state, workflow) => {
+    const { mirrorFinalAttempt } = await import(
+      '~/server/services/blocks/recipe-runner-loop.service'
+    );
+    return mirrorFinalAttempt(attemptId, state, workflow);
   },
 };
 
@@ -185,6 +190,12 @@ async function reconcileAttempt(
     type: 'info',
     payload: { attemptId: row.attemptId, runId: row.runId, state: to, charged: actual },
   });
+  // After the settle has committed: a failed mirror must not fail the batch (the loop retries it).
+  // An attempt with no recipe-run has nothing to mirror, so it costs no read.
+  if (row.pdRunUrn)
+    await deps
+      .mirrorFinal?.(row.attemptId, to, workflow)
+      .catch((error) => alarm('runner-reconcile-mirror', { attemptId: row.attemptId }, error));
   return 'settled';
 }
 

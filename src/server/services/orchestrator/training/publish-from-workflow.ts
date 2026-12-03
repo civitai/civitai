@@ -39,7 +39,7 @@ import {
   trainingModelInfo,
   type TrainingBaseModelType,
 } from '~/utils/training';
-import { type BaseModel, isHiddenBaseModel } from '~/shared/constants/basemodel.constants';
+import { type BaseModel, canUseBaseModel } from '~/shared/constants/basemodel.constants';
 import { truncateModelName } from '~/shared/constants/model-name.constants';
 import {
   Availability,
@@ -204,6 +204,12 @@ function refuse(message: string): never {
  */
 export function assertTrainingModerationApproved(workflow: Workflow): void {
   if (!isTrainingModerationApproved(workflow)) refuse(TRAINING_NOT_APPROVED_MESSAGE);
+}
+
+export function assertBaseModelPublishableBy(user: SessionUser, baseModel: BaseModel): void {
+  if (canUseBaseModel(baseModel, user.isModerator)) return;
+  const message = `${baseModel} models can't be created from Training Studio yet.`;
+  throw throwBadRequestError(message, new PublishRefusalError('unsupported-base', message));
 }
 
 /** The test `assertTrainingModerationApproved` applies, as a boolean: false for a run with no
@@ -582,10 +588,7 @@ async function readRunVersionData(user: SessionUser, workflow: Workflow) {
     trainingKey,
     info: trainingInfo,
   } = mapTrainingBaseModelToBaseModel(workflow);
-  if (!user.isModerator && isHiddenBaseModel(baseModel)) {
-    const message = `${baseModel} models can't be created from Training Studio yet.`;
-    throw throwBadRequestError(message, new PublishRefusalError('unsupported-base', message));
-  }
+  assertBaseModelPublishableBy(user, baseModel);
   const { step } = getTrainingStep(workflow);
   const input = ((step as { input?: TrainingStepInputLike }).input ?? {}) as TrainingStepInputLike;
   const meta = (workflow.metadata ?? {}) as TrainingStudioMeta;

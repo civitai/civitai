@@ -1,6 +1,7 @@
 import { useRouter } from 'next/router';
 import { isAdFreeRoute, isRequestsRoute } from '~/components/Ads/ad-free-routes';
 import { resolveAdState } from '~/components/Ads/ad-state';
+import { overrideGoogleUsStatesLink } from '~/components/Ads/google-cmp';
 import Script from 'next/script';
 import React, { createContext, useContext, useEffect, useRef } from 'react';
 import { create } from 'zustand';
@@ -136,7 +137,7 @@ export function AdsProvider({
               Sparteo loads that only once its CMP check settles, so the prompt must already be here. */}
           <Script
             id="google-cmp"
-            src="https://fundingchoicesmessages.google.com/i/pub-8459181330193198?ers=1"
+            src="https://fundingchoicesmessages.google.com/i/pub-9119132954787076?ers=1"
           />
           <Script
             id="google-cmp-present"
@@ -208,6 +209,8 @@ function useAdState(gated: boolean) {
 }
 
 function PrivacyUiDetector() {
+  // A layout effect runs before next/script's effect injects Google's tag, which reads the override.
+  useIsomorphicLayoutEffect(overrideGoogleUsStatesLink, []);
   useEffect(() => detectPrivacyUi(), []);
   return null;
 }

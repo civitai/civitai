@@ -4,6 +4,7 @@ import { page, userEvent } from 'vitest/browser';
 import { useRouter } from 'next/router';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
+import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
 import type * as BrowsingLevelProvider from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import type * as ModelCardContext from '~/components/Cards/ModelCardContext';
 import type * as ModelUtils from '~/components/Model/model.utils';
@@ -16,6 +17,7 @@ import { ModelFeedFilters } from '~/components/Filters/FeedFilters/ModelFeedFilt
 import ModelsPage from '~/pages/models/index';
 import { ModelsInfinite } from '~/components/Model/Infinite/ModelsInfinite';
 import { FiltersProvider } from '~/providers/FiltersProvider';
+import { HiddenPreferencesProvider } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
 import { IsClientProvider } from '~/providers/IsClientProvider';
 
 /**
@@ -69,7 +71,6 @@ vi.mock('~/hooks/useEngagedModelMembership', async (importOriginal) => ({
 }));
 vi.mock('~/components/AppLayout/Page', () => ({ Page: (component: unknown) => component }));
 vi.mock('~/components/AppLayout/FeedLayout', () => ({ FeedLayout: () => null }));
-vi.mock('~/components/CategoryTags/CategoryTags', () => ({ CategoryTags: () => null }));
 vi.mock('~/components/Meta/Meta', () => ({ Meta: () => null }));
 vi.mock('~/components/Filters/FollowedFilter', () => ({ FollowedFilter: () => null }));
 vi.mock('~/components/MasonryColumns/MasonryContainer', () => ({
@@ -112,13 +113,36 @@ function Toolbar() {
   );
 }
 
+// The category chips above the feed, and the tags the menu's tag search finds.
+const categoryTags = [
+  { id: 10, name: 'anime', nsfwLevel: 1 },
+  { id: 11, name: 'style', nsfwLevel: 1 },
+];
+const searchableTags = [
+  { id: 1, name: 'cat ears' },
+  { id: 2, name: 'cats' },
+];
+const answerTags = (path: string, input: unknown) => {
+  if (path === 'hiddenPreferences.getHidden') return {};
+  if (path !== 'tag.getAll') return undefined;
+  const { categories, query = '' } = input as { categories?: boolean; query?: string };
+  const items = categories
+    ? categoryTags
+    : searchableTags.filter((tag) => tag.name.startsWith(query));
+  return { items, nextCursor: undefined };
+};
+
 const mount = async () =>
   renderWithProviders(
-    <IsClientProvider>
-      <FiltersProvider>
-        <Toolbar />
-      </FiltersProvider>
-    </IsClientProvider>
+    <ScriptedTrpcNetwork answer={answerTags}>
+      <HiddenPreferencesProvider>
+        <IsClientProvider>
+          <FiltersProvider>
+            <Toolbar />
+          </FiltersProvider>
+        </IsClientProvider>
+      </HiddenPreferencesProvider>
+    </ScriptedTrpcNetwork>
   );
 
 /** The filters the feed most recently asked the server for. */
@@ -352,6 +376,66 @@ describe('/models filters and the address bar', () => {
 
     await expect.poll(() => lastRequest().onSale).toBe(true);
   });
+
+  test('a price range typed in the menu is written to the URL and sent with the feed request', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.fill(page.getByLabelText('Minimum price'), '100');
+    await userEvent.fill(page.getByLabelText('Maximum price'), '500');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect.poll(() => lastRequest().priceMin).toBe(100);
+    expect(lastRequest().priceMax).toBe(500);
+    expect(String(router.query.priceMin)).toBe('100');
+    expect(String(router.query.priceMax)).toBe('500');
+  });
+
+  // A minimum selects paid models and Hide Paid hides them: together the feed would be empty.
+  test('a price clears Hide Paid, and Hide Paid clears the price', async () => {
+    router.query = { hidePaid: 'true' };
+    await mount();
+    await expect.poll(() => lastRequest().hidePaid).toBe(true);
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.fill(page.getByLabelText('Minimum price'), '100');
+    await expect.element(page.getByRole('checkbox', { name: 'Hide Paid' })).not.toBeChecked();
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+    await expect.poll(() => lastRequest().priceMin).toBe(100);
+    expect(lastRequest().hidePaid).toBeUndefined();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters', exact: true }));
+    await userEvent.click(page.getByText('Hide Paid', { exact: true }));
+    await expect.element(page.getByLabelText('Minimum price')).toHaveValue('');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+    await expect.poll(() => lastRequest().hidePaid).toBe(true);
+    expect(lastRequest().priceMin).toBeUndefined();
+  });
+
+  test('a commercial use picked in the menu sends every license value it stands for', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.click(page.getByText('Run on generation services', { exact: true }));
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect
+      .poll(() => [...((lastRequest().allowCommercialUse as string[]) ?? [])].sort())
+      .toEqual(['Rent', 'RentCivit']);
+  });
+
+  // The URL's order is the visitor's, not the menu's.
+  test('a URL carrying a commercial use loads with its chip picked, whatever the order', async () => {
+    router.query = { allowCommercialUse: ['SellMerge', 'Sell'], allowNoCredit: 'true' };
+    await mount();
+
+    await expect.poll(() => lastRequest().allowNoCredit).toBe(true);
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await expect
+      .element(page.getByRole('radio', { name: 'Sell the model or merges' }))
+      .toBeChecked();
+    await expect.element(page.getByRole('checkbox', { name: 'No credit required' })).toBeChecked();
+  });
 });
 
 // The same menu on the pages that keep their filters in the URL (user models) or lock Early Access on
@@ -496,5 +580,72 @@ describe('the models toolbar while the semantic search answers a query', () => {
     mocks.features = { canViewNsfw: true };
     await mountToolbar();
     await expect.element(periodNotice()).toBeVisible();
+  });
+});
+
+describe('the tag picker in the /models filters menu', () => {
+  const tagInput = () => page.getByRole('textbox', { name: 'Tag' });
+  const pickTag = async (search: string, name: string) => {
+    await userEvent.fill(tagInput(), search);
+    await userEvent.click(page.getByRole('option', { name, exact: true }));
+  };
+  const filterCount = () =>
+    document.querySelector('.mantine-Indicator-indicator')?.textContent ?? null;
+  /** The feed's request follows the URL by a render; it must arrive and then stay. */
+  const expectFeedTag = async (tag: string) => {
+    await expect.poll(() => lastRequest().tag).toBe(tag);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(lastRequest().tag).toBe(tag);
+  };
+
+  test('a tag picked in the menu goes in the URL, counts as a filter and reaches the feed', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await pickTag('cat', 'cat ears');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect.poll(() => router.query.tag).toBe('cat ears');
+    await expectFeedTag('cat ears');
+    expect(filterCount()).toBe('1');
+    // URL only, like the category chips: the next bare visit does not inherit it.
+    expect(localStorage.getItem('model-filters') ?? '').not.toContain('cat ears');
+  });
+
+  test('Clear all filters drops the tag', async () => {
+    router.query = { tag: 'cats' };
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.click(page.getByRole('button', { name: 'Clear all filters' }));
+
+    await expect.poll(() => router.replace.mock.calls.length).toBeGreaterThan(0);
+    await expect.poll(() => router.query.tag).toBeUndefined();
+  });
+
+  test('a category chip and then the picker leave one tag, the picked one', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'anime', exact: true }));
+    await expect.poll(() => router.query.tag).toBe('anime');
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await pickTag('cat', 'cats');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect.poll(() => router.query.tag).toBe('cats');
+    await expectFeedTag('cats');
+  });
+
+  test('the picker and then a category chip leave one tag, the chip', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await pickTag('cat', 'cats');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+    await expect.poll(() => router.query.tag).toBe('cats');
+    await userEvent.click(page.getByRole('button', { name: 'style', exact: true }));
+
+    await expect.poll(() => router.query.tag).toBe('style');
+    await expectFeedTag('style');
   });
 });

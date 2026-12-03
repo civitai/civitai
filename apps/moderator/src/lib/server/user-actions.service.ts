@@ -2628,11 +2628,18 @@ export async function confirmMemorial(userId: number, proposedAt: string): Promi
     MEMORIAL_CONFIRM_TIMEOUT_MS
   );
   if (!result.ok) return memorialFailure(result);
-  const { status, sessionsRevoked, keysRevoked, orchestratorConfirmed } = result.body;
+  const {
+    status,
+    sessionsRevoked,
+    keysRevoked,
+    runnerAuthorizationsRevoked,
+    orchestratorConfirmed,
+  } = result.body;
   if (status !== 'active') return { ok: false, error: MEMORIAL_MAY_HAVE_COMPLETED };
   const gaps = [
     sessionsRevoked === false && 'its sessions were not signed out (use Force logout)',
     keysRevoked === false && 'its API keys were not expired',
+    runnerAuthorizationsRevoked === false && 'its recipe runner authorizations were not revoked',
     keysRevoked !== false &&
       orchestratorConfirmed === false &&
       'the generation service did not confirm revoking its tokens',

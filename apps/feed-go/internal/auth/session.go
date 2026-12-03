@@ -136,15 +136,31 @@ func IsModerationAccount(id int, username string, configuredID int) bool {
 // account, the request is signed out; the other slot's cookie is not tried, as getHubSession does not
 // try it.
 func (r *Resolver) Resolve(ctx context.Context, req *http.Request) (*SessionUser, error) {
-	u, err := r.resolve(ctx, req)
+	return r.ResolveWith(ctx, req, ResolveOptions{})
+}
+
+// ResolveOptions widens what Resolve decides for one caller.
+type ResolveOptions struct {
+	// Uncacheable is FEED_GO_SEARCH_SERVE_OAUTH_KEY (site search only): a principal-cache miss whose
+	// primary row the app never caches (an OAuth client's key, an `Access` token) is read from that row
+	// as getSessionFromBearerToken reads it on every request (readPrincipalWith), instead of
+	// `bearer-key-uncacheable`. Such a key is never a full-scope personal key, so it comes back as the
+	// `bearer-scoped-key` hand-back carrying the key with ScopedKey.Uncacheable set, for the caller to
+	// decide. It needs the miss fill (APIKeys.Primary); without it the miss is `bearer-key-cache-miss`.
+	Uncacheable bool
+}
+
+// ResolveWith is Resolve with opts.
+func (r *Resolver) ResolveWith(ctx context.Context, req *http.Request, opts ResolveOptions) (*SessionUser, error) {
+	u, err := r.resolve(ctx, req, opts)
 	if f, ok := ctx.Value(observerKey{}).(func(*SessionUser, error)); ok {
 		f(u, err)
 	}
 	return u, err
 }
 
-// resolve is Resolve without the observer (WithResolveObserver).
-func (r *Resolver) resolve(ctx context.Context, req *http.Request) (*SessionUser, error) {
+// resolve is ResolveWith without the observer (WithResolveObserver).
+func (r *Resolver) resolve(ctx context.Context, req *http.Request, opts ResolveOptions) (*SessionUser, error) {
 	if m, ok := ctx.Value(resolvedKey{}).(*resolved); ok {
 		return m.user, m.err
 	}
@@ -158,7 +174,7 @@ func (r *Resolver) resolve(ctx context.Context, req *http.Request) (*SessionUser
 			return nil, err
 		}
 		if present {
-			return r.resolveBearer(ctx, key)
+			return r.resolveBearer(ctx, key, opts.Uncacheable)
 		}
 	}
 	// Several Cookie header lines are joined with "; ", as Node's http server joins them (and Next's

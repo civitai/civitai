@@ -41,12 +41,23 @@ vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
 
 const { creatorServiceRouter } = await import('~/server/routers/creator-service.router');
 
-const callerOn = (green: boolean, viewerLevel: number = allBrowsingLevelsFlag) =>
+const APP_TOKEN = {
+  apiKeyId: 7,
+  apiKeyType: 'Access',
+  subject: { type: 'oauth', id: 'client-abc' },
+};
+
+const callerOn = (
+  green: boolean,
+  viewerLevel: number = allBrowsingLevelsFlag,
+  credential: Record<string, unknown> = {}
+) =>
   creatorServiceRouter.createCaller({
     user: { id: 7, showNsfw: true, browsingLevel: viewerLevel },
     acceptableOrigin: true,
     tokenScope: TokenScope.Full,
     apiKeyId: null,
+    ...credential,
     domain: green ? 'green' : 'red',
     req: { headers: { host: green ? 'civitai.com' : 'civitai.red' } },
     res: { setHeader: () => undefined },
@@ -70,7 +81,12 @@ describe('creator service router: what the domain may be sent', () => {
     ['civitai.red', false, allBrowsingLevelsFlag],
   ] as const)("a seller's own offerings on %s", async (_, green, servable) => {
     await callerOn(green).getMine();
-    expect(mockGetMine).toHaveBeenCalledWith({ sellerId: 7, servable });
+    expect(mockGetMine).toHaveBeenCalledWith({ sellerId: 7, servable, ownerView: true });
+  });
+
+  it("lists a seller's own offerings without the owner's view on an app token", async () => {
+    await callerOn(false, allBrowsingLevelsFlag, APP_TOKEN).getMine();
+    expect(mockGetMine).toHaveBeenCalledWith(expect.objectContaining({ ownerView: false }));
   });
 
   it.each([

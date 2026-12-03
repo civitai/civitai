@@ -210,7 +210,7 @@ describe('Creator Studio "Who liked" a model', () => {
     ]);
   });
 
-  it('hides an avatar held csam or minor and keeps one held for another review', async () => {
+  it('🔴 hides an avatar under any review hold and keeps an unheld one', async () => {
     await holder.db.exec(`
       INSERT INTO "Image" (id, ingestion, "nsfwLevel", url, "needsReview") VALUES
         (1, 'Scanned', 1, 'csam.jpg', 'csam'), (2, 'Scanned', 1, 'minor.jpg', 'minor'),
@@ -222,7 +222,7 @@ describe('Creator Studio "Who liked" a model', () => {
     `);
     const page = await likers();
     expect(page?.reactors.map((r) => [r.userId, r.image])).toEqual([
-      [73, 'poi.jpg'],
+      [73, null],
       [72, 'clean.jpg'],
       [71, null],
       [70, null],

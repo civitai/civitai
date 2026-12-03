@@ -454,7 +454,9 @@ export const APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS = APP_STORAGE_HOOK_TIMEOUT
  * is refused at read time with 400 `not_supported_here`, since the hook could hide documents an
  * index would count), and on viewer-keyed (`keyedBy`) collections.
  *
- * Behind the `readHooks` switch ({@link APP_STORAGE_ENABLED_FEATURES}), which ships OFF.
+ * Declaring one is behind the `readHooks` switch ({@link APP_STORAGE_ENABLED_FEATURES}), which
+ * is ON; who may add or change one is the `app-blocks-storage-hooks` cohort's to decide
+ * (`storage-hooks.ts`).
  */
 export type DeclaredStorageReadHook = DeclaredStorageHook;
 
@@ -486,6 +488,29 @@ export function manifestDeclaresReadHook(manifest: unknown, collection?: string)
     return isPlainObject(decl) && decl[STORAGE_HOOK_KEY_OF.read] !== undefined;
   };
   return collection === undefined ? Object.keys(collections).some(hooked) : hooked(collection);
+}
+
+/**
+ * `storage.imports` of a RAW manifest, by key (as {@link manifestDeclaresReadHook} reads it, and
+ * for the same reason: never from the all-or-nothing parser): each entry's source blockId and the
+ * collections it names, `null` when the entry's collection list is not a list of strings (read as
+ * any collection, failing closed). An entry with no string `from` is skipped.
+ */
+export function manifestDeclaresImportedCollections(
+  manifest: unknown
+): { from: string; collections: string[] | null }[] {
+  if (!isPlainObject(manifest) || !isPlainObject(manifest.storage)) return [];
+  const imports = manifest.storage.imports;
+  if (!Array.isArray(imports)) return [];
+  const out: { from: string; collections: string[] | null }[] = [];
+  for (const entry of imports) {
+    if (!isPlainObject(entry) || typeof entry.from !== 'string') continue;
+    const names = entry.collections;
+    const collections =
+      Array.isArray(names) && names.every((n): n is string => typeof n === 'string') ? names : null;
+    out.push({ from: entry.from, collections });
+  }
+  return out;
 }
 
 /**
@@ -620,10 +645,15 @@ export type AppStorageFeature =
  *                      rollout lever, and switching this back off is the rollback (submit refuses
  *                      every `extends` as not available, and info stops naming bases).
  *   - `readHooks`      — `readHook` (a read hook shaping what a viewer is served; see
- *                      {@link APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS}). OFF: nothing calls a read
- *                      hook yet, so submit refuses every declared `readHook` as not available
- *                      (`storage-hooks.ts`, `not_available`, `kind: 'read'`). Once on, who may ADD or
- *                      CHANGE one is gated by the same `app-blocks-storage-hooks` cohort as `hook`.
+ *                      {@link APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS}). ON: who may ADD or CHANGE
+ *                      one is gated per author by the same `app-blocks-storage-hooks` cohort as
+ *                      `hook` (`storage-hooks.ts`), default-off and failing closed: that cohort is
+ *                      the rollout lever. Switching this back off is the rollback for NEW
+ *                      declarations (submit refuses every `readHook` as not available,
+ *                      `not_available`, `kind: 'read'`). The switch gates DECLARING only:
+ *                      the site applies a `readHook` already stored in an approved manifest
+ *                      regardless of it (`doc-store-read-hook.ts`), failing closed (503
+ *                      `hook_unavailable`) when no read runner is configured.
  *
  * Flip one only in the same change that ships the runtime behind it: an accepted
  * declaration with nothing behind it reads as a working feature to the author and the
@@ -640,7 +670,7 @@ export const APP_STORAGE_ENABLED_FEATURES: Readonly<Record<AppStorageFeature, bo
     registryExport: false,
     viewerKeyedDocs: true,
     extensions: true,
-    readHooks: false,
+    readHooks: true,
   });
 
 /**

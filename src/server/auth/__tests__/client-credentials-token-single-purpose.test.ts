@@ -71,6 +71,8 @@ const CATALOG_TOKEN = 'civitai_catalog';
 const ORDINARY_TOKEN = 'civitai_ordinary';
 /** A recipe-runner token: accepted only where the caller passes `allowRunnerMint`. */
 const RUNNER_TOKEN = 'civitai_runner';
+/** An opaque key carrying the session-exchange-only bit: no path accepts one. */
+const RATING_TOKEN = 'civitai_rating';
 /** Moderator surfaces take a full-scope personal key, so it is their positive control. */
 const PERSONAL_TOKEN = 'civitai_personal';
 /** Tokens carrying OTHER opt-in bits above `Full`: they are not client-credentials-only. */
@@ -90,6 +92,18 @@ function keyRow(token: string) {
       lastUsedAt: new Date(),
       buzzLimit: null,
       clientId: 'recipe-runner',
+      type: 'Access',
+    };
+  }
+  if (token === RATING_TOKEN) {
+    return {
+      id: 505,
+      userId: OWNER,
+      tokenScope: Number(TokenScope.UserRead),
+      tokenScopeWide: TokenScope.UserRead | TokenScope.ModerationImageRating,
+      lastUsedAt: new Date(),
+      buzzLimit: null,
+      clientId: 'knights',
       type: 'Access',
     };
   }
@@ -181,6 +195,18 @@ describe('getSessionFromBearerToken', () => {
 
   it('still resolves an ordinary OAuth access token (positive control)', async () => {
     expect((await getSessionFromBearerToken(ORDINARY_TOKEN))?.user?.id).toBe(OWNER);
+  });
+});
+
+describe('getSessionFromBearerToken and an opaque key carrying ModerationImageRating', () => {
+  it('resolves it to no session, whatever the caller opts into', async () => {
+    expect(await getSessionFromBearerToken(RATING_TOKEN)).toBeNull();
+    expect(
+      await getSessionFromBearerToken(RATING_TOKEN, {
+        allowClientCredentialsOnly: true,
+        allowRunnerMint: true,
+      })
+    ).toBeNull();
   });
 });
 

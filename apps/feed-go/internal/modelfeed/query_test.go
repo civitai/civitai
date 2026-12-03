@@ -174,15 +174,15 @@ func TestBuildFilters(t *testing.T) {
 		`mm."userId" = $5`,
 		`m.type = ANY($6::text[]::"ModelType"[])`,
 		`(mm."lastVersionAt" >= $7)`,
-		`m."allowCommercialUse" && $8::text[]::"CommercialUse"[]`,
-		`m."allowDerivatives" = $9`, `m."allowDifferentLicense" = $10`, `m."allowNoCredit" = $11`,
-		`(m."checkpointType" = $12::text::"CheckpointType" OR m."type" = ANY($13::text[]::"ModelType"[]))`,
+		`(NOT COALESCE((SELECT lv."baseModel" FROM "ModelVersion" lv WHERE lv."modelId" = m.id AND lv.status = 'Published'::"ModelStatus" ORDER BY lv.index LIMIT 1) = ANY($9::text[]), false) AND m."allowCommercialUse" && $8::text[]::"CommercialUse"[])`,
+		`m."allowDerivatives" = $10`, `m."allowDifferentLicense" = $11`, `m."allowNoCredit" = $12`,
+		`(m."checkpointType" = $13::text::"CheckpointType" OR m."type" = ANY($14::text[]::"ModelType"[]))`,
 		`pa."endsAt" > NOW()`, `pa."timeframeDays" IS NULL`, `NOT EXISTS (SELECT 1 FROM "PaidAccess" pa`, `"ModelVersionSaleItem"`,
-		`mm."userId" != ALL($14::int[])`,
+		`mm."userId" != ALL($15::int[])`,
 		`(mf."metadata" @> '{"format": "SafeTensor"}' OR mf."metadata" @> '{"format": "GGUF"}')`,
-		`(mm."nsfwLevel" & $15) != 0`,
+		`(mm."nsfwLevel" & $16) != 0`,
 		`ORDER BY mm."commentCount" DESC, mm."thumbsUpCount" DESC, mm."modelId"`,
-		`LIMIT $16`,
+		`LIMIT $17`,
 	} {
 		if !strings.Contains(got, f) {
 			t.Errorf("missing %s", f)
@@ -191,8 +191,8 @@ func TestBuildFilters(t *testing.T) {
 	if strings.Contains(got, `'Archived'`) {
 		t.Error("archived: no mode clause")
 	}
-	want := []any{7, []int{4}, 7, 9, 8, []string{"Checkpoint", "LORA"}, cutoff, []string{"Sell"}, false, true, false, "Merge",
-		[]string{"LORA"}, []int{3}, 3, 11, 7}
+	want := []any{7, []int{4}, 7, 9, 8, []string{"Checkpoint", "LORA"}, cutoff, []string{"Sell"}, table.NonCommercial,
+		false, true, false, "Merge", []string{"LORA"}, []int{3}, 3, 11, 7}
 	if !reflect.DeepEqual(stmt.Args, want) {
 		t.Fatalf("args\n got  %#v\n want %#v", stmt.Args, want)
 	}

@@ -10,7 +10,8 @@ import type * as ToursProviderMod from '~/components/Tours/ToursProvider';
 /**
  * "Request access" on the `/apps/build` pitch, through the REAL panel and its REAL inline form:
  * one click sends a request (the answer is optional), the form validates against the server's own
- * schema, a request the server approved on the spot reloads the page into the build surface, and
+ * schema, a request the server approved on the spot reloads the page into the build surface (or,
+ * sent here from an `/apps` page, navigates back to it), and
  * the viewer sees what became of their request — including that an approval is real: the approved
  * state links to a full load of `/apps/build`, where the assistant is chosen server-side.
  */
@@ -40,6 +41,8 @@ const mocks = vi.hoisted(() => ({
   requireLogin: vi.fn(),
   openLoginHere: vi.fn(),
   onRequest: vi.fn(),
+  /** The full page load the panel makes to a valid `returnTo` after an instant approval. */
+  navigate: vi.fn(),
   sessionStatus: 'authenticated' as 'authenticated' | 'unauthenticated' | 'loading',
 }));
 
@@ -107,7 +110,7 @@ const PENDING: Request = {
   reviewedAt: null,
 };
 
-const ui = () => <AppAccessRequestPanel onRequest={mocks.onRequest} />;
+const ui = () => <AppAccessRequestPanel onRequest={mocks.onRequest} navigate={mocks.navigate} />;
 const render = () => renderWithProviders(ui());
 
 const whatToBuild = () => page.getByTestId('app-access-what-to-build');
@@ -126,6 +129,7 @@ beforeEach(() => {
   mocks.requireLogin.mockReset();
   mocks.openLoginHere.mockReset();
   mocks.onRequest.mockReset();
+  mocks.navigate.mockReset();
   router.query = {};
   router.asPath = '/apps/build';
   router.pathname = '/apps/build';
@@ -164,14 +168,44 @@ describe('AppAccessRequestPanel — a first request', () => {
     render();
     await page.getByRole('button', { name: 'Request access' }).click();
     await vi.waitFor(() => expect(router.reload).toHaveBeenCalledTimes(1));
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Sent here from an `/apps` page they could not see (`resolveStorePageGate`): an instant
+   * approval takes them BACK there with a full page load, so the page's `getServerSideProps`
+   * runs again with the session that now holds the grant.
+   */
+  test('🔴 approved on the spot with a returnTo: a full navigation back to it, no reload', async () => {
+    mocks.submitResult = 'approved';
+    router.query = { returnTo: '/apps/run/sketch-pad?from=share' };
+    render();
+    await page.getByRole('button', { name: 'Request access' }).click();
+    await vi.waitFor(() =>
+      expect(mocks.navigate.mock.calls).toEqual([['/apps/run/sketch-pad?from=share']])
+    );
+    expect(router.reload).not.toHaveBeenCalled();
+  });
+
+  test('🔴 approved with a returnTo that is not an /apps path: reloads, never follows it', async () => {
+    // The full accept/reject table is `safeAppsReturnTo`'s own test; this pins that the panel
+    // reads it through that check.
+    mocks.submitResult = 'approved';
+    router.query = { returnTo: '//evil.example/apps' };
+    render();
+    await page.getByRole('button', { name: 'Request access' }).click();
+    await vi.waitFor(() => expect(router.reload).toHaveBeenCalledTimes(1));
+    expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
   test('🔴 left pending: no reload; the status query is refetched so the panel shows it', async () => {
     mocks.submitResult = 'pending';
+    router.query = { returnTo: '/apps/store' };
     render();
     await page.getByRole('button', { name: 'Request access' }).click();
     await vi.waitFor(() => expect(mocks.invalidated).toEqual(['getMine']));
     expect(router.reload).not.toHaveBeenCalled();
+    expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
   test('while sending, the button is busy; a server refusal is shown in the form', async () => {

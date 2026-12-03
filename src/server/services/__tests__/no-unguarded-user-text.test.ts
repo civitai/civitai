@@ -170,7 +170,7 @@ const EXPECTED_WRITERS: Record<string, Record<string, number>> = {
     applyCosmeticShopItemContentChange: 1,
     upsertCosmeticShopItem: 2,
   },
-  'src/server/services/creator-announcement.service.ts': { upsertCreatorAnnouncement: 1 },
+  'src/server/services/creator-announcement.service.ts': { upsertCreatorAnnouncementRow: 1 },
   'src/server/services/creator-mystery-pack.service.ts': { submitMysteryPack: 1 },
   'src/server/services/creator-service-deal-file.service.ts': {
     requestServiceDealAttachment: 1,

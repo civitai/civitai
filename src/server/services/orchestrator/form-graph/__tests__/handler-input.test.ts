@@ -20,7 +20,6 @@ import { flux3VideoVersionIds } from '~/shared/generation/version-ids';
 import { geminiOmniVersionIds } from '~/shared/form-graph/generation/video/gemini-omni.graph';
 import { createFlux3VideoInput } from '../flux3-video.handler';
 import { createFormGraphStepInput } from '../index';
-import { createOpenAIInput } from '../openai.handler';
 
 /**
  * What each handler actually puts on the wire, asserted absolutely.
@@ -1121,7 +1120,7 @@ describe('moss-image.handler', () => {
     expect(firstInput(steps)).toMatchObject({
       ecosystem: 'mossImage',
       model: 'base',
-      steps: 25,
+      steps: 40,
       cfgScale: 3,
     });
     expect(firstInput(steps)).not.toHaveProperty('diffusionModel');
@@ -1314,35 +1313,27 @@ describe('the imageGen handlers pin their payloads, not just their engine', () =
     });
   });
 
-  // OpenAI retired gpt-image-1: a remix still carrying v1 must reach the wire as 1.5.
-  it('a request carrying retired v1 is sent as gpt-image-1.5', async () => {
-    const steps = await dispatch({
-      workflow: 'txt2img',
-      ecosystem: 'OpenAI',
-      prompt: 'a cat',
-      seed: 42,
-      model: openaiVersionIds.v1,
-      transparent: true,
-    });
-    expect(firstInput(steps)).toMatchObject({
-      engine: 'openai',
-      model: 'gpt-image-1.5',
-      background: 'transparent',
-      operation: 'createImage',
-    });
-  });
-
-  // The handler's own map, for a caller that skips the graph's remap.
-  it.each([
-    { label: 'v1', model: { id: openaiVersionIds.v1 } },
-    { label: 'no model', model: undefined },
-  ])('the handler never emits gpt-image-1 ($label)', async ({ model }) => {
-    const steps = (await createOpenAIInput(
-      { ecosystem: 'OpenAI', workflow: 'txt2img', prompt: 'a cat', quantity: 1, model } as never,
-      ctx
-    )) as Array<{ input: { model: string } }>;
-    expect(steps[0]!.input.model).toBe('gpt-image-1.5');
-  });
+  // Retired versions (gpt-image-1, 1.5 and 2) fall back to the default build.
+  it.each([1733399, 2512167, 2880272])(
+    'a request carrying retired version %i is sent as gpt-image-2.5-flare',
+    async (model) => {
+      const steps = await dispatch({
+        workflow: 'txt2img',
+        ecosystem: 'OpenAI',
+        prompt: 'a cat',
+        seed: 42,
+        model,
+        transparent: true,
+      });
+      const input = firstInput(steps);
+      expect(input).toMatchObject({
+        engine: 'openai',
+        model: 'gpt-image-2.5-flare',
+        operation: 'createImage',
+      });
+      expect(input).not.toHaveProperty('background');
+    }
+  );
 });
 
 describe('qwen 2.1', () => {

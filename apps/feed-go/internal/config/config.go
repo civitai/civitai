@@ -104,6 +104,10 @@ type Config struct {
 	// route (`/api/trpc/model.getAll`). Off, every request there is the `model-getall-off` fallback,
 	// proxied to the Node app unchanged.
 	ServeModelGetAll bool
+	// ServeHomeBlock is FEED_GO_SERVE_HOME_BLOCK (default off): compute `homeBlock.getHomeBlock` on the
+	// public route (`/api/trpc/homeBlock.getHomeBlock`; DESIGN.md §21). Off, every request there is the
+	// `home-block-off` fallback, proxied to the Node app unchanged.
+	ServeHomeBlock bool
 	// GetAllServeInputIDs / GetAllServeInputFollowed are FEED_GO_GETALL_SERVE_INPUT_IDS and
 	// FEED_GO_GETALL_SERVE_INPUT_FOLLOWED (each default off): compute a model.getAll request with
 	// `ids` / `followed` (DESIGN.md §15.2.4). Off, it is the `input-ids` / `input-followed` fallback, as
@@ -194,6 +198,22 @@ type Config struct {
 	// model.getAll request with `poiOnly` or `minorOnly` (a moderator's POI / minor filter; nothing for
 	// anyone else). Off, a truthy one is the `input-poiOnly` / `input-minorOnly` fallback.
 	GetAllServeInputPoiMinorOnly bool
+	// GetAllServePrice is FEED_GO_GETALL_SERVE_PRICE (default off): compute a model.getAll request with
+	// `priceMin` / `priceMax` (the price range). Off, a bound getModelsRaw filters on is the
+	// `input-priceMin` / `input-priceMax` fallback.
+	GetAllServePrice bool
+	// GetAllServePendingHeld is FEED_GO_GETALL_SERVE_PENDING_HELD (default off): a model.getAll
+	// `pending` request reads its showcase images with the review-hold rule getImagesForModelVersion
+	// applies (civitai#11443): a signed-in viewer on a session or a full-scope key sees their own
+	// images under an owner-hidden hold, and a moderator's read keeps every hold but csam (and their
+	// own). Off, the read keeps the hold for everyone and has no moderator hold clause.
+	GetAllServePendingHeld bool
+	// GetAllHandBackPendingHeld is FEED_GO_GETALL_HANDBACK_PENDING_HELD (default off): with
+	// FEED_GO_GETALL_SERVE_PENDING_HELD off, hand back (`model-getall-pending-held`) a `pending` request
+	// whose image read that rule changes (a moderator, or a signed-in viewer on a session or a
+	// full-scope key, at a selectable level) instead of computing it without the rule. Inert with
+	// FEED_GO_GETALL_SERVE_PENDING_HELD on, which computes it.
+	GetAllHandBackPendingHeld bool
 	// GetAllServeLevelAbsent is FEED_GO_GETALL_SERVE_LEVEL_ABSENT (default off): compute a signed-in
 	// model.getAll request with no `browsingLevel` at the viewer's saved level (getRequestBrowsingLevel),
 	// as resolveRequestBrowsingLevels fills it. Off, it is the `model-level-absent` fallback.
@@ -274,6 +294,12 @@ type Config struct {
 	// transform; a non-boolean the schema's 400, handed back as `input-invalid`)
 	// (feed.InfinitePorts.WithTags). Off, a truthy one is the `input-withTags` fallback, as before the port.
 	InfiniteServeInputWithTags bool
+	// InfiniteServeInputClientKeys is FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS (default off): compute an
+	// `image.getInfinite` request carrying `accept_types` or `deletedUser` (outside
+	// getInfiniteImagesSchema, sent by a client outside this repo), each read as absent as zod strips it,
+	// whatever its value (feed.InfinitePorts.ClientKeys). Off, such a request is the
+	// `input-unknown-key` fallback, as before the port.
+	InfiniteServeInputClientKeys bool
 	// InfiniteServeSortRandom is FEED_GO_INFINITE_SERVE_SORT_RANDOM (default off): compute an
 	// image.getInfinite request for a collection's `sort: 'Random'` (feed.InfinitePorts.SortRandom). Off,
 	// it is the `input-sort` fallback, as before the port. It changes nothing while ServeInfinite is
@@ -395,6 +421,12 @@ type Config struct {
 	// one of the two (ValidateV1ImagesInput).
 	V1ImagesAnswerInputFraction bool
 	V1ImagesAnswerInputSpelling bool
+	// V1ImagesAnswerInputRouting is FEED_GO_V1_IMAGES_ANSWER_INPUT_ROUTING (default off): a query that
+	// earns the schema's 400 is answered even when it also takes a routing check this service hands
+	// back (a `userId` or `imageId` reading as 0, NaN included; a `modelId` without a version; a true
+	// `withTags`), as the app's handler writes the 400 before it routes. Alone it answers nothing: the
+	// issues are still each answered only with their own switch (feed.V1Ports.AnswerInputRouting).
+	V1ImagesAnswerInputRouting bool
 	// V1ImagesServeOtherMethods is FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS (default off; needs
 	// FEED_GO_V1_IMAGES_SERVE_METHODS): a bodyless PUT, PATCH or DELETE on `/api/v1/images` is computed as
 	// a GET, as PublicEndpoint (no method gate) runs the handler for it, instead of `method`; a request
@@ -469,6 +501,25 @@ type Config struct {
 	// ImageSort gets the input schema's 400 BAD_REQUEST, this service's message, once the viewer resolves
 	// (server.Server.InfiniteAnswerInputSort). Off, the `input-sort` fallback.
 	InfiniteAnswerInputSort bool
+	// InfiniteServeCredential is FEED_GO_INFINITE_SERVE_CREDENTIAL (default off): on image.getInfinite,
+	// an API key that is not a full-scope personal key is decided as createContext and enforceTokenScope
+	// decide it (server.Server.InfiniteServeCredential) instead of the `bearer-scoped-key` hand-back: a
+	// key holding MediaRead is answered as its user with neither the owner's nor the moderator's view,
+	// a key without it gets the app's 403 FORBIDDEN. Inert without FEED_GO_BEARER_AUTH (no key is read).
+	InfiniteServeCredential bool
+	// InfiniteServeCredentialPaths is FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS (default off): the same
+	// decision on image.getInfinite's paths that read the key outside it (server.Server.InfiniteServeCredentialPaths):
+	// a key from an Origin the app admits only for a key standing for a session, and the no-input and
+	// sort answers. Inert without FEED_GO_INFINITE_SERVE_CREDENTIAL. Off, the refused-Origin path's
+	// `bearer-scoped-key` hand-back carries the safe detail `origin`.
+	InfiniteServeCredentialPaths bool
+	// GetAllServeCredential is FEED_GO_GETALL_SERVE_CREDENTIAL (default off): on model.getAll, an API
+	// key that is not a full-scope personal key is decided as createContext and enforceTokenScope decide
+	// it (server.Server.GetAllServeCredential) instead of the `bearer-scoped-key` hand-back, on every path
+	// that reads the key (the compute, the refused-Origin path, the no-input, `page` and null answers):
+	// a key holding ModelsRead is answered as its user without the owner's or the moderator's view, a
+	// key without it gets the app's 403 FORBIDDEN. Inert without FEED_GO_BEARER_AUTH (no key is read).
+	GetAllServeCredential bool
 	// InfiniteServeIncludeMetaSelect is FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT (default off): an
 	// image.getInfinite `include` holding 'metaSelect' is answered with each image's imageMetaCache
 	// value as its `meta` (feed.InfinitePorts.MetaSelect). Off, it is the `input-include` fallback.
@@ -821,6 +872,7 @@ func Load() (*Config, error) {
 		Pprof:                            boolEnv("FEED_GO_PPROF", false),
 		HeapDump:                         boolEnv("FEED_GO_HEAP_DUMP", false),
 		ServeModelGetAll:                 boolEnv("FEED_GO_SERVE_MODEL_GETALL", false),
+		ServeHomeBlock:                   boolEnv("FEED_GO_SERVE_HOME_BLOCK", false),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),
 		HandBackOff:                      setEnv("FEED_GO_HANDBACK_OFF"),
 		InfiniteServeSortRandom:          boolEnv("FEED_GO_INFINITE_SERVE_SORT_RANDOM", false),
@@ -838,6 +890,7 @@ func Load() (*Config, error) {
 		InfiniteServeInputUnknownKey:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY", false),
 		InfiniteServeInputNextCursor:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR", false),
 		InfiniteServeInputWithTags:         boolEnv("FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS", false),
+		InfiniteServeInputClientKeys:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS", false),
 
 		InfiniteServeJudgeScore:     boolEnv("FEED_GO_INFINITE_SERVE_JUDGE_SCORE", false),
 		InfiniteServeHatTurfIgnored: boolEnv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", false),
@@ -865,6 +918,7 @@ func Load() (*Config, error) {
 		V1ImagesAnswerDateCursor:     boolEnv("FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR", false),
 		V1ImagesAnswerInputFraction:  boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_FRACTION", false),
 		V1ImagesAnswerInputSpelling:  boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_SPELLING", false),
+		V1ImagesAnswerInputRouting:   boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_ROUTING", false),
 		V1ImagesServeOtherMethods:    boolEnv("FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS", false),
 		V1ImagesServeCrawlers:        boolEnv("FEED_GO_V1_IMAGES_SERVE_CRAWLERS", false),
 
@@ -878,6 +932,9 @@ func Load() (*Config, error) {
 		InfiniteAnswerFeedRefused:           boolEnv("FEED_GO_INFINITE_ANSWER_FEED_REFUSED", false),
 		InfiniteServeUsernameMiss:           boolEnv("FEED_GO_INFINITE_SERVE_USERNAME_MISS", false),
 		InfiniteAnswerInputSort:             boolEnv("FEED_GO_INFINITE_ANSWER_INPUT_SORT", false),
+		InfiniteServeCredential:             boolEnv("FEED_GO_INFINITE_SERVE_CREDENTIAL", false),
+		InfiniteServeCredentialPaths:        boolEnv("FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS", false),
+		GetAllServeCredential:               boolEnv("FEED_GO_GETALL_SERVE_CREDENTIAL", false),
 		InfiniteServeIncludeMetaSelect:      boolEnv("FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", false),
 		V1ImagesIgnoreUnknownKeys:           boolEnv("FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", false),
 
@@ -923,6 +980,9 @@ func Load() (*Config, error) {
 		GetAllServePersonalLeadHiddenMiss:     boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS", false),
 		GetAllServePersonalLeadFailed:         boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED", false),
 		GetAllServeInputPoiMinorOnly:          boolEnv("FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", false),
+		GetAllServePrice:                      boolEnv("FEED_GO_GETALL_SERVE_PRICE", false),
+		GetAllServePendingHeld:                boolEnv("FEED_GO_GETALL_SERVE_PENDING_HELD", false),
+		GetAllHandBackPendingHeld:             boolEnv("FEED_GO_GETALL_HANDBACK_PENDING_HELD", false),
 		GetAllServeLevelAbsent:                boolEnv("FEED_GO_GETALL_SERVE_LEVEL_ABSENT", false),
 		GetAllNullParity:                      boolEnv("FEED_GO_GETALL_NULL_PARITY", false),
 		GetAllServeSortRecentlyAdded:          boolEnv("FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", false),

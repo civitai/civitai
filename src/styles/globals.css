@@ -1146,3 +1146,17 @@ div[data-youtube-video] > iframe {
 .kontext-a {
   @apply text-blue-600 dark:text-blue-500 hover:underline;
 }
+
+/* Sparteo styles the wrapper it injects into a `.civ-p` placement (min-height, margin, padding)
+   as if nothing reserved the space; the placement already does. Inside a layer, an `!important`
+   declaration outranks every unlayered `!important` one whatever its specificity, and Sparteo's
+   stylesheet is unlayered, so these always win. `overflow: visible` lets its brand label hang
+   below the ad instead of needing the padding. */
+@layer theme {
+  .civ-p > div {
+    margin: 0 !important;
+    padding: 0 !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+}

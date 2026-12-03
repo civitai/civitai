@@ -104,6 +104,7 @@ const POSTS = [
   post(16, Blocked, [image(Blocked)]),
   // A post level that has drifted from its images: rated XXX, its one image PG.
   post(17, XXX, [image(PG)]),
+  post(18, PG, [image(PG, { needsReview: 'minor' })]),
 ];
 
 type Args = {
@@ -206,6 +207,21 @@ describe('getModel3DRelatedPosts', () => {
     ).toBe(false);
   });
 
+  it("shows the owner their own held cover only with the owner's view", async () => {
+    const ownCover = async (asOwner: boolean) => {
+      const { items } = await getModel3DRelatedPosts({
+        input: { model3dId: MODEL3D, limit: 50 },
+        user: { id: OWNER } as never,
+        browsingLevel: allBrowsingLevelsFlag,
+        asOwner,
+      });
+      return items.find((p) => p.id === 7)?.images[0]?.nsfwLevel ?? null;
+    };
+    // Post 7's one image is the owner's, under a csam hold.
+    expect(await ownCover(true)).toBe(PG);
+    expect(await ownCover(false)).toBe(null);
+  });
+
   it('pages through what the viewer may see', async () => {
     const a = await page(undefined, publicBrowsingLevelsFlag, { limit: 2 });
     expect(a.items.map((p) => p.id)).toEqual([13, 4]);
@@ -229,6 +245,13 @@ describe('getModel3DRelatedPosts', () => {
     expect(all).toHaveLength(POSTS.length);
     expect(all.find((p) => p.id === 2)).toEqual({ id: 2, cover: XXX });
     expect(all.find((p) => p.id === 8)).toEqual({ id: 8, cover: PG });
+  });
+
+  // civitai/civitai#11411.
+  it('shows a moderator a minor-held cover, not a csam-held one', async () => {
+    const all = await listed({ id: 1, isModerator: true }, publicBrowsingLevelsFlag, { limit: 50 });
+    expect(all.find((p) => p.id === 18)).toEqual({ id: 18, cover: PG });
+    expect(all.find((p) => p.id === 7)).toEqual({ id: 7, cover: null });
   });
 });
 

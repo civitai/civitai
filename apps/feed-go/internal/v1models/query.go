@@ -95,8 +95,13 @@ type ListPorts struct {
 	IDsNumber bool
 	// QueryEncoding is Config.ServeQueryEncoding: a query string with a `%` not followed by two hex
 	// digits is decoded as URLSearchParams decodes it, the `%` kept (feed.ParseSearchLenient), instead of
-	// the `v1-models-query-encoding` fallback. Bytes that decode to invalid UTF-8 still fall back.
+	// the `v1-models-query-encoding` fallback. Bytes that decode to invalid UTF-8 still fall back
+	// (`v1-models-query-utf8`), unless QueryUTF8.
 	QueryEncoding bool
+	// QueryUTF8 is Config.ServeQueryUTF8 (with QueryEncoding): escaped bytes that decode to invalid
+	// UTF-8 are read as URLSearchParams reads them, each maximal invalid subpart one U+FFFD
+	// (feed.ParseSearchReplacing), instead of the `v1-models-query-utf8` fallback.
+	QueryUTF8 bool
 	// OwnList: the request's caller was decided as one Node lets read its own lists
 	// (FEED_GO_V1_MODELS_SERVE_OWN_LIST, a public request only: the server's signedInViewer and scopedOwnList), so
 	// `favorites`, `hidden` and `followed` are read (ListInput.Favorites and the rest) instead of the
@@ -147,6 +152,7 @@ var unported = map[string]bool{
 	"fileFormats": true, "pending": true, "collectionTagId": true, "availability": true,
 	"disablePoi": true, "disableMinor": true, "isFeatured": true, "poiOnly": true, "minorOnly": true,
 	"allowNoCredit": true, "allowCommercialUse": true, "allowDerivatives": true, "allowDifferentLicense": true,
+	"priceMin": true, "priceMax": true,
 	"browsingLevel": true, "excludedModelIds": true, "excludedUserIds": true, "excludedTagIds": true,
 	"excludedImageIds": true,
 }
@@ -298,14 +304,29 @@ func (d *Deps) ParseListOwn(raw string, serving, ownList bool) (*ListInput, erro
 // int4Min is the least Postgres int4.
 const int4Min = -2147483648
 
-// ParseSearch is the list query as Next's `req.query` holds it (feed.ParseSearch); lenient
+// QueryDecoding is how the list query is decoded (ParseSearch): Config.ServeQueryEncoding and
+// Config.ServeQueryUTF8.
+type QueryDecoding struct {
+	// Lenient keeps a `%` not followed by two hex digits (feed.ParseSearchLenient).
+	Lenient bool
+	// UTF8, with Lenient, reads escaped bytes that are not UTF-8 as URLSearchParams reads them
+	// (feed.ParseSearchReplacing). Inert without Lenient.
+	UTF8 bool
+}
+
+// ParseSearch is the list query as Next's `req.query` holds it (feed.ParseSearch); dec.Lenient
 // (Config.ServeQueryEncoding) keeps a `%` not followed by two hex digits, as URLSearchParams does
-// (feed.ParseSearchLenient). Every reader of the list query reads it through here, so they agree. A
-// query not read is `v1-models-query-encoding`, or with lenient (where only bytes that decode to
-// invalid UTF-8 remain) `v1-models-query-utf8`.
-func ParseSearch(raw string, lenient bool) ([]feed.QueryParam, error) {
-	if lenient {
-		params, err := feed.ParseSearchLenient(raw)
+// (feed.ParseSearchLenient), and dec.UTF8 with it (Config.ServeQueryUTF8) reads escaped bytes that
+// are not UTF-8 as URLSearchParams does (feed.ParseSearchReplacing). Every reader of the list query
+// reads it through here, so they agree. A query not read is `v1-models-query-encoding`, or with
+// Lenient (where only bytes that decode to invalid UTF-8 remain) `v1-models-query-utf8`.
+func ParseSearch(raw string, dec QueryDecoding) ([]feed.QueryParam, error) {
+	if dec.Lenient {
+		parse := feed.ParseSearchLenient
+		if dec.UTF8 {
+			parse = feed.ParseSearchReplacing
+		}
+		params, err := parse(raw)
 		if err != nil {
 			return nil, fallback.New("v1-models-query-utf8")
 		}
@@ -322,7 +343,7 @@ func ParseSearch(raw string, lenient bool) ([]feed.QueryParam, error) {
 // answers ports turns on (issues.go): a query the schema rejects only in ways an answer switch covers
 // is the route's 400 (nodeanswer.V1ModelsInputInvalid over the first issue's own fallback).
 func ParseListWith(raw string, ports ListPorts) (*ListInput, error) {
-	params, err := ParseSearch(raw, ports.QueryEncoding)
+	params, err := ParseSearch(raw, QueryDecoding{Lenient: ports.QueryEncoding, UTF8: ports.QueryUTF8})
 	if err != nil {
 		return nil, err
 	}

@@ -5,8 +5,10 @@ import {
   Drawer,
   Group,
   Indicator,
+  NumberInput,
   ScrollArea,
   Stack,
+  Text,
   TextInput,
 } from '@mantine/core';
 import { Popover } from '~/components/MantineOverlays';
@@ -19,7 +21,13 @@ import { FilterChip } from '~/components/Filters/FilterChip';
 import { StagedFiltersFooter } from '~/components/Filters/StagedFiltersFooter';
 import { useStagedFilters } from '~/components/Filters/useStagedFilters';
 import { IsClient } from '~/components/IsClient/IsClient';
+import { ModelTagFilter } from '~/components/Model/Infinite/ModelTagFilter';
 import { useModelQueryParams } from '~/components/Model/model.utils';
+import {
+  COMMERCIAL_USE_FILTERS,
+  commercialUseFilterOf,
+  commercialUsesOf,
+} from '~/components/Model/Infinite/model-license-filter';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useIsMobile } from '~/hooks/useIsMobile';
 import { BaseModelFilterSelect } from '~/components/SfwOnlyBadge/BaseModelFilterSelect';
@@ -68,10 +76,11 @@ export function DumbModelFiltersDropdown({
   maxPopoverHeight,
   hideEarlyAccess = false,
   showPublishedRange = false,
+  showTagFilter = false,
   ...buttonProps
 }: Props & {
   filters: Partial<ModelFilterSchema>;
-  setFilters: (filters: Partial<ModelFilterSchema>) => void;
+  setFilters: (filters: ModelFilterState) => void;
 }) {
   const currentUser = useCurrentUser();
   const isModerator = currentUser?.isModerator;
@@ -85,13 +94,18 @@ export function DumbModelFiltersDropdown({
   } = useModelQueryParams();
 
   const localMode = filterMode === 'local';
-  const committedFilters = useMemo<Partial<ModelFilterSchema>>(
-    () => (localMode ? filters : { ...query, period, hidden }),
-    [localMode, filters, query, period, hidden]
+  const committedFilters = useMemo<ModelFilterState>(
+    () =>
+      localMode
+        ? showTagFilter
+          ? { ...filters, tag: query.tag }
+          : filters
+        : { ...query, period, hidden },
+    [localMode, showTagFilter, filters, query, period, hidden]
   );
 
   const handleApply = useCallback(
-    (next: Partial<ModelFilterSchema>) => {
+    (next: ModelFilterState) => {
       if (localMode) setFilters(next);
       else setQueryFilters(next);
     },
@@ -108,6 +122,11 @@ export function DumbModelFiltersDropdown({
       paidAccess: undefined,
       hidePaid: undefined,
       onSale: undefined,
+      priceMin: undefined,
+      priceMax: undefined,
+      allowCommercialUse: undefined,
+      allowDerivatives: undefined,
+      allowNoCredit: undefined,
       supportsGeneration: false,
       hidden: undefined,
       fileFormats: undefined,
@@ -117,6 +136,7 @@ export function DumbModelFiltersDropdown({
       publishedFrom: undefined,
       publishedTo: undefined,
       availability: undefined,
+      ...(showTagFilter && { tag: undefined }),
     };
 
     if (!localMode)
@@ -129,6 +149,11 @@ export function DumbModelFiltersDropdown({
         paidAccess: undefined,
         hidePaid: undefined,
         onSale: undefined,
+        priceMin: undefined,
+        priceMax: undefined,
+        allowCommercialUse: undefined,
+        allowDerivatives: undefined,
+        allowNoCredit: undefined,
         supportsGeneration: undefined,
         hidden: undefined,
         fileFormats: undefined,
@@ -139,7 +164,7 @@ export function DumbModelFiltersDropdown({
         publishedTo: undefined,
       });
     setFilters(reset);
-  }, [localMode, setFilters, setQueryFilters]);
+  }, [localMode, showTagFilter, setFilters, setQueryFilters]);
 
   const {
     opened,
@@ -169,18 +194,34 @@ export function DumbModelFiltersDropdown({
     patchPending({ publishedFrom: range.from, publishedTo: range.to });
   };
 
+  // A price range and Hide Paid select different sets, so setting one clears the other.
+  const patchPrice = (next: { priceMin?: string | number; priceMax?: string | number }) => {
+    const toPrice = (value: string | number) =>
+      value === '' ? undefined : Math.max(0, Math.floor(Number(value)));
+    patchPending({
+      ...('priceMin' in next && { priceMin: toPrice(next.priceMin ?? '') }),
+      ...('priceMax' in next && { priceMax: toPrice(next.priceMax ?? '') }),
+      hidePaid: undefined,
+    });
+  };
+
   const showCheckpointType =
     !mergedFilters.types?.length || mergedFilters.types.includes('Checkpoint');
 
   const filterLength =
     (mergedFilters.types?.length ?? 0) +
     (mergedFilters.baseModels?.length ?? 0) +
+    (showTagFilter && mergedFilters.tag ? 1 : 0) +
     (mergedFilters.status?.length ?? 0) +
     (showCheckpointType && mergedFilters.checkpointType ? 1 : 0) +
     (!hideEarlyAccess && mergedFilters.earlyAccess ? 1 : 0) +
     (!hideEarlyAccess && mergedFilters.paidAccess ? 1 : 0) +
     (!hideEarlyAccess && mergedFilters.hidePaid ? 1 : 0) +
     (!hideEarlyAccess && mergedFilters.onSale ? 1 : 0) +
+    (!hideEarlyAccess && (mergedFilters.priceMin || mergedFilters.priceMax != null) ? 1 : 0) +
+    (mergedFilters.allowCommercialUse?.length ? 1 : 0) +
+    (mergedFilters.allowDerivatives ? 1 : 0) +
+    (mergedFilters.allowNoCredit ? 1 : 0) +
     (mergedFilters.supportsGeneration ? 1 : 0) +
     (mergedFilters.fromPlatform ? 1 : 0) +
     (mergedFilters.isFeatured ? 1 : 0) +
@@ -323,6 +364,8 @@ export function DumbModelFiltersDropdown({
                     earlyAccess: undefined,
                     paidAccess: undefined,
                     onSale: undefined,
+                    priceMin: undefined,
+                    priceMax: undefined,
                   })
                 }
               >
@@ -409,6 +452,75 @@ export function DumbModelFiltersDropdown({
           </Stack>
         </>
       ) : null}
+      {!hideEarlyAccess && (
+        <Stack gap={0}>
+          <Divider label="Price (Buzz)" className="text-sm font-bold" mb={4} />
+          <Group gap={8} wrap="nowrap">
+            <NumberInput
+              aria-label="Minimum price"
+              placeholder="Min"
+              min={0}
+              allowDecimal={false}
+              allowNegative={false}
+              value={mergedFilters.priceMin ?? ''}
+              onChange={(value) => patchPrice({ priceMin: value })}
+            />
+            <NumberInput
+              aria-label="Maximum price"
+              placeholder="Max"
+              min={0}
+              allowDecimal={false}
+              allowNegative={false}
+              value={mergedFilters.priceMax ?? ''}
+              onChange={(value) => patchPrice({ priceMax: value })}
+            />
+          </Group>
+          <Text size="xs" c="dimmed" mt={4}>
+            List price of any paid version; sales are not applied. A minimum of 1 shows paid models
+            only.
+          </Text>
+        </Stack>
+      )}
+      <Stack gap={0}>
+        <Divider label="License" className="text-sm font-bold" mb={4} />
+        <Chip.Group
+          value={commercialUseFilterOf(mergedFilters.allowCommercialUse) ?? 'any'}
+          onChange={(value) =>
+            patchPending({ allowCommercialUse: commercialUsesOf(value as string) })
+          }
+        >
+          <Group gap={8} mb={4}>
+            <FilterChip value="any">
+              <span>Any use</span>
+            </FilterChip>
+            {COMMERCIAL_USE_FILTERS.map((option) => (
+              <FilterChip key={option.value} value={option.value}>
+                <span>{option.label}</span>
+              </FilterChip>
+            ))}
+          </Group>
+        </Chip.Group>
+        <Group gap={8} mb={4}>
+          <FilterChip
+            checked={!!mergedFilters.allowDerivatives}
+            onChange={(checked) => patchPending({ allowDerivatives: checked || undefined })}
+          >
+            <span>Merges allowed</span>
+          </FilterChip>
+          <FilterChip
+            checked={!!mergedFilters.allowNoCredit}
+            onChange={(checked) => patchPending({ allowNoCredit: checked || undefined })}
+          >
+            <span>No credit required</span>
+          </FilterChip>
+        </Group>
+      </Stack>
+      {showTagFilter && (
+        <Stack gap={0}>
+          <Divider label="Tag" className="text-sm font-bold" mb={4} />
+          <ModelTagFilter value={mergedFilters.tag} onChange={(tag) => patchPending({ tag })} />
+        </Stack>
+      )}
       <Stack gap={0}>
         <Divider label="Base model" className="text-sm font-bold" mb={4} />
         <BaseModelFilterSelect
@@ -548,4 +660,9 @@ type Props = Omit<ButtonProps, 'onClick' | 'children' | 'rightIcon'> & {
   hideEarlyAccess?: boolean;
   // Only the feeds that pass `publishedFrom`/`publishedTo` on to the query offer the range.
   showPublishedRange?: boolean;
+  // Only the /models feed offers its `?tag=` as a picker; the setter must write `tag` to the URL.
+  showTagFilter?: boolean;
 };
+
+/** The dropdown's filters, plus the URL's `tag` where the picker shows. */
+type ModelFilterState = Partial<ModelFilterSchema> & { tag?: string };

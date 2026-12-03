@@ -30,9 +30,10 @@ describe('APP_STORAGE_ENABLED_FEATURES', () => {
   // `viewerKeyedDocs` is on: the `@me` routes serve it (`doc-store-viewer-keyed.ts`), and each
   // collection's writes wait on the `app-blocks-storage-viewer-keyed-open` switch. `extensions` is
   // on: info names each extension's base for the SDK's `extended()`, and who may declare one is the
-  // `app-blocks-storage-extensions` cohort's to decide (`storage-extends.ts`). `readHooks` is OFF:
-  // nothing calls a read hook yet, so submit refuses every `readHook` (`storage-hooks.ts`).
-  it('ships with permission hooks, viewer-keyed documents and extensions on, and anyone-writes, owner writes, log collections, TTL, per-author write budgets, registry export and read hooks switched off', () => {
+  // `app-blocks-storage-extensions` cohort's to decide (`storage-extends.ts`). `readHooks` is on:
+  // the site's viewer reads run them (`doc-store-read-hook.ts`), and who may declare one is the
+  // `app-blocks-storage-hooks` cohort's to decide (`storage-hooks.ts`).
+  it('ships with permission hooks, viewer-keyed documents, extensions and read hooks on, and anyone-writes, owner writes, log collections, TTL, per-author write budgets and registry export switched off', () => {
     expect(APP_STORAGE_ENABLED_FEATURES).toEqual({
       anyoneWrites: false,
       ownerWrites: false,
@@ -43,7 +44,7 @@ describe('APP_STORAGE_ENABLED_FEATURES', () => {
       registryExport: false,
       viewerKeyedDocs: true,
       extensions: true,
-      readHooks: false,
+      readHooks: true,
     });
     expect(Object.isFrozen(APP_STORAGE_ENABLED_FEATURES)).toBe(true);
   });
@@ -523,7 +524,7 @@ describe('storage hooks', () => {
 });
 
 /**
- * Read hooks (`readHook`). OFF in production (the off/on control is in the ledger above); the shape
+ * Read hooks (`readHook`). ON in production (the off/on control is in the ledger above); the shape
  * rules are pinned with the feature on, plus the exact refusal text with it off.
  */
 describe('storage read hooks', () => {
@@ -542,13 +543,16 @@ describe('storage read hooks', () => {
 
   it('while the feature is off, says the read hook is not available yet', () => {
     expect(
-      parseManifestStorage({
-        storage: {
-          collections: {
-            cards: { visibility: 'private', readHook: { file: 'r.js', sha256: SHA } },
+      parseManifestStorage(
+        {
+          storage: {
+            collections: {
+              cards: { visibility: 'private', readHook: { file: 'r.js', sha256: SHA } },
+            },
           },
         },
-      }).errors
+        { ...APP_STORAGE_ENABLED_FEATURES, readHooks: false }
+      ).errors
     ).toEqual([
       'storage.collections.cards.readHook is not available yet — read hooks arrive in a later phase of App Storage; remove readHook',
     ]);

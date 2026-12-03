@@ -7,7 +7,10 @@ import {
 import { Prisma } from '@prisma/client';
 import { hasScanWorkflowSql } from '~/server/common/judge-rating';
 import { queueNeverScannedRescan } from '~/server/services/judge-collection-rescan.service';
-import { reviewQueueVisibleTargetSql } from '~/server/services/collection-review.sql';
+import {
+  resolveReviewQueueExclusions,
+  reviewQueueVisibleTargetSql,
+} from '~/server/services/collection-review.sql';
 import { canReadCollectionItems } from '~/server/services/collection-item-access';
 import type { FolderWriteAccess } from '~/server/services/profile-folder-guard';
 import { assertFolderWriteAllowed } from '~/server/services/profile-folder-guard';
@@ -866,14 +869,29 @@ export const getCollectionById = async ({
   };
 };
 
+/** The reviewer the counts are for, as the review listing reads them: `credentialViews(ctx)`. */
+export type ReviewCountViewer = { id: number; asOwner: boolean; asModerator: boolean };
+
+const reviewCountExclusions = (levels: number, viewer: ReviewCountViewer) =>
+  resolveReviewQueueExclusions({
+    levels,
+    viewerId: viewer.asOwner ? viewer.id : undefined,
+    isModerator: viewer.asModerator,
+  });
+
 /** `levels`: what the requesting domain can serve, `domainServableLevels(ctx)`. */
-export async function getPendingReviewCount(collectionId: number, levels: number) {
+export async function getPendingReviewCount(
+  collectionId: number,
+  levels: number,
+  viewer: ReviewCountViewer
+) {
+  const exclusions = await reviewCountExclusions(levels, viewer);
   const [row] = await dbRead.$queryRaw<{ pending: number }[]>`
     SELECT count(*)::int AS pending
     FROM "CollectionItem" ci
     WHERE ci."collectionId" = ${collectionId}
       AND ci."status" = ${CollectionItemStatus.REVIEW}::"CollectionItemStatus"
-      AND ${reviewQueueVisibleTargetSql(levels)}
+      AND ${reviewQueueVisibleTargetSql(levels, exclusions)}
   `;
   return Number(row?.pending ?? 0);
 }
@@ -910,11 +928,15 @@ export async function getPendingReviewCount(collectionId: number, levels: number
 export async function getPendingCollectionReviewCounts({
   userId,
   levels,
+  views,
 }: {
   userId: number;
   /** What the requesting domain can serve, `domainServableLevels(ctx)`. */
   levels: number;
+  /** `credentialViews(ctx)`. */
+  views: { asOwner: boolean; asModerator: boolean };
 }) {
+  const exclusions = await reviewCountExclusions(levels, { id: userId, ...views });
   const rows = await dbRead.$queryRaw<{ collectionId: number; pending: number }[]>`
     SELECT ci."collectionId", count(*)::int AS pending
     FROM "CollectionItem" ci
@@ -927,7 +949,7 @@ export async function getPendingCollectionReviewCounts({
            AND ${CollectionContributorPermission.MANAGE}::"CollectionContributorPermission"
                = ANY(cc."permissions")
       )
-      AND ${reviewQueueVisibleTargetSql(levels)}
+      AND ${reviewQueueVisibleTargetSql(levels, exclusions)}
     GROUP BY ci."collectionId"
   `;
 
@@ -983,13 +1005,13 @@ const inputToCollectionType = {
 } as const;
 
 /** The collection type an image item belongs in: a song only in a playlist, a picture or video not. */
-async function imageCollectionType(imageId: number) {
+export async function imageCollectionType(imageId: number) {
   const image = await dbRead.image.findUnique({ where: { id: imageId }, select: { type: true } });
   return image?.type === MediaType.audio ? CollectionType.Music : CollectionType.Image;
 }
 
 /** Playlists and the songs in them are for `music` flag holders and moderators only. */
-function assertCanUseMusicCollections(
+export function assertCanUseMusicCollections(
   canUseMusic: boolean | undefined,
   isModerator: boolean | undefined
 ) {
@@ -2628,9 +2650,15 @@ export const getCollectionItemsByCollectionId = async ({
     // rendering as an empty queue, and keeps the queue reading the same predicate as the counts.
     // The level is the request's, already held to the domain cap; masked so a client-sent Blocked
     // bit cannot let Blocked targets through.
+    const reviewLevels = (input.browsingLevel ?? allBrowsingLevelsFlag) & allBrowsingLevelsFlag;
     const reviewVisibleCondition = forReview
       ? Prisma.sql`AND ${reviewQueueVisibleTargetSql(
-          (input.browsingLevel ?? allBrowsingLevelsFlag) & allBrowsingLevelsFlag
+          reviewLevels,
+          await resolveReviewQueueExclusions({
+            levels: reviewLevels,
+            viewerId: asOwner ? user?.id : undefined,
+            isModerator,
+          })
         )}`
       : Prisma.sql``;
 
@@ -4118,7 +4146,6 @@ export const bulkSaveItems = async ({
   if (!collection) throw throwNotFoundError('No collection with id ' + collectionId);
   if (collection.type === CollectionType.Music)
     assertCanUseMusicCollections(canUseMusic, isModerator);
-  // Post is listed though folders take no posts, so bulk-adding one to a folder is refused here.
   for (const [type, ids] of [
     [CollectionType.Model, modelIds],
     [CollectionType.Image, imageIds],

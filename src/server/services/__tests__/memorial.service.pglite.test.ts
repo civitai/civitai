@@ -25,11 +25,13 @@ const expireUserApiKeys = vi.fn(async () => ({ expired: 2, orchestratorConfirmed
 const syncEventStanding = vi.fn(async () => undefined);
 const bustUserCreator = vi.fn(async () => undefined);
 const refreshSession = vi.fn(async () => undefined);
+const revokeRunnerAuthorizations = vi.fn(async () => 1);
 const effects = {
   invalidateSession,
   refreshSession,
   expireUserApiKeys,
   bustUserCreator,
+  revokeRunnerAuthorizations,
   syncEventStanding,
 };
 /** Confirms the proposal as a moderator who opened the panel now would see it. */
@@ -111,6 +113,7 @@ describe('memorialization (docs/features/memorialized-profiles.md)', () => {
     expect(publicMemorial(meta)).toEqual({ tributes: [TRIBUTE] });
     expect(invalidateSession).toHaveBeenCalledWith(USER, 'moderation');
     expect(expireUserApiKeys).toHaveBeenCalledWith(USER);
+    expect(revokeRunnerAuthorizations).toHaveBeenCalledWith(USER);
     expect(syncEventStanding).toHaveBeenCalledWith(USER);
     expect(bustUserCreator).toHaveBeenCalledTimes(1);
     expect(bustUserCreator).toHaveBeenCalledWith(USER, { usernames: ['zavy'] });
@@ -136,6 +139,14 @@ describe('memorialization (docs/features/memorialized-profiles.md)', () => {
     const result = await confirm(CONFIRMER);
     expect(expireUserApiKeys).toHaveBeenCalledWith(USER);
     expect(result).toMatchObject({ sessionsRevoked: false, keysRevoked: true });
+  });
+
+  it('still memorializes and finishes when revoking run authorizations fails', async () => {
+    revokeRunnerAuthorizations.mockRejectedValueOnce(new Error('db down'));
+    await propose();
+    await confirm(CONFIRMER);
+    expect((await row()).flags & UserFlag.Memorialized).toBe(UserFlag.Memorialized);
+    expect(bustUserCreator).toHaveBeenCalledTimes(1);
   });
 
   it.each([

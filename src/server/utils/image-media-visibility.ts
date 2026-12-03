@@ -139,7 +139,9 @@ export type MediaViewer = Pick<Context, 'user' | 'features' | 'req'> &
 
 /**
  * `canViewImageMedia` with the post-collection manager exemption `getImageHandler` grants, for an
- * image fetched by id. The collection lookup only runs when it could change the answer.
+ * image fetched by id. The collection lookup only runs when it could change the answer. It does not
+ * read what the CSAM review withholds from moderators: a caller's row must come through
+ * `imageVisibilityConditions`, which does (pinned in `image-media-gate-callers.test.ts`).
  */
 export async function viewerCanSeeImageMedia(
   ctx: MediaViewer,

@@ -8,6 +8,8 @@ import {
   assetScanStatusesSchema,
   backfillListingAssetsSchema,
   listingAssetsQuerySchema,
+  getPublishedSourceSchema,
+  setAppSourcePublicSchema,
   removeListingScreenshotSchema,
   reorderListingScreenshotsSchema,
   setListingCoverSchema,
@@ -174,12 +176,11 @@ const enforceAppBlocksFlag = middleware(async ({ ctx, next }) => {
  * trap `startDevTunnel` faced). Annotating with `AppBlocksSubmit` (bit 25 — a bit the
  * CLI token already carries) makes them reachable by that token.
  *
- * 🔴 No regression to the Full-personal-key path: `enforceTokenScope` EARLY-RETURNS the
- * scope check for `ctx.tokenScope === TokenScope.Full`, so a Full personal API key (and
- * cookie session) STILL passes regardless of this meta — `Flags.hasFlag(Full,
- * AppBlocksSubmit)` (which is false, since `Full` deliberately excludes bit 25) is never
- * evaluated for a Full credential. So this meta only ADMITS the scoped CLI token; it
- * never gates a credential that works today.
+ * 🔴 No regression to the Full-personal-key path: `enforceTokenScope` skips the scope
+ * check for a cookie session or a Full personal API key (`isSessionOrFullUserKey`), so
+ * both STILL pass regardless of this meta — `hasScope(Full, AppBlocksSubmit)` (false,
+ * since `Full` deliberately excludes bit 25) is never evaluated for them. A Full OAuth
+ * token is not exempt: it needs bit 25 here, as the author gate requires anyway.
  *
  * ADDITIVE, never loosening: each proc keeps its `appDeveloperProcedure` /
  * `protectedProcedure + enforceAppBlocksAuthorFlag` author-cohort gate and the
@@ -403,6 +404,30 @@ function listingViewerFromCtx(ctx: {
   user?: { id: number; isModerator?: boolean | null };
 }): ListingViewer {
   return { userId: ctx.user?.id ?? null, isModerator: ctx.user?.isModerator === true };
+}
+
+/**
+ * The listing `slug` names, when this request may see its store detail (the detail's own gates);
+ * `null` otherwise, as for a missing app.
+ */
+async function storeVisibleListingRef(
+  ctx: Context,
+  slug: string
+): Promise<{ id: string; slug: string } | null> {
+  const { scope, floor } = applyStoreGates(ctx, 'trpc-detail');
+  if (scope === 'none') return null;
+  const { resolveStoreVisibleListingRef } = await import(
+    '~/server/services/blocks/app-listing.service'
+  );
+  return resolveStoreVisibleListingRef(
+    { slug },
+    {
+      redCapable: isRedCapableRequest(ctx),
+      scope,
+      floor,
+      browsingLevel: getRequestBrowsingLevel(ctx),
+    }
+  );
 }
 
 /** Map a `SubListingError` (duck-typed, so the service stays a lazy import) to TRPC. */
@@ -1290,6 +1315,97 @@ export const appListingsRouter = router({
         appListingId: input.appListingId,
         userId: ctx.user.id,
         isModerator: actsAsModerator(ctx),
+      });
+    }),
+
+  /**
+   * OWNER (or moderator): whether the on-site app's source is published as its source view and
+   * linked as its Source, for the listing editor's Source panel (`app-source-publish.service`).
+   */
+  getSourcePublishState: protectedProcedure
+    .use(enforceAppBlocksAuthorFlag)
+    .input(appListingAuthoringContextSchema)
+    .query(async ({ ctx, input }) => {
+      const { getAppSourcePublishState } = await import(
+        '~/server/services/blocks/app-source-publish.service'
+      );
+      return getAppSourcePublishState({
+        appListingId: input.appListingId,
+        actor: { ...ctx.user!, isModerator: actsAsModerator(ctx) },
+      });
+    }),
+
+  /**
+   * Publish the on-site app's source as a read-only source view linked as the listing's Source
+   * (the OWNER only, after a secret scan of its files), or unpublish it (the owner or a
+   * moderator). Pressed by the user on the listing editor or on App Assistant's confirm card; never
+   * called by the assistant itself.
+   */
+  setSourcePublic: protectedProcedure
+    .use(enforceAppBlocksAuthorFlag)
+    // Each refused publish reads every file from the git host again: the listing-change bucket
+    // (publishes and unpublishes per hour) bounds that per user.
+    .use(rateLimit(usageLimits('apps.listing-changes')))
+    .input(setAppSourcePublicSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { publishAppSource, unpublishAppSource } = await import(
+        '~/server/services/blocks/app-source-publish.service'
+      );
+      const args = {
+        appListingId: input.appListingId,
+        actor: { ...ctx.user!, isModerator: actsAsModerator(ctx) },
+      };
+      return input.public
+        ? publishAppSource(args)
+        : unpublishAppSource({ ...args, reason: input.reason ?? null });
+    }),
+
+  /** MODERATOR: lift a source takedown, so the app's owner may publish its source again. */
+  liftSourceTakedown: protectedProcedure
+    .use(enforceAppBlocksAuthorFlag)
+    .input(appListingAuthoringContextSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { liftSourceTakedown } = await import(
+        '~/server/services/blocks/app-source-publish.service'
+      );
+      return liftSourceTakedown({
+        appListingId: input.appListingId,
+        actor: { ...ctx.user!, isModerator: actsAsModerator(ctx) },
+      });
+    }),
+
+  /**
+   * PUBLIC: the published source view of an app (`/apps/source/<slug>`): its file tree and, with
+   * `path`, one file. Readable exactly where the app's store detail is (the same gates,
+   * `resolveStoreVisibleListingRef`); an app with no published source answers NOT_FOUND.
+   */
+  getPublishedSource: publicProcedure
+    .use(enforceAppListingsReadFlag)
+    .use(rateLimit(usageLimits('apps.marketplace-reads')))
+    .input(getPublishedSourceSchema)
+    .query(async ({ ctx, input }) => {
+      const { getPublishedSourceView } = await import(
+        '~/server/services/blocks/app-source-view.service'
+      );
+      return getPublishedSourceView({
+        slug: input.slug,
+        path: input.path,
+        gate: (slug) => storeVisibleListingRef(ctx, slug),
+      });
+    }),
+
+  /** PUBLIC: a one-minute download link for the zip of an app's published source. */
+  getPublishedSourceDownload: publicProcedure
+    .use(enforceAppListingsReadFlag)
+    .use(rateLimit(usageLimits('apps.source-downloads')))
+    .input(getPublishedSourceSchema.pick({ slug: true }))
+    .mutation(async ({ ctx, input }) => {
+      const { createSourceZipTicket } = await import(
+        '~/server/services/blocks/app-source-view.service'
+      );
+      return createSourceZipTicket({
+        slug: input.slug,
+        gate: (slug) => storeVisibleListingRef(ctx, slug),
       });
     }),
 

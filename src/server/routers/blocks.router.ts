@@ -203,6 +203,7 @@ import type {
 } from '~/server/schema/blocks/workflow.schema';
 import { getClientSafeError } from '~/server/trpc/client-safe-error';
 import type { Context } from '~/server/createContext';
+import { appBlocksAuthorAccount, isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
 import type { OutputUnlockDeps } from '~/server/services/blocks/block-output-unlock.service';
 import {
   allowMatureContentForCeiling,
@@ -577,6 +578,26 @@ const recordSubmitFailures = middleware(async ({ next }) => {
 });
 
 /**
+ * The App Blocks opt-in bits: outside `Full`, and granted only to a client allowed them
+ * (`civitai login`).
+ */
+const APP_BLOCKS_OPT_IN_SCOPES = TokenScope.AppBlocksSubmit | TokenScope.AppBlocksDevTunnel;
+
+/**
+ * The account the blocks router's App Blocks flags are evaluated for. A scoped token withholds
+ * moderator status from `ctx.user`; for a first-party credential (a browser session, a full-scope
+ * personal key, or a token carrying an App Blocks opt-in bit) the flags read the account instead,
+ * as the author gate does.
+ */
+function flagAccount(ctx: Context & { user: SessionUser }): SessionUser;
+function flagAccount(ctx: Context): SessionUser | undefined;
+function flagAccount(ctx: Context) {
+  const firstParty =
+    isSessionOrFullUserKey(ctx) || (ctx.tokenScope & APP_BLOCKS_OPT_IN_SCOPES) !== 0n;
+  return firstParty ? appBlocksAuthorAccount(ctx) : ctx.user;
+}
+
+/**
  * H-2: every blocks router procedure gates on the Flipt flag. When the
  * substrate is dark:
  *   - listForModel returns an empty array (existing public callers see
@@ -585,14 +606,9 @@ const recordSubmitFailures = middleware(async ({ next }) => {
  *
  * The check runs first thing so a flag flip can shut the substrate down
  * without redeploying.
- *
- * H2: evaluated with the request user's context (`ctx.user`) so the live
- * `moderators`-segmented Flipt flag resolves ON for a moderator and OFF for a
- * non-mod / anon caller — same eval the client gate uses. `ctx.user` is the
- * server-side session user, so `isModerator` can't be spoofed by the client.
  */
 const enforceAppBlocksFlag = middleware(async ({ ctx, next, type }) => {
-  if (await isAppBlocksEnabled({ user: ctx.user })) return next();
+  if (await isAppBlocksEnabled({ user: flagAccount(ctx) })) return next();
   if (type === 'query') {
     // listForModel and friends — return empty rather than throw, so callers
     // that always render the slot don't surface an error.
@@ -2418,8 +2434,7 @@ async function createBlockTextToImageStep(opts: {
  *   3. Everyone else: the block's canonical listing must be visible to their audience floor
  *      under EXACTLY the predicate the store detail uses (`listingVisibleInStore`, the
  *      app-layer twin of `listingLevelVisibilityFilter`). So `private` is refused to every
- *      non-owner: "anyone with the link can still open it" is a promise about the RUN route,
- *      which never reads the level — the store detail 404s a private listing too.
+ *      non-owner, as the store detail and the run route (`pageAppRunVisibleTo`) refuse it.
  *   4. No listing at all → refused (fail closed: there is no level to admit anyone by).
  *
  * A refusal is surfaced by the caller as the SAME `NOT_FOUND` a missing app produces.
@@ -2627,16 +2642,10 @@ export const blocksRouter = router({
     )
     .query(async ({ input, ctx }) => {
       if ((ctx as { _appBlocksDisabled?: boolean })._appBlocksDisabled) return [];
-      // App Blocks visibility is gated by the `appBlocks` feature flag
-      // (availability ['mod'] in prod today, 'public' once GA'd / on the
-      // anon-conversion preview) — NOT a hardcoded moderator check. The old
-      // `!ctx.user?.isModerator` gate returned [] for every anon / non-mod
-      // viewer even when the flag was public, so the slot rendered but never
-      // received installs — the anonymous-conversion flow's blocks never
-      // appeared. ctx.features mirrors the client `useFeatureFlags()` gate and
-      // the block-token mint gate (getFeatureFlags(...).appBlocks), keeping all
-      // three consistent. In prod the flag is mod-only, so a direct tRPC call
-      // from a non-mod still gets [] (nothing leaks pre-GA).
+      // Gated by feature flags, NOT a hardcoded moderator check: an
+      // `!ctx.user?.isModerator` gate would return [] to every anon / non-mod
+      // viewer even where the flags admit them, so the slot would render but
+      // never receive installs.
       //
       // The model-page slot has its OWN flag on top (`canMountModelSlot` =
       // `appBlocks && appBlocksModelSlots`, the same predicate `BlockSlot` and the
@@ -2689,6 +2698,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       const modelId = await resolveModelIdFromBlockInstance(input.blockInstanceId);
       await assertCanManageBlocks(ctx, modelId);
       // B3: forward modelId so the write pins on (blockInstanceId, modelId).
@@ -2710,6 +2720,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       // Post kill_per_model_installs: the per-model-pinned shape lives on
       // block_user_subscriptions (block_instance_id is UNIQUE there for
       // pinned rows).
@@ -2743,6 +2754,7 @@ export const blocksRouter = router({
     .use(enforceAppBlocksFlag)
     .input(z.object({ blockInstanceId: z.string().min(1).max(64) }))
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       const sub = await dbWrite.blockUserSubscription.findUnique({
         where: { blockInstanceId: input.blockInstanceId },
         select: { appBlockId: true, slotId: true, targetModelIds: true },
@@ -2848,9 +2860,9 @@ export const blocksRouter = router({
   startDevTunnel: appDeveloperProcedure
     // Scope gate: an OAuth token (the `civitai login` token the civitai-cli mints)
     // may open a dev tunnel ONLY if it carries the opt-in AppBlocksDevTunnel bit.
-    // NOTE: enforceTokenScope (trpc.ts) EARLY-RETURNS for `ctx.tokenScope === TokenScope.Full`,
-    // so a Full-scope PERSONAL API key still passes regardless of this meta — this is the
-    // no-regression guarantee. Do NOT "tighten" enforceTokenScope to also gate Full keys here.
+    // NOTE: enforceTokenScope skips the scope check for a session or a Full-scope PERSONAL
+    // API key, so those still pass regardless of this meta — this is the no-regression
+    // guarantee. A Full OAuth token or system key must carry the bit like any scoped token.
     .meta({ requiredScope: TokenScope.AppBlocksDevTunnel })
     .use(enforceAppBlocksFlag)
     // Shared with the server runner's start endpoint, so the two accept the same input.
@@ -2863,7 +2875,7 @@ export const blocksRouter = router({
       const { authorizeDevTunnelStart, devTunnelRefusalError } = await import(
         '~/server/services/blocks/dev-tunnel-access.service'
       );
-      const gate = await authorizeDevTunnelStart(ctx.user, input.blockId);
+      const gate = await authorizeDevTunnelStart(flagAccount(ctx), input.blockId);
       if (!gate.ok) throw devTunnelRefusalError(gate.refusal);
       const { startDevTunnel } = await import('~/server/services/blocks/dev-tunnel.service');
       try {
@@ -2901,7 +2913,7 @@ export const blocksRouter = router({
    */
   stopDevTunnel: appDeveloperProcedure
     // Same AppBlocksDevTunnel scope gate as startDevTunnel. A Full personal API key
-    // still passes (enforceTokenScope early-returns on TokenScope.Full) — no regression.
+    // still passes (enforceTokenScope skips the check for it) — no regression.
     .meta({ requiredScope: TokenScope.AppBlocksDevTunnel })
     .use(enforceAppBlocksFlag)
     .input(
@@ -2917,7 +2929,7 @@ export const blocksRouter = router({
     .mutation(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
       const { isAppBlocksDevTunnelEnabled } = await import('~/server/services/app-blocks-flag');
-      if (!(await isAppBlocksDevTunnelEnabled({ user: ctx.user }))) {
+      if (!(await isAppBlocksDevTunnelEnabled({ user: flagAccount(ctx) }))) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Dev tunnels are not available' });
       }
       const { stopDevTunnel, stopDevTunnelForUserBlock } = await import(
@@ -2935,14 +2947,14 @@ export const blocksRouter = router({
    */
   devTunnelStatus: appDeveloperProcedure
     // Same AppBlocksDevTunnel scope gate as startDevTunnel. A Full personal API key
-    // still passes (enforceTokenScope early-returns on TokenScope.Full) — no regression.
+    // still passes (enforceTokenScope skips the check for it) — no regression.
     .meta({ requiredScope: TokenScope.AppBlocksDevTunnel })
     .use(enforceAppBlocksFlag)
     .input(z.object({ blockId: z.string().min(1).max(64) }))
     .query(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
       const { isAppBlocksDevTunnelEnabled } = await import('~/server/services/app-blocks-flag');
-      if (!(await isAppBlocksDevTunnelEnabled({ user: ctx.user }))) {
+      if (!(await isAppBlocksDevTunnelEnabled({ user: flagAccount(ctx) }))) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Dev tunnels are not available' });
       }
       const { getActiveDevTunnel } = await import('~/server/services/blocks/dev-tunnel.service');
@@ -2968,7 +2980,7 @@ export const blocksRouter = router({
     .query(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
       const { isAppBlocksDevTunnelEnabled } = await import('~/server/services/app-blocks-flag');
-      if (!(await isAppBlocksDevTunnelEnabled({ user: ctx.user }))) {
+      if (!(await isAppBlocksDevTunnelEnabled({ user: flagAccount(ctx) }))) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Dev tunnels are not available' });
       }
       const { getDevTunnelDnsReadiness } = await import(
@@ -2997,7 +3009,12 @@ export const blocksRouter = router({
       const includeAgentReview = await isAppBlocksAgenticReviewEnabled({ user: ctx.user }).catch(
         () => false
       );
-      return listPendingRequests({ limit: input.limit, cursor: input.cursor, includeAgentReview });
+      return listPendingRequests({
+        limit: input.limit,
+        cursor: input.cursor,
+        includeAgentReview,
+        view: input.view,
+      });
     }),
 
   /**
@@ -3013,11 +3030,13 @@ export const blocksRouter = router({
       import('~/server/services/blocks/publish-request.service'),
       import('~/server/services/blocks/offsite-listing.service'),
     ]);
-    const [onsite, offsite] = await Promise.all([
+    const [onsite, offsite, onsiteUnverified] = await Promise.all([
       countPendingRequests(),
       countPendingOffsiteRequests(),
+      // Not in the badge (the build gate keeps them out of the queue): the queue's filter count.
+      countPendingRequests('unverified'),
     ]);
-    return { onsite, offsite, total: onsite + offsite };
+    return { onsite, offsite, total: onsite + offsite, onsiteUnverified };
   }),
 
   /**
@@ -3575,7 +3594,8 @@ export const blocksRouter = router({
       } catch (err) {
         throw new TRPCError({
           code:
-            (err as Error).name === 'PublishRequestHeldError'
+            (err as Error).name === 'PublishRequestHeldError' ||
+            (err as Error).name === 'ReviewBuildNotVerifiedError'
               ? 'PRECONDITION_FAILED'
               : 'BAD_REQUEST',
           message: (err as Error).message,
@@ -4240,6 +4260,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       const { setSubscriptionPinnedVersion } = await import(
         '~/server/services/blocks/user-app-surface.service'
       );
@@ -5139,6 +5160,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       const { revokeStorageImportGrant } = await import(
         '~/server/services/apps/storage-import-grant.service'
       );
@@ -5727,6 +5749,7 @@ export const blocksRouter = router({
     .use(enforceAppBlocksFlag)
     .input(z.object({ subscriptionId: z.string().min(1).max(64) }))
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       await BlockRegistry.deleteSubscription({
         subscriptionId: input.subscriptionId,
         userId: ctx.user!.id,
@@ -9925,7 +9948,7 @@ export const blocksRouter = router({
    * NO `.meta({ requiredScope })` — deliberate, and NOT an oversight left behind by
    * the getMyAppAnalytics annotation below. No CLI command calls this proc (nor
    * `getMyApps`), so it is reached only by the web panel, which is session-authed and
-   * therefore takes enforceTokenScope's Full early-return regardless. Annotate it the
+   * therefore skips enforceTokenScope's check regardless. Annotate it the
    * day something token-authed needs it — at which point AppBlocksSubmit is the
    * consistent choice, for the reasons spelled out on getMyAppAnalytics.
    *
@@ -10029,11 +10052,10 @@ export const blocksRouter = router({
     //   - NOT AppBlocksDevTunnel: that bit means "open an on-site dev tunnel" (its
     //     consent label is literally "Open on-site dev tunnels"). Reusing it would
     //     force analytics readers to grant tunnel-opening, and vice versa.
-    // A Full personal API key still passes — enforceTokenScope early-returns on
-    // `ctx.tokenScope === TokenScope.Full` — and createContext defaults a session (the
-    // web /apps/revenue panel) to Full.
+    // A Full personal API key and a session (the web /apps/revenue panel) still pass —
+    // enforceTokenScope skips the check for both (`isSessionOrFullUserKey`).
     //
-    // 🔴 That early return is EXACT EQUALITY, so the no-regression claim is CONDITIONAL,
+    // 🔴 That skip needs a scope EXACTLY Full, so the no-regression claim is CONDITIONAL,
     // not universal: a mask that is a strict SUPERSET of Full but lacks bit 25 (e.g.
     // `Full|AppBlocksDevTunnel` = 100663295) passed before and is FORBIDDEN now.
     //
@@ -10711,7 +10733,7 @@ export const blocksRouter = router({
    *   - TOKEN SCOPE: this proc is `.meta({ requiredScope: AppBlocksSubmit })` (below),
    *     because the CLI drives it. getMyAppRepo is deliberately NOT annotated — it is
    *     web-only (AuthorViaGit / git-access.ts), so it is session-authed and takes
-   *     enforceTokenScope's Full early-return regardless.
+   *     skips enforceTokenScope's check regardless.
    *   - INTENT: pull/sync here vs push instructions there.
    *   - COLLABORATOR PERMISSION: `read` here vs `write` there (see the note at the
    *     addCollaborator call below).
@@ -10736,7 +10758,7 @@ export const blocksRouter = router({
     // reports that failure as "not permitted (are you the app owner, and is Apps enabled
     // for your account?)", which sends the developer looking for an ownership problem
     // they do not have. A Full personal API key is unaffected (enforceTokenScope
-    // early-returns on Full).
+    // skips the check for it).
     //
     // 🔴 But NOT the same STAKE, so the bit choice is argued separately here rather than
     // inherited. Analytics is a pure read; this proc MINTS A CREDENTIAL — it lazily

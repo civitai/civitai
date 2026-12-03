@@ -45,6 +45,10 @@ func TestListPortsOffKeepTheOldReason(t *testing.T) {
 		{allListPorts, "supportsGeneration=true&tagname=x", "v1-models-tagname"},
 		// Nor the 400 for browsingLevel (userPreferencesSchema's z.number() refuses every query string).
 		{allListPorts, "browsingLevel=31", "v1-models-browsingLevel"},
+		// No switch lifts the price range: Go would otherwise answer it unfiltered.
+		{allListPorts, "priceMin=1", "v1-models-priceMin"},
+		{allListPorts, "priceMax=500", "v1-models-priceMax"},
+		{allListPorts, "priceMax=0", "v1-models-priceMax"},
 	} {
 		if _, err := ParseListWith(c.raw, c.ports); reason(err) != c.want {
 			t.Errorf("%+v %s: reason %q (%v), want %q", c.ports, c.raw, reason(err), err, c.want)
@@ -138,7 +142,7 @@ func TestRawQueryListFilters(t *testing.T) {
 		next bool
 		col  string
 	}{{false, `gc."covered"`}, {true, `gc."coveredNext"`}} {
-		text, args, err := RawQuery(&RawInput{
+		text, args, err := RawQuery(&RawInput{IncludeWithheld: true,
 			Sort: SortHighestRated, AllowCommercialUse: []string{"Rent", "SellMerge"}, IDs: []int{5003},
 			EarlyAccess: true, PaidAccess: true, SupportsGeneration: true, CoverageNext: c.next, BrowsingLevel: 7,
 		})
@@ -146,19 +150,24 @@ func TestRawQueryListFilters(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := `WHERE (mm."mode" IS NULL OR mm."mode" != $1::"ModelModifier") AND mm."status" = $2::"ModelStatus" ` +
-			`AND m."allowCommercialUse" && ARRAY[$3,$4]::"CommercialUse"[] AND mm."modelId" IN ($5) AND ` + earlyAccess +
+			`AND (NOT COALESCE(( SELECT lv."baseModel" FROM "ModelVersion" lv WHERE lv."modelId" = m.id ` +
+			`AND lv.status = 'Published'::"ModelStatus" ORDER BY lv.index LIMIT 1 ) ` +
+			`= ANY(ARRAY[$3,$4,$5,$6,$7,$8,$9,$10,$11,$12]::text[]), false) ` +
+			`AND m."allowCommercialUse" && ARRAY[$13,$14]::"CommercialUse"[]) AND mm."modelId" IN ($15) AND ` + earlyAccess +
 			` AND ` + paidAccess + ` AND mm."availability" != 'Private'::"Availability" ` +
 			`AND EXISTS (SELECT 1 FROM "GenerationCoverage" gc WHERE gc."modelId" = m."id" AND ` + c.col + `) ` +
-			`AND (mm."nsfwLevel" & $6) != 0 ORDER BY`
+			`AND (mm."nsfwLevel" & $16) != 0 ORDER BY`
 		if n := NormalizeSQL(text); !strings.Contains(n, want) {
 			t.Errorf("next=%v: statement lacks\n %s\nin\n %s", c.next, want, n)
 		}
-		if !reflect.DeepEqual(args, []any{"Archived", "Published", "Rent", "SellMerge", 5003, 7, 101}) {
+		if !reflect.DeepEqual(args, []any{"Archived", "Published",
+			"Stable Cascade", "Flux.1 Krea", "Flux.1 Kontext", "Flux.3 Klein", "Flux.3 Klein-base", "Flux.2 D",
+			"Flux.2 Klein 9B", "Flux.2 Klein 9B-base", "Qwen 2.1", "Ideogram 4.0", "Rent", "SellMerge", 5003, 7, 101}) {
 			t.Errorf("next=%v: args %#v", c.next, args)
 		}
 	}
 	// None set: none of the three clauses.
-	text, _, _ := RawQuery(&RawInput{Sort: SortHighestRated, BrowsingLevel: 7})
+	text, _, _ := RawQuery(&RawInput{IncludeWithheld: true, Sort: SortHighestRated, BrowsingLevel: 7})
 	for _, absent := range []string{`"allowCommercialUse" &&`, `"timeframeDays" IS NULL`, `"GenerationCoverage"`} {
 		if strings.Contains(text, absent) {
 			t.Errorf("unfiltered statement holds %q", absent)

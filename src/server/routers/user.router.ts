@@ -82,6 +82,7 @@ import {
   verifyEmailChangeSchema,
   validateEmailTokenSchema,
   getUserSearchHydrationSchema,
+  toggleBookmarkedSongSchema,
 } from '~/server/schema/user.schema';
 import {
   cosmeticStatus,
@@ -89,10 +90,12 @@ import {
   getUserArticleEngagements,
   getUserBookmarkedArticles,
   getUserBookmarkedModels,
+  getUserBookmarkedSongs,
   getUserBountyEngagements,
   removeAllContent,
   requestAdToken,
   toggleBookmarkedArticle,
+  toggleBookmarkedSong,
   updateContentSettings,
   updateUserById,
 } from '~/server/services/user.service';
@@ -128,6 +131,7 @@ import { getUsageLimits, USAGE_LIMITS_SCOPES } from '~/server/services/usage-lim
 import { getActiveLimits } from '~/server/utils/active-rate-limits';
 import { userCreatorEdgeTag } from '~/server/services/user-creator.service';
 import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
+import { credentialViews } from '~/server/auth/full-user-credential';
 
 export const userRouter = router({
   getCreator: publicProcedure
@@ -369,6 +373,15 @@ export const userRouter = router({
   getBookmarkedModels: protectedProcedure
     .meta({ requiredScope: TokenScope.UserRead })
     .query(({ ctx }) => getUserBookmarkedModels({ userId: ctx.user.id })),
+  getBookmarkedSongs: protectedProcedure
+    .meta({ requiredScope: TokenScope.UserRead })
+    .query(({ ctx }) =>
+      getUserBookmarkedSongs({
+        userId: ctx.user.id,
+        isModerator: ctx.user.isModerator,
+        canUseMusic: ctx.features.music,
+      })
+    ),
   getBountyEngagement: protectedProcedure
     .meta({ requiredScope: TokenScope.UserRead })
     .query(({ ctx }) => getUserBountyEngagements({ userId: ctx.user.id })),
@@ -384,6 +397,19 @@ export const userRouter = router({
         articleId: input.id,
         userId: ctx.user.id,
         isModerator: ctx.user.isModerator,
+      })
+    ),
+  toggleBookmarkedSong: verifiedProcedure
+    .meta({ requiredScope: TokenScope.SocialWrite })
+    .input(toggleBookmarkedSongSchema)
+    .mutation(({ ctx, input }) =>
+      toggleBookmarkedSong({
+        songId: input.id,
+        setTo: input.setTo,
+        userId: ctx.user.id,
+        isModerator: ctx.user.isModerator,
+        canUseMusic: ctx.features.music,
+        ownerView: credentialViews(ctx).asOwner,
       })
     ),
   toggleBountyEngagement: verifiedProcedure

@@ -18,6 +18,7 @@ import {
   watchTurfImages,
 } from '~/server/events/turf/turf.service';
 import { getComebackPace, getEventMedia } from '~/server/events/scoring/comeback-pace';
+import { eventViewerOf } from '~/server/events/event-viewer';
 import { edgeCacheIt, rateLimit } from '~/server/middleware.trpc';
 import { CacheTTL } from '~/server/common/constants';
 import {
@@ -93,7 +94,7 @@ export const hatTurfRouter = router({
     .input(placeFlagHatsSchema)
     .use(rateLimit({ limit: 60, period: 60 }))
     .mutation(({ ctx, input }) =>
-      placeFlagHats({ ...input, userId: ctx.user.id, isModerator: ctx.user.isModerator })
+      placeFlagHats({ ...input, userId: ctx.user.id, isModerator: eventViewerOf(ctx).isModerator })
     ),
   // Today's flags and their live counts for the home row. The same for every viewer.
   getFlags: publicProcedure

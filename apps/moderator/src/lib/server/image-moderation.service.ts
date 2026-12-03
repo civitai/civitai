@@ -515,7 +515,8 @@ async function acceptImageUnder(
         automated: false,
         disabled: true,
         needsReview: false,
-      }))
+      })),
+      { withheldFor: { csamReview } }
     );
     await dbWrite.deleteFrom('ImageTagForReview').where('imageId', '=', imageId).execute();
   } else if (restored) {
@@ -820,6 +821,49 @@ export async function blockImage({
 }
 
 export type DismissResult = { ok: true } | { ok: false; reason: 'changed' | 'unavailable' };
+
+/**
+ * Takes an image out of the PoI review queue, which publishes it (`needsReview` is what held it).
+ * Unlike an accept, its `poi` flag stays set and its review tags stay enabled, so it stays hidden from
+ * users with PoI content off and keeps the scan's confidence. A rescan that flags it again puts it back. `version` is the
+ * `imageVersion` the moderator was shown; an image written since, or no longer in this queue, is
+ * 'changed'.
+ */
+export async function dismissFromPoiQueue({
+  imageId,
+  version,
+  userId,
+  csamReview,
+}: {
+  imageId: number;
+  version: string;
+  userId: number;
+  csamReview: boolean;
+}): Promise<{ ok: true } | { ok: false; reason: 'changed' }> {
+  const dismissed = await dbWrite
+    .updateTable('Image')
+    .set({ needsReview: null })
+    .where('id', '=', imageId)
+    .where('needsReview', '=', 'poi')
+    .where('ingestion', '=', 'Scanned')
+    .where(imageVersion('Image'), '=', version)
+    .where(notWithheldTarget(csamReview))
+    .returning('postId')
+    .executeTakeFirst();
+  if (!dismissed) return { ok: false, reason: 'changed' };
+
+  await recordModActivity({
+    userId,
+    entityType: 'image',
+    entityId: imageId,
+    activity: 'poiQueueDismiss',
+  });
+  syncSearchIndex({ entityType: 'image', entityId: imageId, action: 'update' });
+  await applyVisibilitySideEffects(imageId, dismissed.postId).catch((e: Error) =>
+    console.error('[poi dismiss] visibility side effects failed', { imageId, error: e.message })
+  );
+  return { ok: true };
+}
 
 /**
  * Takes a removed image out of the CSAM review queue as dismissed, leaving the image itself as it is:

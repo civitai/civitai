@@ -11,6 +11,7 @@ import {
   sessionCookieMode,
 } from '@civitai/auth';
 import { env } from '~/env/server';
+import { isDevDatabasePreview, isPreviewApiAllowed } from './preview-access';
 import { readRequestBearerToken } from './request-bearer-token';
 import { getSessionFromBearerToken } from './bearer-token';
 import { applySessionScope, type SessionScope } from './session-scope';
@@ -59,7 +60,45 @@ export const getServerAuthSession = async ({
   scope,
   query,
 }: ServerAuthSessionArgs): Promise<Session | null> =>
-  applySessionScope(req, await resolveSession(req, res), scope, query).session;
+  applySessionScope(
+    req,
+    // Refused once, refused for the whole request: no second resolve.
+    isPreviewApiRefused(req)
+      ? null
+      : await previewGatedSession(req, await resolveSession(req, res)),
+    scope,
+    query
+  ).session;
+
+const PREVIEW_API_REFUSED = 'previewApiRefused';
+const PREVIEW_API_ALLOWED = 'previewApiAllowed';
+
+/** True once the preview gate refused this request (see `previewGatedSession`). */
+export function isPreviewApiRefused(req: AuthRequest): boolean {
+  return req.context?.[PREVIEW_API_REFUSED] === true;
+}
+
+/**
+ * Dev-database previews only: an `/api/` request the preview gate refuses gets no session, whichever
+ * wrapper (or none) the route uses. Page renders keep the session: `_app` sends that user to
+ * `/preview-restricted`, which needs it.
+ */
+async function previewGatedSession(req: AuthRequest, session: Session | null) {
+  if (!isDevDatabasePreview()) return session;
+  const path = (req.url ?? '').split('?', 1)[0];
+  if (!path.startsWith('/api/')) return session;
+  if (!req.context) req.context = {};
+  // Decided once per request: a route and its wrapper both resolve the session.
+  if (req.context[PREVIEW_API_ALLOWED] === true) return session;
+  if (await isPreviewApiAllowed(path, session)) {
+    req.context[PREVIEW_API_ALLOWED] = true;
+    return session;
+  }
+  req.context[PREVIEW_API_REFUSED] = true;
+  // Readers of the memoized session (`req.context.session`) must not see the user either.
+  req.context.session = null;
+  return null;
+}
 
 async function resolveSession(req: AuthRequest, res: AuthResponse): Promise<Session | null> {
   if (req.context?.session) return req.context.session as Session | null;

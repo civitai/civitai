@@ -160,11 +160,7 @@ export type CrucibleContentType = (typeof CRUCIBLE_CONTENT_TYPES)[number];
  */
 export const CRUCIBLE_MAX_SEEDED_PRIZE_POOL = 10_000_000;
 
-/**
- * The only values a crucible's `maxClipSeconds` may take. Topped just under
- * `constants.mediaUpload.maxVideoDurationSeconds`: a longer limit could never reject anything,
- * since no uploaded video can exceed that cap.
- */
+/** The only values a crucible's `maxClipSeconds` may take, all within the site's video length cap. */
 export const CRUCIBLE_MAX_CLIP_SECONDS_OPTIONS = [10, 15, 30, 60, 120, 240] as const;
 
 /**

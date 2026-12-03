@@ -29,6 +29,7 @@ import {
 
 const models = [
   ['qwen21', BM.Qwen21, 'image', 'qwen21-training', 32],
+  ['fibo2', BM.Fibo2, 'image', 'fibo2-training', 32],
   ['ming', BM.Ming, 'image', 'ming-training', 32],
   ['yue2', BM.YuE2, 'audio', 'yue2-training', 32],
   ['minimaxh3image', BM.MiniMaxH3Image, 'image', 'minimaxh3-image-training', 16],

@@ -1,6 +1,6 @@
 import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { getMetadata } from '~/utils/metadata';
+import { dropOversizedComfy, getMetadata } from '~/utils/metadata';
 
 // A minimal ComfyUI API-format graph: checkpoint -> two text encodes -> KSampler <- empty latent.
 const PROMPT_GRAPH = {
@@ -147,5 +147,37 @@ describe('generation metadata read from an uploaded file (getMetadata)', () => {
 
   it('negative control: a PNG with no text chunks yields no generation data', async () => {
     expect(await getMetadata(png([]))).toEqual({});
+  });
+});
+
+// civitai/media-metadata#6: since @civitai/generation-metadata 0.5.0 an image-saver PNG (A1111
+// `parameters` beside the ComfyUI graph) carries `comfy`, and a graph over 1 MB refused the upload.
+describe('an image whose ComfyUI graph is over the size limit (dropOversizedComfy)', () => {
+  const bigWorkflow = JSON.stringify({ ...WORKFLOW_GRAPH, pad: 'x'.repeat(2 * 1024 * 1024) });
+
+  it('keeps the A1111 prompt and settings and drops only the comfy blob', async () => {
+    const file = png([
+      { key: 'parameters', value: A1111_PARAMS, kind: 'tEXt' },
+      { key: 'prompt', value: JSON.stringify(PROMPT_GRAPH), kind: 'tEXt' },
+      { key: 'workflow', value: bigWorkflow, kind: 'tEXt' },
+    ]);
+    const meta = dropOversizedComfy(await getMetadata(file));
+    expectGenerationData(meta);
+    expect(meta.comfy).toBeUndefined();
+  });
+
+  it("keeps a pure ComfyUI graph's settings and drops only the comfy blob", async () => {
+    const file = png([
+      { key: 'prompt', value: JSON.stringify(PROMPT_GRAPH), kind: 'tEXt' },
+      { key: 'workflow', value: bigWorkflow, kind: 'tEXt' },
+    ]);
+    const meta = dropOversizedComfy(await getMetadata(file));
+    expectGenerationData(meta);
+    expect(meta.comfy).toBeUndefined();
+  });
+
+  it('leaves a graph under the limit in place', async () => {
+    const meta = dropOversizedComfy(await getMetadata(png(comfyChunks('tEXt'))));
+    expect(meta.comfy).toBeDefined();
   });
 });

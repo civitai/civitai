@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { createStickerPlacementSchema } from '~/server/schema/placement.schema';
+import {
+  createStickerPlacementSchema,
+  startStickerAutoTrackSchema,
+} from '~/server/schema/placement.schema';
 import { encodeStickerTrack, STICKER_TRACK_MAX_PAIRS } from '~/shared/utils/sticker-track';
 
 const data = { cosmeticId: 85, x: 0.25, y: 0.75, scale: 0.2, rotation: 15 };
@@ -74,5 +77,18 @@ describe('a track is refused at the schema, before any service runs', () => {
     const result = parse({ ...track, x });
     expect(result.success).toBe(false);
     expect(result.error?.issues[0].code).toBe('too_big');
+  });
+});
+
+describe('auto-tracking a sticker on a video', () => {
+  const start = (startMs: number) =>
+    startStickerAutoTrackSchema.safeParse({
+      imageId: 74,
+      pose: { x: 0.5, y: 0.5, scale: 0.1, rotation: 0 },
+      startMs,
+    });
+
+  it('starts anywhere in the longest video the site accepts', () => {
+    expect(start(899_000).success).toBe(true);
   });
 });

@@ -21,7 +21,6 @@ import type { MusicAccent } from '~/components/MusicPlayer/music-accent';
 import {
   ACCENT_FILL,
   ACCENT_TEXT,
-  musicAccentVars,
   musicSurface,
   surfaceTint,
   withAlpha,
@@ -40,6 +39,11 @@ import {
   Transport,
 } from '~/components/MusicPlayer/MusicPlayerTransport';
 import { MusicUpNextPanel } from '~/components/MusicPlayer/MusicUpNextPanel';
+import {
+  SaveSongToggle,
+  saveSongLabel,
+  SongHeartIcon,
+} from '~/components/MusicPlayer/SaveSongToggle';
 import { useMusicPlayerCover } from '~/components/MusicPlayer/useMusicPlayerCover';
 import { useIsMobile } from '~/hooks/useIsMobile';
 import type { MusicTrack } from '~/store/music-player.store';
@@ -68,9 +72,9 @@ export function MusicPlayerBar() {
 }
 
 /**
- * The mini bar on a phone (Pencil `b7MfU`): cover, song, comments and play/pause over the cover's
- * colours. Tapping the song opens the now-playing sheet, where shuffle, repeat, Up next, the timed
- * comments and closing the player are; the bar shows no timed comments of its own.
+ * The mini bar on a phone (Pencil `b7MfU`), drawn over the cover's colours. Tapping the song opens
+ * the now-playing sheet, which holds shuffle, repeat, Up next, the timed comments and closing the
+ * player; the bar shows no timed comments of its own.
  */
 function CompactBar({ track }: { track: MusicTrack }) {
   const playing = useMusicPlayerStore((s) => s.playing);
@@ -80,6 +84,7 @@ function CompactBar({ track }: { track: MusicTrack }) {
   const closeSheet = useCallback(() => setSheetOpen(false), []);
   // Without an accent the bar keeps the site's surface and text colours.
   const onColour = !!accent;
+  const surface = musicSurface(accent, 'bar');
 
   return (
     <div
@@ -88,11 +93,12 @@ function CompactBar({ track }: { track: MusicTrack }) {
       aria-label="Music player"
       className={clsx(
         'relative flex shrink-0 flex-col overflow-hidden',
-        !onColour && 'border-t border-gray-3 bg-gray-0 dark:border-dark-4 dark:bg-dark-6'
+        !onColour && 'border-t border-gray-3 bg-gray-0 dark:border-dark-4 dark:bg-dark-6',
+        surface.className
       )}
       style={
         {
-          ...musicAccentVars(accent),
+          ...surface.style,
           ...(accent && {
             background: `linear-gradient(#14151740, #14151740), linear-gradient(90deg, ${accent.accent2}, ${accent.accent})`,
           }),
@@ -132,29 +138,48 @@ function CompactBar({ track }: { track: MusicTrack }) {
             </span>
           </span>
         </button>
-        <RoutedDialogLink
-          name="imageDetail"
-          state={{ imageId: track.id }}
-          aria-label="Comments"
-          className={clsx(
-            'flex size-9 shrink-0 items-center justify-center rounded-lg',
-            onColour ? 'text-white' : 'text-gray-9 dark:text-dark-0'
-          )}
-        >
-          <IconMessage size={20} />
-        </RoutedDialogLink>
-        <button
-          type="button"
-          aria-label={playing ? 'Pause' : 'Play'}
-          onClick={() => store().togglePlay()}
-          className={clsx(
-            'flex size-[38px] shrink-0 items-center justify-center rounded-full',
-            onColour ? 'bg-white text-[#1A1B1E]' : 'text-white'
-          )}
-          style={onColour ? undefined : { backgroundColor: ACCENT_FILL }}
-        >
-          {playing ? <IconPlayerPauseFilled size={18} /> : <IconPlayerPlayFilled size={18} />}
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          <RoutedDialogLink
+            name="imageDetail"
+            state={{ imageId: track.id }}
+            aria-label="Comments"
+            className={clsx(
+              'flex size-9 shrink-0 items-center justify-center rounded-lg',
+              onColour ? 'text-white' : 'text-gray-9 dark:text-dark-0'
+            )}
+          >
+            <IconMessage size={20} />
+          </RoutedDialogLink>
+          <SaveSongToggle songId={track.id}>
+            {({ saved, toggle }) => (
+              <button
+                type="button"
+                aria-label={saveSongLabel(saved)}
+                aria-pressed={saved}
+                onClick={toggle}
+                className={clsx(
+                  'flex size-9 shrink-0 items-center justify-center rounded-lg',
+                  onColour ? 'text-white' : 'text-gray-9 dark:text-dark-0'
+                )}
+                style={saved && !onColour ? { color: ACCENT_TEXT } : undefined}
+              >
+                <SongHeartIcon saved={saved} size={20} />
+              </button>
+            )}
+          </SaveSongToggle>
+          <button
+            type="button"
+            aria-label={playing ? 'Pause' : 'Play'}
+            onClick={() => store().togglePlay()}
+            className={clsx(
+              'flex size-[38px] shrink-0 items-center justify-center rounded-full',
+              onColour ? 'bg-white text-[#1A1B1E]' : 'text-white'
+            )}
+            style={onColour ? undefined : { backgroundColor: ACCENT_FILL }}
+          >
+            {playing ? <IconPlayerPauseFilled size={18} /> : <IconPlayerPlayFilled size={18} />}
+          </button>
+        </div>
       </div>
       <MusicNowPlayingSheet
         track={track}
@@ -231,6 +256,18 @@ function Bar({ track }: { track: MusicTrack }) {
         </SongDetailLink>
         <CreatorLine track={track} error={error} className={clsx('text-xs', dimmed)} />
       </div>
+      <SaveSongToggle songId={track.id}>
+        {({ saved, toggle }) => (
+          <IconButton
+            label={saveSongLabel(saved)}
+            aria-pressed={saved}
+            onClick={toggle}
+            style={saved ? { color: ACCENT_TEXT } : undefined}
+          >
+            <SongHeartIcon saved={saved} size={18} />
+          </IconButton>
+        )}
+      </SaveSongToggle>
       <Transport playing={playing} />
       <Timeline track={track} playing={playing} accent={accent} />
       <Controls track={track} accent={accent} />

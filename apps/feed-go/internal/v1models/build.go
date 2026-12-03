@@ -224,6 +224,11 @@ type Config struct {
 	// by two hex digits is read with the `%` kept, as Next reads it (ListPorts.QueryEncoding, ParseSearch),
 	// by every reader of the list query, instead of the `v1-models-query-encoding` fallback.
 	ServeQueryEncoding bool
+	// ServeQueryUTF8 is FEED_GO_V1_MODELS_SERVE_QUERY_UTF8 (with ServeQueryEncoding): escaped bytes in
+	// the list query that decode to invalid UTF-8 are read as URLSearchParams reads them, each maximal
+	// invalid subpart one U+FFFD (ListPorts.QueryUTF8, ParseSearch), by every reader of the list query,
+	// instead of the `v1-models-query-utf8` fallback.
+	ServeQueryUTF8 bool
 	// AnswerID is FEED_GO_V1_MODELS_ID_ANSWER_ID, `[id]` only: the path segment is read as the route's
 	// schema reads it (ParseIDAnswered): an integer in 1 .. INT4_MAX in any spelling Number() takes is
 	// served, and a segment the schema refuses is answered with the handler's 400 and zod's own body
@@ -248,7 +253,7 @@ func (c Config) answerPorts() ListPorts {
 		AnswerInputEnum: c.AnswerInputEnum, AnswerSort: c.AnswerSort, AnswerSortRecentlyAdded: c.AnswerSortRecentlyAdded,
 		AnswerInputBool: c.AnswerInputBool, AnswerIDs: c.AnswerIDs, AnswerQuery: c.AnswerQuery,
 		ServeQueryCursor: c.ServeQueryCursor, TagUnicode: c.ServeTagUnicode, AnswerMalformed: c.AnswerMalformed,
-		IDsNumber: c.ServeIDsNumber, QueryEncoding: c.ServeQueryEncoding,
+		IDsNumber: c.ServeIDsNumber, QueryEncoding: c.ServeQueryEncoding, QueryUTF8: c.ServeQueryUTF8,
 	}
 }
 
@@ -405,6 +410,10 @@ type withVersions struct {
 // resolvedAddons is loadBlockedBrowsingContext's resolution: the addons at `onlySelectableLevels(level
 // || PG) || PG`, for a signed-out viewer (no moderator bypass, no scope).
 func (d *Deps) resolvedAddons(ctx context.Context, level int) browsing.Resolved {
+	return resolveAt(d.addons(ctx), level)
+}
+
+func resolveAt(addons []browsing.Addon, level int) browsing.Resolved {
 	if level == 0 {
 		level = browsing.PublicLevels
 	}
@@ -412,11 +421,14 @@ func (d *Deps) resolvedAddons(ctx context.Context, level int) browsing.Resolved 
 	if l == 0 {
 		l = browsing.PublicLevels
 	}
-	addons := browsing.DefaultAddons
-	if d.Addons != nil {
-		addons = d.Addons(ctx)
-	}
 	return browsing.ResolveAddons(addons, l, false, "")
+}
+
+func (d *Deps) addons(ctx context.Context) []browsing.Addon {
+	if d.Addons != nil {
+		return d.Addons(ctx)
+	}
+	return browsing.DefaultAddons
 }
 
 // rawItem is a getModelsRaw item after its transform.

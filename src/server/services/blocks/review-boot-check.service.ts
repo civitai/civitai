@@ -1,11 +1,13 @@
 import { clampReviewSandbox, intersectSandbox } from '~/components/AppBlocks/sandbox';
 import { env } from '~/env/server';
 import { FLIPT_FEATURE_FLAGS, getFliptVariant } from '~/server/flipt/client';
+import { logToAxiom } from '~/server/logging/client';
 import {
   recordReviewBootCheck,
   type BOOT_CHECK_UNAVAILABLE_REASONS,
 } from '~/server/prom/app-block-boot-check.metrics';
 import { SHARED_REVIEW_PROBE_MOD_USER_ID } from '~/server/services/blocks/apps-pipeline.service';
+import { redactBuildFailureExcerpt } from '~/server/services/blocks/build-failure-reason';
 import {
   signReviewAccessToken,
   withReviewEntryToken,
@@ -14,8 +16,7 @@ import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
 import { BLOCK_READY_TIMEOUT_MS } from '~/shared/constants/block-ready.constants';
 import {
   BOOT_CHECK_HOLD_CLEAR_REASON,
-  bootCheckFailureError,
-  bootCheckHoldReason,
+  BOOT_CHECK_READY_WINDOW_SECONDS,
   type ReviewBootCheckMode,
   type ReviewBootCheckRecord,
   type ReviewBootCheckRecordedMode,
@@ -47,8 +48,9 @@ export const BOOT_CHECK_CLIENT_TIMEOUT_MS = 35_000;
 /** The pause before the single retry of an `unavailable` attempt. */
 export const BOOT_CHECK_RETRY_DELAY_MS = 2_000;
 /**
- * Longest `firstError` stored on the detail. Shown to moderators only: an author is given a fixed
- * reason instead (`redactDeployDetailForAuthor`).
+ * Longest `firstError` stored on the detail. Moderators never read it (`reviewDetailForModerator`
+ * drops it); the author reads it only as the redacted excerpt of an ENFORCED failure
+ * (`bootCheckFailureExcerpt`).
  */
 const FIRST_ERROR_MAX_CHARS = 300;
 
@@ -206,7 +208,8 @@ export async function callBootChecker(
   return {
     result: body.result,
     ms: typeof body.ms === 'number' && Number.isFinite(body.ms) ? Math.round(body.ms) : null,
-    messagesSeen: stringList(body.messagesSeen),
+    // The app's own messages can quote the preview URL, so the entry token goes here too.
+    messagesSeen: stringList(body.messagesSeen).map(sanitizeBootError),
     firstError: body.result === 'failed' ? firstBootError(body) : null,
   };
 }
@@ -217,23 +220,25 @@ export function resetBootCheckWarningsForTests(): void {
   warnedUnconfigured = false;
 }
 
+/** The request a check is for: its block id, version (for the log) and the manifest's sandbox. */
+export type ReviewTarget = { slug: string | null; version: string | null; sandbox: string | null };
+
 /** What the review host is given for this request: its block id and the manifest's sandbox. */
-async function loadReviewTarget(
-  publishRequestId: string
-): Promise<{ slug: string | null; sandbox: string | null }> {
+async function loadReviewTarget(publishRequestId: string): Promise<ReviewTarget> {
   try {
     const { dbRead } = await import('~/server/db/client');
     const row = await dbRead.appBlockPublishRequest.findUnique({
       where: { id: publishRequestId },
-      select: { slug: true, manifest: true },
+      select: { slug: true, version: true, manifest: true },
     });
     const iframe = (row?.manifest as { iframe?: { sandbox?: unknown } | null } | null)?.iframe;
     return {
       slug: typeof row?.slug === 'string' ? row.slug : null,
+      version: typeof row?.version === 'string' ? row.version : null,
       sandbox: iframe && typeof iframe.sandbox === 'string' ? iframe.sandbox : null,
     };
   } catch {
-    return { slug: null, sandbox: null };
+    return { slug: null, version: null, sandbox: null };
   }
 }
 
@@ -260,7 +265,9 @@ export type BootCheckDeps = {
 /** Run the check: a fresh entry token per attempt, and one retry when an attempt is unavailable. */
 export async function runReviewBootCheck(
   input: { publishRequestId: string; slug?: string; host?: string; url?: string },
-  deps: BootCheckDeps = {}
+  deps: BootCheckDeps = {},
+  /** The request, when the caller already read it (saves a second read). */
+  loaded?: ReviewTarget
 ): Promise<BootCheckAttempt> {
   const baseUrl = deps.baseUrl !== undefined ? deps.baseUrl : env.APP_BLOCK_BOOT_CHECK_URL ?? null;
   if (!baseUrl) {
@@ -276,7 +283,7 @@ export async function runReviewBootCheck(
   if (!input.host || !input.url) return unavailable('no-target', 'the preview has no host or url');
   const host = input.host;
   const previewUrl = input.url;
-  const target = await (deps.loadTarget ?? loadReviewTarget)(input.publishRequestId);
+  const target = loaded ?? (await (deps.loadTarget ?? loadReviewTarget)(input.publishRequestId));
   const blockId = input.slug ?? target.slug;
   if (!blockId) return unavailable('no-target', 'no slug for the preview');
   const mintToken =
@@ -313,21 +320,23 @@ export async function runReviewBootCheck(
 
 /** What the watcher writes once the check settled. */
 export type BootCheckDecision = {
-  /** Write `preview-live` (true) or `preview-failed` (false). */
+  /**
+   * `true`: write `preview-live`. `false`: an ENFORCED clean failure, which the watcher records as
+   * the app's own build failure (`preview-build-failed`, the build gate), not as a live preview.
+   */
   live: boolean;
   bootCheck: ReviewBootCheckRecord;
-  /** The `detail.error` for a failed preview. */
-  error?: string;
 };
 
 /**
- * 🔴 THE shadow/enforce switch, pure. Only an ENFORCED `failed` fails the preview; shadow always
- * goes live, and `unavailable` goes live in both modes (fail-open).
+ * 🔴 THE shadow/enforce switch, pure. Only an ENFORCED `failed` stops the preview going live (the
+ * watcher then routes it to the author as the app's own failure); shadow always goes live, and
+ * `unavailable` goes live in both modes (fail-open).
  *
  * 🔴 KNOWN GAP — MUST BE ADDRESSED BEFORE THE FLAG MOVES TO `enforce`: a `passed` result means a
  * message of type BLOCK_READY was posted during the check, and nothing ties it to a completed
  * SDK handshake. A bundle that posts BLOCK_READY itself, without initialising anything, passes,
- * so under `enforce` a pass would clear the boot-check hold for an app that never boots. This
+ * so under `enforce` an app that never boots would still reach moderators as passed. This
  * change does not alter pass/fail semantics; the check needs a ready signal the bundle cannot
  * fake before it gates anything.
  */
@@ -344,10 +353,148 @@ export function decideBootCheckSettle(
     checkedAt: checkedAt.toISOString(),
     mode,
   };
-  if (mode === 'enforce' && attempt.result === 'failed') {
-    return { live: false, bootCheck, error: bootCheckFailureError(attempt.firstError) };
-  }
+  if (mode === 'enforce' && attempt.result === 'failed') return { live: false, bootCheck };
   return { live: true, bootCheck };
+}
+
+/**
+ * 🔴 THE AUTHOR'S TEXT for an ENFORCED boot-check failure: what the check saw (the first browser
+ * error, and which host messages the app sent), stored as the failure's `excerpt`
+ * (`buildFailure.excerpt`, cause `app`). AUTHOR ONLY, like a build log's excerpt: every moderator
+ * read drops it (`reviewDetailForModerator`, `withoutBuildExcerpt`). Redacted by the same helper
+ * as a build-log excerpt (`redactBuildFailureExcerpt`: secret shapes and the platform's hosts);
+ * the entry token was already removed from `firstError` (`sanitizeBootError`).
+ */
+export function bootCheckFailureExcerpt(
+  record: Pick<ReviewBootCheckRecord, 'firstError' | 'messagesSeen'>,
+  opts: { hosts?: readonly (string | null | undefined)[] } = {}
+): string | undefined {
+  const messages = boundedMessages(record.messagesSeen);
+  const text = [
+    `The app loaded but never sent BLOCK_READY within ${BOOT_CHECK_READY_WINDOW_SECONDS}s.`,
+    record.firstError
+      ? `First error: ${record.firstError}`
+      : 'No console error was reported: check that the app completes the SDK handshake when it loads.',
+    messages.length > 0
+      ? `Messages the app sent: ${messages.join(', ')}`
+      : 'The app sent no messages to the host.',
+  ].join('\n');
+  return redactBuildFailureExcerpt(text, opts);
+}
+
+/** The platform's own service hosts, removed from a stored excerpt (redactBuildFailureExcerpt). */
+export function internalHosts(): string[] {
+  const hosts: string[] = [];
+  for (const raw of [env.FORGEJO_BASE_URL]) {
+    try {
+      if (raw) hosts.push(new URL(raw).host);
+    } catch {
+      /* not a URL: nothing to remove */
+    }
+  }
+  return hosts;
+}
+
+/** Longest single host message kept in a record or an excerpt (the app chooses the text). */
+const MESSAGE_MAX_CHARS = 100;
+const boundedMessages = (messages: string[]) =>
+  messages
+    .filter((m) => m.trim().length > 0)
+    .slice(0, 20)
+    .map((m) => (m.length > MESSAGE_MAX_CHARS ? `${m.slice(0, MESSAGE_MAX_CHARS - 1)}…` : m));
+
+/** The structured log line of every boot check (`recordBootCheckResult`). */
+export const BOOT_CHECK_LOG_NAME = 'app-blocks-review-boot-check';
+
+/**
+ * The `KeyValue` key prefix of the durable boot-check records: one row per check, keyed
+ * `<prefix>:<publishRequestId>:<checkedAt>` (`bootCheckRecordKey`).
+ */
+export const BOOT_CHECK_RECORD_KEY_PREFIX = 'app-block-review-boot-check';
+
+export function bootCheckRecordKey(publishRequestId: string, checkedAt: string): string {
+  return `${BOOT_CHECK_RECORD_KEY_PREFIX}:${publishRequestId}:${checkedAt}`;
+}
+
+/** One boot check as it is logged and kept (`recordBootCheckResult`). */
+export type BootCheckEvidence = {
+  publishRequestId: string;
+  slug: string | null;
+  version: string | null;
+  sha: string | null;
+  mode: ReviewBootCheckRecordedMode;
+  result: ReviewBootCheckResult;
+  ms: number | null;
+  checkedAt: string;
+  /** Redacted (`redactBuildFailureExcerpt`). */
+  firstError: string | null;
+  messagesSeen: string[];
+  /** Why an `unavailable` check could not run (the metric's `reason` label), else null. */
+  unavailableReason: BootCheckUnavailableReason | null;
+};
+
+/**
+ * 🔴 THE DURABLE RECORD of one boot check, shadow and enforce, any result. A preview detail's
+ * `bootCheck` is replaced by later writers (a rebuild, a teardown, the approve and every
+ * production deploy write), so each result is also kept where none of them writes:
+ *   - one structured log line (`BOOT_CHECK_LOG_NAME`, fields under `payload`);
+ *   - one `KeyValue` row (`bootCheckRecordKey`), written by nothing else.
+ * Both hold the request, slug, version, sha, mode, result, ms and the first error REDACTED
+ * (`redactBuildFailureExcerpt`), never the preview URL (it carries the entry token) and nothing of
+ * a viewer's (the check runs as the system user). Never throws.
+ */
+export async function recordBootCheckResult(evidence: BootCheckEvidence): Promise<void> {
+  logToAxiom({
+    name: BOOT_CHECK_LOG_NAME,
+    type: 'info',
+    message: `review boot check ${evidence.result} (${evidence.mode})`,
+    payload: evidence,
+  });
+  try {
+    const { dbWrite } = await import('~/server/db/client');
+    const key = bootCheckRecordKey(evidence.publishRequestId, evidence.checkedAt);
+    await dbWrite.keyValue.upsert({
+      where: { key },
+      create: { key, value: evidence },
+      update: { value: evidence },
+    });
+  } catch (err) {
+    // The log line above is the other record.
+    logToAxiom({
+      name: BOOT_CHECK_LOG_NAME,
+      type: 'warning',
+      message: `could not store the boot-check record: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+      payload: { publishRequestId: evidence.publishRequestId },
+    });
+  }
+}
+
+/** The evidence of one settled check (redacts `firstError`). */
+export function bootCheckEvidence(args: {
+  publishRequestId: string;
+  sha: string | null;
+  target: ReviewTarget;
+  bootCheck: ReviewBootCheckRecord;
+  unavailableReason: BootCheckUnavailableReason | null;
+}): BootCheckEvidence {
+  const { bootCheck } = args;
+  return {
+    publishRequestId: args.publishRequestId,
+    slug: args.target.slug,
+    version: args.target.version,
+    sha: args.sha,
+    mode: bootCheck.mode,
+    result: bootCheck.result,
+    ms: bootCheck.ms,
+    checkedAt: bootCheck.checkedAt,
+    firstError: bootCheck.firstError
+      ? redactBuildFailureExcerpt(bootCheck.firstError, { hosts: internalHosts() }) ?? null
+      : null,
+    messagesSeen: boundedMessages(bootCheck.messagesSeen),
+    unavailableReason: args.unavailableReason,
+  };
 }
 
 /**
@@ -355,14 +502,29 @@ export function decideBootCheckSettle(
  * exactly what it wrote before the check existed. Never throws (a crash reads as unavailable).
  */
 export async function evaluateReviewBootCheck(
-  input: { publishRequestId: string; slug?: string; host?: string; url?: string },
+  input: {
+    publishRequestId: string;
+    slug?: string;
+    host?: string;
+    url?: string;
+    /** The build being checked (for the durable record). */
+    sha?: string;
+  },
   deps: BootCheckDeps = {}
 ): Promise<BootCheckDecision | null> {
   const mode = deps.mode ?? (await readReviewBootCheckMode());
   if (mode === 'off') return null;
+  // Read once, for the check and its record. A failed read is retried inside the check, whose
+  // crash reads as unavailable below.
+  let target: ReviewTarget | undefined;
+  try {
+    target = await (deps.loadTarget ?? loadReviewTarget)(input.publishRequestId);
+  } catch {
+    target = undefined;
+  }
   let attempt: BootCheckAttempt;
   try {
-    attempt = await runReviewBootCheck(input, deps);
+    attempt = await runReviewBootCheck(input, deps, target);
   } catch (err) {
     attempt = unavailable(
       'crash',
@@ -375,35 +537,49 @@ export async function evaluateReviewBootCheck(
       `[review-boot-check] unavailable for ${input.publishRequestId} (${mode}): ${attempt.reason}`
     );
   }
-  recordReviewBootCheck(
-    mode,
-    attempt.result,
-    attempt.result === 'unavailable' ? attempt.unavailableReason ?? 'crash' : 'none'
+  const unavailableReason =
+    attempt.result === 'unavailable' ? attempt.unavailableReason ?? 'crash' : null;
+  recordReviewBootCheck(mode, attempt.result, unavailableReason ?? 'none');
+  const decision = decideBootCheckSettle(mode, attempt, (deps.now ?? (() => new Date()))());
+  await recordBootCheckResult(
+    bootCheckEvidence({
+      publishRequestId: input.publishRequestId,
+      sha: input.sha ?? null,
+      target: {
+        slug: input.slug ?? target?.slug ?? null,
+        version: target?.version ?? null,
+        sandbox: target?.sandbox ?? null,
+      },
+      bootCheck: decision.bootCheck,
+      unavailableReason,
+    })
   );
-  return decideBootCheckSettle(mode, attempt, (deps.now ?? (() => new Date()))());
+  return decision;
 }
 
 /**
- * Keep the app's boot-check REVIEW HOLD in step with an ENFORCED result: a `failed` check places
- * it (once: a second failure does not stack another), a `passed` one clears it. Shadow and
- * `unavailable` never touch it. Never throws: a hold write that fails is logged at error level
- * (the recorded failure on the preview detail still refuses Approve, see
- * `checkReviewGatesBeforeApprove`).
+ * Lift the app's boot-check REVIEW HOLD when an ENFORCED check of the active build passes. Nothing
+ * else touches it: shadow, `unavailable` and `failed` results return `none`.
+ *
+ * 🔴 NO NEW HOLD ON A FAILURE. An enforced failure is the app's own build failure under the build
+ * gate (`preview-build-failed`, `~/shared/constants/app-review-build-gate`): the request leaves the
+ * moderator queue, Approve is refused by the gate, and the author is shown the error. One rule in
+ * one place, so the failure places no second record a moderator could override. A pass still
+ * clears a hold an earlier version of this code placed. Never throws: a clear that fails is logged
+ * at error level.
  *
  * 🔴 ONLY FOR THE BUILD THAT OWNS THE ACTIVE PREVIEW. The caller calls it only after its guarded
- * state write matched the row, and the hold write re-checks that ownership in its own transaction
- * (row locked: still pending, still a preview, still this build's sha), so a superseded watcher,
- * an older sha or a withdrawn earlier request, can neither clear the hold a newer failed build
- * placed nor place one over a newer pass.
+ * state write matched the row, and the clear re-checks that ownership in its own transaction (row
+ * locked: still pending, still a preview, still this build's sha), so a superseded watcher (an
+ * older sha, or a withdrawn earlier request) cannot clear a hold.
  */
 export async function syncBootCheckHold(
   publishRequestId: string,
   decision: BootCheckDecision,
   owner: { expectedSha: string }
-): Promise<'placed' | 'exists' | 'cleared' | 'stale' | 'none'> {
+): Promise<'cleared' | 'stale' | 'none'> {
   const { bootCheck } = decision;
-  if (bootCheck.mode !== 'enforce') return 'none';
-  if (bootCheck.result !== 'failed' && bootCheck.result !== 'passed') return 'none';
+  if (bootCheck.mode !== 'enforce' || bootCheck.result !== 'passed') return 'none';
   try {
     const [{ dbWrite }, holds] = await Promise.all([
       import('~/server/db/client'),
@@ -418,12 +594,6 @@ export async function syncBootCheckHold(
           AND deploy_detail LIKE ${`%"sha":"${owner.expectedSha}"%`}
         FOR UPDATE`;
       if (owned.length === 0) return 'stale' as const;
-      if (bootCheck.result === 'failed') {
-        return holds.placeBootCheckHold(tx, {
-          publishRequestId,
-          reason: bootCheckHoldReason(bootCheck.firstError),
-        });
-      }
       const cleared = await holds.clearBootCheckHolds(tx, {
         publishRequestId,
         reason: BOOT_CHECK_HOLD_CLEAR_REASON,
@@ -433,9 +603,7 @@ export async function syncBootCheckHold(
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error(
-      `[review-boot-check] could not ${
-        bootCheck.result === 'failed' ? 'place' : 'clear'
-      } the boot-check hold for ${publishRequestId}: ${
+      `[review-boot-check] could not clear the boot-check hold for ${publishRequestId}: ${
         err instanceof Error ? err.message : String(err)
       }`
     );
