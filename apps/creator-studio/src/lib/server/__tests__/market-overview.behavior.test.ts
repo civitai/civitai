@@ -198,8 +198,8 @@ describe('Creator Studio paid-model market overview', () => {
 
   it('counts free generation as free, a model with any paid version as paid, and a draft gate as no gate', async () => {
     const view = marketView(await readMarketSnapshot({} as never), {});
-    // 3 free-generation models, 3 ungated (one with two public versions), the one gated only on a draft and the
-    // expired window; not the mixed one, and not the 4-seller Checkpoint cell.
+    // Free: free-generation, ungated, gated only on a draft, and an expired window. Not the mixed model, and not
+    // the 4-seller Checkpoint cell.
     expect(view.free.models).toBe(13);
     expect(view.free.versions).toBe(14);
     expect(view.paidShare).toBeCloseTo(21 / 34);

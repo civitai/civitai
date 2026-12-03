@@ -97,7 +97,7 @@ export async function readMarketSnapshot(db: Db): Promise<MarketSnapshot> {
   );
 }
 
-// The free side scans every public version and takes several seconds; 10 s was too tight.
+// The free side scans every public version and takes several seconds.
 const READ_TIMEOUT = sql`set local statement_timeout = '30s'`;
 
 const marketCache = createCache({
