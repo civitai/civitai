@@ -3438,7 +3438,7 @@ const REDIS_KEYS_UNPREFIXED = {
     USER_OWNED_STICKER: 'packed:caches:user-owned-sticker',
     COSMETICS_OLD: 'packed:caches:cosmetics',
     COSMETICS: 'packed:caches:cosmetics2',
-    PROFILE_PICTURES: 'packed:caches:profile-pictures:v4',
+    PROFILE_PICTURES: 'packed:caches:profile-pictures:v5',
     // `<prefix>:<folderId>` — a profile folder's item counts and card items, as visitors see them.
     // See profile-folder-reads.service.ts.
     PROFILE_FOLDER_SUMMARIES: 'packed:caches:profile-folder-level-summaries',

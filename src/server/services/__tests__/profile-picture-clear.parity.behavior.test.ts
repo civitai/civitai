@@ -13,6 +13,7 @@ import {
   type PictureViewer,
 } from '@civitai/db-queries/profile-picture-clear';
 import { hasBlockMarkerSql } from '~/server/common/image-visibility';
+import { REDIS_KEYS } from '~/server/redis/client';
 import { ImageScanFailureClass } from '~/server/services/image-scan-failure';
 import {
   servableProfilePictureSql,
@@ -154,5 +155,16 @@ describe('the shared profile-picture rule callers', () => {
     expect(query).toBeDefined();
     const review = query!.match(/i\."needsReview"[^\n]*/g);
     expect(review).toEqual(['i."needsReview" IS NULL']);
+  });
+
+  // Both apps read and fill one profile-pictures cache; a version bump on one side alone leaves the
+  // other serving entries filled under the old rule.
+  it('🔴 feed-go reads the same profile-pictures cache key as this app', () => {
+    const source = readFileSync(
+      join(process.cwd(), 'apps/feed-go/internal/hydrate/sources.go'),
+      'utf8'
+    );
+    const goKey = source.match(/^\s*KeyProfilePictures\s*=\s*"([^"]+)"/m)?.[1];
+    expect(goKey).toBe(REDIS_KEYS.CACHES.PROFILE_PICTURES);
   });
 });
