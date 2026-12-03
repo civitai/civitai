@@ -793,8 +793,10 @@ function cardBaseQuote(prices: Record<string, number>, cardType: string): number
 export function cardFromPrice(
   prices: Record<string, number>,
   cardType: string,
-  enabledFlags?: ReadonlySet<string>
+  enabledFlags?: ReadonlySet<string>,
+  engine?: string
 ): number | null {
+  if (engine === 'kohya') return prices[`kohya:${cardType}`] ?? null;
   const card = cardByType(cardType);
   const first = card && visibleVersions(card, enabledFlags)[0];
   if (card && first && first !== card.versions[0])
@@ -804,7 +806,7 @@ export function cardFromPrice(
 
 /** One run's "from" quote: its own version's, where the sweep quoted it, else the card's. */
 export function runFromPrice(prices: Record<string, number>, run: Run): number | null {
-  if (runEngine(run) === 'kohya') return prices[`kohya:${run.cardType}`] ?? null;
+  if (runEngine(run) === 'kohya') return cardFromPrice(prices, run.cardType, undefined, 'kohya');
   const card = cardByType(run.cardType);
   const own =
     card && run.versionKey !== card.versions[0]?.key
