@@ -2,6 +2,7 @@ import JSZip from 'jszip';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as FliptClient from '~/server/flipt/client';
 import type * as AppDeveloperTermsService from '~/server/services/blocks/app-developer-terms.service';
+import { VERIFIED_REVIEW_BUILD } from './review-build-gate.fixture';
 // Publish paths here run as a developer who accepted the App Developer Terms; a test that needs the
 // refusal overrides the stub.
 vi.mock('~/server/services/blocks/app-developer-terms.service', async (importOriginal) => ({
@@ -233,6 +234,7 @@ function pendingApproveRow() {
     submittedByUserId: SUBMITTER,
     appBlockId: 'apb_existing',
     deployState: null,
+    ...VERIFIED_REVIEW_BUILD,
   };
 }
 

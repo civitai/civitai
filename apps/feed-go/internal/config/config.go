@@ -274,6 +274,12 @@ type Config struct {
 	// transform; a non-boolean the schema's 400, handed back as `input-invalid`)
 	// (feed.InfinitePorts.WithTags). Off, a truthy one is the `input-withTags` fallback, as before the port.
 	InfiniteServeInputWithTags bool
+	// InfiniteServeInputClientKeys is FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS (default off): compute an
+	// `image.getInfinite` request carrying `accept_types` or `deletedUser` (outside
+	// getInfiniteImagesSchema, sent by a client outside this repo), each read as absent as zod strips it,
+	// whatever its value (feed.InfinitePorts.ClientKeys). Off, such a request is the
+	// `input-unknown-key` fallback, as before the port.
+	InfiniteServeInputClientKeys bool
 	// InfiniteServeSortRandom is FEED_GO_INFINITE_SERVE_SORT_RANDOM (default off): compute an
 	// image.getInfinite request for a collection's `sort: 'Random'` (feed.InfinitePorts.SortRandom). Off,
 	// it is the `input-sort` fallback, as before the port. It changes nothing while ServeInfinite is
@@ -395,6 +401,12 @@ type Config struct {
 	// one of the two (ValidateV1ImagesInput).
 	V1ImagesAnswerInputFraction bool
 	V1ImagesAnswerInputSpelling bool
+	// V1ImagesAnswerInputRouting is FEED_GO_V1_IMAGES_ANSWER_INPUT_ROUTING (default off): a query that
+	// earns the schema's 400 is answered even when it also takes a routing check this service hands
+	// back (a `userId` or `imageId` reading as 0, NaN included; a `modelId` without a version; a true
+	// `withTags`), as the app's handler writes the 400 before it routes. Alone it answers nothing: the
+	// issues are still each answered only with their own switch (feed.V1Ports.AnswerInputRouting).
+	V1ImagesAnswerInputRouting bool
 	// V1ImagesServeOtherMethods is FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS (default off; needs
 	// FEED_GO_V1_IMAGES_SERVE_METHODS): a bodyless PUT, PATCH or DELETE on `/api/v1/images` is computed as
 	// a GET, as PublicEndpoint (no method gate) runs the handler for it, instead of `method`; a request
@@ -850,6 +862,7 @@ func Load() (*Config, error) {
 		InfiniteServeInputUnknownKey:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY", false),
 		InfiniteServeInputNextCursor:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR", false),
 		InfiniteServeInputWithTags:         boolEnv("FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS", false),
+		InfiniteServeInputClientKeys:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS", false),
 
 		InfiniteServeJudgeScore:     boolEnv("FEED_GO_INFINITE_SERVE_JUDGE_SCORE", false),
 		InfiniteServeHatTurfIgnored: boolEnv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", false),
@@ -877,6 +890,7 @@ func Load() (*Config, error) {
 		V1ImagesAnswerDateCursor:     boolEnv("FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR", false),
 		V1ImagesAnswerInputFraction:  boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_FRACTION", false),
 		V1ImagesAnswerInputSpelling:  boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_SPELLING", false),
+		V1ImagesAnswerInputRouting:   boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_ROUTING", false),
 		V1ImagesServeOtherMethods:    boolEnv("FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS", false),
 		V1ImagesServeCrawlers:        boolEnv("FEED_GO_V1_IMAGES_SERVE_CRAWLERS", false),
 

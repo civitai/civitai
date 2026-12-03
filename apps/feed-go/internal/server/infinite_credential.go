@@ -25,7 +25,9 @@ package server
 // OAuth scope-usage audit row for it, which this service does not.
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
@@ -35,6 +37,58 @@ import (
 
 // InfiniteKeyScopeMessage is enforceTokenScope's FORBIDDEN message.
 const InfiniteKeyScopeMessage = "Your API key does not have the required scope for this action"
+
+// refusedOriginKeyCtx marks a context bearerOrigin runs image.getInfinite's compute under for a scoped
+// key (infiniteCredentialPaths): the request's Origin is one the app admits only because the key
+// stands for a session.
+type refusedOriginKeyCtx struct{}
+
+func withRefusedOriginKey(ctx context.Context) context.Context {
+	return context.WithValue(ctx, refusedOriginKeyCtx{}, true)
+}
+
+// refusedOriginKey reports whether ctx is bearerOrigin's for a scoped key (withRefusedOriginKey).
+func refusedOriginKey(ctx context.Context) bool {
+	on, _ := ctx.Value(refusedOriginKeyCtx{}).(bool)
+	return on
+}
+
+// originKeyEnvelope is the answer to a `json` that is not an object (fb, envelopeFallback's 400) on
+// image.getInfinite's refused-Origin path with a scoped key (refusedOriginKey). The app's
+// publicProcedure runs applyDomainFeature, then enforceTokenScope, then the input schema:
+//   - a `json` of null or an array passes applyDomainFeature (`?? {}`, an array takes the writes), so a
+//     key without MediaRead gets enforceTokenScope's 403 (infiniteViewer's InfiniteKeyScope), handed
+//     back `infinite-key-scope-envelope` so the app answers it; a key it admits gets the schema's 400, fb;
+//   - a primitive `json` keeps fb: the operator's 2026-12-01 decision answers it 400 where the app's
+//     applyDomainFeature answers 500 (DESIGN.md §6.3.1), on every Origin.
+//
+// A viewer infiniteViewer does not decide keeps its own hand-back. Not run on an allowed Origin, where
+// the envelope's 400 stands (the same decision's reading there: malformed_answer.go envelopeFallback).
+func (s *Server) originKeyEnvelope(ctx context.Context, r *http.Request, fb error) error {
+	if !envelopeJSONNullOrArray(r) {
+		return fb
+	}
+	_, _, err := s.infiniteViewer(ctx, r)
+	switch {
+	case err == nil:
+		return fb
+	case isKind(err, nodeanswer.InfiniteKeyScope):
+		return fallback.New("infinite-key-scope-envelope")
+	}
+	return err
+}
+
+// envelopeJSONNullOrArray reports whether r's `input` is an envelope whose `json` member is null or an
+// array (the `json-not-object` refusals that reach the app's enforceTokenScope); false for any other
+// `json` (a primitive) or input.
+func envelopeJSONNullOrArray(r *http.Request) bool {
+	var env map[string]json.RawMessage
+	if json.Unmarshal([]byte(r.URL.Query().Get("input")), &env) != nil {
+		return false
+	}
+	body := bytes.TrimSpace(env["json"])
+	return string(body) == "null" || bytes.HasPrefix(body, []byte("["))
+}
 
 // infiniteCredentialPaths reports whether image.getInfinite's other paths decide a key with
 // infiniteViewer too: FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS, which needs

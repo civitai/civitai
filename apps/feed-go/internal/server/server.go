@@ -606,7 +606,8 @@ type Server struct {
 	// InfiniteServeCredentialPaths is FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS (default off; inert without
 	// InfiniteServeCredential): image.getInfinite's paths that read the key outside infiniteViewer decide
 	// it with infiniteViewer too (infiniteCredentialPaths): the refused-Origin path (bearerOrigin) and the
-	// no-input and sort answers (viewerAheadOfInput). Off, a scoped key on the refused-Origin path is the
+	// no-input and sort answers (viewerAheadOfInput); a malformed envelope on the refused-Origin path whose
+	// status the app decides otherwise is handed back (originKeyEnvelope). Off, a scoped key on the refused-Origin path is the
 	// `bearer-scoped-key` hand-back with the safe detail `origin`.
 	InfiniteServeCredentialPaths bool
 	// SearchServeCredential is FEED_GO_SEARCH_SERVE_CREDENTIAL (default off): a public `/api/search/*`
@@ -1715,7 +1716,7 @@ func (s *Server) bearerOrigin(endpoint string, fn func(context.Context, *http.Re
 		if err != nil {
 			if _, scoped := auth.ScopedKeyOf(err); scoped && endpoint == EndpointInfinite {
 				if s.infiniteCredentialPaths() {
-					return fn(auth.WithResolved(ctx, nil, err), r)
+					return fn(withRefusedOriginKey(auth.WithResolved(ctx, nil, err)), r)
 				}
 				return nil, fallback.Safef("bearer-scoped-key", "%s", "origin")
 			}
