@@ -71,7 +71,7 @@ export async function syncOnDemandRunStrategies(db: Db, since: Date) {
             WHERE "modelVersionId" = t."modelVersionId" AND "partnerId" = t."partnerId"
           )
         )
-        -- On-demand or not: rows written before the upsert skipped non-commercial bases remain.
+        -- Not limited to on-demand partners.
         OR (NOT p.personal AND ${onNonCommercialBase})
       )
   `;
