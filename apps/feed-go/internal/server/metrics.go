@@ -759,7 +759,7 @@ var computeFallbackReasons = []string{"deadline", "canceled", "panic"}
 // (originKeyEnvelope, FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS): seeded so the switch's first such
 // hand-back is an increase from 0.
 var keyStateFallbackReasons = map[string][]string{
-	EndpointInfinite: {"infinite-key-envelope-primitive", "infinite-key-scope-envelope"},
+	EndpointInfinite: {"infinite-key-scope-envelope"},
 }
 
 // RequestFallbackReasons is, per public route, every fallback reason the request alone decides (its

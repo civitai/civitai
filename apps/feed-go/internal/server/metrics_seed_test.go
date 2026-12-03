@@ -198,7 +198,7 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	// shadow endpoint x (deadline, canceled, panic); each probe endpoint x the same three; and the
 	// request-determined serve series (TestRequestFallbackReasonsAreSeeded); and the key-state serve
 	// series (TestKeyStateFallbackReasonsAreSeeded).
-	const want = 7*5 + 8*3 + 4*3 + 235 + 2
+	const want = 7*5 + 8*3 + 4*3 + 235 + 1
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
@@ -386,7 +386,7 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 // wantKeyStateFallbackReasons is keyStateFallbackReasons as a literal: the hand-back reasons an API
 // key's scope decides (key state, not the request alone), seeded for mode serve on their route only.
 var wantKeyStateFallbackReasons = map[string][]string{
-	EndpointInfinite: {"infinite-key-envelope-primitive", "infinite-key-scope-envelope"},
+	EndpointInfinite: {"infinite-key-scope-envelope"},
 }
 
 // The key-state reasons exist at 0 for mode serve on their own route only, are emitted by the code,

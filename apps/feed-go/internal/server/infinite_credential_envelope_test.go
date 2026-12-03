@@ -20,16 +20,14 @@ import (
 //   - a `json` of null or an array passes applyDomainFeature, so a key without MediaRead gets
 //     enforceTokenScope's 403, not the schema's 400: handed back `infinite-key-scope-envelope`, never
 //     answered here; a key with MediaRead (or TokenScope.Full) reaches the schema's 400, answered;
-//   - a primitive `json` is applyDomainFeature's 500 where the domain caps the levels (its write to a
-//     primitive throws), and enforceTokenScope's 403 or the schema's 400 where it does not: no single
-//     status, so handed back `infinite-key-envelope-primitive` for every scoped key.
+//   - a primitive `json` keeps the envelope's 400 (operator decision 2026-12-01: answered 400 where the
+//     app's applyDomainFeature answers 500), as on an allowed Origin.
 //
 // With the paths switch off the refused-Origin path is the `bearer-scoped-key` hand-back, as before; an
 // allowed Origin and a full-scope personal key keep the envelope's 400 (operator decision 2026-12-01).
 func TestInfiniteCredentialPathsEnvelope(t *testing.T) {
 	envelope := pathsWant{status: 400, body: trpcErrorBody(envelopeMessage, -32600, "BAD_REQUEST", 400, ProcedureInfinite)}
 	keyScope := pathsWant{status: 418, reason: "infinite-key-scope-envelope"}
-	primitive := pathsWant{status: 418, reason: "infinite-key-envelope-primitive"}
 	scoped := pathsWant{status: 418, reason: "bearer-scoped-key"}
 	const foreign, site = "https://elsewhere.example", "https://site.example"
 	for _, c := range []struct {
@@ -44,9 +42,9 @@ func TestInfiniteCredentialPathsEnvelope(t *testing.T) {
 		{"json null, MediaRead", `{"json":null}`, foreign, "k-media-read", envelope, scoped},
 		{"json array, System key holding Full", `{"json":[1]}`, foreign, "k-system-full", envelope, scoped},
 		{"json null, moderator with MediaRead", `{"json":null}`, foreign, "k-mod-media", envelope, scoped},
-		{"json a number, MediaRead", `{"json":5}`, foreign, "k-media-read", primitive, scoped},
-		{"json a string, ModelsRead", `{"json":"x"}`, foreign, "k-models-read", primitive, scoped},
-		{"json a boolean, no Origin, ReadOnly preset", `{"json":true}`, "", "k-read-only", primitive, scoped},
+		{"json a number, MediaRead", `{"json":5}`, foreign, "k-media-read", envelope, scoped},
+		{"json a string, ModelsRead", `{"json":"x"}`, foreign, "k-models-read", envelope, scoped},
+		{"json a boolean, no Origin, ReadOnly preset", `{"json":true}`, "", "k-read-only", envelope, scoped},
 		// Unchanged by the switch.
 		{"json null, full-scope personal key", `{"json":null}`, foreign, "k-full-user", envelope, envelope},
 		{"json a number, full-scope personal key", `{"json":5}`, foreign, "k-full-user", envelope, envelope},
@@ -83,7 +81,7 @@ func TestInfiniteCredentialPathsEnvelope(t *testing.T) {
 // X-Feed-Go-No-Handback grants nothing here: the key-scope shape is still not answered (the
 // hand-back-off 503, never computed, never proxied).
 func TestInfiniteCredentialPathsEnvelopeNoHandback(t *testing.T) {
-	for _, input := range []string{`{"json":null}`, `{"json":5}`} {
+	for _, input := range []string{`{"json":null}`, `{"json":[1]}`} {
 		reg := prometheus.NewRegistry()
 		up := &proxyRecorder{}
 		s, got := pathsServer(t, reg, true, true, up)
