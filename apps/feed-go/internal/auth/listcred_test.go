@@ -9,6 +9,46 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 )
 
+// ListHeaderBearer is readRequestBearerToken's header arm (src/server/auth/request-bearer-token.ts):
+// `if (req.headers.authorization) return req.headers.authorization.split(' ')[1]`, which resolveSession
+// takes as the bearer (and then never reads a cookie) exactly when it is a non-empty string. The empty
+// header falls through to the `?token=`, which may be the webhook token (no bearer: the cookies are
+// read), so it is false whatever the query holds.
+func TestListHeaderBearer(t *testing.T) {
+	cases := []struct {
+		name   string
+		target string
+		lines  []string
+		want   bool
+	}{
+		{"Bearer and a key", "/api/v1/models", []string{"Bearer k-read"}, true},
+		{"another scheme and a token part", "/api/v1/models", []string{"Basic eDp5"}, true},
+		{"a lowercase scheme", "/api/v1/models", []string{"bearer k-read"}, true},
+		{"a token part, then more parts", "/api/v1/models", []string{"Bearer k-read extra"}, true},
+		{"a header token beside a ?token=", "/api/v1/models?token=other", []string{"Bearer k-read"}, true},
+		{"a malformed token part is still a token", "/api/v1/models", []string{"Bearer k-r\xe9ad"}, true},
+		{"no header", "/api/v1/models", nil, false},
+		{"no header, a ?token=", "/api/v1/models?token=k-read", nil, false},
+		{"an empty header, a ?token=", "/api/v1/models?token=k-read", []string{""}, false},
+		{"the scheme alone", "/api/v1/models", []string{"Bearer"}, false},
+		{"the scheme and a space", "/api/v1/models", []string{"Bearer "}, false},
+		{"two spaces before the key", "/api/v1/models", []string{"Bearer  k-read"}, false},
+		{"a tab, not a space", "/api/v1/models", []string{"Bearer\tk-read"}, false},
+		{"two header lines", "/api/v1/models", []string{"Bearer k-read", "Bearer k-full"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := restRequest(tc.target)
+			for _, v := range tc.lines {
+				req.Header.Add("Authorization", v)
+			}
+			if got := ListHeaderBearer(req); got != tc.want {
+				t.Fatalf("ListHeaderBearer = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // ListCredential is MixedAuthEndpoint's reading of a `GET /api/v1/models` credential
 // (readRequestBearerToken, then getSessionFromBearerToken) followed by searchViewer: nil (the
 // signed-out body) for every key the principal cache holds with no write due that is not a full-scope
