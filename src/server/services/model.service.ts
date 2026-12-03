@@ -874,8 +874,8 @@ export const getModelsRaw = async ({
   }
   if (disableMinor) {
     AND.push(
-      userId
-        ? Prisma.sql`(${pSql}."minor" = false OR mm."userId" = ${userId})`
+      moderationOwnerId
+        ? Prisma.sql`(${pSql}."minor" = false OR mm."userId" = ${moderationOwnerId})`
         : Prisma.sql`${pSql}."minor" = false`
     );
   }

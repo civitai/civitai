@@ -30,7 +30,7 @@ const (
 type RawInput struct {
 	// ViewerID is the list's signed-in viewer (ListViewer.ID), 0 when signed out.
 	ViewerID int
-	// NoOwnerView drops the viewer from the taken-down and POI clauses (getModelsRaw's
+	// NoOwnerView drops the viewer from the taken-down, POI and minor clauses (getModelsRaw's
 	// moderationOwnerId with `ownerView` false): ListViewer.NoOwnerView.
 	NoOwnerView bool
 	Take        int // 0 = undefined (the query then reads 100 + 1)
@@ -391,9 +391,9 @@ func RawQuery(in *RawInput) (string, []any, error) {
 		and = append(and, sqlRaw("("+pAlias+`."poi" = false OR mm."userId" = `).arg(owner).raw(")"))
 	}
 	if in.DisableMinor {
-		// `userId ? (minor = false OR mm."userId" = userId) : minor = false`.
-		if in.ViewerID != 0 {
-			and = append(and, sqlRaw("("+pAlias+`."minor" = false OR mm."userId" = `).arg(in.ViewerID).raw(")"))
+		// `moderationOwnerId ? (minor = false OR mm."userId" = moderationOwnerId) : minor = false`.
+		if owner != nil {
+			and = append(and, sqlRaw("("+pAlias+`."minor" = false OR mm."userId" = `).arg(owner).raw(")"))
 		} else {
 			and = append(and, sqlRaw(pAlias+`."minor" = false`))
 		}

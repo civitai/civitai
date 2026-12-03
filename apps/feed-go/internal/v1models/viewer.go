@@ -37,7 +37,7 @@ type ListViewer struct {
 	FilePreferences map[string]string
 	// NoOwnerView is set for a scoped key's own list (the route's `ownerView` false,
 	// isSessionOrFullUserKey): the user lists as the viewer, but not as the owner of their POI and
-	// taken-down models (getModelsRaw's moderationOwnerId).
+	// taken-down models, nor of their minor-flagged ones (getModelsRaw's moderationOwnerId).
 	NoOwnerView bool
 }
 
