@@ -177,11 +177,14 @@ async function checkStageRateLimit(
     count = Infinity;
   }
   if (count <= limit.max) return;
+  // An unreadable counter refuses without meta: it says nothing about the caller's quota.
+  if (!Number.isFinite(count))
+    throw new PostIntentRefusal('rate-limited', 'Too many shares right now. Try again later.');
   const retryAfterSeconds = ttl > 0 ? ttl : limit.windowSeconds;
   const meta = id
     ? usageLimitMeta(id, retryAfterSeconds, {
         limit: limit.max,
-        used: Number.isFinite(count) ? count - 1 : limit.max,
+        used: count - 1,
         windowSeconds: limit.windowSeconds,
       })
     : rateLimitMetaFor(retryAfterSeconds);

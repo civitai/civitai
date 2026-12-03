@@ -114,7 +114,7 @@ export function throwRollingUsageLimited(
   const { window } = getUsageLimitDef(id);
   if (window.type !== 'rolling') throw new Error(`${id} is not a rolling-window limit`);
   const freesAt = (oldestAt?.getTime() ?? Date.now()) + window.seconds * 1000;
-  throwUsageLimited(id, rateLimitMetaUntil(freesAt).retryAfterSeconds, message, {
+  throwUsageLimited(id, (freesAt - Date.now()) / 1000, message, {
     limit,
     used,
     windowSeconds: window.seconds,

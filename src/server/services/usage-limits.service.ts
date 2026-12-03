@@ -114,16 +114,20 @@ export async function getUsageLimits({
       });
     })
   );
-  const fromBuckets = byBucket.flatMap((result, i) => {
-    if (result.status === 'fulfilled') return result.value;
+  const failed = byBucket.flatMap((result, i) =>
+    result.status === 'rejected' ? [{ bucket: USAGE_LIMIT_BUCKETS[i].sharedKey, result }] : []
+  );
+  if (failed.length)
     logToAxiom({
       type: 'error',
       name: 'usage-limits-row-read-failed',
-      bucket: USAGE_LIMIT_BUCKETS[i].sharedKey,
-      message: (result.reason as Error)?.message,
+      buckets: failed.length,
+      bucket: failed[0].bucket,
+      message: (failed[0].result.reason as Error)?.message,
     });
-    return [];
-  });
+  const fromBuckets = byBucket.flatMap((result) =>
+    result.status === 'fulfilled' ? result.value : []
+  );
   const counted = await countedLimits(user, req, wanted);
   const order = (row: UsageLimit) => usageLimitDefs.findIndex((def) => def.id === row.id);
   const limits = [...fromBuckets, ...counted].sort((a, b) => order(a) - order(b));

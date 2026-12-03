@@ -111,9 +111,6 @@ const recentUserChallenges = (userId: number) => ({
   source: ChallengeSource.User,
   createdAt: { gt: new Date(Date.now() - 24 * 60 * 60 * 1000) },
 });
-function countRecentUserChallenges(userId: number): Promise<number> {
-  return dbRead.challenge.count({ where: recentUserChallenges(userId) });
-}
 
 export type ChallengeCreateLimits = {
   dailyLimit: number;
@@ -198,7 +195,7 @@ export async function assertUnderDailyCreateLimit(
 ): Promise<{ limit: number; recentCount: number }> {
   const [{ limit }, recentCount] = await Promise.all([
     resolveUsageLimit('challenges.daily', undefined),
-    countRecentUserChallenges(userId),
+    dbRead.challenge.count({ where: recentUserChallenges(userId) }),
   ]);
 
   if (recentCount >= limit) {
@@ -256,7 +253,7 @@ export async function getUserChallengeCreateEligibility(
 ): Promise<ChallengeCreateEligibility> {
   const [standing, recentCount, activeCount, subscription] = await Promise.all([
     getUserChallengeStanding(userId),
-    countRecentUserChallenges(userId),
+    dbRead.challenge.count({ where: recentUserChallenges(userId) }),
     countActiveUserChallenges(userId),
     getHighestTierSubscription(userId),
   ]);

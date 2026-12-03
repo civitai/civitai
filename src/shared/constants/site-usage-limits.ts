@@ -34,7 +34,8 @@ export const siteUsageLimitDefs = [
     window: rolling(DAY),
     base: 2,
     ...listed('user:requestEmailChange'),
-    message: 'You can only request 2 email changes per day. Please try again tomorrow.',
+    message: ({ limit }) =>
+      `You can only request ${limit} email changes per day. Please try again tomorrow.`,
   },
   {
     id: 'account.verification-emails',
@@ -44,7 +45,8 @@ export const siteUsageLimitDefs = [
     window: rolling(HOUR),
     base: 3,
     ...listed('user:resendEmailVerification'),
-    message: 'You can only request 3 verification emails per hour. Please try again later.',
+    message: ({ limit }) =>
+      `You can only request ${limit} verification emails per hour. Please try again later.`,
   },
   {
     id: 'account.onboarding-profile',
@@ -434,7 +436,7 @@ export const siteUsageLimitDefs = [
     label: 'Service deal attachments per hour',
     window: rolling(HOUR),
     base: 30,
-    ...listed('creatorServiceDealFile:requestUpload'),
+    ...listed('creatorServiceDealFile:requestAttachment'),
   },
   {
     id: 'service-deals.attachments-daily',
@@ -443,7 +445,7 @@ export const siteUsageLimitDefs = [
     label: 'Service deal attachments per day',
     window: rolling(DAY),
     base: 100,
-    ...listed('creatorServiceDealFile:requestUpload'),
+    ...listed('creatorServiceDealFile:requestAttachment'),
   },
   {
     id: 'service-deals.prompt-expansions',
