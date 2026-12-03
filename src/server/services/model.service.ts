@@ -46,6 +46,7 @@ import {
   constants,
   FEATURED_MODEL_COLLECTION_ID,
   MODELS_SEARCH_INDEX,
+  nonCommercialBaseModels,
   normalizeMergePermissions,
 } from '~/server/common/constants';
 import {
@@ -1059,11 +1060,21 @@ export const getModelsRaw = async ({
 
   // Filter by model permissions
   if (allowCommercialUse && allowCommercialUse.length > 0) {
+    // getEffectiveCommercialUse: a model whose latest published version is on a non-commercial base
+    // allows [None] whatever it stores. Keep in sync with feed-go modelfeed/query.go and v1models/raw.go.
+    const stored = Prisma.sql`m."allowCommercialUse" && ARRAY[${Prisma.join(
+      allowCommercialUse,
+      ','
+    )}]::"CommercialUse"[]`;
+    const nonCommercialBase = Prisma.sql`COALESCE((
+        SELECT lv."baseModel" FROM "ModelVersion" lv
+        WHERE lv."modelId" = m.id AND lv.status = 'Published'::"ModelStatus"
+        ORDER BY lv.index LIMIT 1
+      ) = ANY(ARRAY[${Prisma.join(nonCommercialBaseModels, ',')}]::text[]), false)`;
     AND.push(
-      Prisma.sql`m."allowCommercialUse" && ARRAY[${Prisma.join(
-        allowCommercialUse,
-        ','
-      )}]::"CommercialUse"[]`
+      allowCommercialUse.includes('None')
+        ? Prisma.sql`(${nonCommercialBase} OR ${stored})`
+        : Prisma.sql`(NOT ${nonCommercialBase} AND ${stored})`
     );
   }
 
