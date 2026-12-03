@@ -1,14 +1,29 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PGlite } from '@electric-sql/pglite';
+import { Prisma } from '@prisma/client';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
 /**
  * Saving a showcase pick is the trust boundary: the hat id comes from the client. A hat the caller
- * does not hold, or one of another event, must be refused before anything is written.
+ * does not hold, or one of another event, must be refused before anything is written. The ownership
+ * SQL runs for real against PGlite; each refused cosmetic sits beside a held control.
  */
 
-const { engine, settings, sync, showcase, creator } = vi.hoisted(() => ({
+vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
+
+const { engine, settings, store, sync, showcase, creator } = vi.hoisted(() => ({
   engine: { getReadableScoredEvent: vi.fn(), assertPlayable: vi.fn(), assertReadable: vi.fn() },
-  settings: { patchUserSettings: vi.fn(), getUserSettings: vi.fn(async () => ({})) },
+  store: { settings: {} as Record<string, unknown> },
+  settings: {
+    // The merge a real settings write does, kept in the test's store.
+    patchUserSettings: vi.fn(
+      async (_id: number, p: { mergeInto: Record<string, Record<string, unknown>> }) => {
+        for (const [k, v] of Object.entries(p.mergeInto))
+          store.settings[k] = { ...(store.settings[k] as object), ...v };
+      }
+    ),
+    getUserSettings: vi.fn(async () => store.settings),
+  },
   sync: {
     syncRosterMembersWith: vi.fn(),
     rosterEvents: vi.fn(),
@@ -56,9 +71,55 @@ const { getMyShowcaseHat, getMyShowcaseHatArt, setShowcaseHat } = await import(
 
 const user = { id: 5 };
 const event = 'birthday2026';
+const ORNAMENT_EVENT = 'treefarm2026';
+
+// id -> [type, event, ornament]
+const COSMETICS: Record<number, [string, string, boolean | null]> = {
+  3: ['ContentDecoration', 'birthday2026', false], // held hat
+  10: ['Sticker', ORNAMENT_EVENT, true], // held ornament
+  11: ['Sticker', ORNAMENT_EVENT, false], // held, not an ornament
+  12: ['Sticker', ORNAMENT_EVENT, null], // held, no ornament flag
+  13: ['Sticker', 'other2026', true], // held ornament of another event
+  14: ['ContentDecoration', ORNAMENT_EVENT, true], // held hat of the ornament event
+  15: ['Sticker', ORNAMENT_EVENT, true], // an ornament nobody holds
+  16: ['ContentDecoration', 'other2026', false], // held hat of another event
+};
+const HELD = [3, 10, 11, 12, 13, 14, 16];
+let db: PGlite;
+
+beforeAll(async () => {
+  db = new PGlite();
+  await db.exec(`
+    CREATE TYPE "CosmeticType" AS ENUM ('Sticker', 'ContentDecoration', 'Badge');
+    CREATE TABLE "Cosmetic" (id int PRIMARY KEY, type "CosmeticType" NOT NULL, data jsonb);
+    CREATE TABLE "UserCosmetic" ("userId" int NOT NULL, "cosmeticId" int NOT NULL);
+  `);
+  for (const [id, [type, ev, ornament]] of Object.entries(COSMETICS)) {
+    const data = JSON.stringify({ event: ev, ...(ornament === null ? {} : { ornament }) });
+    await db.query(`INSERT INTO "Cosmetic" VALUES ($1, $2, $3)`, [Number(id), type, data]);
+  }
+  for (const id of HELD)
+    await db.query(`INSERT INTO "UserCosmetic" VALUES ($1, $2)`, [user.id, id]);
+  const INT4_OID = 23;
+  dbMock.dbWrite.$queryRaw.mockImplementation((async (
+    strings: TemplateStringsArray | Prisma.Sql,
+    ...values: unknown[]
+  ) => {
+    const sql = Array.isArray(strings)
+      ? Prisma.sql(strings as TemplateStringsArray, ...values)
+      : (strings as Prisma.Sql);
+    const paramTypes = sql.values.map((v) => (Number.isInteger(v) ? INT4_OID : 0));
+    return (await db.query(sql.text, sql.values, { paramTypes })).rows;
+  }) as never);
+});
+
+afterAll(async () => {
+  await db.close();
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
+  store.settings = {};
   engine.getReadableScoredEvent.mockResolvedValue({ name: event });
 });
 
@@ -70,16 +131,16 @@ it('still refuses an event with no showcase at all', async () => {
 
 describe('setShowcaseHat', () => {
   it("refuses a hat the caller doesn't hold, and writes nothing", async () => {
-    dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([] as never);
-    await expect(setShowcaseHat({ event, cosmeticId: 3, user })).rejects.toThrow(
-      "You don't have that hat"
-    );
+    for (const cosmeticId of [10, 14, 15, 16]) {
+      await expect(setShowcaseHat({ event, cosmeticId, user })).rejects.toThrow(
+        "You don't have that hat"
+      );
+    }
     expect(settings.patchUserSettings).not.toHaveBeenCalled();
     expect(showcase.refreshShowcaseHats).not.toHaveBeenCalled();
   });
 
   it('saves a held hat, then refreshes every surface that shows it', async () => {
-    dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([{ ok: 1 }] as never);
     await setShowcaseHat({ event, cosmeticId: 3, user });
     expect(settings.patchUserSettings).toHaveBeenCalledWith(5, {
       mergeInto: { eventShowcaseHat: { [event]: 3 } },
@@ -157,5 +218,83 @@ describe('getMyShowcaseHat', () => {
   it('reports a pick as on', async () => {
     settings.getUserSettings.mockResolvedValueOnce({ eventShowcaseHat: { [event]: 3 } } as never);
     expect(await getMyShowcaseHat({ event, user })).toEqual({ pick: 3, showing: 3, off: false });
+  });
+});
+
+describe('the ornament event', () => {
+  it('saves a held ornament and reads it back', async () => {
+    const res = await setShowcaseHat({ event: ORNAMENT_EVENT, cosmeticId: 10, user });
+    expect(res).toEqual({ pick: 10, showing: 10, off: false });
+    expect(store.settings).toEqual({ eventShowcaseHat: { [ORNAMENT_EVENT]: 10 } });
+  });
+
+  it.each([
+    [11, 'a held sticker with ornament: false'],
+    [12, 'a held sticker with no ornament flag'],
+    [13, 'a held ornament of another event'],
+    [14, 'a held decoration of this event'],
+    [15, 'an ornament the caller does not hold'],
+    [3, 'a held hat of another event'],
+  ])('refuses %i (%s) and writes nothing', async (cosmeticId) => {
+    await expect(setShowcaseHat({ event: ORNAMENT_EVENT, cosmeticId, user })).rejects.toThrow(
+      "You don't have that ornament"
+    );
+    expect(store.settings).toEqual({});
+  });
+
+  it('leaves every avatar surface alone', async () => {
+    await setShowcaseHat({ event: ORNAMENT_EVENT, cosmeticId: 10, user });
+    expect(showcase.refreshShowcaseHats).not.toHaveBeenCalled();
+    expect(creator.bustUserCreator).not.toHaveBeenCalled();
+    expect(sync.syncEventRosterMember).not.toHaveBeenCalled();
+  });
+
+  it('turns the showcase off without an ownership read', async () => {
+    dbMock.dbWrite.$queryRaw.mockClear();
+    const res = await setShowcaseHat({ event: ORNAMENT_EVENT, off: true, user });
+    expect(res).toEqual({ pick: null, showing: null, off: true });
+    expect(dbMock.dbWrite.$queryRaw).not.toHaveBeenCalled();
+    expect(sync.syncEventRosterMember).not.toHaveBeenCalled();
+  });
+
+  it('reads a stored pick of a held ornament', async () => {
+    store.settings = { eventShowcaseHat: { [ORNAMENT_EVENT]: 10 } };
+    expect(await getMyShowcaseHat({ event: ORNAMENT_EVENT, user })).toEqual({
+      pick: 10,
+      showing: 10,
+      off: false,
+    });
+  });
+
+  it('does not show a stored pick the caller no longer holds', async () => {
+    store.settings = { eventShowcaseHat: { [ORNAMENT_EVENT]: 15 } };
+    expect(await getMyShowcaseHat({ event: ORNAMENT_EVENT, user })).toEqual({
+      pick: null,
+      showing: null,
+      off: false,
+    });
+  });
+
+  it('reads an off setting as off with no pick', async () => {
+    store.settings = { eventShowcaseHat: { [ORNAMENT_EVENT]: 'off' } };
+    expect(await getMyShowcaseHat({ event: ORNAMENT_EVENT, user })).toEqual({
+      pick: null,
+      showing: null,
+      off: true,
+    });
+  });
+
+  it('is null with nothing stored', async () => {
+    expect(await getMyShowcaseHat({ event: ORNAMENT_EVENT, user })).toEqual({
+      pick: null,
+      showing: null,
+      off: false,
+    });
+  });
+
+  it('is refused when the event is not readable for the caller', async () => {
+    engine.assertReadable.mockRejectedValueOnce(new Error('closed'));
+    await expect(getMyShowcaseHat({ event: ORNAMENT_EVENT, user })).rejects.toThrow();
+    expect(engine.assertReadable).toHaveBeenCalledWith(ORNAMENT_EVENT, user);
   });
 });

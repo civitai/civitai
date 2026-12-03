@@ -1082,6 +1082,23 @@ export async function setRosterOptIn({
   }
 }
 
+// Whether the caller holds this cosmetic as a pick of this event's showcase: an ornament of Tree Farm,
+// otherwise a content decoration of the event.
+async function ownsShowcaseCosmetic(userId: number, event: string, cosmeticId: number) {
+  const kind =
+    event === SHOWCASE_ORNAMENT_EVENT
+      ? Prisma.sql`c.type = 'Sticker'::"CosmeticType" AND ${ornamentCosmeticSql()}`
+      : Prisma.sql`c.type = 'ContentDecoration'::"CosmeticType" AND c.data ->> 'event' = ${event}`;
+  const rows = await dbWrite.$queryRaw<{ ok: number }[]>`
+    SELECT 1 AS ok
+    FROM "UserCosmetic" uc
+    JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
+    WHERE uc."userId" = ${userId} AND uc."cosmeticId" = ${cosmeticId} AND ${kind}
+    LIMIT 1
+  `;
+  return rows.length > 0;
+}
+
 // The caller's showcase pick and the hat their avatar shows, from the primary: read right after they
 // pick. `pick` is null when they never picked, cleared it or turned the hat off.
 export async function getMyShowcaseHat({
@@ -1093,7 +1110,10 @@ export async function getMyShowcaseHat({
       await eventEngine.assertReadable(event, user);
       const stored = (await getUserSettings(user.id))[SHOWCASE_SETTING]?.[event] ?? null;
       const off = stored === SHOWCASE_OFF;
-      return { pick: off ? null : stored, showing: off ? null : stored, off };
+      const pick = typeof stored === 'number' ? stored : null;
+      // A revoked ornament leaves its pick in settings; it only shows while still held.
+      const held = pick !== null && (await ownsShowcaseCosmetic(user.id, event, pick));
+      return { pick: held ? pick : null, showing: held ? pick : null, off };
     }
     const scored = await eventEngine.getReadableScoredEvent(event, user);
     const [settings, resolved] = await Promise.all([
@@ -1133,17 +1153,8 @@ export async function setShowcaseHat({
       throw throwBadRequestError('This event has no showcase hat');
     await eventEngine.assertPlayable(event, user);
     if (typeof cosmeticId === 'number') {
-      const kind = isOrnament
-        ? Prisma.sql`c.type = 'Sticker'::"CosmeticType" AND ${ornamentCosmeticSql()}`
-        : Prisma.sql`c.type = 'ContentDecoration'::"CosmeticType" AND c.data ->> 'event' = ${event}`;
-      const owned = await dbWrite.$queryRaw<{ ok: number }[]>`
-        SELECT 1 AS ok
-        FROM "UserCosmetic" uc
-        JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
-        WHERE uc."userId" = ${user.id} AND uc."cosmeticId" = ${cosmeticId} AND ${kind}
-        LIMIT 1
-      `;
-      if (!owned.length)
+      const owned = await ownsShowcaseCosmetic(user.id, event, cosmeticId);
+      if (!owned)
         throw throwBadRequestError(`You don't have that ${isOrnament ? 'ornament' : 'hat'}`);
     }
     await patchUserSettings(user.id, {
