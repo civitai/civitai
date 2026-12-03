@@ -3,8 +3,9 @@
 // set, with a fallback rule that runs the smoke set alone and defers the rest to the main batch.
 //
 // The full unit suite does not run on a pull request (lint.yml, the `unit` job): it is verified in
-// batches on `main` (unit-batched.yml), and on a PR only with the `full-ci` label. This job is what
-// a PR without the label gets instead, so a break in the code it touched usually shows on the PR
+// batches on `main` (unit-batched.yml), and for a PR only as the one dispatched run each add of the
+// `full-ci` label starts. This job is what every ready PR run gets instead, labelled or not, so a
+// break in the code it touched usually shows on the PR
 // rather than an hour or two after merge. It is a FAST signal, never the verdict: the batch still
 // runs every file on `main`, and a PR this job deferred is covered there and nowhere earlier.
 //
@@ -243,7 +244,7 @@ export function summaryLines(plan, smokeCount) {
       `**Deferred to batch.** Ran the smoke set only (${smokeCount} files): ${plan.reason}.`,
       '',
       'The full unit suite verifies this change on `main` in the next batch run. For a verdict' +
-        ' before merging, add the `full-ci` label.'
+        ' before merging, add the `full-ci` label: it runs the full suite once, on this branch head.'
     );
   } else {
     lines.push(
