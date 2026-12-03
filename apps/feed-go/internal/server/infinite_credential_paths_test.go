@@ -171,17 +171,19 @@ func TestInfiniteCredentialPathsOrigin(t *testing.T) {
 				{"credential off", false, true, c.credOff},
 			} {
 				name := c.name + " / origin " + origin + " / " + sw.label
-				reg := prometheus.NewRegistry()
-				up := &proxyRecorder{}
-				s, got := pathsServer(t, reg, sw.cred, sw.paths, up)
-				headers := map[string]string{"Authorization": c.auth}
-				if origin != "" {
-					headers["Origin"] = origin
-				}
-				r := methodRequest(http.MethodGet, infiniteTarget(`{"json":{"limit":10}}`), nil, headers)
-				w := httptest.NewRecorder()
-				infiniteRoute.serve(s, w, r)
-				sw.want.check(t, name, reg, w, up, got)
+				t.Run(name, func(t *testing.T) {
+					reg := prometheus.NewRegistry()
+					up := &proxyRecorder{}
+					s, got := pathsServer(t, reg, sw.cred, sw.paths, up)
+					headers := map[string]string{"Authorization": c.auth}
+					if origin != "" {
+						headers["Origin"] = origin
+					}
+					r := methodRequest(http.MethodGet, infiniteTarget(`{"json":{"limit":10}}`), nil, headers)
+					w := httptest.NewRecorder()
+					infiniteRoute.serve(s, w, r)
+					sw.want.check(t, name, reg, w, up, got)
+				})
 			}
 		}
 	}
@@ -218,13 +220,16 @@ func TestInfiniteCredentialPathsNoInputAndSort(t *testing.T) {
 			if paths {
 				want = c.on
 			}
-			reg := prometheus.NewRegistry()
-			up := &proxyRecorder{}
-			s, got := pathsServer(t, reg, true, paths, up)
-			r := methodRequest(http.MethodGet, infiniteTarget(c.input), nil, map[string]string{"Origin": c.origin, "Authorization": "Bearer " + c.key})
-			w := httptest.NewRecorder()
-			infiniteRoute.serve(s, w, r)
-			want.check(t, c.name+" / paths "+map[bool]string{true: "on", false: "off"}[paths], reg, w, up, got)
+			name := c.name + " / paths " + map[bool]string{true: "on", false: "off"}[paths]
+			t.Run(name, func(t *testing.T) {
+				reg := prometheus.NewRegistry()
+				up := &proxyRecorder{}
+				s, got := pathsServer(t, reg, true, paths, up)
+				r := methodRequest(http.MethodGet, infiniteTarget(c.input), nil, map[string]string{"Origin": c.origin, "Authorization": "Bearer " + c.key})
+				w := httptest.NewRecorder()
+				infiniteRoute.serve(s, w, r)
+				want.check(t, name, reg, w, up, got)
+			})
 		}
 	}
 }
@@ -309,14 +314,16 @@ func TestInfiniteCredentialPathsNoHandback(t *testing.T) {
 		{"paths on, banned user's key", "k-banned-models", true, pathsWant{status: 401, body: infiniteOriginBody}},
 		{"paths on, MediaRead", "k-media-read", true, pathsWant{status: 200, keyUser: key42}},
 	} {
-		reg := prometheus.NewRegistry()
-		up := &proxyRecorder{}
-		s, got := pathsServer(t, reg, true, c.paths, up)
-		r := methodRequest(http.MethodGet, infiniteTarget(`{"json":{"limit":10}}`), nil, map[string]string{
-			"Origin": "https://elsewhere.example", "Authorization": "Bearer " + c.key, NoHandbackHeader: "1",
+		t.Run(c.name, func(t *testing.T) {
+			reg := prometheus.NewRegistry()
+			up := &proxyRecorder{}
+			s, got := pathsServer(t, reg, true, c.paths, up)
+			r := methodRequest(http.MethodGet, infiniteTarget(`{"json":{"limit":10}}`), nil, map[string]string{
+				"Origin": "https://elsewhere.example", "Authorization": "Bearer " + c.key, NoHandbackHeader: "1",
+			})
+			w := httptest.NewRecorder()
+			infiniteRoute.serve(s, w, r)
+			c.want.check(t, c.name, reg, w, up, got)
 		})
-		w := httptest.NewRecorder()
-		infiniteRoute.serve(s, w, r)
-		c.want.check(t, c.name, reg, w, up, got)
 	}
 }
