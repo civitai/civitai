@@ -2485,6 +2485,47 @@ describe('per-image repeats', () => {
     ]);
   });
 
+  it("stages a repeat under its blob's extension, not the file name's", async () => {
+    submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-jpeg-rep' } });
+    await submitTraining(client, {
+      ...baseRun(),
+      items: [
+        {
+          air: 'urn:air:other:other:orchestrator:blob@K.jpg',
+          caption: '',
+          repeats: 2,
+          ext: 'jpeg',
+        },
+      ],
+    });
+    expect(wireItems().map((i: { path?: string }) => i.path)).toEqual([
+      'repeat_0001_1.jpg',
+      'repeat_0001_2.jpg',
+    ]);
+  });
+
+  it('refuses a file type the orchestrator would refuse, before spending Buzz', async () => {
+    const calls = submitWorkflow.mock.calls.length;
+    const blob = (name: string) => `urn:air:other:other:orchestrator:blob@${name}`;
+    await expect(
+      submitTrainingBatch(
+        client,
+        [
+          {
+            ...baseRun(),
+            items: [
+              { air: blob('a.gif'), caption: '' },
+              { air: blob('b.GIF'), caption: '' },
+              { air: blob('c.png'), caption: '' },
+            ],
+          },
+        ],
+        { checkText }
+      )
+    ).rejects.toThrow("2 files are .gif, which training can't use. Remove them to start.");
+    expect(submitWorkflow.mock.calls.length).toBe(calls);
+  });
+
   it.each([
     [
       'a client-sent path on a plain run',
@@ -2598,6 +2639,15 @@ describe('the size of one Start', () => {
     await expect(
       submitTrainingBatch(client, [{ ...baseRun(), items: repeated }], { checkText })
     ).rejects.toThrow(/at most 1,000 files, counting each repeat\. Remove 2 /);
+  });
+
+  it('counts a blob named twice once, as the submit sends it', async () => {
+    const run = { ...baseRun(), items: [...items(1000), ...items(1)] };
+    submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-dup-1000' } });
+    await submitTrainingBatch(client, [run], { checkText });
+    expect(
+      submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input.trainingData.items
+    ).toHaveLength(1000);
   });
 
   it('counts both images of an edit pair toward the orchestrator limit', async () => {

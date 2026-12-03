@@ -25,7 +25,7 @@
   import HelpTip, { TAP_TARGET } from '$lib/components/HelpTip.svelte';
   import { etaRangeLabel, trainingEtaRange } from '$lib/eta';
   import { backend, hostConfig, hostLink, portalProps } from '$lib/host';
-  import { datasetSizeProblem } from '$lib/submit-limits';
+  import { datasetSizeProblem, untrainableTypesProblem } from '$lib/submit-limits';
   import {
     AI_TOOLKIT_OPTION_FIELDS,
     parseAiToolkitOptions,
@@ -104,6 +104,7 @@
     imageCount,
     repeated,
     trainsPairs = false,
+    untrainableFiles = [],
     matureCount: scannedMature,
     matureRatings = [],
     readiness = { kind: 'off' },
@@ -134,6 +135,8 @@
     repeated?: { images: number; extra: number; max: number };
     /** An edit LoRA: `imageCount` counts before/after pairs, which the copy names as such. */
     trainsPairs?: boolean;
+    /** Dataset blobs of a file type the orchestrator refuses to train on. */
+    untrainableFiles?: string[];
     /** Trainable images whose upload scan rated them mature (R and up). */
     matureCount: number;
     /** `matureCount` by rating, when the upload scan's ratings account for it. */
@@ -175,6 +178,7 @@
   const sizeProblem = $derived(
     datasetSizeProblem(imageCount, { pairs: trainsPairs, repeats: !!repeated })
   );
+  const typeProblem = $derived(untrainableTypesProblem(untrainableFiles));
 
   // Green (membership) Buzz can't pay for NSFW training, so spending it requires an explicit attestation.
   let attestSfw = $state(false);
@@ -584,6 +588,7 @@
       trainingDisabled ||
       !!blockedMessage ||
       !!sizeProblem ||
+      !!typeProblem ||
       total == null ||
       (needsAttestation && !attestSfw) ||
       !!imagesProblem ||
@@ -1238,6 +1243,13 @@
       <p class="mt-2 text-center font-mono text-xs text-buzz">{blockedMessage}</p>
     {:else if sizeProblem}
       <p class="mt-2 text-center font-mono text-xs text-buzz">{sizeProblem}</p>
+    {:else if typeProblem}
+      <div class="mt-2 flex flex-col items-center gap-2">
+        <p class="text-center font-mono text-xs text-buzz">{typeProblem}</p>
+        <Button variant="outline" size="sm" onclick={() => onRemoveFiles(untrainableFiles)}>
+          Remove {untrainableFiles.length === 1 ? 'it' : 'them'}
+        </Button>
+      </div>
     {:else if readinessNote}
       <div class="mt-2 flex flex-col items-center gap-2">
         <p class="text-center font-mono text-xs text-dark-2">{readinessNote}</p>

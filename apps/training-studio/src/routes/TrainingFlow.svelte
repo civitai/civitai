@@ -4,6 +4,7 @@
   import { backend, hostConfig, navigate } from '$lib/host';
   import { higherNsfwRating, isMatureNsfwLevel, ratingBreakdown } from '$lib/nsfw-rating';
   import { submitNotice } from '$lib/submit-notice.svelte';
+  import { untrainableBlobs } from '$lib/submit-limits';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import SelectStep from './SelectStep.svelte';
   import SelectStepElements from './SelectStepElements.svelte';
@@ -292,6 +293,7 @@
       : images.filter((i) => i.status === 'uploaded' && !!i.blobId).map((i) => i.blobId!)
   );
   const datasetKey = $derived([...datasetBlobIds].sort().join('\n'));
+  const untrainableFiles = $derived(untrainableBlobs(datasetBlobIds));
   // The server's count under the v2 rating, for the dataset it was made for. Until it answers, or when
   // the rating is off for this user, Review counts from the upload rating as before.
   let ratedMature = $state<{ key: string; count: number } | null>(null);
@@ -693,6 +695,7 @@
       imageCount={trainableCount}
       {repeated}
       {trainsPairs}
+      {untrainableFiles}
       matureCount={reviewMatureCount}
       {matureRatings}
       readiness={readinessView}

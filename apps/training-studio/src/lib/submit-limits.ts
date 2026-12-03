@@ -1,3 +1,5 @@
+import { extOfAir, isTrainableExt } from '$lib/media';
+
 /** Runs one Start may submit together. */
 export const MAX_RUNS = 5;
 
@@ -23,4 +25,23 @@ export function datasetSizeProblem(
   if (repeats)
     return `A dataset can hold at most ${max.toLocaleString()} files, counting each repeat. Remove ${over} or lower some repeats to start.`;
   return `A dataset can hold at most ${max.toLocaleString()} files. Remove ${over} to start.`;
+}
+
+/** The dataset blobs the orchestrator would refuse for their file type. A reference without an
+ *  extension isn't judged. */
+export const untrainableBlobs = (airs: string[]): string[] =>
+  airs.filter((air) => {
+    const ext = extOfAir(air);
+    return ext !== undefined && !isTrainableExt(ext);
+  });
+
+/** Why some dataset files can't train for their type, or undefined when every one can. */
+export function untrainableTypesProblem(airs: string[]): string | undefined {
+  const refused = untrainableBlobs(airs);
+  if (refused.length === 0) return undefined;
+  const exts = [...new Set(refused.map((air) => `.${extOfAir(air)}`))].join(', ');
+  const n = refused.length;
+  return `${n.toLocaleString()} ${
+    n === 1 ? 'file is' : 'files are'
+  } ${exts}, which training can't use. Remove ${n === 1 ? 'it' : 'them'} to start.`;
 }
