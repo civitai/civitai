@@ -4,11 +4,13 @@ import { describe, expect, it } from 'vitest';
 /**
  * The recipe runner loop is shadow only (pipe `mode: shadow`, platform-wire § 7): it writes
  * data.civitai.com and the runner's own ledger, never civitai.com's moderation state (a Report, the
- * mod queue, ModActivity, an enforcement action, a notification). Its database access is raw SQL on
- * the Kysely client, so every file the loop reaches is scanned here: the tables its SQL names, and
- * every module it imports. A local module the loop reaches is either scanned too or a reviewed leaf
- * that writes nothing for it. Letting a recipe run act is a design change: make it there first, then
- * update these lists.
+ * mod queue, ModActivity, an enforcement action, a notification). The loop, its reconciler and every
+ * module they reach are scanned here: the tables each file's SQL names and the modules it imports.
+ * A table or module named by a variable fails, since the scan cannot read it. Letting a recipe run
+ * act is a design change: make it there first, then update these lists.
+ *
+ * Known limit: comments are stripped before scanning, so a string containing a comment opener
+ * hides the code after it up to the next comment close.
  */
 const SCANNED: Record<string, { tables: string[]; imports: string[] }> = {
   'src/server/services/blocks/recipe-runner-loop.service.ts': {
@@ -19,6 +21,13 @@ const SCANNED: Record<string, { tables: string[]; imports: string[] }> = {
       '~/server/services/blocks/recipe-runs.read',
       '~/server/services/blocks/runner-ledger.service',
       '~/server/services/blocks/runner-mint.service',
+    ],
+  },
+  'src/server/services/blocks/runner-reconcile.service.ts': {
+    tables: [],
+    imports: [
+      '~/server/services/blocks/recipe-runner-loop.service',
+      '~/server/services/blocks/runner-ledger.service',
     ],
   },
   'src/server/services/blocks/recipe-runs.read.ts': { tables: [], imports: [] },
@@ -45,6 +54,8 @@ const SCANNED: Record<string, { tables: string[]; imports: string[] }> = {
 };
 /** The scanned module each local specifier resolves to. */
 const SCANNED_SPECIFIERS: Record<string, string> = {
+  '~/server/services/blocks/recipe-runner-loop.service':
+    'src/server/services/blocks/recipe-runner-loop.service.ts',
   '@civitai/db-queries/recipe-runner': 'packages/civitai-db-queries/src/recipe-runner.db.ts',
   '~/server/services/blocks/recipe-runs.client': 'src/server/services/blocks/recipe-runs.client.ts',
   '~/server/services/blocks/recipe-runs.read': 'src/server/services/blocks/recipe-runs.read.ts',
@@ -77,6 +88,15 @@ const LEAVES = [
   'kysely',
   'superjson',
   'zod',
+  // The reconciler's settle and refund: workflow status, Buzz reservation legs and author-fee
+  // reversal, the same paths every App Blocks workflow settles through.
+  '~/server/redis/client',
+  '~/server/services/block-token.service',
+  '~/server/services/blocks/author-fee-charge.service',
+  '~/server/services/blocks/block-workflows.service',
+  '~/server/services/blocks/custom-comfy-settle.service',
+  '~/server/services/blocks/workflow.service',
+  '~/server/services/orchestrator/assert-workflow-owner',
 ];
 
 /** Code with comments removed, so prose after "from" or "into" is not read as a table. */
@@ -118,6 +138,24 @@ function importsIn(src: string) {
   );
 }
 
+/** A plain string argument: quoted, or a backtick string with no substitution. */
+const LITERAL = String.raw`\s*(?:'[^']*'|"[^"]*"|\x60[^\x60$]*\x60)\s*`;
+const ALL_LITERAL = new RegExp(`^${LITERAL}(?:,${LITERAL})*,?\\s*$`);
+
+/** Table helpers, Kysely builders and dynamic imports whose argument is not a plain string. */
+function nonLiteralIn(src: string) {
+  const text = code(src);
+  return [
+    ...text.matchAll(/\bsql\s*\.\s*(?:table|id|ref)\s*\(([^)]*)\)/g),
+    ...text.matchAll(
+      /\.(?:selectFrom|updateTable|insertInto|deleteFrom|replaceInto|mergeInto)\(([^)]*)\)/g
+    ),
+    ...text.matchAll(/\bimport\s*\(([^)]*)\)/g),
+  ]
+    .filter((m) => !ALL_LITERAL.test(m[1]))
+    .map((m) => m[0]);
+}
+
 describe('no-recipe-runner-moderation-write', () => {
   describe.each(Object.entries(SCANNED))('%s', (file, allowed) => {
     const src = readFileSync(file, 'utf8');
@@ -128,6 +166,10 @@ describe('no-recipe-runner-moderation-write', () => {
 
     it('writes through no ORM client or unscannable SQL', () => {
       expect(code(src)).not.toMatch(/\b(dbWrite|dbRead|prisma|sql\s*\.\s*raw)\b/);
+    });
+
+    it('names every table and dynamic import by a literal', () => {
+      expect(nonLiteralIn(src)).toEqual([]);
     });
 
     it('imports only scanned modules, listed for it, and reviewed leaves', () => {
@@ -171,6 +213,25 @@ describe('no-recipe-runner-moderation-write', () => {
       const found = [...importsIn(src)];
       expect(found).toHaveLength(1);
       expect(LEAVES).not.toContain(found[0]);
+    });
+
+    it.each([
+      ['a variable sql.table', 'sql`UPDATE ${sql.table(name)} SET x = 1`'],
+      ['a variable in sql.id', "sql`INSERT INTO ${sql.id('public', t)} VALUES (1)`"],
+      ['a variable Kysely builder', 'db.updateTable(table).set({ x: 1 })'],
+      ['a template import()', 'await import(`~/server/services/${n}`)'],
+      ['a variable import()', 'await import(path)'],
+    ])('flags %s as unscannable', (_name, src) => {
+      expect(nonLiteralIn(src)).toHaveLength(1);
+    });
+
+    it('passes literal tables and imports (control)', () => {
+      const src = [
+        "db.selectFrom('runner_run_attempts')",
+        "sql`SELECT ${sql.ref('a.status')}`",
+        "await import(\n  '~/server/services/blocks/runner-ledger.service'\n)",
+      ].join('\n');
+      expect(nonLiteralIn(src)).toEqual([]);
     });
 
     it('finds nothing in plain code (control)', () => {

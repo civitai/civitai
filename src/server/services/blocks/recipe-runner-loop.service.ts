@@ -523,7 +523,10 @@ export function verdictFromOutput(output: unknown): RecipeVerdict | null {
 
 export const isRecipeRunnerLoopOn = () => isFlipt(FLIPT_FEATURE_FLAGS.RECIPE_RUNNER_LOOP);
 
-/** Its own query, so a reconciler running before the column's migration only fails this mirror. */
+/**
+ * The attempt's recipe-run link and charge. `listRunnerAttempts` also selects `pd_run_urn`, so
+ * settle and refund need the column too (applied on dev and prod 12/02/2026).
+ */
 export async function readAttemptLink(
   attemptId: string,
   db?: Kysely<DB>

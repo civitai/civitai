@@ -13,7 +13,8 @@ import { outboundFetch } from '~/server/utils/fetch-timeout';
  *   and pipe, and leave the rest for the next tick;
  * - run requests skip the pipe for the tick when the run bodies are incomplete, or when the runs
  *   list is incomplete and short of the scan window; an incomplete list that fills the window, and
- *   an incomplete report list, are used as they are;
+ *   an incomplete report list or report read, are used as they are (a report with no body gets no
+ *   run);
  * - closing a run on a re-pinned recipe needs a complete fresh pipe read and closes nothing without
  *   one; the tick's pipe read and the mirror's shadow check treat a pipe the read did not return as
  *   not served.
