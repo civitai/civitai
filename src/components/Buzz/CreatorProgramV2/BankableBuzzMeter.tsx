@@ -40,20 +40,20 @@ export function BankableBuzzMeter({
     bankableRemaining,
     capRemaining: capRemaining ?? Infinity,
   });
-  const debt = sum?.shortfall ?? 0;
+  const catchUp = sum?.shortfall ?? 0;
   const cutover = formatDate(BANKABLE_CUTOVER, 'MMM D', true);
-  // Paying other users past the bankable amount is charged to the bankable side as a debt, so
+  // Paying other users past the bankable amount is charged to the bankable side as a catch-up, so
   // Not bankable is shown before that payment came out of it.
   const segments = [
     {
-      key: 'debt',
-      label: 'Debt',
-      value: debt,
-      display: `−${numberWithCommas(debt)}`,
+      key: 'catch-up',
+      label: 'Catch-up',
+      value: catchUp,
+      display: `−${numberWithCommas(catchUp)}`,
       color: 'red.6',
       description: `You've paid other users ${numberWithCommas(
-        debt
-      )} more than you had bankable. Your earnings pay this off before any become bankable.`,
+        catchUp
+      )} more than you had bankable. Your next bankable earnings go to catch-up first.`,
     },
     {
       key: 'now',
@@ -73,7 +73,7 @@ export function BankableBuzzMeter({
     {
       key: 'not-bankable',
       label: 'Not bankable',
-      value: notBankable + debt,
+      value: notBankable + catchUp,
       color: 'gray.6',
       description: `Generation compensation, rewards${
         boughtBankable ? '' : ', bought Buzz'
@@ -121,7 +121,7 @@ export function BankableBuzzMeter({
                 <Progress.Section
                   value={(segment.value / barTotal) * 100}
                   color={segment.color}
-                  striped={segment.key === 'debt'}
+                  striped={segment.key === 'catch-up'}
                   style={{ minWidth: 8 }}
                 />
               </Tooltip>
@@ -139,7 +139,7 @@ export function BankableBuzzMeter({
                   {segment.label}{' '}
                   <span
                     className={`font-semibold tabular-nums ${
-                      segment.key === 'debt' ? 'text-red-6' : 'text-gray-9 dark:text-white'
+                      segment.key === 'catch-up' ? 'text-red-6' : 'text-gray-9 dark:text-white'
                     }`}
                   >
                     {segment.display ?? numberWithCommas(segment.value)}
@@ -154,10 +154,10 @@ export function BankableBuzzMeter({
       <p className="text-xs">
         {capRemaining === null ? (
           'An active membership is required to bank Buzz.'
-        ) : debt > 0 ? (
+        ) : catchUp > 0 ? (
           <>
-            You have a bankable Buzz debt of{' '}
-            <span className="font-bold">{numberWithCommas(debt)}</span>.
+            Your next <span className="font-bold">{numberWithCommas(catchUp)}</span> bankable Buzz
+            goes to catch-up.
           </>
         ) : bankableNow > 0 ? (
           limitedBy === 'cap' ? (
@@ -177,7 +177,7 @@ export function BankableBuzzMeter({
       {sum && (
         <details className="text-xs">
           <summary className="cursor-pointer text-blue-6 dark:text-blue-4">
-            {debt > 0 ? 'Why?' : 'How is this worked out?'}
+            {catchUp > 0 ? 'Why?' : 'How is this worked out?'}
           </summary>
           <BankableSumTable
             sum={sum}
@@ -220,7 +220,7 @@ function BankableSumTable({
             {numberWithCommas(sum.shortfall)}
           </span>{' '}
           more than you had bankable. Your next {numberWithCommas(sum.shortfall)} of bankable
-          earnings pay it off, and after that your earnings are bankable.
+          earnings go to catch-up, and after that your earnings are bankable.
         </p>
       )}
       <dl className="flex flex-col gap-0.5" aria-label="How your bankable Buzz is worked out">
@@ -234,7 +234,7 @@ function BankableSumTable({
           </div>
         ))}
         <div className="flex items-center justify-between gap-2 border-t border-gray-3 pt-0.5 font-semibold dark:border-dark-4">
-          <dt>{sum.shortfall > 0 ? 'Debt' : 'Bankable before your cap'}</dt>
+          <dt>{sum.shortfall > 0 ? 'Catch-up' : 'Bankable before your cap'}</dt>
           <dd className="tabular-nums">
             {numberWithCommas(sum.shortfall > 0 ? sum.shortfall : remaining)}
           </dd>

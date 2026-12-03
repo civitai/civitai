@@ -136,7 +136,7 @@ describe('BankableBuzzMeter', () => {
     expect(sumRows(on).at(-1)).toBe('Bankable before your cap50,000');
   });
 
-  it('shows a shortfall as a debt ahead of Not bankable, which keeps its full value', () => {
+  it('shows a shortfall as a catch-up ahead of Not bankable, which keeps its full value', () => {
     const el = render({
       balance: 15,
       bankableRemaining: 0,
@@ -146,10 +146,10 @@ describe('BankableBuzzMeter', () => {
     });
 
     expect(bankableNow(el)).toBe('0');
-    expect(legend(el)).toEqual(['Debt −110', 'Not bankable 125']);
-    expect(text(el)).toContain('You have a bankable Buzz debt of 110.');
-    expect(sumRows(el).at(-1)).toBe('Debt110');
-    expect(text(el)).toMatch(/Your next 110 of bankable earnings pay it off/);
+    expect(legend(el)).toEqual(['Catch-up −110', 'Not bankable 125']);
+    expect(text(el)).toContain('Your next 110 bankable Buzz goes to catch-up.');
+    expect(sumRows(el).at(-1)).toBe('Catch-up110');
+    expect(text(el)).toMatch(/Your next 110 of bankable earnings go to catch-up/);
   });
 
   it('shows no sum when the ledger is unavailable', () => {
