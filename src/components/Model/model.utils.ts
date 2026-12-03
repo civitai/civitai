@@ -42,6 +42,7 @@ import { booleanString } from '~/utils/zod-helpers';
 import { baseModels } from '~/shared/constants/basemodel.constants';
 import { usernameSchema } from '~/shared/zod/username.schema';
 import { pageRefusal } from '~/components/Search/search-refusal';
+import { hashMatchOf } from '~/components/Model/hash-match';
 
 export const modelQueryParamSchema = z
   .object({
@@ -383,6 +384,7 @@ export const useSemanticModelFeed = (
     isLoading: rest.isLoading || loadingPreferences,
     serverRefusal: pageRefusal(data?.pages[0], rest.isPlaceholderData),
     correctedQuery: data?.pages[0]?.correctedQuery,
+    hashMatch: hashMatchOf(data?.pages[0], rest.isPlaceholderData),
     // Identifies the search, so the feed can scroll to the top when it changes.
     searchKey: query ? JSON.stringify(input) : undefined,
   };
