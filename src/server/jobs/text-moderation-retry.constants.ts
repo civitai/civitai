@@ -3,8 +3,9 @@ import { EntityModerationStatus } from '~/shared/utils/prisma/enums';
 
 // The `retry-failed-text-moderation` job's limits, apart from the job so a service can read them
 // without importing the job and every moderation adapter it reaches.
-// Longer than a slow scan queue's backlog: a Pending row resent while still queued gets a second
-// workflow, which lengthens the queue it was waiting in.
+// How long a Pending row counts as in flight, for the retry cron, the reconcilers and the submit
+// dedupe. A row resent while its scan is still queued gets a second workflow, which lengthens that
+// queue; this must outlast a slow queue, not a typical scan.
 export const TEXT_MODERATION_PENDING_TIMEOUT_MINUTES = 3 * 60;
 export const TEXT_MODERATION_RETRY_LIMIT = 9;
 // A check that spent its retries is sent again after this, with a fresh retry budget.

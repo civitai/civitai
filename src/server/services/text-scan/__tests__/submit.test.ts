@@ -274,12 +274,20 @@ describe('scanEntity', () => {
     });
   });
 
+  // The retry cron's stuck-Pending window: a resend inside it adds a second workflow to the queue.
   it('resubmits a Pending row past the in-flight window, or with different text', async () => {
     await scanEntity({ entityType: 'Post', entityId: 7 });
     const hash = vi.mocked(em.upsert).mock.calls[0][0].update.contentHash;
     vi.clearAllMocks();
     em.findUnique.mockResolvedValueOnce(
-      row({ status: 'Pending', contentHash: hash, updatedAt: new Date(Date.now() - 31 * 60_000) })
+      row({ status: 'Pending', contentHash: hash, updatedAt: new Date(Date.now() - 120 * 60_000) })
+    );
+    expect(await scanEntity({ entityType: 'Post', entityId: 7 })).toEqual({
+      status: 'skipped',
+      reason: 'in-flight',
+    });
+    em.findUnique.mockResolvedValueOnce(
+      row({ status: 'Pending', contentHash: hash, updatedAt: new Date(Date.now() - 181 * 60_000) })
     );
     expect(await scanEntity({ entityType: 'Post', entityId: 7 })).toMatchObject({
       status: 'submitted',
