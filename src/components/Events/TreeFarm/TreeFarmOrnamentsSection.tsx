@@ -19,6 +19,17 @@ import { firstOpenTree } from './tree-farm.utils';
 import type { TreeFarmStarter, TreeFarmTree } from './tree-farm.types';
 import { TREE_FARM_ART } from './tree-farm.types';
 
+/** Swatch fill per starter color; a color not listed falls back to its own name. */
+const SWATCH: Record<string, string> = {
+  red: '#e03131',
+  green: '#2f9e44',
+  blue: '#339af0',
+  gold: '#fcc419',
+  purple: '#9c36b5',
+  pink: '#f06595',
+};
+const label = (v: string) => v.replace(/-/g, ' ');
+
 const dataOf = (s: TreeFarmStarter) => s.data as { shape: string; color: string; url?: string };
 
 export function TreeFarmOrnamentsSection({
@@ -102,6 +113,22 @@ function StarterPicker() {
   const { data: starters } = useTreeFarmStarters();
   const { claim, pending } = useClaimStarter();
   const { canPlay } = useTreeFarmAccess();
+  return (
+    <StarterPickerView starters={starters} pending={pending} canPlay={canPlay} onClaim={claim} />
+  );
+}
+
+export function StarterPickerView({
+  starters,
+  pending,
+  canPlay,
+  onClaim,
+}: {
+  starters: TreeFarmStarter[];
+  pending: boolean;
+  canPlay: boolean;
+  onClaim: (cosmeticId: number) => void;
+}) {
   const shapes = useMemo(() => [...new Set(starters.map((s) => dataOf(s).shape))], [starters]);
   const colors = useMemo(() => [...new Set(starters.map((s) => dataOf(s).color))], [starters]);
   // Defaults are derived, not stored: the starters load after the first render.
@@ -115,17 +142,17 @@ function StarterPicker() {
   const pickUrl = pick ? dataOf(pick).url : undefined;
 
   return (
-    <div className="grid @md:grid-cols-[1fr_1.1fr]">
-      <div className="relative min-h-[240px] @md:min-h-[320px]">
+    <div className="grid @sm:grid-cols-[1fr_1.1fr]">
+      <div className="relative min-h-[240px] @sm:min-h-[320px]">
         <EdgeMedia
           src={TREE_FARM_ART.starter}
           width={900}
           alt=""
-          className="absolute inset-0 size-full object-cover"
+          className="absolute inset-0 size-full object-cover object-left"
         />
         <div
           aria-hidden
-          className="to-indigo-9 @md:to-indigo-9/90 absolute inset-0 bg-gradient-to-b from-transparent @md:bg-gradient-to-r"
+          className="to-indigo-9 @sm:to-indigo-9/90 absolute inset-0 bg-gradient-to-b from-transparent @sm:bg-gradient-to-r"
         />
         <div className="relative flex h-full flex-col items-center justify-start pt-2">
           <div className="h-8 w-px bg-gray-2" aria-hidden />
@@ -170,7 +197,7 @@ function StarterPicker() {
                 type="button"
                 role="radio"
                 aria-checked={sh === shape}
-                aria-label={sh}
+                aria-label={label(sh)}
                 onClick={() => setShape(sh)}
                 className={clsx(
                   styles.tile,
@@ -186,7 +213,7 @@ function StarterPicker() {
                     style={{ height: 32, width: 'auto' }}
                   />
                 )}
-                <span className="text-[10px] font-bold capitalize">{sh}</span>
+                <span className="text-[10px] font-bold capitalize">{label(sh)}</span>
               </button>
             );
           })}
@@ -203,7 +230,7 @@ function StarterPicker() {
               aria-checked={co === color}
               aria-label={co}
               onClick={() => setColor(co)}
-              style={{ background: co }}
+              style={{ background: SWATCH[co] ?? co }}
               className={clsx(
                 'size-10 rounded-full border-2 border-white/40 shadow-inner',
                 co === color && 'ring-offset-indigo-9 ring-2 ring-yellow-4 ring-offset-2'
@@ -217,7 +244,7 @@ function StarterPicker() {
           c="dark.9"
           loading={pending}
           disabled={!pick || !canPlay}
-          onClick={() => pick && claim(pick.id)}
+          onClick={() => pick && onClaim(pick.id)}
           className="max-@sm:w-full self-start"
         >
           Keep {pick?.name?.toLowerCase() ?? 'ornament'}
