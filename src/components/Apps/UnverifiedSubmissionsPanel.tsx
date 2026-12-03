@@ -40,8 +40,8 @@ export function UnverifiedSubmissionsPanel({ count }: { count: number | null | u
     <Card withBorder padding="sm" data-testid="apps-review-unverified-panel">
       <Group justify="space-between" wrap="nowrap">
         <Text size="sm" c="dimmed">
-          {count ?? 0} on-site submission{count === 1 ? '' : 's'} not in the queue: build still
-          being checked, or the app&apos;s own build failed.
+          {count ?? 0} app submission{count === 1 ? '' : 's'} not in the queue: build still being
+          checked, or the app&apos;s own build failed.
         </Text>
         <Button
           size="xs"

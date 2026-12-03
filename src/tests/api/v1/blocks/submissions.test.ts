@@ -835,6 +835,58 @@ describe('GET /api/v1/blocks/submissions — boot-check author redaction', () =>
   });
 });
 
+/**
+ * THE BUILD GATE on the CLI's status read: a pending version's build check, as its author is told
+ * it everywhere (`reviewBuildAuthorView`). The app's own failure carries the (already redacted)
+ * excerpt; any other failure says "checking" and its build log is not in the response at all.
+ */
+describe('GET /api/v1/blocks/submissions — the build check', () => {
+  const MARKER = 'zq-platform-log-marker-71c2';
+  const failedDetail = (cause: 'app' | 'platform', excerpt: string) =>
+    JSON.stringify({
+      sha: 'a'.repeat(40),
+      error: 'Review build failed at build',
+      buildFailure: { cause, rule: 'r', failedStep: 'build', excerpt, attempt: 1, at: 'x' },
+    });
+
+  it("the app's own build failure: state failed, the step and the excerpt", async () => {
+    mockFindMany.mockResolvedValueOnce([
+      dbRow({
+        status: 'pending',
+        deployState: 'preview-build-failed',
+        deployDetail: failedDetail('app', 'npm error Missing: left-pad@1.3.0 from lock file'),
+      }),
+    ]);
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    const { req, res } = authGet();
+    await handler(req as never, res as never);
+    const s = (res._getJSONData() as { submissions: Array<{ reviewBuild: unknown }> })
+      .submissions[0];
+    expect(s.reviewBuild).toMatchObject({
+      state: 'failed',
+      failedStepLabel: 'build',
+      excerpt: 'npm error Missing: left-pad@1.3.0 from lock file',
+    });
+  });
+
+  it('a platform failure being retried: "checking", and its build log appears nowhere', async () => {
+    mockFindMany.mockResolvedValueOnce([
+      dbRow({
+        status: 'pending',
+        deployState: 'preview-retrying',
+        deployDetail: failedDetail('platform', `ECONNRESET ${MARKER}`),
+      }),
+    ]);
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    const { req, res } = authGet();
+    await handler(req as never, res as never);
+    expect(JSON.stringify(res._getJSONData())).not.toContain(MARKER);
+    const s = (res._getJSONData() as { submissions: Array<{ reviewBuild: unknown }> })
+      .submissions[0];
+    expect(s.reviewBuild).toMatchObject({ state: 'checking', excerpt: null });
+  });
+});
+
 describe('/api/v1/blocks/submissions under bearer-scope-tighten', () => {
   beforeEach(() => {
     mockFliptVariant.mockReset();
@@ -913,57 +965,5 @@ describe('/api/v1/blocks/submissions under bearer-scope-tighten', () => {
     const { req, res } = authGet();
     await handler(req as never, res as never);
     expect(res._getStatusCode()).toBe(200);
-  });
-});
-
-/**
- * THE BUILD GATE on the CLI's status read: a pending version's build check, as its author is told
- * it everywhere (`reviewBuildAuthorView`). The app's own failure carries the (already redacted)
- * excerpt; any other failure says "checking" and its build log is not in the response at all.
- */
-describe('GET /api/v1/blocks/submissions — the build check', () => {
-  const MARKER = 'zq-platform-log-marker-71c2';
-  const failedDetail = (cause: 'app' | 'platform', excerpt: string) =>
-    JSON.stringify({
-      sha: 'a'.repeat(40),
-      error: 'Review build failed at build',
-      buildFailure: { cause, rule: 'r', failedStep: 'build', excerpt, attempt: 1, at: 'x' },
-    });
-
-  it("the app's own build failure: state failed, the step and the excerpt", async () => {
-    mockFindMany.mockResolvedValueOnce([
-      dbRow({
-        status: 'pending',
-        deployState: 'preview-build-failed',
-        deployDetail: failedDetail('app', 'npm error Missing: left-pad@1.3.0 from lock file'),
-      }),
-    ]);
-    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
-    const { req, res } = authGet();
-    await handler(req as never, res as never);
-    const s = (res._getJSONData() as { submissions: Array<{ reviewBuild: unknown }> })
-      .submissions[0];
-    expect(s.reviewBuild).toMatchObject({
-      state: 'failed',
-      failedStepLabel: 'build',
-      excerpt: 'npm error Missing: left-pad@1.3.0 from lock file',
-    });
-  });
-
-  it('a platform failure being retried: "checking", and its build log appears nowhere', async () => {
-    mockFindMany.mockResolvedValueOnce([
-      dbRow({
-        status: 'pending',
-        deployState: 'preview-retrying',
-        deployDetail: failedDetail('platform', `ECONNRESET ${MARKER}`),
-      }),
-    ]);
-    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
-    const { req, res } = authGet();
-    await handler(req as never, res as never);
-    expect(JSON.stringify(res._getJSONData())).not.toContain(MARKER);
-    const s = (res._getJSONData() as { submissions: Array<{ reviewBuild: unknown }> })
-      .submissions[0];
-    expect(s.reviewBuild).toMatchObject({ state: 'checking', excerpt: null });
   });
 });

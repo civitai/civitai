@@ -179,7 +179,7 @@ export function submittedListingNote(submitted: SubmittedListing): string {
     ...submitted.problems.filter((p) => p.blocking),
     ...submitted.problems.filter((p) => !p.blocking),
   ].filter((p) => LISTING_FIXES[p.code].by !== 'wait');
-  const head = `The user submitted ${submitted.app} ${submitted.version} for review (no new submit until it is reviewed, unless its build check fails: get_review_feedback shows the result and the error).`;
+  const head = `The user submitted ${submitted.app} ${submitted.version} for review (no new submit until it is reviewed).`;
   if (!open.length) return `${head} Its store listing has nothing left to fix.`;
   // What to do with these is the system prompt's (LISTING_FIX_RULE): here, only the data.
   const lines = open.map((p) => {
