@@ -24,6 +24,7 @@
   import StickySummary from '$lib/components/StickySummary.svelte';
   import { etaRangeLabel, trainingEtaRange } from '$lib/eta';
   import { backend, hostConfig, hostLink } from '$lib/host';
+  import { datasetSizeProblem } from '$lib/submit-limits';
   import {
     AI_TOOLKIT_OPTION_FIELDS,
     parseAiToolkitOptions,
@@ -170,6 +171,9 @@
   const trainingDisabled = $derived(serviceStatus.value?.available === false);
   // A run on a model that went down after it was picked (a stale tab, a restored draft).
   const blockedMessage = $derived(blockedSelectionMessage(selection.runs, serviceStatus.value));
+  const sizeProblem = $derived(
+    datasetSizeProblem(imageCount, { pairs: trainsPairs, repeats: !!repeated })
+  );
 
   // Green (membership) Buzz can't pay for NSFW training, so spending it requires an explicit attestation.
   let attestSfw = $state(false);
@@ -587,6 +591,7 @@
     starting ||
       trainingDisabled ||
       !!blockedMessage ||
+      !!sizeProblem ||
       total == null ||
       (needsAttestation && !attestSfw) ||
       !!imagesProblem ||
@@ -1221,6 +1226,8 @@
       </p>
     {:else if blockedMessage}
       <p class="mt-2 text-center font-mono text-xs text-buzz">{blockedMessage}</p>
+    {:else if sizeProblem}
+      <p class="mt-2 text-center font-mono text-xs text-buzz">{sizeProblem}</p>
     {:else if readinessNote}
       <div class="mt-2 flex flex-col items-center gap-2">
         <p class="text-center font-mono text-xs text-dark-2">{readinessNote}</p>

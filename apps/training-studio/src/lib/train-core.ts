@@ -82,7 +82,7 @@ import {
 import { FILES_PROCESSING_PARTIAL_REASON, FilesProcessingError } from '$lib/files-processing';
 import type { DatasetRating, StoredRating } from '$lib/dataset-rating';
 import { slugify } from '$lib/slug';
-import { MAX_RUNS } from '$lib/submit-limits';
+import { datasetSizeProblem, MAX_RUNS } from '$lib/submit-limits';
 import { datasetCharge, DatasetUnreadableError, MatureRepriceError } from '$lib/mature-charge';
 import { isMatureNsfwLevel } from '$lib/nsfw-rating';
 import type { TrainingTextCheck } from '$lib/training-text';
@@ -579,6 +579,13 @@ function validateRun(run: TrainingRunInput | undefined, field: string): void {
     } else if (item.ext !== undefined)
       fail(`${field}.items[${i}].ext`, 'is only sent with repeats.');
   });
+  const tooLarge = run.editTraining
+    ? datasetSizeProblem(run.items.length / 2, { pairs: true })
+    : datasetSizeProblem(
+        run.items.reduce((sum, item) => sum + (item.repeats ?? 1), 0),
+        { repeats: run.items.some((item) => item.repeats !== undefined) }
+      );
+  if (tooLarge) throw new TrainingBatchValidationError(tooLarge);
   if (!Array.isArray(run.prompts) || run.prompts.some((p) => !isString(p)))
     fail(`${field}.prompts`, 'must be an array of strings.');
   if (run.sourceImages !== undefined) {

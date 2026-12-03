@@ -2585,12 +2585,50 @@ describe('the size of one Start', () => {
     expect(submitWorkflow.mock.calls.length).toBe(calls);
   });
 
-  it('control: five runs of 2,000 items each are submitted', async () => {
+  it('refuses more items than the orchestrator takes, before spending Buzz', async () => {
+    const calls = submitWorkflow.mock.calls.length;
+    await expect(
+      submitTrainingBatch(client, [{ ...baseRun(), items: items(1001) }], { checkText })
+    ).rejects.toThrow('A dataset can hold at most 1,000 files. Remove 1 to start.');
+    expect(submitWorkflow.mock.calls.length).toBe(calls);
+  });
+
+  it('counts every repeat copy toward the orchestrator limit', async () => {
+    const repeated = items(501).map((item) => ({ ...item, repeats: 2, ext: 'png' }));
+    await expect(
+      submitTrainingBatch(client, [{ ...baseRun(), items: repeated }], { checkText })
+    ).rejects.toThrow(/at most 1,000 files, counting each repeat\. Remove 2 /);
+  });
+
+  it('counts both images of an edit pair toward the orchestrator limit', async () => {
+    const pairs = (n: number) =>
+      Array.from({ length: n }, (_, i) => [
+        { air: `blob-start-${i}`, caption: '', path: `control_1/pair_${i}.png` },
+        { air: `blob-result-${i}`, caption: 'add a hat', path: `main/pair_${i}.png` },
+      ]).flat();
+    const editRun = (n: number): TrainingRunInput => ({
+      ...baseRun(),
+      ecosystem: 'flux2klein',
+      modelVariant: '9b',
+      editTraining: true,
+      items: pairs(n),
+    });
+    await expect(submitTrainingBatch(client, [editRun(501)], { checkText })).rejects.toThrow(
+      'An edit dataset can hold at most 500 pairs. Remove 1 to start.'
+    );
+    submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-500-pairs' } });
+    await submitTrainingBatch(client, [editRun(500)], { checkText });
+    expect(
+      submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input.trainingData.items
+    ).toHaveLength(1000);
+  });
+
+  it('control: five runs of 1,000 items each are submitted', async () => {
     submitWorkflow.mockResolvedValue({ data: { id: 'wf-full', cost: { total: 0 } } });
     try {
       const batch = await submitTrainingBatch(
         client,
-        Array.from({ length: 5 }, () => ({ ...baseRun(), items: items(2000) })),
+        Array.from({ length: 5 }, () => ({ ...baseRun(), items: items(1000) })),
         { checkText }
       );
       expect(batch.workflowIds).toHaveLength(5);
