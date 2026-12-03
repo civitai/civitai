@@ -194,6 +194,8 @@ export const upsertCosmeticInput = z
     // { url, animated?, type? }; NamePlate carries text styling. Free-form so
     // moderators can author types we haven't built UI for yet.
     data: z.record(z.string(), z.unknown()).optional(),
+    // On an update, `data` merges key by key; these keys are dropped.
+    unsetData: z.array(z.string()).max(50).optional(),
   })
   .refine((value) => value.id != null || (value.name && value.type && value.source), {
     message: 'name, type, and source are required when creating a new cosmetic',

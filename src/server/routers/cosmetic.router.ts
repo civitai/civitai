@@ -5,6 +5,7 @@ import {
   getPaginatedCosmeticsSchema,
   getSearchEventDecorationsSchema,
   getViewerEventDecorationsSchema,
+  patchCosmeticSchema,
   purchaseStickerUsesSchema,
   setStickerPlacementRatingSchema,
   unequipCosmeticSchema,
@@ -13,6 +14,7 @@ import {
 import {
   setStickerPlacementRating,
   getCosmeticDetail,
+  getCosmeticShopItemStatuses,
   getStickerCosmetics,
   getStickerAttribution,
   getPaginatedCosmetics,
@@ -29,6 +31,7 @@ import {
   getStickerRecentUse,
   purchaseStickerUses,
 } from '~/server/services/sticker.service';
+import { patchCosmetic } from '~/server/services/cosmetic-edit.service';
 import { getAllowedAccountTypes } from '~/server/utils/buzz-helpers';
 import type { GetSearchEventDecorationsInput } from '~/server/schema/cosmetic.schema';
 import {
@@ -86,6 +89,9 @@ export const cosmeticRouter = router({
       const [visible] = await withoutHiddenEventDecorations([{ cosmetic }], viewer);
       return visible ? cosmetic : null;
     }),
+  getShopItemStatuses: moderatorProcedure
+    .input(getByIdSchema)
+    .query(({ input }) => getCosmeticShopItemStatuses(input)),
   getSticker: publicProcedure
     .meta({ requiredScope: TokenScope.CollectionsRead })
     .input(getStickerCosmeticsSchema)
@@ -142,6 +148,11 @@ export const cosmeticRouter = router({
   updateEventHatFit: moderatorProcedure
     .input(updateEventHatFitSchema)
     .mutation(({ input }) => updateEventHatFit(input)),
+  // The cosmetic editor's save. Session only: scripts use the REST `cosmetic.update`.
+  patch: moderatorProcedure
+    .meta({ blockApiKeys: true })
+    .input(patchCosmeticSchema)
+    .mutation(({ input, ctx }) => patchCosmetic(input, { userId: ctx.user.id, track: ctx.track })),
   // The viewer's own preview hats, for cards served from a cache every viewer shares (the home
   // blocks), which can only carry the hats everyone sees. Per viewer, so never cached anywhere.
   getViewerEventDecorations: protectedProcedure
