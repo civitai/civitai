@@ -1,5 +1,4 @@
 import type { Workflow } from '@civitai/orchestration-client';
-import { extractStepErrors } from '~/server/services/orchestrator/provider-errors';
 import { safeQuoteReason } from './pass-through-quote-failure';
 
 /**
@@ -9,8 +8,14 @@ import { safeQuoteReason } from './pass-through-quote-failure';
  * WHERE THE ORCHESTRATOR PUTS A STEP'S MESSAGE. On the step's `output`, per step type:
  *   - `output.message` (`videoGen`, beside `externalTOSViolation: true` for a provider
  *     content refusal);
- *   - `output.errors: string[]` (`imageGen`, `convertImage`, audio generation);
- *   - `metadata.error` / `metadata.errors` (read by the site's own generator too).
+ *   - `output.errors: string[]` (`imageGen`, `convertImage`, audio generation).
+ * The orchestrator writes only messages meant for the caller there: the provider's own
+ * message or its fixed no-provider sentence.
+ *
+ * 🔴 STEP `metadata` IS NOT READ. A failed step's `metadata.error` can hold the worker's
+ * raw error (an exception message or an upstream response body), so it never reaches an
+ * app, even through `safeQuoteReason`.
+ *
  * A step's `jobs` are not serialized by the orchestrator API, so `jobs[].reason` is read
  * only as a fallback for a response that still carries them.
  */
@@ -26,8 +31,7 @@ export type WorkflowFailureErrorCode =
   | 'step_failed';
 
 /** The `error` when no message the orchestrator gave is safe to show. */
-const GENERIC_WORKFLOW_FAILURE_MESSAGE =
-  'The generation failed on Civitai (no reason was given)';
+const GENERIC_WORKFLOW_FAILURE_MESSAGE = 'The generation failed on Civitai (no reason was given)';
 
 type FailedStep = NonNullable<Workflow['steps']>[number];
 
@@ -70,15 +74,14 @@ const FAILED_WORKFLOW_STATUSES: ReadonlySet<string> = new Set(['failed', 'expire
 /** Every message the orchestrator put on a step, raw, in the order listed above. */
 function stepFailureMessages(step: FailedStep): string[] {
   const s = step as {
-    output?: { message?: unknown } | null;
+    output?: { errors?: unknown; message?: unknown } | null;
     jobs?: Array<{ reason?: unknown }> | null;
   };
-  const messages = [...extractStepErrors(step)];
-  const message = s.output?.message;
-  if (typeof message === 'string') messages.push(message.trim());
-  for (const job of s.jobs ?? []) {
-    if (typeof job?.reason === 'string') messages.push(job.reason.trim());
-  }
+  const raw: unknown[] = [];
+  if (Array.isArray(s.output?.errors)) raw.push(...s.output.errors);
+  raw.push(s.output?.message);
+  for (const job of s.jobs ?? []) raw.push(job?.reason);
+  const messages = raw.filter((m): m is string => typeof m === 'string').map((m) => m.trim());
   return Array.from(new Set(messages.filter(Boolean)));
 }
 

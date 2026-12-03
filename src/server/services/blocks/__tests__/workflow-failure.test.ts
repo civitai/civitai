@@ -89,6 +89,24 @@ describe('a failed workflow carries its step message to the app', () => {
     expect(result.errorCode).toBe('step_failed');
   });
 
+  it("never forwards a step's `metadata.error`, which can hold the worker's raw error", () => {
+    const result = snapshot(
+      workflow([
+        {
+          $type: 'chatCompletion',
+          name: BLOCK_STEP_NAME,
+          status: 'failed',
+          metadata: {
+            error: 'Response status code does not indicate success: 503 (Service Unavailable).',
+            error_code: 'job_failed',
+          },
+        },
+      ])
+    );
+    expect(result.error).toBe(GENERIC);
+    expect(result.errorCode).toBe('step_failed');
+  });
+
   it('reads `output.errors`, and a message no row names is `step_failed`', () => {
     const result = snapshot(
       workflow([
