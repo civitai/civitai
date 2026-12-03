@@ -29,10 +29,9 @@ const liveDeps: PersistGenerationSourceDeps = {
 };
 
 /**
- * `POST /api/v1/blocks/generation-sources/persist { workflowId, imageIndex }` — a delegate agent
- * keeps one of its app's own finished outputs as a PRIVATE, scanned generation source, as the
- * page's `PERSIST_GENERATION_SOURCE` does (`blocks.persistGenerationSource`), with the same body:
- * ownership, a finished workflow, and a refusal for an output whose scan is blocked, pending or
+ * A delegate agent keeps one of its app's own finished outputs as a PRIVATE, scanned generation
+ * source, as the page's `PERSIST_GENERATION_SOURCE` does (`blocks.persistGenerationSource`), with
+ * the same body: ownership, a finished workflow, and a refusal for an output whose scan is blocked, pending or
  * restricted. The page's procedure binds the token to a browser session; an agent has none, so
  * this route admits a delegate token only, whose grant `withBlockScope` re-checks per request.
  */
