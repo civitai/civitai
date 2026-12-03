@@ -10,7 +10,7 @@ import {
 
 /** How long V3 predictions live in label_store; the ClickHouse table's TTL matches. */
 const V3_RETENTION_DAYS = 180;
-/** Erasures are read from this long before the last success (or first attempt); a ClickHouse delete is idempotent. */
+/** Erasures are read from this long before the last success; a ClickHouse delete is idempotent. */
 const V3_ERASURE_OVERLAP_DAYS = 2;
 /** A gap between successful runs longer than this fails the job. */
 const V3_MAX_GAP_HOURS = 48;
@@ -41,12 +41,12 @@ export type V3SweepDeps = {
  */
 export async function sweepV3Shadow(deps: V3SweepDeps) {
   const { db, pageSize = ALLOW_PAGE } = deps;
-  // Applied but not granted to this role fails loudly on the first call, as it should.
   if (!(await v3StoreApplied(db))) return { restricted: 0, expired: 0, erased: 0 };
   const now = deps.now();
   // With no success yet, the gap runs from the first attempt: a sweep that failed from the start still
   // reaches back over every erasure since producers could write.
-  const last = (await deps.lastSuccess()) ?? (await deps.firstRun(now));
+  const lastSuccess = await deps.lastSuccess();
+  const last = lastSuccess ?? (await deps.firstRun(now));
 
   let restricted = 0;
   for (let after = '0'; ; ) {
@@ -76,8 +76,11 @@ export async function sweepV3Shadow(deps: V3SweepDeps) {
     if (n === 0) break;
   }
 
-  // Reaches back over any gap, so nothing is missed; the gap still fails the run below.
-  const since = new Date(last.getTime() - V3_ERASURE_OVERLAP_DAYS * DAY_MS);
+  // Reaches back over any gap, so nothing is missed; the gap still fails the run below. Until a run succeeds, every
+  // erasure is read: producers may have written before the sweep's first attempt.
+  const since = lastSuccess
+    ? new Date(lastSuccess.getTime() - V3_ERASURE_OVERLAP_DAYS * DAY_MS)
+    : new Date(0);
   let erased = 0;
   for (let after: V3Subject = { subjectType: '', subjectId: '' }; ; ) {
     const page = await erasedV3SubjectPage(db, since, after, pageSize);

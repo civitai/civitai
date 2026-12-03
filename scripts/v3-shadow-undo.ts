@@ -41,7 +41,7 @@ async function main() {
     password: process.env.CLICKHOUSE_PASSWORD,
   });
 
-  // Run as a role that holds label_store.delete_predictions; the app's role does not.
+  // Run as the label_store owner: the migration leaves label_store.delete_predictions granted to no other role.
   const deleteBatch = async () => {
     const { rows } = await sql<{ n: number }>`
       SELECT label_store.delete_predictions(${sourceRef}, ${V3_DELETE_BATCH}::int) AS n

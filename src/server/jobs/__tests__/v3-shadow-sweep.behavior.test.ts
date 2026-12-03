@@ -191,11 +191,18 @@ describe('sweepV3Shadow', () => {
     await run(`INSERT INTO label_store.erased_subject VALUES
       ('model', '9', '${new Date(NOW.getTime() - DAY).toISOString()}'),
       ('image', '777', '${new Date(NOW.getTime() - 8 * DAY).toISOString()}')`);
-    expect(await sweepV3Shadow(deps(null, { pageSize: 1 }))).toMatchObject({ erased: 2 });
+    expect(await sweepV3Shadow(deps(NOW, { pageSize: 1 }))).toMatchObject({ erased: 2 });
     expect(clickhouseDeletes).toEqual([
       [{ subjectType: 'article_text', subjectId: '7' }],
       [{ subjectType: 'image', subjectId: '501' }],
     ]);
+  });
+
+  it('with no success yet, sends every erasure, however old', async () => {
+    await db.pg.query(`SELECT label_store.erase_owner($1)`, [OWNER]);
+    await eraseAt(new Date(NOW.getTime() - 30 * DAY));
+    expect(await sweepV3Shadow(deps())).toMatchObject({ erased: 1 });
+    expect(clickhouseDeletes).toEqual([[{ subjectType: 'image', subjectId: '501' }]]);
   });
 
   it('with no success yet, reaches back to the first attempt and fails once that is over 48h old', async () => {

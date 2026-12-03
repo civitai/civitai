@@ -707,7 +707,7 @@ BEGIN
       )
       AND a.grantee <> f.proowner
   LOOP
-    EXECUTE format('REVOKE ALL ON %s FROM %s', r.obj,
+    EXECUTE format('REVOKE ALL ON %s FROM %s CASCADE', r.obj,
       CASE WHEN r.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(r.grantee)) END);
   END LOOP;
 END;

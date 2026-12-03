@@ -27,7 +27,12 @@ const CONFIG = { samplePercent: 100, dailyRowCap: 10, dailySpendCap: 100 };
 const SUBJECT = { subjectType: 'image' as const, subjectId: '501', spend: 5 };
 
 function fakes(over: Partial<V3ProducerDeps> = {}) {
-  const calls = { eval: [] as string[][], submit: [] as unknown[], insert: [] as unknown[] };
+  const calls = {
+    eval: [] as string[][],
+    submit: [] as unknown[],
+    insert: [] as unknown[],
+    delete: [] as unknown[],
+  };
   const deps: V3ProducerDeps = {
     storeReady: async () => true,
     brakeReleased: async () => true,
@@ -43,6 +48,9 @@ function fakes(over: Partial<V3ProducerDeps> = {}) {
     },
     insertRow: async (row) => {
       calls.insert.push(row);
+    },
+    deleteRow: async (key) => {
+      calls.delete.push(key);
     },
     now: () => new Date('2027-06-01T12:00:00Z'),
     ...over,
@@ -161,6 +169,7 @@ describe('write', () => {
         createdAt: '2027-06-01 12:00:00.123',
       },
     ]);
+    expect(calls.delete).toEqual([]);
   });
 
   it('keeps the label_store row and its status when ClickHouse fails', async () => {
@@ -195,14 +204,26 @@ describe('write', () => {
     expect(calls.insert).toEqual([]);
   });
 
-  it.each(['restricted', 'restricted_x'])(
-    'writes no ClickHouse row for a subject routed %s after label_store took it',
+  it.each(['restricted', 'restricted_x', 'a failed route read'])(
+    'deletes the ClickHouse row it just wrote when the subject is no longer general (%s)',
     async (route) => {
-      // The sweep finds subjects only through label_store, so a row inserted after it ran would be orphaned.
-      const { deps, calls } = fakes({ subjectRoute: async () => route });
+      // The sweep finds subjects only through label_store, so a row it missed would be orphaned.
+      const { deps, calls } = fakes({
+        subjectRoute: async () => {
+          if (route === 'a failed route read') throw new Error('db down');
+          return route;
+        },
+      });
       expect(await defineV3Producer(DEF, deps).write(ROW)).toBe('restricted');
-      expect(calls.submit).toHaveLength(1);
-      expect(calls.insert).toEqual([]);
+      expect(calls.insert).toHaveLength(1);
+      expect(calls.delete).toEqual([
+        {
+          subjectType: 'image',
+          subjectId: '501',
+          sourceRef: 'rating@abcdef012345',
+          question: 'v3.test_surface.rating',
+        },
+      ]);
     }
   );
 });

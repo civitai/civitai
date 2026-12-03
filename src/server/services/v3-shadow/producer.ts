@@ -106,8 +106,14 @@ export type V3ProducerDeps = {
   evalScript: (script: string, keys: string[], args: string[]) => Promise<unknown>;
   submit: (p: V3Prediction) => ReturnType<typeof submitV3Prediction>;
   insertRow: (row: V3ClickHouseRow) => Promise<void>;
+  deleteRow: (key: V3ClickHouseKey) => Promise<void>;
   now: () => Date;
 };
+
+export type V3ClickHouseKey = Pick<
+  V3ClickHouseRow,
+  'subjectType' | 'subjectId' | 'sourceRef' | 'question'
+>;
 
 export type V3ClickHouseRow = {
   sourceRef: string;
@@ -141,6 +147,14 @@ const defaultDeps: V3ProducerDeps = {
       values: [row],
       format: 'JSONEachRow',
       clickhouse_settings: { async_insert: 1, wait_for_async_insert: 1 },
+    });
+  },
+  deleteRow: async (key) => {
+    if (!clickhouse) return;
+    await clickhouse.command({
+      query: `DELETE FROM ${V3_CLICKHOUSE_TABLE} WHERE subjectType = {subjectType:String}
+        AND subjectId = {subjectId:String} AND sourceRef = {sourceRef:String} AND question = {question:String}`,
+      query_params: key,
     });
   },
   now: () => new Date(),
@@ -312,13 +326,6 @@ export function defineV3Producer(def: V3ProducerDef, deps: V3ProducerDeps = defa
         });
       return status;
     }
-    // The sweep finds subjects only through label_store: one that left general after submit, and was swept before
-    // this insert, would keep its ClickHouse row. The label_store row stays for the next sweep to remove.
-    const route = await deps.subjectRoute(row.subjectType, row.subjectId).catch(() => 'restricted');
-    if (route !== 'general') {
-      count('write', 'restricted');
-      return 'restricted';
-    }
     try {
       await deps.insertRow({
         sourceRef,
@@ -344,6 +351,25 @@ export function defineV3Producer(def: V3ProducerDef, deps: V3ProducerDeps = defa
         error: safeError(e),
       });
       return status;
+    }
+    // The sweep finds subjects only through label_store and deletes ClickHouse first, so a subject that left general
+    // and was swept between submit and the insert above would keep this row. Checked after the insert: a subject
+    // that leaves general later still has its label_store row, and the sweep removes both.
+    const key = { subjectType: row.subjectType, subjectId: row.subjectId, sourceRef, question };
+    const route = await deps.subjectRoute(row.subjectType, row.subjectId).catch(() => 'restricted');
+    if (route !== 'general') {
+      await deps.deleteRow(key).catch((e) =>
+        logToAxiom({
+          type: 'error',
+          name: 'v3-shadow',
+          message: 'ClickHouse row of a restricted subject not deleted',
+          producer: def.name,
+          payload: { subjectType: row.subjectType, subjectId: row.subjectId },
+          error: safeError(e),
+        })
+      );
+      count('write', 'restricted');
+      return 'restricted';
     }
     count('write', 'recorded');
     return status;

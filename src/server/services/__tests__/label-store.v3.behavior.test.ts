@@ -443,6 +443,19 @@ describe('submitV3Prediction', () => {
   });
 });
 
+// The routines the apply package grants to no role: the migration strips any grant on them.
+const NEVER_GRANTED = [
+  'int_id(text)',
+  'subject_owner(text, text)',
+  'v3_allowed_owner(integer)',
+  'v3_allowed(integer)',
+  'v3_unpublished_minor(text, jsonb)',
+  'v3_text_held(text, text)',
+  'v3_subject_allowed(text, text)',
+  'delete_v3_predictions(bigint[])',
+  'delete_predictions(text, integer)',
+];
+
 describe('v3_image_held and the held-media legs', () => {
   it('refuses an image until its scan completes', async () => {
     await run(`UPDATE "Image" SET "ingestion" = 'Pending'`);
@@ -519,7 +532,9 @@ describe('v3_image_held and the held-media legs', () => {
       await run(`DO $$ BEGIN CREATE ROLE v3_reader; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
                GRANT USAGE ON SCHEMA label_store TO v3_reader;
                GRANT SELECT ON label_store.${view} TO v3_reader;
-               GRANT EXECUTE ON FUNCTION label_store.v3_text_held(text, text) TO v3_reader`);
+               GRANT EXECUTE ON FUNCTION ${NEVER_GRANTED.map((f) => `label_store.${f}`).join(
+                 ', '
+               )} TO v3_reader`);
       // A grant such as default privileges give is taken away when the migration runs.
       await run(readFileSync(V3_SHADOW_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
       // The control: the owner reads it.
@@ -535,6 +550,12 @@ describe('v3_image_held and the held-media legs', () => {
       } finally {
         await run(`RESET ROLE`);
       }
+      const held = await db.pg.query<{ f: string }>(
+        `SELECT f FROM unnest($1::text[]) f
+         WHERE has_function_privilege('v3_reader', 'label_store.' || f, 'EXECUTE')`,
+        [NEVER_GRANTED]
+      );
+      expect(held.rows).toEqual([]);
     }
   );
 });
@@ -606,6 +627,15 @@ describe('v3_text_held', () => {
     // The control: an owner's own unpublish carries no reason and holds nothing.
     expect(await subjectAllowed('training_entry', '9:blob-1')).toBe(true);
     await run(`UPDATE "ModelVersion" SET "status" = 'UnpublishedViolation' WHERE "id" = 8`);
+    expect(await subjectAllowed('training_entry', '9:blob-1')).toBe(false);
+  });
+
+  it('refuses the text and training entries of a model taken down for a violation with no reason', async () => {
+    await model();
+    await run(`UPDATE "Model" SET "status" = 'Unpublished', "meta" = '{}'`);
+    expect(await subjectAllowed('model_text', '7')).toBe(true);
+    await run(`UPDATE "Model" SET "status" = 'UnpublishedViolation'`);
+    expect(await subjectAllowed('model_text', '7')).toBe(false);
     expect(await subjectAllowed('training_entry', '9:blob-1')).toBe(false);
   });
 
