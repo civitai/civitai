@@ -68,12 +68,12 @@ const log = async () =>
     )
   ).rows;
 /** Rows the owner logged in the last hour on other images: `queued` of them sent an image to the queue. */
-const ownerLogged = (queued: { activity: string; queued: boolean }[]) =>
+const ownerLogged = (queued: { activity: string; queued: boolean }[], actor = OWNER) =>
   holder.db.exec(
     queued
       .map(
         (r, i) => `INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details,
-          "createdAt") VALUES (${OWNER}, 'image', '${r.activity}', ${1000 + i},
+          "createdAt") VALUES (${actor}, 'image', '${r.activity}', ${1000 + i},
           '{"by":"owner","queued":${r.queued}}', now() - interval '1 hour')`
       )
       .join(';')
@@ -333,6 +333,22 @@ describe("an owner's daily minor-queue budget", () => {
     expect(await code(requestImageMinorReview({ imageId: IMAGE, userId: OWNER }))).toBe(
       'BAD_REQUEST'
     );
+  });
+
+  // The budget is the acting owner's, read from ModActivity."userId" (the actor), never joined
+  // through whose image a row is on.
+  it("counts only this owner's own rows, not another user's", async () => {
+    await seed({ nsfwLevel: 8 });
+    await ownerLogged(spent, OTHER);
+    expect(await code(ownerFlagImageMinor({ imageId: IMAGE, userId: OTHER }))).toBe('NOT_FOUND');
+    await expect(ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER })).resolves.toEqual({
+      flagged: true,
+      queued: true,
+    });
+    const own = await holder.db.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM "ModActivity" WHERE "userId" = ${OWNER}`
+    );
+    expect(own.rows[0].n).toBe(1);
   });
 
   it('counts only what queued, and only the last day', async () => {
