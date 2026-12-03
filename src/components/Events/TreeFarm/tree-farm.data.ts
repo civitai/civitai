@@ -116,10 +116,7 @@ export function useTreeFarmShipped() {
   };
 }
 
-/**
- * After a starter is claimed: the event's own read, and the owned cosmetics the sticker draft draws
- * its art from. Without the second, the new ornament shows as ready but hanging it draws nothing.
- */
+// The hang draft draws the ornament's art from user.getCosmetics.
 export const afterStarterClaimed = (utils: {
   treeFarm: { getMine: { invalidate: () => Promise<void> } };
   user: { getCosmetics: { invalidate: () => Promise<void> } };
