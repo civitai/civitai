@@ -98,9 +98,10 @@ describe('GetStartedBody (public App builders landing)', () => {
     await expect.element(feature).toHaveTextContent(/Describe your app in chat/);
 
     const points = [
-      page.getByText("Civitai's models"),
-      page.getByText('Hosting handled'),
-      page.getByText('Sign-in and storage built in'),
+      // Exact: the hero pitch also says "Civitai's models".
+      page.getByText("Civitai's models", { exact: true }),
+      page.getByText('Hosting handled', { exact: true }),
+      page.getByText('Sign-in and storage built in', { exact: true }),
     ];
     for (const point of points) await expect.element(point).toBeInTheDocument();
     // The featured card leads the section.
