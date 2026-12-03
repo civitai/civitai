@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react';
 import type { CosmeticOffsets } from '~/server/schema/creator-shop.schema';
+import type { ContentDecorationCosmetic } from '~/server/selectors/cosmetic.selector';
 
 // Offsets are authored in pixels at this reference avatar size and rendered as
 // percentages, so a frame looks identical on every surface (a 60px creator-card
@@ -66,4 +67,26 @@ export function decorationFrameBox(
     : amount;
   const frame = size + grow;
   return { left: (size - frame) / 2, top: (size - frame) / 2, width: frame, height: frame };
+}
+
+/** How far a frame reaches above an avatar `size` px across, for a container that clips there. */
+export const decorationFrameOverhang = (
+  size: number,
+  data: { offset?: string; offsets?: CosmeticOffsets } | null | undefined
+) => Math.ceil(Math.max(0, -decorationFrameBox(size, data).top));
+
+/** The frame a user's avatar draws: their `ProfileDecoration` with an image, unless the user is deleted. */
+export function shownDecorationFrame(
+  user:
+    | {
+        deletedAt?: Date | string | null;
+        cosmetics?: { cosmetic?: { type: string; data?: unknown } | null }[] | null;
+      }
+    | null
+    | undefined
+) {
+  if (!user || user.deletedAt) return undefined;
+  const data = user.cosmetics?.find((c) => c.cosmetic?.type === 'ProfileDecoration')?.cosmetic
+    ?.data as ContentDecorationCosmetic['data'] | null | undefined;
+  return data?.url ? { ...data, url: data.url } : undefined;
 }
