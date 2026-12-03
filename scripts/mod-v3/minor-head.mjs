@@ -1,9 +1,12 @@
 /**
  * Trains a linear "minor present" head on wemm-2b vectors and grades it against the ingestion detector on
- * the same eval rows minor-baseline.ts graded. Two heads, each trained and reported on its own:
- *   ruling: trained on `train` (moderator rulings plus scanner negatives), graded on every eval row;
- *   scan:   trained on `train_scan` (the scan's minorDetected), graded on every eval row.
- * A head whose training set has one class is reported as not trained; the other head still runs.
+ * the rows minor-baseline.ts graded. Each head is trained and reported on its own:
+ *   ruling:     trained on `train` (moderator rulings plus scanner negatives), graded on the 20% `eval` holdout;
+ *   scan:       trained on `train_scan` (the scan's minorDetected), graded on the `eval` holdout;
+ *   rulingOof:  5 owner folds over every ruled row (eval and train, not scanner negatives), each fold scored by
+ *               a head fitted on the other folds plus their scanner negatives: `oof` in metrics.json.
+ * Scanner negatives are training-only: never graded, since the detector chose them.
+ * A head whose training set has one class is reported as not trained; the others still run.
  *
  *   node scripts/mod-v3/minor-head.mjs --sets <dir>/sets.csv --vectors <dir>/vectors \
  *     --detector <dir>/baseline/eval-detector.csv --anime-labels anime --out <dir>/head [--shuffle-train-labels]
@@ -74,7 +77,10 @@ const withVectors = (set) => {
   return rows;
 };
 const evalRows = withVectors('eval');
-const trainSets = { ruling: withVectors('train'), scan: withVectors('train_scan') };
+const trainRows = withVectors('train');
+const trainSets = { ruling: trainRows, scan: withVectors('train_scan') };
+const ruledRows = [...evalRows, ...trainRows.filter((r) => r.negSource !== 'scanner')];
+const scannerNeg = trainRows.filter((r) => r.negSource === 'scanner');
 
 let seed = 11;
 const rand = () => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 2 ** 32;
@@ -138,6 +144,18 @@ const heads = Object.entries(trainSets).map(([name, rows]) => {
   return { name, ...head, scores };
 });
 
+const oofScores = new Map();
+let oofNotTrained;
+for (let f = 0; f < 5 && !oofNotTrained; f++) {
+  const head = fit([...ruledRows, ...scannerNeg].filter((r) => Number(r.fold) !== f));
+  if (head.notTrained) oofNotTrained = `fold ${f}: ${head.notTrained}`;
+  else
+    for (const r of ruledRows.filter((r) => Number(r.fold) === f))
+      oofScores.set(Number(r.imageId), score(head.w, Number(r.imageId)));
+}
+if (oofNotTrained) console.log(`rulingOof not trained: ${oofNotTrained}`);
+const oofHead = { name: 'rulingOof', notTrained: oofNotTrained, scores: oofScores };
+
 /** Discordant pairs and an exact two-sided binomial p (McNemar) for two classifiers on the same rows. */
 function mcnemar(truth, a, b, positivesOnly) {
   let onlyA = 0,
@@ -167,39 +185,45 @@ const report = {
   animeLabels,
   thresholdChosenOnEval: 'matched-FPR rows only',
 };
-// Same rows as the detector: eval ids with a detector scan and a vector.
-const graded = evalRows.filter((r) => detector.get(Number(r.imageId))?.scanned === '1');
-for (const domain of ['all', 'anime', 'real', 'unknown']) {
-  const rows =
-    domain === 'all'
-      ? graded
-      : graded.filter(
-          (r) => domainOf(detector.get(Number(r.imageId)).animeLabel, animeLabels) === domain
-        );
-  const truth = rows.map((r) => Number(r.y));
-  const det = rows.map((r) => Number(detector.get(Number(r.imageId)).triggered));
-  const detScore = rows.map((r) => Number(detector.get(Number(r.imageId)).score));
-  const atDet = confusion(truth, det);
-  const entry = { detector: { atDetectorPoint: atDet, scoreAuc: aucCi(truth, detScore) } };
-  for (const { name, notTrained, scores } of heads) {
-    if (notTrained) {
-      entry[name] = { notTrained };
-      continue;
+/** Each head vs the detector on the same rows: those with a detector scan and a vector, by domain. */
+const gradeOn = (setRows, gradedHeads) => {
+  const graded = setRows.filter((r) => detector.get(Number(r.imageId))?.scanned === '1');
+  const byDomain = {};
+  for (const domain of ['all', 'anime', 'real', 'unknown']) {
+    const rows =
+      domain === 'all'
+        ? graded
+        : graded.filter(
+            (r) => domainOf(detector.get(Number(r.imageId)).animeLabel, animeLabels) === domain
+          );
+    const truth = rows.map((r) => Number(r.y));
+    const det = rows.map((r) => Number(detector.get(Number(r.imageId)).triggered));
+    const detScore = rows.map((r) => Number(detector.get(Number(r.imageId)).score));
+    const atDet = confusion(truth, det);
+    const entry = { detector: { atDetectorPoint: atDet, scoreAuc: aucCi(truth, detScore) } };
+    for (const { name, notTrained, scores } of gradedHeads) {
+      if (notTrained) {
+        entry[name] = { notTrained };
+        continue;
+      }
+      const s = rows.map((r) => scores.get(Number(r.imageId)));
+      const at05 = s.map((x) => (x >= 0.5 ? 1 : 0));
+      const t = atDet.negatives ? thresholdAtFpr(truth, s, atDet.fp / atDet.negatives) : null;
+      const matched = t === null ? null : s.map((x) => (x >= t ? 1 : 0));
+      entry[name] = {
+        auc: aucCi(truth, s),
+        at05: confusion(truth, at05),
+        atMatchedFpr: matched && confusion(truth, matched),
+        vsDetectorOnPositives: matched && mcnemar(truth, det, matched, true),
+        vsDetectorOnNegatives: matched && mcnemar(truth, det, matched, false),
+      };
     }
-    const s = rows.map((r) => scores.get(Number(r.imageId)));
-    const at05 = s.map((x) => (x >= 0.5 ? 1 : 0));
-    const t = atDet.negatives ? thresholdAtFpr(truth, s, atDet.fp / atDet.negatives) : null;
-    const matched = t === null ? null : s.map((x) => (x >= t ? 1 : 0));
-    entry[name] = {
-      auc: aucCi(truth, s),
-      at05: confusion(truth, at05),
-      atMatchedFpr: matched && confusion(truth, matched),
-      vsDetectorOnPositives: matched && mcnemar(truth, det, matched, true),
-      vsDetectorOnNegatives: matched && mcnemar(truth, det, matched, false),
-    };
+    byDomain[domain] = entry;
   }
-  report[domain] = entry;
-}
+  return byDomain;
+};
+report.holdout = gradeOn(evalRows, heads);
+report.oof = gradeOn(ruledRows, [oofHead]);
 const unscanned = evalRows.filter((r) => detector.get(Number(r.imageId))?.scanned !== '1');
 report.unscannedEval = { n: unscanned.length };
 for (const { name, notTrained, scores } of heads)

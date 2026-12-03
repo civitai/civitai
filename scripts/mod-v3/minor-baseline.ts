@@ -1,7 +1,7 @@
 /**
- * Grades the ingestion scan's minor detector against moderator minor rulings: no vectors. Reads each eval
- * image's scan rows from ClickHouse `scanner_label_results` (written by recordImageScanningResult) and writes
- * the detector's call per eval id to the working directory, for minor-head.mjs to grade on the same rows.
+ * Grades the ingestion scan's minor detector against moderator minor rulings: no vectors. Reads every ruled
+ * image's scan rows (eval, eval_deleted, and train rows that are not scanner negatives) from ClickHouse `scanner_label_results` (written by recordImageScanningResult) and writes
+ * the detector's call per ruled id to the working directory, for minor-head.mjs to grade on the same rows.
  *
  *   CLICKHOUSE_HOST=... CLICKHOUSE_USERNAME=... CLICKHOUSE_PASSWORD=... \
  *   pnpm exec tsx scripts/mod-v3/minor-baseline.ts --sets <dir>/sets.csv --out <dir>/baseline \
@@ -65,10 +65,18 @@ async function main() {
     ? readFileSync(setsPath, 'utf8').trim().split(/\r?\n/)
     : await buildSets();
   const cols = header.split(',');
-  const [idCol, setCol, yCol] = ['imageId', 'set', 'y'].map((c) => cols.indexOf(c));
+  const [idCol, setCol, yCol, negCol] = ['imageId', 'set', 'y', 'negSource'].map((c) =>
+    cols.indexOf(c)
+  );
+  // Every moderator-ruled row, so minor-head.mjs can grade the out-of-fold ruling head on the same rows.
   const evalRows = lines
     .map((l) => l.split(','))
-    .filter((v) => v[setCol] === 'eval' || v[setCol] === 'eval_deleted')
+    .filter(
+      (v) =>
+        v[setCol] === 'eval' ||
+        v[setCol] === 'eval_deleted' ||
+        (v[setCol] === 'train' && v[negCol] !== 'scanner')
+    )
     .map((v) => ({
       imageId: Number(v[idCol]),
       y: Number(v[yCol]),

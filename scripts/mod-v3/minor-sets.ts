@@ -9,11 +9,12 @@
  *   pnpm exec tsx scripts/mod-v3/minor-sets.ts --out <dir>
  *     [--ruled-since 2026-08-15] [--train-days 30] [--split-seed mod-v3-minor-1] [--statement-timeout-ms 60000]
  *
- * Writes <dir>/sets.csv (imageId, set eval|eval_deleted|train|train_scan, y 1|0, animeLabel, negSource mod|scanner)
+ * Writes <dir>/sets.csv (imageId, set eval|eval_deleted|train|train_scan, y 1|0, animeLabel, negSource mod|scanner,
+ * fold 0-4 by owner for eval and train)
  * and <dir>/manifest.json, and prints aggregate counts only, including each exclusion leg's dropped count.
  * Stops (exit 1) when `train` has fewer than MIN_TRAIN_POSITIVES positives.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import pg from 'pg';
@@ -268,10 +269,20 @@ export async function buildSets({
       `train has ${trainPositives} y=1, fewer than ${MIN_TRAIN_POSITIVES}: stopping before any file is written`
     );
 
+  // Out-of-fold folds by owner over eval and train: a per-run salt that is never written, so a fold says nothing about who.
+  const salt = randomBytes(16);
+  const fold = (r: Row) =>
+    createHash('sha256')
+      .update(salt)
+      .update(String(r.owner ?? `image:${r.id}`))
+      .digest()
+      .readUInt32BE(0) % 5;
   const line = (r: Row, set: string) =>
-    `${Number(r.id)},${set},${r.y ? 1 : 0},${r.animeLabel ?? ''},${r.negSource ?? ''}`;
+    `${Number(r.id)},${set},${r.y ? 1 : 0},${r.animeLabel ?? ''},${r.negSource ?? ''},${
+      set === 'eval' || set === 'train' ? fold(r) : ''
+    }`;
   return [
-    'imageId,set,y,animeLabel,negSource',
+    'imageId,set,y,animeLabel,negSource,fold',
     ...evalRows.map((r) => line(r, 'eval')),
     ...evalDeleted.map((r) => line(r, 'eval_deleted')),
     ...train.map((r) => line(r, 'train')),
