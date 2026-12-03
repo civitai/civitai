@@ -193,8 +193,7 @@ export class MetricEventBatcher {
     this.queue.push(event)
     metricBatcherMetrics.queueSize.set(this.queue.length)
 
-    // Only when no flush is in flight: flush() joins one that is, so every add() during a slow
-    // flush would await it and log its failure again, one line per event.
+    // flush() joins one in flight, so each add() during a slow flush would log its failure again.
     if (this.queue.length >= this.maxBatchSize && !this.flushPromise) {
       this.flush().catch(err => {
         logger.error({ err }, 'Failed to flush at max batch size')

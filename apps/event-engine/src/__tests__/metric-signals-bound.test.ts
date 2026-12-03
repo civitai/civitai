@@ -165,3 +165,28 @@ test('a flood of failures logs one line per window, carrying the count', async (
     errorSpy.mockRestore();
   }
 });
+
+test.each([Number.NaN, 0, -5])(
+  'a max-in-flight of %s falls back to the default cap',
+  async (bad) => {
+    const { MetricSignals } = await import('@/services/metric-signals');
+    const signals = new MetricSignals(bad);
+    const pending: (() => void)[] = [];
+    hung = pending;
+    signals.sendDelta = (() =>
+      new Promise<void>((resolve) => {
+        pending.push(resolve);
+      })) as typeof signals.sendDelta;
+
+    for (let i = 0; i < 200; i++) {
+      signals.sendDeltaDetached({
+        entityType: 'Image',
+        entityId: i,
+        metricType: 'likeCount',
+        metricValue: 1,
+      } as CacheUpdate);
+    }
+
+    expect(pending).toHaveLength(128);
+  }
+);

@@ -7,6 +7,7 @@ import { cacheKeys } from "@/common/utils/cache-keys";
 import { signalsMetrics } from "@/metrics";
 
 const FAILURE_LOG_WINDOW_MS = 10_000;
+const DEFAULT_MAX_IN_FLIGHT = 128;
 
 /**
  * Manages metric signal broadcasting for real-time updates
@@ -16,8 +17,12 @@ export class MetricSignals {
   private inFlight = 0;
   private failuresSinceLog = 0;
   private lastFailureLogAt = 0;
+  private readonly maxInFlight: number;
 
-  constructor(private readonly maxInFlight: number = config.signals?.maxInFlight ?? 128) {
+  constructor(maxInFlight: number = config.signals?.maxInFlight ?? DEFAULT_MAX_IN_FLIGHT) {
+    // A blank or malformed env value parses to NaN, and `inFlight >= NaN` never holds: the cap would be off.
+    this.maxInFlight =
+      Number.isInteger(maxInFlight) && maxInFlight > 0 ? maxInFlight : DEFAULT_MAX_IN_FLIGHT;
     this.signalsService = new SignalsService(
       config.signals?.apiUrl,
       config.signals?.enabled !== false,
@@ -25,11 +30,9 @@ export class MetricSignals {
   }
 
   /**
-   * sendDelta for callers that do not await it. Nothing else bounds those: a backlog catch-up
-   * consumes far faster than the signals endpoint answers, each send stays open up to its request
-   * timeout (and a retry), and the
-   * unbounded pile of open requests starves the event loop until the liveness probe fails.
-   * Over maxInFlight the delta is skipped and counted; it is a live hint the next fetch replaces.
+   * sendDelta for callers that do not await it. Unbounded, a backlog catch-up piles up open
+   * requests that starve the event loop until the liveness probe fails. Over maxInFlight the delta
+   * is skipped and counted: it is a live hint the next fetch replaces.
    */
   sendDeltaDetached(update: CacheUpdate): void {
     if (this.inFlight >= this.maxInFlight) {
