@@ -133,18 +133,30 @@ describe('shape fingerprint + reproduction payload', () => {
 });
 
 describe('AUDIT_SLOW_LOG_RAW gate + truncation', () => {
-  function fire(prompt: string) {
+  function fire(prompt: string, negativePrompt?: string) {
     process.env.AUDIT_SLOW_LOG_MS = '100';
     const seq = [0, 0, 200, 250];
     let i = 0;
     vi.spyOn(performance, 'now').mockImplementation(() => seq[Math.min(i++, seq.length - 1)]);
     const timer = new AuditTimer();
     timer.time('c', () => null);
-    timer.finish(prompt);
+    timer.finish(prompt, negativePrompt);
   }
 
-  it('attaches rawPrompt by default (AUDIT_SLOW_LOG_RAW unset => true)', async () => {
+  it('omits the prompt text by default (AUDIT_SLOW_LOG_RAW unset)', async () => {
     delete process.env.AUDIT_SLOW_LOG_RAW;
+    fire('the raw triggering prompt', 'a raw negative');
+    await flush();
+    expect(logToAxiom).toHaveBeenCalledTimes(1);
+    const payload = logToAxiom.mock.calls[0][0] as Record<string, unknown>;
+    expect(payload.rawPrompt).toBeUndefined();
+    expect(payload.rawNegativePrompt).toBeUndefined();
+    expect(JSON.stringify(payload)).not.toContain('triggering');
+    expect(payload.promptLength).toBe('the raw triggering prompt'.length);
+  });
+
+  it.each(['true', '1'])('attaches rawPrompt when opted in (AUDIT_SLOW_LOG_RAW=%s)', async (v) => {
+    process.env.AUDIT_SLOW_LOG_RAW = v;
     fire('the raw triggering prompt');
     await flush();
     const payload = logToAxiom.mock.calls[0][0] as Record<string, unknown>;

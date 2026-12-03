@@ -1,6 +1,7 @@
 import * as z from 'zod';
 import { isDev, isProd } from '~/env/other';
 import { logToAxiom } from '~/server/logging/client';
+import { coarseBrowser, stripUrlQuery } from '~/server/logging/log-scrub';
 import { PublicEndpoint } from '~/server/utils/endpoint-helpers';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
 import { isSameOriginBeacon } from '~/server/utils/beacon-same-origin';
@@ -43,9 +44,9 @@ export default PublicEndpoint(
         const payload = {
           name: queryInput.name ?? 'application-error',
           type: 'error',
-          url: req.headers.referer,
+          url: stripUrlQuery(req.headers.referer),
           userId: session?.user?.id,
-          browser: req.headers['user-agent'],
+          browser: coarseBrowser(req.headers['user-agent']),
           message: queryInput.message,
           stack: queryInput.stack,
         };

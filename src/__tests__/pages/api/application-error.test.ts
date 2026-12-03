@@ -148,6 +148,25 @@ describe('/api/application-error — the stored report', () => {
     await post({ message: 'boom', stack: MINIFIED });
     expect(mockLogToAxiom.mock.calls[0][0]).toMatchObject({ name: 'application-error' });
   });
+
+  it('logs the page without its query string or fragment, and a coarse browser', async () => {
+    const { res } = await post(
+      { message: 'boom', stack: MINIFIED },
+      {
+        referer: `https://${HOST}/search/images?query=qzxv-search-text&page=2#section-jkwy`,
+        'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_2) Gecko/20100101 Firefox/121.0',
+      }
+    );
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const payload = mockLogToAxiom.mock.calls[0][0] as Record<string, unknown>;
+    expect(payload.url).toBe(`https://${HOST}/search/images`);
+    expect(payload.browser).toBe('firefox/121');
+    const line = JSON.stringify(payload);
+    expect(line).not.toContain('qzxv');
+    expect(line).not.toContain('jkwy');
+    expect(line).not.toContain('Macintosh');
+  });
 });
 
 /**
