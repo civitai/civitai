@@ -25,6 +25,7 @@ function Page({ markAll }: { markAll: () => void }) {
         toggleNode={toggle}
       >
         <button onClick={markAll}>Mark all as read</button>
+        <button>Settings</button>
       </NotificationsDrawerFrame>
     </>
   );
@@ -61,13 +62,20 @@ describe('the notifications drawer', () => {
     expect(document.activeElement).toBe(page.getByRole('button', { name: 'Bell' }).element());
   });
 
-  test('opens with focus off its first button, so a stray Space or Enter presses nothing', async () => {
+  test('opens with focus inside it but off its first button, so a stray Space or Enter presses nothing', async () => {
     const markAll = await openDrawer();
+    expect(page.getByRole('dialog').element().contains(document.activeElement)).toBe(true);
     expect(document.activeElement).not.toBe(
       page.getByRole('button', { name: 'Mark all as read' }).element()
     );
     await userEvent.keyboard(' ');
     await userEvent.keyboard('{Enter}');
     expect(markAll).not.toHaveBeenCalled();
+  });
+
+  test('Shift+Tab from its initial focus wraps to the last button in the drawer', async () => {
+    await openDrawer();
+    await userEvent.keyboard('{Shift>}{Tab}{/Shift}');
+    expect(document.activeElement).toBe(page.getByRole('button', { name: 'Settings' }).element());
   });
 });

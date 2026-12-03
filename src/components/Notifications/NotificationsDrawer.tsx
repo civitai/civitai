@@ -1,7 +1,7 @@
 import { Drawer, FocusTrap } from '@mantine/core';
 import { useClickOutside } from '@mantine/hooks';
 
-import type { ReactNode } from 'react';
+import type { KeyboardEvent, ReactNode } from 'react';
 import { useState } from 'react';
 import { flushSync } from 'react-dom';
 import { NotificationsComposed } from '~/components/Notifications/NotificationsComposed';
@@ -56,9 +56,19 @@ export function NotificationsDrawerFrame({
     >
       <div ref={setDrawer} className="flex size-full flex-col">
         {/* Otherwise the first focus is Mark all as read, which one stray Space or Enter fires. */}
-        <FocusTrap.InitialFocus />
+        <FocusTrap.InitialFocus onKeyDown={wrapShiftTab} />
         {children}
       </div>
     </Drawer>
   );
+}
+
+/**
+ * The focus trap wraps Shift+Tab only from the dialog or its first tab stop, and this hidden
+ * target is neither, so the key would leave for the page behind. Focusing the dialog hands the
+ * key to the trap, which listens on the document after this handler and wraps to the last stop.
+ */
+function wrapShiftTab(event: KeyboardEvent<HTMLElement>) {
+  if (event.key !== 'Tab' || !event.shiftKey) return;
+  event.currentTarget.closest<HTMLElement>('[role="dialog"]')?.focus();
 }
