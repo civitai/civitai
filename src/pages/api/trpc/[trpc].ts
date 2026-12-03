@@ -35,7 +35,7 @@ import {
   responseWritesDevalue,
   runWithResponseWriteFormat,
 } from '~/server/trpc/response-write-format';
-import { coarseBrowser, describeInputShape } from '~/server/logging/log-scrub';
+import { coarseBrowser, safeInputShape } from '~/server/logging/log-scrub';
 import { recordBlockTokenGetRequest } from '~/server/prom/block-token-transport.metrics';
 import {
   fastSuperjsonPathLabel,
@@ -255,7 +255,7 @@ const trpcHandler = createNextApiHandler({
             user: ctx?.user?.id,
             browser: coarseBrowser(req.headers['user-agent']),
             // Inputs carry user content (prompts, messages, search text): log the shape only.
-            input: describeInputShape(input),
+            input: safeInputShape(input),
             errorRef,
             ...buildCentralErrorLog(error),
           },

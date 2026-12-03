@@ -22,6 +22,15 @@ function describeValue(value: unknown): string {
  * value's type (`string(<length>)`, `array(<length>)`, `number`, `boolean`, `object`, `null`, …),
  * as JSON; for anything else, that one description. At most `SHAPE_MAX_KEYS` keys are listed.
  */
+/** describeInputShape for a log call: never throws (a hostile getter or Proxy trap yields a marker). */
+export function safeInputShape(input: unknown): string | undefined {
+  try {
+    return describeInputShape(input);
+  } catch {
+    return 'unavailable';
+  }
+}
+
 export function describeInputShape(input: unknown): string | undefined {
   if (input === undefined) return undefined;
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {

@@ -82,7 +82,9 @@ describe('AuditTimer threshold gating', () => {
     expect((payload.perCheckMs as Record<string, number>).slowcheck).toBe(900);
     expect(payload.thresholdMs).toBe(500);
     expect(payload.promptLength).toBe('the offending prompt'.length);
-    expect(typeof payload.promptHash).toBe('string');
+    // Raw logging is off by default, and so is the (guessable) prompt hash.
+    expect(payload).not.toHaveProperty('promptHash');
+    expect(payload).not.toHaveProperty('rawPrompt');
   });
 
   it('respects a custom AUDIT_SLOW_LOG_MS threshold', async () => {
@@ -128,7 +130,8 @@ describe('shape fingerprint + reproduction payload', () => {
     await flush();
     const payload = logToAxiom.mock.calls[0][0] as Record<string, unknown>;
     expect(payload.negativePromptLength).toBe('a negative prompt'.length);
-    expect(typeof payload.negativePromptHash).toBe('string');
+    // The hash is guessable for short prompts, so it is logged only with raw logging opted in.
+    expect(payload).not.toHaveProperty('negativePromptHash');
   });
 });
 

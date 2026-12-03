@@ -171,11 +171,12 @@ function emitSlowLog(input: SlowLogInput): void {
         promptLength: prompt.length,
         ...fingerprint,
       };
-      // An unsalted hash of a short prompt can be reversed by guessing, so private input gets none.
-      if (!input.privateInput) payload.promptHash = await stableHash(prompt);
+      // An unsalted hash of a short prompt can be reversed by guessing, so it is logged only
+      // when raw prompts are opted in (includeRaw already excludes private input).
+      if (includeRaw) payload.promptHash = await stableHash(prompt);
       if (negativePrompt) {
         payload.negativePromptLength = negativePrompt.length;
-        if (!input.privateInput) payload.negativePromptHash = await stableHash(negativePrompt);
+        if (includeRaw) payload.negativePromptHash = await stableHash(negativePrompt);
       }
       if (includeRaw) {
         payload.rawPrompt = truncateMiddle(prompt, rawMax);
