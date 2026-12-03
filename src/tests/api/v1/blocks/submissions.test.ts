@@ -369,12 +369,47 @@ describe('GET /api/v1/blocks/submissions', () => {
       actionsRunSource: null,
       // Not pending: no build check to report.
       reviewBuild: null,
+      // Not a version its author replaced.
+      replacedBy: null,
     });
     // No internal-only columns leaked.
     expect(s).not.toHaveProperty('bundleKey');
     expect(s).not.toHaveProperty('forgejoCommitSha');
     expect(s).not.toHaveProperty('submittedByUserId');
     expect(s).not.toHaveProperty('manifest');
+  });
+
+  // A version its author replaced with a newer submission while it waited for review
+  // (civitai/civitai#11502): withdrawn, naming the replacement; never the file summary itself.
+  it('a replaced version names the submission that replaced it, and nothing else of its file summary', async () => {
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    mockFindMany.mockResolvedValueOnce([
+      dbRow({
+        status: 'withdrawn',
+        deployState: null,
+        fileSummary: {
+          added: ['index.html'],
+          replacedBy: { publishRequestId: 'pubreq_02', version: '0.1.1' },
+        },
+      }),
+      // A pending row carrying the key (never written there) does not read as replaced.
+      dbRow({
+        id: 'pubreq_03',
+        status: 'pending',
+        deployState: null,
+        fileSummary: { replacedBy: { publishRequestId: 'pubreq_04', version: '0.1.2' } },
+      }),
+    ]);
+    const { req, res } = authGet();
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    const out = res._getJSONData() as { submissions: Array<Record<string, unknown>> };
+    expect(out.submissions[0].replacedBy).toEqual({
+      publishRequestId: 'pubreq_02',
+      version: '0.1.1',
+    });
+    expect(out.submissions[0]).not.toHaveProperty('fileSummary');
+    expect(out.submissions[1].replacedBy).toBeNull();
   });
 
   it('liveUrl is null when the row is approved but not yet serving (deployState building)', async () => {

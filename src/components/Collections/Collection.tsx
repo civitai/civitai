@@ -93,6 +93,7 @@ import { OwnerRatingControls } from '~/components/RatingReview/OwnerRatingContro
 import { ReactionSettingsProvider } from '~/components/Reaction/ReactionSettingsProvider';
 import { ToolMultiSelect } from '~/components/Tool/ToolMultiSelect';
 import { collectionHidesHatTurf } from '~/components/HatTurf/hat-turf.utils';
+import { collectionFeedSpansLandscape } from '~/components/Collections/collection-feed.utils';
 import { FlagRaceHeader } from '~/components/HatTurf/FlagRace/FlagCountdown';
 import { FlagEnterButton } from '~/components/HatTurf/FlagRace/FlagEnterButton';
 import {
@@ -404,6 +405,7 @@ const ImageCollection = ({
                 filters={filters}
                 disableStoreFilters
                 collectionId={collection.id}
+                landscapeSpan={collectionFeedSpansLandscape(collection)}
                 songListName={collection.name}
                 hideHatTurf={collectionHidesHatTurf(collection)}
                 emptyMessage={

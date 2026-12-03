@@ -73,9 +73,9 @@ export function BankableBuzzMeter({
       label: 'Not bankable',
       value: notBankable,
       color: 'gray.6',
-      description: `Generation compensation, rewards${
-        boughtBankable ? '' : ', bought Buzz'
-      }, and Buzz matched by what you paid other users since ${cutover}. Spending on generation or training comes out of this part first. It is still yours to spend.`,
+      description: `Generation compensation and rewards${
+        boughtBankable ? '' : ', and Buzz you bought'
+      }. Paying other users uses up your bankable Buzz first, so after a payment more of what you hold can count here. Spending on generation or training comes out of this part first. It is still yours to spend.`,
     },
   ].filter((segment) => segment.value > 0);
   const barTotal = segments.reduce((total, segment) => total + segment.value, 0);

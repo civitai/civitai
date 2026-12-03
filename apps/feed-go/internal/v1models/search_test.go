@@ -539,3 +539,63 @@ func TestParseListPrototypeKeyFirst(t *testing.T) {
 		}
 	}
 }
+
+// While SEARCH_API_KEY is rotated (SEARCH_API_KEY_NEXT), a search the backend refuses with
+// invalid_api_key is resent once with the other key, which then holds; any other answer is final, and
+// with no next key nothing is resent.
+func TestMeiliClientRotatedKeys(t *testing.T) {
+	const refusedAsUnknown = `{"message":"The provided API key is invalid.","code":"invalid_api_key","type":"auth"}`
+	req := SearchRequest{Index: ModelsSearchIndex, Query: "x", Limit: 3}
+	for _, tc := range []struct {
+		name      string
+		next      string
+		known     string
+		status    int
+		body      string
+		wantKeys  []string
+		wantError bool
+	}{
+		{"current refused as unknown", "k-new", "k-new", 403, refusedAsUnknown, []string{"k-old", "k-new", "k-new"}, false},
+		{"current refused as unknown (401)", "k-new", "k-new", 401, refusedAsUnknown, []string{"k-old", "k-new", "k-new"}, false},
+		{"a 500", "k-new", "", 500, `{"code":"internal"}`, []string{"k-old", "k-old"}, true},
+		{"a 404", "k-new", "", 404, `{"code":"index_not_found"}`, []string{"k-old", "k-old"}, true},
+		{"a 403 with another code", "k-new", "", 403, `{"code":"invalid_search_filter"}`, []string{"k-old", "k-old"}, true},
+		{"no next key", "", "", 403, refusedAsUnknown, []string{"k-old", "k-old"}, true},
+		{"both keys refused", "k-new", "", 403, refusedAsUnknown, []string{"k-old", "k-new", "k-old", "k-new"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var keys []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+				mu.Lock()
+				keys = append(keys, key)
+				mu.Unlock()
+				if key != tc.known {
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, tc.body)
+					return
+				}
+				_, _ = io.WriteString(w, `{"hits":[{"id":7}]}`)
+			}))
+			defer srv.Close()
+			c, err := NewMeiliClient(srv.URL, "k-old", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.SetNextAPIKey(tc.next, nil)
+			for range 2 {
+				ids, err := c.SearchModelIDs(context.Background(), req)
+				if (err != nil) != tc.wantError {
+					t.Fatalf("ids %v, err %v; want error %v", ids, err, tc.wantError)
+				}
+				if !tc.wantError && !reflect.DeepEqual(ids, []int{7}) {
+					t.Fatalf("ids %v, want [7]", ids)
+				}
+			}
+			if !reflect.DeepEqual(keys, tc.wantKeys) {
+				t.Fatalf("keys sent %v, want %v", keys, tc.wantKeys)
+			}
+		})
+	}
+}

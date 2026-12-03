@@ -97,18 +97,20 @@ async function tokenOverflowAllowed(
 }
 
 export const POST: RequestHandler = async ({ request }) => {
-  // A form can repeat `resource`, which parseBody collapses; the user token exchange and service tokens
-  // must see every value.
+  // A form can repeat `resource` (and `image_id`), which parseBody collapses; the token exchanges and
+  // service tokens must see every value.
   const formEncoded = (request.headers.get('content-type') ?? '').includes(
     'application/x-www-form-urlencoded'
   );
   const rawForm = formEncoded ? request.clone() : null;
-  const formResources = async () =>
+  let form: Promise<FormData | null> | undefined;
+  const formValues = async (name: string) =>
     rawForm
-      ? (await rawForm.formData().catch(() => null))
-          ?.getAll('resource')
+      ? (await (form ??= rawForm.formData().catch(() => null)))
+          ?.getAll(name)
           .map((v) => (typeof v === 'string' ? v : '')) ?? []
       : [];
+  const formResources = () => formValues('resource');
   const body = await parseBody(request);
   const clientId =
     typeof body.client_id === 'string' && body.client_id ? body.client_id : 'unknown';
@@ -148,7 +150,15 @@ export const POST: RequestHandler = async ({ request }) => {
   // worker grant.
   if (body.grant_type === TOKEN_EXCHANGE_GRANT && body.subject_token_type === SESSION_TOKEN_TYPE) {
     const resources = await formResources();
-    return handleSessionTokenExchange({ request, body, resources, clientIp, formEncoded });
+    const imageIds = await formValues('image_id');
+    return handleSessionTokenExchange({
+      request,
+      body,
+      resources,
+      imageIds,
+      clientIp,
+      formEncoded,
+    });
   }
 
   // client_credentials with a `resource` from an authenticated service client is a service token under its

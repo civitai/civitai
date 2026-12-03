@@ -183,6 +183,13 @@ import {
   type MetricRefresher,
 } from '~/server/services/image-metrics-swr';
 import { readsDedicatedImageMetricsClickhouse } from '~/server/services/image-metrics-clickhouse';
+import {
+  imageMetricsBreakerOpen,
+  imageMetricsGuardEnabled,
+  runGuardedImageMetricsRead,
+  withGuardedReadAbortSignal,
+  type ImageMetricsReadMode,
+} from '~/server/services/image-metrics-guard';
 import { postMetrics } from '~/server/metrics';
 import {
   imageScanSubmittedCounter,
@@ -4411,11 +4418,11 @@ let _imageMetricServiceDedicated: MetricService | null = null;
 const getImageMetricService = () => {
   if (readsDedicatedImageMetricsClickhouse(clickhouseMetrics !== undefined))
     return (_imageMetricServiceDedicated ??= new MetricService(
-      clickhouseMetrics as IClickhouseClient,
+      withGuardedReadAbortSignal(clickhouseMetrics as IClickhouseClient),
       redis as unknown as IRedisClient
     ));
   return (_imageMetricService ??= new MetricService(
-    clickhouse as IClickhouseClient,
+    withGuardedReadAbortSignal(clickhouse as IClickhouseClient),
     redis as unknown as IRedisClient
   ));
 };
@@ -4519,7 +4526,8 @@ const getImageMetricsRefresher = () =>
 // flag-ON worst case is the flag-OFF one (budget + the 500ms stale-cache deadline), not their sum.
 const getImageMetricsObjectSwr = (
   ids: number[],
-  remainingMs: () => number
+  remainingMs: () => number,
+  guard: ImageMetricsGuard | undefined
 ): Promise<ImageMetricsObject> =>
   resolveMetricsStaleWhileRevalidate<ImageMetricsObject[number]>(ids, {
     readHashes: (uniqueIds) =>
@@ -4531,10 +4539,30 @@ const getImageMetricsObjectSwr = (
     fetchCold: (coldIds) =>
       getImageMetricsObjectDirect(
         coldIds.map((id) => ({ id })),
-        remainingMs()
+        guardedColdReadMs(guard, remainingMs()),
+        guard
       ),
-    enqueueRefresh: (dueIds) => getImageMetricsRefresher().enqueue(dueIds),
+    enqueueRefresh: (dueIds) => {
+      if (guard && suppressesCacheWarming(guard)) return;
+      getImageMetricsRefresher().enqueue(dueIds);
+    },
   });
+
+/**
+ * The image page's metric read (`getImage`), for `image-metrics-ssr-guard`. `ssr`: the page's
+ * server render. `anonymous`: no signed-in viewer, the only reader a crawler walking ids can be.
+ */
+export type ImageMetricsGuard = { mode: ImageMetricsReadMode; anonymous: boolean };
+
+const guardedColdReadMs = (guard: ImageMetricsGuard | undefined, remainingMs: number) =>
+  guard?.mode === 'ssr'
+    ? Math.min(env.CLICKHOUSE_IMAGE_METRICS_SSR_TIMEOUT_MS, remainingMs)
+    : remainingMs;
+
+// A crawler's sequential walk is all cold ids: warming the cache for it would spend ClickHouse on
+// pages nobody reads twice, so its render neither queues refreshes nor lets a populate outlive it.
+const suppressesCacheWarming = (guard: ImageMetricsGuard) =>
+  (guard.mode === 'ssr' && guard.anonymous) || imageMetricsBreakerOpen(guard.mode);
 
 const getCachedImageMetricsObject = async (ids: number[]): Promise<ImageMetricsObject> => {
   const uniqueIds = [...new Set(ids)];
@@ -4669,8 +4697,10 @@ export function toImageV2Stats(match: ImageMetricsObject[number] | undefined): I
 // With `image-metrics-swr` ON, ids whose hash is cached are answered from it and refreshed in the
 // background (`~/server/services/image-metrics-swr`); only the rest take the read below.
 export const getImageMetricsObject = async (
-  data: { id: number }[]
+  data: { id: number }[],
+  { guard: requestedGuard }: { guard?: ImageMetricsGuard } = {}
 ): Promise<ImageMetricsObject> => {
+  const guard = requestedGuard && imageMetricsGuardEnabled() ? requestedGuard : undefined;
   if (imageMetricsSwrEnabled()) {
     // One budget for the whole call, the flag-OFF read's own: the SWR cache read and any
     // flag-OFF read after it (for the ids it could not answer, or all of them on a throw) share it.
@@ -4679,7 +4709,8 @@ export const getImageMetricsObject = async (
     try {
       return await getImageMetricsObjectSwr(
         data.map((d) => d.id),
-        remainingMs
+        remainingMs,
+        guard
       );
     } catch (e) {
       // Not expected (every leg fails soft). The fallback gets only what is left of the budget, so
@@ -4689,10 +4720,14 @@ export const getImageMetricsObject = async (
         { type: 'error', name: 'Failed to getImageMetrics swr', message: error.message },
         'clickhouse'
       );
-      return getImageMetricsObjectDirect(data, remainingMs());
+      return getImageMetricsObjectDirect(data, guardedColdReadMs(guard, remainingMs()), guard);
     }
   }
-  return getImageMetricsObjectDirect(data);
+  return getImageMetricsObjectDirect(
+    data,
+    guardedColdReadMs(guard, env.CLICKHOUSE_IMAGE_METRICS_TIMEOUT_MS),
+    guard
+  );
 };
 
 // The flag-OFF read, and the SWR arm's read for ids the cache cannot answer. `timeoutMs` bounds
@@ -4701,7 +4736,8 @@ export const getImageMetricsObject = async (
 // Exported for its tests.
 export const getImageMetricsObjectDirect = async (
   data: { id: number }[],
-  timeoutMs: number = env.CLICKHOUSE_IMAGE_METRICS_TIMEOUT_MS
+  timeoutMs: number = env.CLICKHOUSE_IMAGE_METRICS_TIMEOUT_MS,
+  guard?: ImageMetricsGuard
 ): Promise<ImageMetricsObject> => {
   try {
     const ids = data.map((d) => d.id);
@@ -4709,6 +4745,8 @@ export const getImageMetricsObjectDirect = async (
     // `withTimeoutFallback` reads a non-positive deadline as NO deadline, so an exhausted budget
     // must not reach it.
     if (!(timeoutMs > 0)) return await getCachedImageMetricsObject(ids);
+
+    if (guard) return await getGuardedImageMetricsObject(ids, timeoutMs, guard);
 
     // The ClickHouse read has NO request-level timeout other than the client's own
     // `request_timeout` (300s), and a try/catch CANNOT catch a hang. Bound
@@ -4760,6 +4798,44 @@ export const getImageMetricsObjectDirect = async (
     );
     return await getCachedImageMetricsObject(data.map((d) => d.id));
   }
+};
+
+// Every exit but success serves the cache, as the unguarded read does. Only a timeout at the long
+// budget counts toward image_metrics_clickhouse_timeout_total: the short SSR budget times out by
+// design, and its count is the guard's own.
+const getGuardedImageMetricsObject = async (
+  ids: number[],
+  timeoutMs: number,
+  guard: ImageMetricsGuard
+): Promise<ImageMetricsObject> => {
+  const read = await runGuardedImageMetricsRead(
+    guard.mode,
+    timeoutMs,
+    () => getImageMetricService().fetch('Image', ids),
+    // The client's fill-in is the read that warms the cache for a slow image: a lookup past its
+    // budget still lands, so the next view has counts. A server render's is cancelled.
+    { abortOnTimeout: guard.mode === 'ssr', cancelAfter: suppressesCacheWarming(guard) }
+  );
+  if (read.ok) {
+    const result: ImageMetricsObject = {};
+    for (const id of ids) result[id] = shapeImageMetrics(id, read.value[id]);
+    return result;
+  }
+  if (read.outcome === 'timeout' && guard.mode === 'fill')
+    imageMetricsClickhouseTimeoutCounter.inc();
+  if (read.outcome === 'error') {
+    const error = read.error as Error;
+    logToAxiom(
+      {
+        type: 'error',
+        name: 'Failed to getImageMetrics',
+        message: error?.message,
+        stack: error?.stack,
+      },
+      'clickhouse'
+    );
+  }
+  return await getCachedImageMetricsObject(ids);
 };
 
 /** Play counts by song id, for the songs the viewer can open; an id the reader could not answer is left out. */
@@ -4852,9 +4928,12 @@ export const getImage = async ({
   music,
   ownerReviewedBlocks = false,
   seesReportListed,
+  metricsGuard,
 }: GetImageInput & {
   userId?: number;
   isModerator?: boolean;
+  /** The image page's read: its stats read goes through `image-metrics-ssr-guard`. */
+  metricsGuard?: ImageMetricsGuard;
   /** `imageVisibilityConditions`' `seesReportListed`. */
   seesReportListed?: boolean;
   /** `imageVisibilityConditions`' `ownerSeesHeld`: the image page's read, not a remix or other use. */
@@ -4988,7 +5067,7 @@ export const getImage = async ({
   const userCosmetics = await getCosmeticsForUsers(userIds);
   const profilePictures = await getProfilePicturesForUsers(userIds);
 
-  const imageMetrics = await getImageMetricsObject([firstRawImage]);
+  const imageMetrics = await getImageMetricsObject([firstRawImage], { guard: metricsGuard });
   const match = imageMetrics[firstRawImage.id];
   const imageCosmetics = await getCosmeticsForEntity({
     ids: [firstRawImage.id],
@@ -5099,6 +5178,43 @@ export const getImageResources = async ({
   `;
 
   return { resources, visibleSignedOut: !!visibleSignedOut };
+};
+
+/**
+ * The counts `getImage` puts in `stats`, for an image the viewer may open by id
+ * (`assertImageVisibleToViewer`), else NOT_FOUND, and whether a signed-out viewer may open it too.
+ * Read at the long budget: this is what the page asks for when its server render could not wait.
+ */
+export const getImageStats = async ({
+  id,
+  viewer,
+  ownerView,
+  ownerSeesHeld = false,
+  features,
+}: GetByIdInput & {
+  viewer?: { id: number; isModerator?: boolean };
+  /** `credentialViews(ctx).asOwner`: without it the viewer is no owner of the image. */
+  ownerView: boolean;
+  ownerSeesHeld?: boolean;
+  /** The viewer's flags: `music` decides whether a song is visible to them. */
+  features?: { music?: boolean };
+}) => {
+  // Off, the fill-in reads nothing: without the guard it would add unbounded ClickHouse reads
+  // exactly when reads are already timing out. An unknown answer is drawn as no answer.
+  if (!imageMetricsGuardEnabled())
+    return { stats: toImageV2Stats(undefined), visibleSignedOut: false };
+  const { visibleSignedOut } = await assertImageVisibleToViewer({
+    id,
+    userId: ownerViewerId(viewer?.id, ownerView),
+    isModerator: viewer?.isModerator,
+    withSignedOutVerdict: true,
+    ownerSeesHeld,
+    music: !!features?.music,
+  });
+  const metrics = await getImageMetricsObject([{ id }], {
+    guard: { mode: 'fill', anonymous: !viewer },
+  });
+  return { stats: toImageV2Stats(metrics[id]), visibleSignedOut: !!visibleSignedOut };
 };
 
 export type ImagesForModelVersions = {

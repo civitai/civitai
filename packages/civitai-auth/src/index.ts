@@ -162,6 +162,8 @@ export { appRole, appRoles, hasAppRole, APP_ROLE_SEPARATOR } from './roles'; // 
 export type { SessionUser, SessionClaims } from './types';
 export * from './app-token';
 export * from './service-token';
+export * from './session-exchange-client';
+export * from './token-claims';
 export {
   allowsModeratorWriteKeys,
   isSystemAccountMeta,

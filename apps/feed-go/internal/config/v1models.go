@@ -192,6 +192,10 @@ type V1Models struct {
 	SearchHost    string
 	SearchAPIKey  string
 	SearchTimeout time.Duration
+	// SearchAPIKeyNext is SEARCH_API_KEY_NEXT: SEARCH_API_KEY's value once the backend's master key
+	// is rotated. Set, the client uses whichever of the two the backend accepts
+	// (v1models.MeiliClient.SetNextAPIKey). Unset = SearchAPIKey only.
+	SearchAPIKeyNext string
 	// CircuitTripThreshold, CircuitWindow and CircuitCooldown are the Node app's search circuit
 	// settings (MEILI_CIRCUIT_TRIP_THRESHOLD, MEILI_CIRCUIT_WINDOW_SECONDS,
 	// MEILI_CIRCUIT_COOLDOWN_SECONDS); 0 (unset, or not a positive integer) = the Node app's default.
@@ -394,6 +398,7 @@ func LoadV1Models() V1Models {
 		ServeQuery:        boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY", false),
 		SearchHost:        strings.TrimSpace(os.Getenv("SEARCH_HOST")),
 		SearchAPIKey:      os.Getenv("SEARCH_API_KEY"),
+		SearchAPIKeyNext:  os.Getenv("SEARCH_API_KEY_NEXT"),
 		SearchTimeout:     2500 * time.Millisecond,
 		ServeDataMiss:     boolEnv("FEED_GO_V1_MODELS_SERVE_DATA_MISS", false),
 		ServeTagsMiss:     boolEnv("FEED_GO_V1_MODELS_SERVE_TAGS_MISS", false),

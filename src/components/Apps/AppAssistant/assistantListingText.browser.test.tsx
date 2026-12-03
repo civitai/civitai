@@ -148,7 +148,7 @@ describe('update_listing_text card', () => {
     }
   });
 
-  test('with a version waiting for review, the card says the text goes in after that review', async () => {
+  test('with a version waiting for review, the card says the text goes in with the next submit, which replaces it', async () => {
     const onSaved = vi.fn();
     const el = liveCard({ tagline: 'Grow pixel plants' }, sandboxFiles(), {
       onSaved,

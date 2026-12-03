@@ -88,6 +88,8 @@ export const FAIL_CLOSED_RATE_LIMIT_SCOPES: readonly string[] = [
   'training',
   // claimByKey grants Buzz for a merch order.
   'merch',
+  // Each watermark check is a workflow the site's system account pays Buzz for.
+  'isThisAi',
 ];
 
 /** Routers whose rate-limited procedures use the per-process fallback count. See above. */
@@ -100,8 +102,6 @@ export const RATE_LIMIT_FALLBACK_SCOPES: readonly string[] = [
   'appStorage',
   'article',
   'blockImageUpload',
-  // Free tier only: nothing here charges Buzz.
-  'isThisAi',
   'blocks',
   'commentv3',
   'content',

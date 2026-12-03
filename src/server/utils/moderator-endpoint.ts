@@ -43,7 +43,7 @@ import type { Session, SessionUser } from '~/types/session';
 //   an exchanged token    — `Authorization: Bearer` with a hub access token for THIS endpoint, minted
 //                          from the moderator's session for one client (moderator-exchange-token.ts).
 //                          Only an endpoint whose definition sets `exchange` reads one; it is used once,
-//                          for one item. Any other token is refused.
+//                          for the one item it names. Any other token is refused.
 //
 // 🔒 These are mutating POSTs authenticated by a cookie, so CSRF is only prevented by the session
 // cookie being `SameSite=Lax` (`server/auth/civ-cookie.ts`): a browser will not attach it to a
@@ -100,9 +100,12 @@ export type ModeratorDefinition<S extends z.ZodType, TOutput> = {
   handler: (input: z.output<S>, ctx: ModeratorCtx) => Promise<TOutput>;
   /**
    * Also accept a hub token exchanged from the moderator's session for this endpoint, by one client.
-   * `oneItem` says whether a parsed input acts on exactly one item: an exchanged token may do no more.
+   * `actsOnlyOn` says whether a parsed input acts on exactly one item, the image the token names: an
+   * exchanged token may do no more.
    */
-  exchange?: ModeratorExchangeOptions & { oneItem: (input: z.output<S>) => boolean };
+  exchange?: ModeratorExchangeOptions & {
+    actsOnlyOn: (input: z.output<S>, imageId: number) => boolean;
+  };
 };
 
 type KeysOfUnion<T> = T extends unknown ? keyof T : never;
@@ -127,6 +130,8 @@ type ActorResult =
       apiKeyId: number | null;
       /** Set when an exchanged token authenticated the call: claimed just before the write. */
       exchangeJti?: string;
+      /** The one image an exchanged token may act on. */
+      exchangeImageId?: number;
     }
   | { status: number; error: string };
 
@@ -160,6 +165,7 @@ async function resolveExchangeActor(
     fullCredential: true,
     apiKeyId: null,
     exchangeJti: checked.jti,
+    exchangeImageId: checked.imageId,
   };
 }
 
@@ -204,12 +210,12 @@ export async function authorizeModerator(
   res: NextApiResponse,
   opts?: AuthorizeOptions
 ): Promise<
-  | { actor: SessionUser; apiKeyId: number | null; exchangeJti?: string }
+  | { actor: SessionUser; apiKeyId: number | null; exchangeJti?: string; exchangeImageId?: number }
   | { status: number; error: string }
 > {
   const resolved = await resolveActor(req, res, opts);
   if ('error' in resolved) return resolved;
-  const { actor, fullCredential, apiKeyId, exchangeJti } = resolved;
+  const { actor, fullCredential, apiKeyId, exchangeJti, exchangeImageId } = resolved;
   if (
     !actor.isModerator ||
     actor.bannedAt ||
@@ -218,7 +224,7 @@ export async function authorizeModerator(
     return { status: 403, error: 'Moderator role required' };
   }
   if (!fullCredential) return { status: 403, error: FULL_SCOPE_SESSION_REQUIRED };
-  return { actor, apiKeyId, ...(exchangeJti ? { exchangeJti } : {}) };
+  return { actor, apiKeyId, ...(exchangeJti ? { exchangeJti, exchangeImageId } : {}) };
 }
 
 /** The audit's session for the actor, so its rows name who acted however the call authenticated. */
@@ -420,7 +426,7 @@ export function defineModeratorEndpoint<S extends z.ZodType, TOutput>(
     if ('error' in authorized)
       return res.status(authorized.status).json({ error: authorized.error });
 
-    const { actor, apiKeyId, exchangeJti } = authorized;
+    const { actor, apiKeyId, exchangeJti, exchangeImageId } = authorized;
     if (def.privileged && !actor.permissions?.includes(def.privileged)) {
       return res
         .status(403)
@@ -438,8 +444,13 @@ export function defineModeratorEndpoint<S extends z.ZodType, TOutput>(
       }
       input = parsed.data as z.output<S>;
     }
-    if (exchangeJti && !exchange?.oneItem(input)) {
-      return res.status(400).json({ error: 'An exchanged token acts on exactly one item' });
+    if (
+      exchangeJti &&
+      (exchangeImageId === undefined || !exchange?.actsOnlyOn(input, exchangeImageId))
+    ) {
+      return res
+        .status(400)
+        .json({ error: 'An exchanged token acts on exactly one item, the one it names' });
     }
 
     if (!(await withinActorRateLimit(name, actor.id, spec.rateLimit, res))) return;

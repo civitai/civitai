@@ -53,6 +53,7 @@ import { useAspectRatioFit } from '~/hooks/useAspectRatioFit';
 import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import { CollectionType } from '~/shared/utils/prisma/enums';
 import { trpc } from '~/utils/trpc';
+import { useImageStatsFillIn } from '~/components/Image/hooks/useImageStatsFillIn';
 import { Notifications } from '@mantine/notifications';
 import classes from './ImageDetailByProps.module.scss';
 import clsx from 'clsx';
@@ -450,15 +451,20 @@ function ImageDetailByPropsReactions({
   userId?: number;
   poi: boolean;
 }) {
+  const filledStats = useImageStatsFillIn(imageId, stats);
   return (
-    <Metrics entityType="Image" entityId={imageId} initial={imageStatsToReactionMetrics(stats)}>
+    <Metrics
+      entityType="Image"
+      entityId={imageId}
+      initial={imageStatsToReactionMetrics(filledStats)}
+    >
       {(metrics) => (
         <Reactions
           entityId={imageId}
           entityType="image"
           reactions={reactions}
           metrics={metrics}
-          metricsUnknown={stats?.statsUnknown}
+          metricsUnknown={filledStats?.statsUnknown}
           targetUserId={userId}
           disableBuzzTip={poi}
         />

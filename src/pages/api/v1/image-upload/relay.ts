@@ -23,6 +23,7 @@ import {
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { sniffUploadMediaMimeType } from '~/shared/utils/image-magic-bytes';
 import { logUploadContentType } from '~/server/utils/upload-content-type';
+import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
 
 // FALLBACK upload path, for clients that cannot reach the storage host directly.
 //
@@ -238,7 +239,7 @@ export function __resetInFlightForTest() {
  * error is re-thrown unchanged so the framework still handles it exactly as before —
  * this wrapper observes, it does not intervene.
  */
-export default async function imageUploadRelay(req: NextApiRequest, res: NextApiResponse) {
+async function imageUploadRelay(req: NextApiRequest, res: NextApiResponse) {
   // 5xx attribution, matching the direct presign route.
   instrumentApiResponse(req, res);
 
@@ -649,3 +650,5 @@ export async function readCappedBody(
 
   return Buffer.concat(chunks);
 }
+
+export default withPreviewApiGate(imageUploadRelay);

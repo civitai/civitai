@@ -273,6 +273,7 @@ export const CACHEABLE_PROCEDURES: ReadonlySet<string> = new Set([
   'homeBlock.getHomeBlock',
   'image.get404Images',
   'image.getResources',
+  'image.getStats',
 
   'modelFile.getOptions',
   'nowPayments.getBuzzConversionRate',
