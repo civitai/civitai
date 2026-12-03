@@ -1,7 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
-import { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 
 /**
  * Saving a showcase pick is the trust boundary: the hat id comes from the client. A hat the caller
@@ -84,8 +84,9 @@ const COSMETICS: Record<number, [string, string, boolean | null]> = {
   16: ['ContentDecoration', 'other2026', false], // held hat of another event
   17: ['Sticker', ORNAMENT_EVENT, true], // an ornament only user 6 holds
   18: ['ContentDecoration', 'birthday2026', false], // a hat only user 6 holds
+  19: ['Sticker', 'birthday2026', false], // a held sticker of the hat event
 };
-const HELD = [3, 10, 11, 12, 13, 14, 16];
+const HELD = [3, 10, 11, 12, 13, 14, 16, 19];
 const OTHER_USER = 6;
 const OTHER_USER_HELD = [17, 18];
 let db: PGlite;
@@ -105,17 +106,8 @@ beforeAll(async () => {
     await db.query(`INSERT INTO "UserCosmetic" VALUES ($1, $2)`, [user.id, id]);
   for (const id of OTHER_USER_HELD)
     await db.query(`INSERT INTO "UserCosmetic" VALUES ($1, $2)`, [OTHER_USER, id]);
-  const INT4_OID = 23;
-  dbMock.dbWrite.$queryRaw.mockImplementation((async (
-    strings: TemplateStringsArray | Prisma.Sql,
-    ...values: unknown[]
-  ) => {
-    const sql = Array.isArray(strings)
-      ? Prisma.sql(strings as TemplateStringsArray, ...values)
-      : (strings as Prisma.Sql);
-    const paramTypes = sql.values.map((v) => (Number.isInteger(v) ? INT4_OID : 0));
-    return (await db.query(sql.text, sql.values, { paramTypes })).rows;
-  }) as never);
+  const raw = pgliteRaw(db, { intParams: true });
+  dbMock.dbWrite.$queryRaw.mockImplementation(raw.queryRaw as never);
 });
 
 afterAll(async () => {
@@ -136,7 +128,7 @@ it('still refuses an event with no showcase at all', async () => {
 
 describe('setShowcaseHat', () => {
   it("refuses a hat the caller doesn't hold, and writes nothing", async () => {
-    for (const cosmeticId of [10, 14, 15, 16, 18]) {
+    for (const cosmeticId of [10, 14, 15, 16, 18, 19]) {
       await expect(setShowcaseHat({ event, cosmeticId, user })).rejects.toThrow(
         "You don't have that hat"
       );
