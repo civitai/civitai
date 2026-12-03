@@ -259,7 +259,6 @@ export function addPlacementToBundle(
   };
 }
 
-/** One on the count for that image. */
 export const incrementPlacementCount = (counts: Record<number, number>, imageId: number) => ({
   ...counts,
   [imageId]: (counts[imageId] ?? 0) + 1,

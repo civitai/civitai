@@ -2,8 +2,8 @@ import type { PlacedSticker } from '~/components/Sticker/placement.util';
 import { SignalTopic } from '~/server/common/enums';
 import { isStickerPlacementData } from '~/shared/utils/sticker-placement';
 
-// Every hang, ship and stage on the line goes to one topic that everyone on the line subscribes to.
-// Its id comes from getLine: keyed before the start (only testers may read the line), this from it.
+// One topic for everyone on the line. Its id comes from getLine: public once launched,
+// server-keyed before (see lineTopicId).
 export const LIVE_LINE_TOPIC_ID = 'line';
 export const treeFarmLineTopic = (event: string, topicId: string) =>
   topicId === LIVE_LINE_TOPIC_ID
