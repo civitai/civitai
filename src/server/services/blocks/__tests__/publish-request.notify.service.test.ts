@@ -255,6 +255,16 @@ beforeAll(async () => {
   holder.zipBytes = await zip.generateAsync({ type: 'uint8array' });
 });
 
+/** The request's status flips: approve and reject are compare-and-set `updateMany`s on `pending`. */
+const statusWrites = (status: string) =>
+  db.write.appBlockPublishRequest.updateMany.mock.calls.filter(
+    (c: unknown[]) => (c[0] as { data?: { status?: string } } | undefined)?.data?.status === status
+  );
+const statusWriteOrder = (status: string) =>
+  db.write.appBlockPublishRequest.updateMany.mock.invocationCallOrder[
+    db.write.appBlockPublishRequest.updateMany.mock.calls.indexOf(statusWrites(status)[0]!)
+  ];
+
 beforeEach(() => {
   vi.clearAllMocks();
   mockNotify.mockResolvedValue(undefined);
@@ -446,8 +456,8 @@ describe('rejectRequest — submitter notification (post-commit, best-effort)', 
     expect(arg.attribution).toEqual({ kind: 'moderator', requestId: 'req_rej_1' });
     expect(arg.details).not.toHaveProperty('reviewerUserId');
     // The rejection row committed before the notify.
-    expect(db.write.appBlockPublishRequest.update).toHaveBeenCalledWith({
-      where: { id: 'req_rej_1' },
+    expect(db.write.appBlockPublishRequest.updateMany).toHaveBeenCalledWith({
+      where: { id: 'req_rej_1', status: 'pending' },
       data: expect.objectContaining({
         status: 'rejected',
         rejectionReason: 'Uses a disallowed scope',
@@ -468,7 +478,7 @@ describe('rejectRequest — submitter notification (post-commit, best-effort)', 
     ).resolves.toBeUndefined();
     expect(mockNotify).toHaveBeenCalledTimes(1);
     // The reject still committed.
-    expect(db.write.appBlockPublishRequest.update).toHaveBeenCalledTimes(1);
+    expect(statusWrites('rejected')).toHaveLength(1);
   });
 
   it('POST-COMMIT ordering: a FAILED reject (non-pending row) emits nothing and never writes', async () => {
@@ -484,7 +494,7 @@ describe('rejectRequest — submitter notification (post-commit, best-effort)', 
         rejectionReason: 'Uses a disallowed scope',
       })
     ).rejects.toThrow(/cannot reject/);
-    expect(db.write.appBlockPublishRequest.update).not.toHaveBeenCalled();
+    expect(statusWrites('rejected')).toHaveLength(0);
     expect(mockNotify).not.toHaveBeenCalled();
   });
 
@@ -829,9 +839,7 @@ describe('reject of a staff on-behalf submit withdraws its platform update', () 
     expect(supersedeWrites()).toEqual([[9, UPDATE_ID]]);
     expect(holder.platformUpdate?.status).toBe('superseded');
     // After the request is rejected, before the owner hears about it.
-    expect(db.write.appBlockPublishRequest.update.mock.invocationCallOrder[0]).toBeLessThan(
-      supersedeOrder()
-    );
+    expect(statusWriteOrder('rejected')).toBeLessThan(supersedeOrder());
     const ownerIdx = mockNotify.mock.calls.findIndex(
       (c) => (c[0] as { type: string }).type === 'app-platform-update-rejected'
     );
@@ -854,7 +862,7 @@ describe('reject of a staff on-behalf submit withdraws its platform update', () 
         rejectionReason: 'Breaks the gallery layout',
       })
     ).resolves.toBeUndefined();
-    expect(db.write.appBlockPublishRequest.update).toHaveBeenCalledTimes(1);
+    expect(statusWrites('rejected')).toHaveLength(1);
     expect(ownerCall()).toBeDefined();
     expect(ownerCall()!.details).not.toHaveProperty('updateWithdrawn');
     expect(holder.platformUpdate?.status).toBe('merged');

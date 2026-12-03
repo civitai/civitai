@@ -130,8 +130,11 @@ describe('rejectRequest — KEEPS the pre-approval draft (clawgate #302)', () =>
       rejectionReason: 'not good enough for production',
     });
 
-    expect(db.write.appBlockPublishRequest.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: 'rejected' }) })
+    expect(db.write.appBlockPublishRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'req_1', status: 'pending' },
+        data: expect.objectContaining({ status: 'rejected' }),
+      })
     );
     expect(draftDeleteCalls()).toHaveLength(0);
   });
