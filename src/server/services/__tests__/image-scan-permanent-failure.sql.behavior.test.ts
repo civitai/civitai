@@ -1,5 +1,11 @@
+import {
+  createCivitaiClient,
+  invokeVideoMetadataStepTemplate,
+  submitWorkflow,
+} from '@civitai/orchestration-client';
 import { PGlite } from '@electric-sql/pglite';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as Flipt from '~/server/flipt/client';
 import type * as Orchestrator from '~/server/services/orchestrator/orchestrator.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
@@ -17,6 +23,10 @@ const { mockCreateImageIngestionRequest } = vi.hoisted(() => ({
 vi.mock('~/server/services/orchestrator/orchestrator.service', async (importOriginal) => ({
   ...(await importOriginal<typeof Orchestrator>()),
   createImageIngestionRequest: mockCreateImageIngestionRequest,
+}));
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof Flipt>()),
+  isFlipt: vi.fn(async () => false),
 }));
 // The cron's writes run only in prod, and with isProd on `~/env/client` demands NEXT_PUBLIC_* at
 // import; it is the module that throws, so it is not spread.
@@ -247,9 +257,25 @@ describe('a video with no measurable duration after repeated scans (#11148)', ()
         (await pg.query(`SELECT metadata, "scanJobs" FROM "Image" WHERE id = 7`)).rows[0]) as never
     );
     mockCreateImageIngestionRequest.mockImplementation(createImageIngestionRequest);
+    // The orchestrator's probe reads the video but reports no duration; a submit that got past the
+    // stop would succeed, so only the stop can leave the row in Error.
+    vi.mocked(invokeVideoMetadataStepTemplate).mockResolvedValue({
+      data: { width: 640, height: 360, duration: undefined },
+    } as never);
+    vi.mocked(submitWorkflow).mockClear();
+    vi.mocked(createCivitaiClient).mockReturnValue({
+      interceptors: { request: { use: vi.fn() }, response: { use: vi.fn() } },
+    } as never);
+    vi.mocked(submitWorkflow).mockResolvedValue({
+      data: { id: 'wf-1' },
+      error: null,
+      response: new Response(null, { status: 200 }),
+    } as never);
 
     await ingestImage({ image: { id: 7, url: url(7), type: 'video', width: 100, height: 100 } });
 
+    expect(invokeVideoMetadataStepTemplate).toHaveBeenCalled();
+    expect(vi.mocked(submitWorkflow).mock.calls).toHaveLength(0);
     const row = await stored(7);
     expect(row.ingestion).toBe('Error');
     expect(row.reviewed).toBe(false);
