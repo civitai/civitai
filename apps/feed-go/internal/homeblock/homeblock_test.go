@@ -195,6 +195,8 @@ func TestServeHandsBack(t *testing.T) {
 	withType := func(typ, meta string) row { r := feedRow; r.typ = typ; r.metadata = meta; return r }
 	bin := append([]byte{0xde, 0x00, 0x02, 0xa2, 'i', 'd', 0x07, 0xa1, 'b', 0xc4, 0x01}, 'x')
 	nan := append([]byte{0xde, 0x00, 0x01, 0xa1, 'n', 0xcb}, f64(math.NaN())...)
+	// {"t": "\ud800"} as msgpackr packs it: the surrogate's code unit in the 3-byte UTF-8 form.
+	loneSurrogate := []byte{0xde, 0x00, 0x01, 0xa1, 't', 0xa3, 0xed, 0xa0, 0x80}
 	// A 96-bit timestamp carrying nanoseconds below a millisecond (msgpackr never writes one).
 	subMilli := append([]byte{0xde, 0x00, 0x01, 0xa1, 'd', 0xc7, 0x0c, 0xff, 0x00, 0x00, 0x00, 0x01}, 0, 0, 0, 0, 0x69, 0x2c, 0x1b, 0x80)
 	cases := []struct {
@@ -232,6 +234,12 @@ func TestServeHandsBack(t *testing.T) {
 		{"a Date finer than a millisecond", []row{feedRow}, map[string][]byte{key: subMilli}, nil, nil, "home-block-value"},
 		{"a __proto__ key in the entry", []row{feedRow}, map[string][]byte{key: entry(jspack.O("id", float64(7), "__proto__", jspack.O("x", float64(1))))}, nil, nil, "home-block-value"},
 		{"a -0 in the metadata", []row{withMeta(`{"n": -0}`)}, map[string][]byte{key: feedEntry}, nil, nil, "home-block-value"},
+		// JSON.stringify writes U+2028 and U+2029 raw, the superjson writer here as \u escapes.
+		{"a line separator in an entry string", []row{feedRow}, map[string][]byte{key: entry(jspack.O("id", float64(7), "t", "a\u2028b"))}, nil, nil, "home-block-value"},
+		{"a paragraph separator in a metadata key", []row{withMeta(`{"a\u2029b": 1}`)}, map[string][]byte{key: feedEntry}, nil, nil, "home-block-value"},
+		// msgpackr writes a lone surrogate in a 3-byte form that is not UTF-8 (and reads it back as three
+		// U+FFFD, which JSON.stringify writes raw); the writer here would write three \ufffd escapes.
+		{"a lone surrogate in an entry string", []row{feedRow}, map[string][]byte{key: loneSurrogate}, nil, nil, "home-block-value"},
 		{"a shop section the block rotates", []row{withMeta(`{"cosmeticShopSection": {"id": 3, "random": true}}`)},
 			map[string][]byte{key: entry(jspack.O("id", float64(7), "cosmeticShopSection", jspack.O("items", []any{})))}, nil, nil, "home-block-shop-rotation"},
 	}
