@@ -21,7 +21,7 @@ describe('comic payload, against the real query', () => {
         availability text DEFAULT 'Public');
       CREATE TABLE "Image" (id int PRIMARY KEY, ingestion text, "needsReview" text,
         "tosViolation" boolean, "userId" int DEFAULT 7, "blockedFor" text,
-        minor boolean DEFAULT false, poi boolean DEFAULT false, "nsfwLevel" int DEFAULT 1);
+        minor boolean DEFAULT false, poi boolean DEFAULT false, "nsfwLevel" int DEFAULT 1, "acceptableMinor" boolean DEFAULT false);
       CREATE TABLE "ComicPanel" ("projectId" int, "chapterPosition" int, "imageId" int,
         "imageUrl" text, status text);
       INSERT INTO "User" VALUES (7, 'someone', NULL);

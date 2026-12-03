@@ -14,7 +14,7 @@ describe('challenge payload, against the real query', () => {
         "deletedAt" timestamp);
       CREATE TABLE "Image" (id int PRIMARY KEY, "nsfwLevel" int, poi boolean, ingestion text,
         "tosViolation" boolean DEFAULT false, "needsReview" text, minor boolean DEFAULT false,
-        "blockedFor" text);
+        "blockedFor" text, "acceptableMinor" boolean DEFAULT false);
       CREATE TABLE "ChallengeEvent" (id int PRIMARY KEY, title text);
       CREATE TABLE "Challenge" (id int PRIMARY KEY, title text, theme text, invitation text,
         description text, status "ChallengeStatus", source "ChallengeSource", "buzzType" text,

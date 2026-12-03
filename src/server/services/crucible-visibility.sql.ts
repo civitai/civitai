@@ -33,7 +33,9 @@ export const crucibleCoverListedWhere = {
  */
 export const crucibleSemanticEligibleWhere: Prisma.Sql[] = [
   crucibleScannedSql,
-  Prisma.sql`NOT i.minor AND NOT i.poi AND NOT ${hasBlockMarkerSql('i')}`,
+  Prisma.sql`NOT i.minor AND NOT i."acceptableMinor" AND NOT i.poi AND NOT ${hasBlockMarkerSql(
+    'i'
+  )}`,
   Prisma.sql`c.status <> ${CrucibleStatus.Cancelled}::"CrucibleStatus"`,
   Prisma.sql`c."takenDownAt" IS NULL`,
   Prisma.sql`NOT EXISTS (SELECT 1 FROM "User" u WHERE u.id = c."userId"

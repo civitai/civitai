@@ -21,7 +21,8 @@ const SCHEMA = `
   CREATE TABLE "Image" (
     id int PRIMARY KEY, poi boolean, ingestion "ImageIngestionStatus" NOT NULL,
     "tosViolation" boolean NOT NULL DEFAULT false, "needsReview" text,
-    minor boolean NOT NULL DEFAULT false, "blockedFor" text, "nsfwLevel" int NOT NULL DEFAULT 1
+    minor boolean NOT NULL DEFAULT false, "blockedFor" text, "nsfwLevel" int NOT NULL DEFAULT 1,
+    "acceptableMinor" boolean NOT NULL DEFAULT false
   );
   CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp(3), "deletedAt" timestamp(3));
   CREATE TABLE "Challenge" (
@@ -89,6 +90,7 @@ const spec: ParitySpec = {
     challenge(13, 'coverNotTos', false, { source: 'System', held: 'true, NULL, false, NULL' }),
     challenge(14, 'coverNotInReview', false, { held: `false, 'minor', false, NULL` }),
     challenge(15, 'coverNotMinor', false, { held: 'false, NULL, true, NULL' }),
+    challenge(25, 'coverNotAcceptableMinor', false, { held: 'false, NULL, false, NULL, 1, true' }),
     challenge(16, 'coverNotBlocked', false, { held: `false, NULL, false, 'CSAM'` }),
     challenge(17, 'ownerNotBanned', false, { owner: 'now(), NULL' }),
     challenge(18, 'ownerNotDeleted', false, { source: 'System', owner: 'NULL, now()' }),
@@ -120,6 +122,7 @@ const spec: ParitySpec = {
     'coverNotTos',
     'coverNotInReview',
     'coverNotMinor',
+    'coverNotAcceptableMinor',
     'coverNotBlocked',
     'ownerNotBanned',
     'ownerNotDeleted',

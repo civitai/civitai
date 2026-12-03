@@ -34,7 +34,7 @@ const SCHEMA = `
     id int PRIMARY KEY, ingestion "ImageIngestionStatus" NOT NULL, "needsReview" text,
     "tosViolation" boolean NOT NULL, "userId" int NOT NULL DEFAULT 1, "blockedFor" text,
     minor boolean NOT NULL DEFAULT false, poi boolean NOT NULL DEFAULT false,
-    "nsfwLevel" int NOT NULL DEFAULT 1
+    "nsfwLevel" int NOT NULL DEFAULT 1, "acceptableMinor" boolean NOT NULL DEFAULT false
   );
   CREATE TABLE "ComicPanel" (
     id serial PRIMARY KEY, "projectId" int NOT NULL, "chapterPosition" int NOT NULL,
@@ -196,8 +196,21 @@ const spec: ParitySpec = {
       `INSERT INTO "ComicPanel" ("projectId", "chapterPosition", "imageId", "imageUrl", status) VALUES (40, 2, 4001, 'u', 'Pending')`,
       `INSERT INTO "CsamReport" (images) VALUES ('[4001]')`
     ),
+    // Chapter 1 clean; a Ready panel in a second Published, Public chapter is owner-only.
+    withSql(
+      comic(41, 'panelNotAcceptableMinor', false),
+      `INSERT INTO "ComicChapter" ("projectId", position, status) VALUES (41, 2, 'Published')`,
+      `INSERT INTO "Image" (id, ingestion, "tosViolation", "acceptableMinor") VALUES (4101, 'Scanned', false, true)`,
+      `INSERT INTO "ComicPanel" ("projectId", "chapterPosition", "imageId", "imageUrl", status) VALUES (41, 2, 4101, 'u', 'Ready')`
+    ),
+    withSql(
+      comic(42, 'coverNotAcceptableMinor', false, { cover: `'Scanned', NULL, false` }),
+      `UPDATE "Image" SET "acceptableMinor" = true WHERE id = 429`
+    ),
   ],
   clauses: [
+    'panelNotAcceptableMinor',
+    'coverNotAcceptableMinor',
     'panelListed',
     'coverListed',
     'status',
