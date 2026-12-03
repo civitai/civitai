@@ -930,9 +930,11 @@ export const getPostEditDetail = async ({
   });
   if (!user.isModerator && !(ownerSeesHeld && post.user.id === user.id))
     throw throwAuthorizationError();
-  const [editImages, texts] = await Promise.all([
-    getPostEditImages({ id, user, servableLevels, ownerSeesHeld, asModerator }),
+  const editInput = { id, user, servableLevels, ownerSeesHeld, asModerator };
+  const [editImages, texts, aboveCapImageCount] = await Promise.all([
+    getPostEditImages(editInput),
     getPostEditTexts(id),
+    countPostEditImagesAboveCap(editInput),
   ]);
   const images = await withReactionCounts(editImages, post.publishedAt);
 
@@ -963,6 +965,7 @@ export const getPostEditDetail = async ({
     texts,
     collectionItemExists,
     ownModelId: model?.userId === post.user.id ? model.id : null,
+    aboveCapImageCount,
   };
 };
 
@@ -1250,27 +1253,41 @@ async function getPostEditTexts(postId: number) {
   });
 }
 
-export const getPostEditImages = async ({
-  id,
-  user,
-  servableLevels,
-  ownerSeesHeld = false,
-  asModerator = false,
-}: PostEditInput) => {
+const postEditHoldsWhere = ({ user, ownerSeesHeld = false, asModerator = false }: PostEditInput) =>
+  notHeldForReviewWhere(ownerSeesHeld ? user.id : undefined, {
+    moderatorHoldsVisible: asModerator,
+  });
+
+export const getPostEditImages = async (input: PostEditInput) => {
+  const { id, user, servableLevels, asModerator = false } = input;
   const db = await getDbWithoutLag('postImages', id);
   const images = await db.image.findMany({
     where: {
       postId: id,
-      AND: [
-        notHeldForReviewWhere(ownerSeesHeld ? user.id : undefined, {
-          moderatorHoldsVisible: asModerator,
-        }),
-        servableLevelOrOwnUnratedWhere(servableLevels, user.id),
-      ],
+      AND: [postEditHoldsWhere(input), servableLevelOrOwnUnratedWhere(servableLevels, user.id)],
     },
     select: editPostImageSelect,
   });
   return combinePostEditImageData(images, user, asModerator, db);
+};
+
+/**
+ * The post's images `getPostEditImages` leaves out for the request's level cap alone, so the
+ * editor can say they exist (an owner's R upload on civitai.com) rather than drop them silently.
+ */
+export const countPostEditImagesAboveCap = async (input: PostEditInput) => {
+  const { id, user, servableLevels } = input;
+  if (servableLevels === allBrowsingLevelsFlag) return 0;
+  const db = await getDbWithoutLag('postImages', id);
+  return db.image.count({
+    where: {
+      postId: id,
+      AND: [
+        postEditHoldsWhere(input),
+        { NOT: servableLevelOrOwnUnratedWhere(servableLevels, user.id) },
+      ],
+    },
+  });
 };
 
 export const getPostImageIds = async ({
@@ -1431,6 +1448,7 @@ export const createPost = async ({
     parentModelId: model?.id ?? null,
     parentModelName: model?.name ?? null,
     ownModelId: model?.userId === userId ? model.id : null,
+    aboveCapImageCount: 0,
   };
 };
 
