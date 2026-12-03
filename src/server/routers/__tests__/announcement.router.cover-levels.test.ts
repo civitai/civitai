@@ -27,6 +27,7 @@ const row = (id: number, nsfwLevel: number) => ({
     modelRestricted: false,
     ingestion: 'Scanned',
     blockedFor: null,
+    needsReview: null as string | null,
   },
   user: { id: AUTHOR, username: 'author', image: null, deletedAt: null },
 });
@@ -98,6 +99,26 @@ describe('announcement covers follow the site’s browsing levels', () => {
     expect(await seen(AUTHOR)).toBe('cover-key-3');
     expect(await seen(VIEWER)).toBeNull();
     expect(await seen()).toBeNull();
+  });
+
+  it('sends a cover under a review hold to its own author only, and the cover without one to all', async () => {
+    const held = {
+      ...row(4, NsfwLevel.PG),
+      cover: { ...row(4, NsfwLevel.PG).cover, needsReview: 'minor' },
+    };
+    dbMock.dbRead.announcement.findMany.mockResolvedValue([
+      held,
+      row(PG_COVER, NsfwLevel.PG),
+    ] as never);
+
+    const seen = async (viewer?: number) =>
+      covers(await callerFor(RED, viewer).getCreatorAnnouncements({ userId: AUTHOR })).map(
+        (r) => r.cover
+      );
+
+    expect(await seen(AUTHOR)).toEqual(['cover-key-4', 'cover-key-2']);
+    expect(await seen(VIEWER)).toEqual([null, 'cover-key-2']);
+    expect(await seen()).toEqual([null, 'cover-key-2']);
   });
 
   it('civitai.red keeps the R cover on the profile and in the feed', async () => {

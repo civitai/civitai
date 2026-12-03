@@ -94,6 +94,7 @@ describe('an image made with a base model that restricts mature images', () => {
     userId: OWNER,
     ingestion: 'Scanned',
     blockedFor: null as string | null,
+    needsReview: null as string | null,
   });
   const servedPanel = (img: ReturnType<typeof image>, viewerId?: number) => {
     const chapter = {
@@ -127,6 +128,44 @@ describe('an image made with a base model that restricts mature images', () => {
   });
 });
 
+describe('a panel whose image is under a review hold', () => {
+  const held = (needsReview: string) => ({
+    id: 1,
+    url: 'u',
+    nsfwLevel: 1,
+    modelRestricted: false,
+    userId: OWNER,
+    ingestion: 'Scanned',
+    blockedFor: null as string | null,
+    needsReview: needsReview as string | null,
+  });
+  const servedUrl = (img: ReturnType<typeof held>, viewerId?: number, asModerator = false) => {
+    const chapter = {
+      panels: [{ imageUrl: 'u' as string | null, image: img as typeof img | null }],
+    };
+    withholdRestrictedPanelImages([chapter], viewerId, asModerator);
+    return chapter.panels[0].imageUrl;
+  };
+
+  it.each(['csam', 'minor'])('is withheld from a stranger and a signed-out reader (%s)', (hold) => {
+    for (const viewerId of [reader.id, undefined])
+      expect(servedUrl(held(hold), viewerId)).toBeNull();
+  });
+
+  it('is served to its uploader', () => {
+    expect(servedUrl(held('minor'), OWNER)).toBe('u');
+  });
+
+  it('keeps a minor hold, not a csam hold, for a moderator', () => {
+    expect(servedUrl(held('minor'), moderator.id, true)).toBe('u');
+    expect(servedUrl(held('csam'), moderator.id, true)).toBeNull();
+  });
+
+  it('is served to anyone for a review that is not a hold (control)', () => {
+    expect(servedUrl(held('appeal'), reader.id)).toBe('u');
+  });
+});
+
 describe('a panel whose image is blocked', () => {
   const blocked = (blockedFor: string) => ({
     id: 1,
@@ -137,6 +176,7 @@ describe('a panel whose image is blocked', () => {
     userId: OWNER,
     ingestion: 'Blocked',
     blockedFor: blockedFor as string | null,
+    needsReview: null as string | null,
   });
 
   it.each(['tos', 'moderated'])(

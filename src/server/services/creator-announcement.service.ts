@@ -65,6 +65,7 @@ const creatorAnnouncementSelect = {
       modelRestricted: true,
       ingestion: true,
       blockedFor: true,
+      needsReview: true,
     },
   },
   user: { select: { id: true, username: true, image: true, deletedAt: true } },
@@ -81,6 +82,7 @@ type RawCreatorAnnouncement = {
     modelRestricted: boolean;
     ingestion: string;
     blockedFor: string | null;
+    needsReview: string | null;
   } | null;
 };
 
@@ -99,7 +101,12 @@ function servableCover<C extends NonNullable<RawCreatorAnnouncement['cover']>>(
     !blockLeavesMedia(cover, isUploaderId(viewerId) ? viewerId : undefined)
   )
     return null;
-  const { ingestion: _ingestion, blockedFor: _blockedFor, ...rest } = cover;
+  const {
+    ingestion: _ingestion,
+    blockedFor: _blockedFor,
+    needsReview: _needsReview,
+    ...rest
+  } = cover;
   return rest;
 }
 

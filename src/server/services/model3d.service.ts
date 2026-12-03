@@ -1372,6 +1372,7 @@ export const getModel3DByPostId = async ({
               userId: true,
               nsfwLevel: true,
               modelRestricted: true,
+              needsReview: true,
             },
           },
         },

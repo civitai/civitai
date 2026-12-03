@@ -473,6 +473,19 @@ describe('the panel debug view, an update and a duplicate of a blocked panel', (
     });
   });
 
+  it('debug info withholds the url the chapter read withholds from an owner who is not the uploader', async () => {
+    const debugUrl = async (image: object) => {
+      dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue(panelRow(image) as never);
+      return (await callerFor(UPLOADER).getPanelDebugInfo({ panelId: 7 })).panel.imageUrl;
+    };
+    const othersImage = { ...cleanImage, userId: 99 };
+    expect(await debugUrl({ ...othersImage, needsReview: 'minor' })).toBeNull();
+    expect(
+      await debugUrl({ ...othersImage, nsfwLevel: NsfwLevel.R, modelRestricted: true })
+    ).toBeNull();
+    expect(await debugUrl(othersImage)).toBe('panel-key');
+  });
+
   it('debug info gives no key of a locked candidate', async () => {
     dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue({
       ...panelRow(clean()),

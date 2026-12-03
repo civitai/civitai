@@ -3159,7 +3159,17 @@ export const comicsRouter = router({
           prompt: panel.prompt,
           enhancedPrompt: panel.enhancedPrompt,
           ...(await panelForViewer(
-            { imageUrl: panel.imageUrl, metadata: panel.metadata },
+            {
+              // The url `withholdRestrictedPanelImages` withholds on the chapter read.
+              imageUrl:
+                panel.image &&
+                !isImageServable(panel.image, ctx.user!.id, {
+                  minorHoldVisible: actsAsModerator(ctx),
+                })
+                  ? null
+                  : panel.imageUrl,
+              metadata: panel.metadata,
+            },
             panel.image,
             ctx
           )),

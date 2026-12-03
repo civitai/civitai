@@ -447,23 +447,42 @@ export const challengeCoverSql = () => Prisma.sql`(
   ))
 )`;
 
-/** What {@link isImageNotRestricted} reads from an `Image`. */
+/** What {@link isImageServable} reads from an `Image`. */
 export const imageRestrictionSelect = {
   nsfwLevel: true,
   modelRestricted: true,
   userId: true,
+  needsReview: true,
 } as const;
 
 export type RestrictableImage = Pick<Selectable<DB['Image']>, keyof typeof imageRestrictionSelect>;
 
 /** TS twin of `imageNotRestrictedSql`, for rows already fetched. */
-export const isImageNotRestricted = (image: RestrictableImage, viewerId?: number | null) =>
-  !isRestrictedImage(image) || (isUploaderId(viewerId) && image.userId === viewerId);
+export const isImageNotRestricted = (
+  image: Pick<RestrictableImage, 'nsfwLevel' | 'modelRestricted' | 'userId'>,
+  viewerId?: number | null
+) => !isRestrictedImage(image) || (isUploaderId(viewerId) && image.userId === viewerId);
 
-/** Whether `viewerId` may see `image`: not restricted, and not rated Blocked, unless they uploaded it. */
-export const isImageServable = (image: RestrictableImage, viewerId?: number | null) =>
-  isImageNotRestricted(image, viewerId) &&
-  (image.nsfwLevel !== NsfwLevel.Blocked || (isUploaderId(viewerId) && image.userId === viewerId));
+export type ServableOptions = {
+  /** A moderator on a comic workspace read: keeps a row whose only hold is a 'minor' review. */
+  minorHoldVisible?: boolean;
+};
+
+/**
+ * Whether `viewerId` may see `image`: not restricted and, unless they uploaded it, neither rated
+ * Blocked nor under an owner-hidden review hold (`notHeldForReviewWhere`'s TS twin).
+ */
+export const isImageServable = (
+  image: RestrictableImage,
+  viewerId?: number | null,
+  { minorHoldVisible = false }: ServableOptions = {}
+) => {
+  const isUploader = isUploaderId(viewerId) && image.userId === viewerId;
+  if (!isImageNotRestricted(image, viewerId)) return false;
+  if (image.nsfwLevel === NsfwLevel.Blocked && !isUploader) return false;
+  if (!isHeldForReview(image.needsReview) || isUploader) return true;
+  return minorHoldVisible && image.needsReview === 'minor';
+};
 
 /**
  * On green only a rated safe level is shown; an unrated or unknown one is not. An exact match, not
@@ -497,9 +516,14 @@ export const isImageShownToViewer = (
 export function withServableImage<
   K extends PropertyKey,
   T extends { [P in K]: RestrictableImage | null | undefined }
->(row: T, key: K, viewerId?: number | null): T & { [P in K]: T[P] | null } {
+>(
+  row: T,
+  key: K,
+  viewerId?: number | null,
+  options?: ServableOptions
+): T & { [P in K]: T[P] | null } {
   const image = row[key];
-  return { ...row, [key]: image && isImageServable(image, viewerId) ? image : null };
+  return { ...row, [key]: image && isImageServable(image, viewerId, options) ? image : null };
 }
 
 /** The exact complement of `imageNotRestrictedSql`: a NULL flag on a mature image counts as restricted. */

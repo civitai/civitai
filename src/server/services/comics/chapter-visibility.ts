@@ -52,7 +52,7 @@ export function withServableCover<
   K extends PropertyKey,
   T extends { [P in K]: PanelImage | null | undefined }
 >(row: T, key: K, viewerId?: number | null, actsAsModerator = false) {
-  const servable = withServableImage(row, key, viewerId);
+  const servable = withServableImage(row, key, viewerId, { minorHoldVisible: actsAsModerator });
   const image = servable[key];
   return image && !blockLeavesMedia(image, viewerId, actsAsModerator)
     ? { ...servable, [key]: null }
@@ -74,7 +74,7 @@ export function withholdRestrictedPanelImages<I extends PanelImage & { hash?: st
   for (const { panels } of chapters) {
     for (const panel of panels) {
       if (!panel.image) continue;
-      if (!isImageServable(panel.image, viewerId)) {
+      if (!isImageServable(panel.image, viewerId, { minorHoldVisible: actsAsModerator })) {
         panel.imageUrl = null;
         panel.image = null;
       } else if (!blockLeavesMedia(panel.image, viewerId, actsAsModerator)) {

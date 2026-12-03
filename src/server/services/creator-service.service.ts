@@ -95,7 +95,7 @@ export const serviceOfferingSelect = {
   updatedAt: true,
   happyCount: true,
   reviewCount: true,
-  coverImage: { select: { ...profileImageSelect, modelRestricted: true } },
+  coverImage: { select: { ...profileImageSelect, modelRestricted: true, needsReview: true } },
 } satisfies Prisma.ServiceOfferingSelect;
 
 const withDisplayCover = <T extends { coverImage: Parameters<typeof imageForViewer>[0] | null }>(
