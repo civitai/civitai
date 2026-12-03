@@ -42,8 +42,6 @@ export function BankableBuzzMeter({
   });
   const catchUp = sum?.shortfall ?? 0;
   const cutover = formatDate(BANKABLE_CUTOVER, 'MMM D', true);
-  // Paying other users past the bankable amount is charged to the bankable side as a catch-up, so
-  // Not bankable is shown before that payment came out of it.
   const segments = [
     {
       key: 'catch-up',
@@ -73,6 +71,8 @@ export function BankableBuzzMeter({
     {
       key: 'not-bankable',
       label: 'Not bankable',
+      // Not a double count: the catch-up is charged to the bankable side, so Not bankable shows
+      // its full value, as it was before that payment.
       value: notBankable + catchUp,
       color: 'gray.6',
       description: `Generation compensation, rewards${

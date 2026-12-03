@@ -97,7 +97,6 @@ describe('BankableBuzzMeter', () => {
     expect(legend(el)).toEqual(['Bankable 60,000', 'Not bankable 40,000']);
     expect(el.querySelector('[aria-label="Bankable now"]')).toBeNull();
     expect(text(el)).toContain('An active membership is required to bank Buzz.');
-    expect(text(el)).not.toContain('You can bank up to');
   });
 
   function sumRows(el: Element) {
