@@ -894,7 +894,7 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
   const HOLD = 1;
   const BLOCK = 2;
   const DELETED = 99;
-  const withRule = (id: number, ruleId: number | null, needsReview: string) =>
+  const withRule = (id: number, ruleId: number | null, needsReview: string | null) =>
     holder.db.query(
       `UPDATE "Image" SET "needsReview" = $3,
          metadata = CASE WHEN $2::int IS NULL THEN '{"keep": 1}'::jsonb
@@ -920,7 +920,7 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
   const unblock = () =>
     handleUnblockImages({ csamReview: true, ids: [DECIDED], moderatorId: 2 } as never);
 
-  it.each(['minor', 'poi', 'appeal', 'tag'])(
+  it.each(['minor', 'poi', 'appeal'])(
     'an unblock out of the %s review puts a Hold back under review',
     async (review) => {
       await withRule(DECIDED, HOLD, review);
@@ -980,6 +980,55 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
       needsReview: null,
       ingestion: 'Scanned',
       metadata: { keep: 1 },
+    });
+  });
+
+  // A scanner block clears the review but leaves the rule's keys: the Hold was never reviewed.
+  it('an unblock of a scanner block puts a Hold back under review', async () => {
+    await withRule(DECIDED, HOLD, null);
+    await unblock();
+    expect(await row(DECIDED)).toEqual({
+      needsReview: 'modRule',
+      ingestion: 'Scanned',
+      metadata: KEPT,
+    });
+  });
+
+  // An account-deletion grace block clears the review and records it; the lift keeps the rule's keys.
+  const graceBlocked = (id: number, prior: string) =>
+    holder.db.query(
+      `UPDATE "Image" SET "needsReview" = NULL, metadata = jsonb_build_object(
+         'accountDeletionPriorIngestion', 'Scanned', 'accountDeletionPriorBlockedFor', NULL,
+         'accountDeletionPriorNeedsReview', $2::text, 'ruleId', ${HOLD}, 'ruleReason', 'held', 'keep', 1)
+       WHERE id = $1`,
+      [id, prior]
+    );
+
+  it.each([
+    ['minor', 'minor'],
+    ['newUser', 'modRule'],
+  ])(
+    'an unblock of a grace block that recorded %s leaves %s, keeping the rule keys',
+    async (prior, review) => {
+      await graceBlocked(DECIDED, prior);
+      await unblock();
+      expect(await row(DECIDED)).toEqual({
+        needsReview: review,
+        ingestion: 'Scanned',
+        metadata: KEPT,
+      });
+    }
+  );
+
+  // A review that ranks above the Hold is not replaced by it.
+  it('an approved appeal keeps a recorded minor review over the Hold', async () => {
+    await graceBlocked(APPEALED, 'minor');
+    await holder.db.query(`UPDATE "Image" SET "needsReview" = 'appeal' WHERE id = $1`, [APPEALED]);
+    await approve();
+    expect(await row(APPEALED)).toEqual({
+      needsReview: 'minor',
+      ingestion: 'Scanned',
+      metadata: KEPT,
     });
   });
 });

@@ -18,16 +18,11 @@ import { Availability, ImageIngestionStatus } from '~/shared/utils/prisma/enums'
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
 import { ownerVisibleNeedsReview } from '~/shared/utils/image-blocked';
 import { KNIGHTS_VOTE_NSFW_LEVEL_REASON } from '@civitai/shared/new-order';
-import {
-  IMAGE_REVIEW_PRECEDENCE,
-  CSAM_REVIEW_FLAG,
-  REVIEWS_KEPT_WHEN_LIFTED,
-} from '@civitai/shared/image-review-types';
+import { IMAGE_REVIEW_PRECEDENCE, CSAM_REVIEW_FLAG } from '@civitai/shared/image-review-types';
 import { LIFT_WHILE_OWNER_DELETED } from '@civitai/shared/account-deletion-grace';
 import {
-  RULE_HOLD_REVIEW,
   liftedRuleKeysSql,
-  ruleHoldKeptSql,
+  reviewKeptWhenLiftedSql as reviewKeptWhenLiftedSharedSql,
 } from '@civitai/shared/rule-hold-review';
 import { isMinorContentRestricted } from '@civitai/shared/minor-content-gate';
 import { blockedForNamesCsam, csamInBlockedForSql } from '@civitai/shared/csam-blocked-for';
@@ -698,21 +693,14 @@ END)`;
 export const graceBlockedSql = Prisma.sql`("ingestion" = 'Blocked'::"ImageIngestionStatus"
   AND ("metadata" -> ${PRIOR_INGESTION_KEY}::text) IS NOT NULL)`;
 
-/** A lift puts the row back under its rule's Hold (`ruleHoldKeptSql`). */
-const ruleHoldKeptOnLiftSql = Prisma.raw(ruleHoldKeptSql('"Image"'));
 /** The metadata keys a lift strips: the rule's, unless its Hold is kept. */
 const liftedRuleKeysOnLiftSql = Prisma.raw(liftedRuleKeysSql('"Image"'));
 
 /**
- * `needsReview` for a row a moderator lifts (an unblock or an approved appeal): its rule's Hold when
- * kept, else the review an account-deletion grace block recorded, when lifting does not settle it,
- * else none. Twin: `reviewKeptWhenLifted` in apps/moderator image-moderation.service.ts.
+ * `needsReview` for a row a moderator lifts (an unblock or an approved appeal), before the
+ * owner-deleted case. Shared with `reviewKeptWhenLifted` in apps/moderator image-moderation.service.ts.
  */
-export const reviewKeptWhenLiftedSql = Prisma.sql`(CASE
-  WHEN ${ruleHoldKeptOnLiftSql} THEN ${RULE_HOLD_REVIEW}::text
-  WHEN "metadata"->>${PRIOR_NEEDS_REVIEW_KEY}::text = ANY(${REVIEWS_KEPT_WHEN_LIFTED}::text[])
-  THEN "metadata"->>${PRIOR_NEEDS_REVIEW_KEY}::text
-END)`;
+export const reviewKeptWhenLiftedSql = Prisma.raw(reviewKeptWhenLiftedSharedSql('"Image"'));
 
 /** The row holds a CSAM block, anywhere in its comma list of block reasons. */
 export const csamBlockedSql = (alias?: 'i' | 'o') =>

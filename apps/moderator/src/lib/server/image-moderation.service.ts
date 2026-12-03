@@ -2,7 +2,6 @@ import { sql } from '@civitai/db/kysely';
 import { KEPT_HIDE_MARKER } from '@civitai/db-queries/pending-deletes';
 import { isFeedbackCaptureOwner } from '@civitai/shared/feedback-capture';
 import { csamBlockedForSql } from '@civitai/shared/retracted-media-tier';
-import { REVIEWS_KEPT_WHEN_LIFTED } from '@civitai/shared/image-review-types';
 import {
   GRACE_PRIOR_BLOCKED_FOR_KEY,
   GRACE_PRIOR_INGESTION_KEY,
@@ -58,11 +57,7 @@ import { queueDocumentsForImageMinorChanges } from './image-models-reindex';
 import { queueArticlesForCoverImages } from './article-cover-reindex';
 import type { DB } from '@civitai/db-schema/kysely';
 import { confirmedLyricsHoldSql, releaseSongCsamHold } from '@civitai/shared/song-csam-hold';
-import {
-  RULE_HOLD_REVIEW,
-  liftedRuleKeysSql,
-  ruleHoldKeptSql,
-} from '@civitai/shared/rule-hold-review';
+import { liftedRuleKeysSql, reviewKeptWhenLiftedSql } from '@civitai/shared/rule-hold-review';
 import { csamHeldImageSql } from '@civitai/shared/csam-held';
 
 // The negation of `isFlagOnlyRemaining`, written null-safe: `NOT (needsReview = x AND ...)` is NULL,
@@ -140,21 +135,12 @@ const BANNED_OWNER_BLOCKED = sql<boolean>`("ingestion" = 'Blocked' AND NOT ${CSA
 const KEPT_BY_REMOVE = sql<boolean>`(NOT COALESCE("metadata" ? ${KEPT_HIDE_MARKER}::text, false)
   AND (${MODERATION_BLOCKED} OR (${BANNED_OWNER_BLOCKED} AND ("metadata" -> ${GRACE_PRIOR_INGESTION_KEY}::text) IS NULL)))`;
 
-/** A lift puts the row back under its rule's Hold (`ruleHoldKeptSql`). */
-const RULE_HOLD_KEPT = sql<boolean>`${sql.raw(ruleHoldKeptSql('"Image"'))}`;
 /** The metadata keys a lift strips: the rule's, unless its Hold is kept. */
 const LIFTED_RULE_KEYS = sql`${sql.raw(liftedRuleKeysSql('"Image"'))}`;
 
-/** `needsReview` for a row a moderator lifts (an unblock or an approved appeal): its rule's Hold when
- *  kept, else the review a grace block recorded, when lifting does not settle it, else none. The main
- *  app's `reviewKeptWhenLiftedSql`. */
-const reviewKeptWhenLifted = sql<string | null>`(CASE
-  WHEN ${RULE_HOLD_KEPT} THEN ${RULE_HOLD_REVIEW}::text
-  WHEN "metadata"->>${GRACE_PRIOR_NEEDS_REVIEW_KEY}::text = ANY(${[
-  ...REVIEWS_KEPT_WHEN_LIFTED,
-]}::text[])
-  THEN "metadata"->>${GRACE_PRIOR_NEEDS_REVIEW_KEY}::text
-END)`;
+/** `needsReview` for a row a moderator lifts (an unblock or an approved appeal), before the
+ *  owner-deleted case. Shared with the main app's `reviewKeptWhenLiftedSql`. */
+const reviewKeptWhenLifted = sql<string | null>`${sql.raw(reviewKeptWhenLiftedSql('"Image"'))}`;
 
 /** The image's owner has deleted their account (in its grace period, or not yet purged). */
 const OWNER_DELETED = sql<boolean>`EXISTS (SELECT 1 FROM "User" u WHERE u.id = "Image"."userId" AND u."deletedAt" IS NOT NULL)`;

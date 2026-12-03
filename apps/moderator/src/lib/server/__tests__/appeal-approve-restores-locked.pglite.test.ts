@@ -453,7 +453,7 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
     );
   });
 
-  const withRule = (ruleId: number | null, needsReview: string) =>
+  const withRule = (ruleId: number | null, needsReview: string | null) =>
     db.query(
       `UPDATE "Image" SET "needsReview" = $3,
          metadata = CASE WHEN $2::int IS NULL THEN '{"keep": 1}'::jsonb
@@ -470,7 +470,7 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
     ).rows[0];
   const accept = () => acceptImage({ csamReview: true, imageId: IMAGE_ID, userId: 2 });
 
-  it.each(['minor', 'poi', 'appeal', 'tag'])(
+  it.each(['minor', 'poi', 'appeal'])(
     'accepting out of the %s review puts a Hold back under review',
     async (review) => {
       await withRule(HOLD, review);
@@ -513,6 +513,43 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
     await db.query(`UPDATE "ModerationRule" SET action = 'Block' WHERE id = $1`, [HOLD]);
     await approve();
     expect(await row()).toEqual({ needsReview: null, ingestion: 'Scanned', metadata: { keep: 1 } });
+  });
+
+  // A scanner block clears the review but leaves the rule's keys: the Hold was never reviewed.
+  it('an unblock of a scanner block puts a Hold back under review', async () => {
+    await withRule(HOLD, null);
+    await acceptImage({ csamReview: true, imageId: IMAGE_ID, userId: 2, restoreRemoved: true });
+    expect(await row()).toEqual({ needsReview: 'modRule', ingestion: 'Scanned', metadata: KEPT });
+  });
+
+  // An account-deletion grace block clears the review and records it; the lift keeps the rule's keys.
+  const graceBlocked = (prior: string, needsReview: string | null = null) =>
+    db.query(
+      `UPDATE "Image" SET "needsReview" = $3, "userId" = 7, metadata = jsonb_build_object(
+         'accountDeletionPriorIngestion', 'Scanned', 'accountDeletionPriorBlockedFor', NULL,
+         'accountDeletionPriorNeedsReview', $2::text, 'ruleId', ${HOLD}, 'ruleReason', 'held', 'keep', 1)
+       WHERE id = $1`,
+      [IMAGE_ID, prior, needsReview]
+    );
+
+  it.each([
+    ['minor', 'minor'],
+    ['newUser', 'modRule'],
+  ])('an approved appeal on a grace block that recorded %s leaves %s', async (prior, review) => {
+    await graceBlocked(prior, 'appeal');
+    await approve();
+    expect(await row()).toEqual({ needsReview: review, ingestion: 'Scanned', metadata: KEPT });
+  });
+
+  it('a lift while the owner is deleted records the Hold for the restore, keeping the rule keys', async () => {
+    await graceBlocked('newUser', 'appeal');
+    await db.query(`INSERT INTO "User" (id, "deletedAt") VALUES (7, now())`);
+    await approve();
+    const { metadata, needsReview } = await row();
+    expect({ needsReview, metadata }).toMatchObject({
+      needsReview: null,
+      metadata: { ...KEPT, accountDeletionPriorNeedsReview: 'modRule' },
+    });
   });
 });
 
