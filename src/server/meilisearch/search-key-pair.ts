@@ -28,11 +28,9 @@ function keyAccepted(status: number | undefined, code: unknown) {
   return status !== undefined && status < 500 && !isInvalidApiKey(status, code);
 }
 
-/**
- * The longest a process goes between checks of a pair's active key (`verify`), and the shortest
- * between two forced ones (`verify(…, { force: true })`).
- */
+/** The shortest gap between two checks of a pair's active key (`verify`); checks run only when called. */
 export const SEARCH_KEY_VERIFY_INTERVAL_MS = 5_000;
+/** The shortest gap between two forced checks (`verify(…, { force: true })`). */
 export const SEARCH_KEY_FORCED_VERIFY_INTERVAL_MS = 1_000;
 
 /** A probe's answer for one key: accepted, refused as unknown, or anything else (no verdict). */

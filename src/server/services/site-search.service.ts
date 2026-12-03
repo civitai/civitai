@@ -533,7 +533,6 @@ async function postToSearch(
 ): Promise<SiteSearchResponse> {
   const internalHost = env.SEARCH_INTERNAL_HOST;
   const publicHost = env.NEXT_PUBLIC_SEARCH_HOST;
-  // SEARCH_TOKEN_API_KEY ?? SEARCH_API_KEY, with its next value while keys are rotated.
   const keys = siteSearchKeys();
   if (!internalHost && !publicHost)
     throw new SiteSearchError(503, 'search_unavailable', 'Search is not configured');
