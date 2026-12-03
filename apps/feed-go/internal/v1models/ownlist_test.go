@@ -286,3 +286,28 @@ func TestOwnListsIntoRawQuery(t *testing.T) {
 		t.Fatal("hidePrivateModels on for a followed favorites list")
 	}
 }
+
+// getModelsRaw's moderationOwnerId: the viewer owns their taken-down and POI models in the list,
+// unless the credential has no owner view (a scoped key's own list), when both clauses bind NULL.
+// The minor clause keeps the viewer either way.
+func TestRawQueryNoOwnerView(t *testing.T) {
+	for _, c := range []struct {
+		noOwnerView bool
+		owner       any
+	}{{false, 42}, {true, nil}} {
+		in := RawInput{Archived: true, Sort: SortHighestRated, BrowsingLevel: 1, ViewerID: 42,
+			DisablePoi: true, DisableMinor: true, NoOwnerView: c.noOwnerView}
+		text, args, err := RawQuery(&in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		where := whereOf(t, text)
+		want := `( mm."mode" IS DISTINCT FROM $1::"ModelModifier" OR ($2::boolean AND mm."userId" = $3) OR $4::boolean ) AND (mm."poi" = false OR mm."userId" = $5) AND (mm."minor" = false OR mm."userId" = $6)`
+		if !strings.HasPrefix(where, want) {
+			t.Fatalf("noOwnerView %v: WHERE\n got %s\nwant prefix %s", c.noOwnerView, where, want)
+		}
+		if got := args[:6]; !reflect.DeepEqual(got, []any{"TakenDown", c.owner != nil, c.owner, false, c.owner, 42}) {
+			t.Fatalf("noOwnerView %v: args %#v", c.noOwnerView, got)
+		}
+	}
+}
