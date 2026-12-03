@@ -334,7 +334,61 @@ func asciiOnly(s string) bool {
 // again. Go's own decoders differ: utf8.DecodeRune yields one U+FFFD per byte of a truncated sequence,
 // strings.ToValidUTF8 one per run.
 func DecodeUTF8WHATWG(b string) string {
-	return b // red-first stub: replaced by the decoder in the next commit
+	var out strings.Builder
+	out.Grow(len(b))
+	var cp rune
+	needed, seen := 0, 0
+	lower, upper := byte(0x80), byte(0xBF)
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if needed == 0 {
+			switch {
+			case c <= 0x7F:
+				out.WriteByte(c)
+			case c >= 0xC2 && c <= 0xDF:
+				needed, cp = 1, rune(c&0x1F)
+			case c >= 0xE0 && c <= 0xEF:
+				if c == 0xE0 {
+					lower = 0xA0
+				}
+				if c == 0xED {
+					upper = 0x9F
+				}
+				needed, cp = 2, rune(c&0x0F)
+			case c >= 0xF0 && c <= 0xF4:
+				if c == 0xF0 {
+					lower = 0x90
+				}
+				if c == 0xF4 {
+					upper = 0x8F
+				}
+				needed, cp = 3, rune(c&0x07)
+			default:
+				out.WriteRune(utf8.RuneError)
+			}
+			continue
+		}
+		if c < lower || c > upper {
+			// The sequence is cut short: one U+FFFD for it, and this byte is read again.
+			cp, needed, seen = 0, 0, 0
+			lower, upper = 0x80, 0xBF
+			out.WriteRune(utf8.RuneError)
+			i--
+			continue
+		}
+		lower, upper = 0x80, 0xBF
+		cp = cp<<6 | rune(c&0x3F)
+		seen++
+		if seen == needed {
+			out.WriteRune(cp)
+			cp, needed, seen = 0, 0, 0
+		}
+	}
+	if needed != 0 {
+		// Cut short by the end.
+		out.WriteRune(utf8.RuneError)
+	}
+	return out.String()
 }
 
 func isHex(c byte) bool {
