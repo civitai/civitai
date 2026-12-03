@@ -55,6 +55,7 @@ CREATE TABLE "Image" (
   "userId" INTEGER NOT NULL DEFAULT 7
 );
 CREATE TABLE "ImageConnection" ("imageId" INTEGER, "entityType" TEXT, "entityId" INTEGER);
+CREATE TABLE "ModActivity" ("id" SERIAL PRIMARY KEY, "userId" INTEGER, "entityType" TEXT, "activity" TEXT, "entityId" INTEGER, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now());
 CREATE TABLE "ImageTagForReview" ("imageId" INTEGER, "tagId" INTEGER);
 CREATE TABLE "Tag" ("id" INTEGER PRIMARY KEY, "name" TEXT, "nsfwLevel" INTEGER, "type" TEXT);
 CREATE TABLE "CsamReport" ("id" SERIAL PRIMARY KEY, "userId" INTEGER, "reportSentAt" TIMESTAMP(3), "images" JSONB NOT NULL DEFAULT '[]', "details" JSONB, "type" TEXT NOT NULL DEFAULT 'Image');
@@ -113,5 +114,30 @@ describe('every other review queue', () => {
 
   it('still counts only live images', async () => {
     expect((await getImageReviewCounts()).minor).toBe(1);
+  });
+});
+
+// An owner's review request on a minor-flagged image (hub:request:2026-12-03-210003-f2e708d4).
+describe('the "Owner asked for review" chip on the minor queue', () => {
+  const asked = async () =>
+    (
+      await getImageReviewQueue({ needsReview: 'minor', browsingLevel: ALL_LEVELS, limit: 50 })
+    ).items
+      .filter((i) => i.ownerAskedReview)
+      .map((i) => i.id);
+  const logged = (activity: string, minutesAgo: number) =>
+    db.exec(`INSERT INTO "ModActivity" ("userId", "entityType", "activity", "entityId", "createdAt")
+      VALUES (7, 'image', '${activity}', 4, now() - interval '${minutesAgo} minutes')`);
+
+  afterAll(() => db.exec(`DELETE FROM "ModActivity"`));
+
+  it('shows on a request no moderator has ruled on since, and not after a ruling', async () => {
+    expect(await asked()).toEqual([]);
+    await logged('requestMinorReview', 30);
+    expect(await asked()).toEqual([4]);
+    await logged('minorQueueAccept', 20);
+    expect(await asked()).toEqual([]);
+    await logged('requestMinorReview', 10);
+    expect(await asked()).toEqual([4]);
   });
 });

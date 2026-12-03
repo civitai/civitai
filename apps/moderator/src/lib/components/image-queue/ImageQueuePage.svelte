@@ -308,6 +308,7 @@
   userId: number;
   username: string | null;
   profilePicture?: boolean | null;
+  ownerAskedReview?: boolean;
   capture?: FeedbackCaptureStamp | null;
   modelRestricted: boolean;
   coverOf?: { songId: number; title: string | null } | null;
@@ -342,6 +343,9 @@
     </a>
     {#if item.profilePicture}
       <Badge class="shrink-0 bg-indigo-500/15 text-indigo-400">Avatar</Badge>
+    {/if}
+    {#if item.ownerAskedReview}
+      <Badge class="shrink-0 bg-amber-500/15 text-amber-400">Owner asked for review</Badge>
     {/if}
   </div>
   {/if}

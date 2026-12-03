@@ -44,6 +44,8 @@ export type ImageReviewItem = {
   ruleReason: string | null;
   ruleId: number | null;
   profilePicture: boolean | null;
+  /** The owner asked for a review of the minor flag since a moderator last ruled on it here. */
+  ownerAskedReview: boolean;
   prompt: string | null;
   negativePrompt: string | null;
   createdAt: Date;
@@ -139,6 +141,22 @@ export async function getImageReviewQueue({
       sql<string | null>`i.metadata ->> 'ruleReason'`.as('ruleReason'),
       sql<number | null>`(i.metadata ->> 'ruleId')::int`.as('ruleId'),
       sql<boolean | null>`(i.metadata ->> 'profilePicture')::boolean`.as('profilePicture'),
+      // A minor-queue accept always logs minorQueueAccept or clearMinor, so a request newer than
+      // both is one no moderator has ruled on yet. Only the minor queue takes these requests.
+      (needsReview === 'minor'
+        ? sql<boolean>`EXISTS (
+        SELECT 1 FROM "ModActivity" req
+        WHERE req."entityType" = 'image' AND req."entityId" = i.id
+          AND req.activity = 'requestMinorReview'
+          AND NOT EXISTS (
+            SELECT 1 FROM "ModActivity" ruled
+            WHERE ruled."entityType" = 'image' AND ruled."entityId" = i.id
+              AND ruled.activity IN ('minorQueueAccept', 'clearMinor')
+              AND ruled."createdAt" >= req."createdAt"
+          )
+      )`
+        : sql<boolean>`false`
+      ).as('ownerAskedReview'),
       sql<string | null>`i.meta ->> 'prompt'`.as('prompt'),
       sql<string | null>`i.meta ->> 'negativePrompt'`.as('negativePrompt'),
       'i.createdAt',

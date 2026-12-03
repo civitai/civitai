@@ -9476,17 +9476,22 @@ export const updateImagesFlag = async ({
     .execute();
   // Only the rows it wrote: a gone id is neither reported nor reindexed.
   const written = rows.map((r) => r.id);
-  if (!written.length) return written;
-  await imageMetadataCache.refresh(written);
-  if (flag === 'minor') await queueDocumentsForImageMinorChanges({ minorImageIds: written });
-
-  // Ensure we update the search index:
-  await imagesMetricsSearchIndex.queueUpdate(
-    written.map((id) => ({ id, action: SearchIndexUpdateQueueAction.Update }))
-  );
-
+  await afterImagesFlagWritten({ ids: written, flag });
   return written;
 };
+
+/** What every write of an image's minor or poi flag must be followed by, whichever path wrote it. */
+export async function afterImagesFlagWritten({
+  ids,
+  flag,
+}: Pick<ToggleImageFlagInput, 'flag'> & { ids: number[] }) {
+  if (!ids.length) return;
+  await imageMetadataCache.refresh(ids);
+  if (flag === 'minor') await queueDocumentsForImageMinorChanges({ minorImageIds: ids });
+  await imagesMetricsSearchIndex.queueUpdate(
+    ids.map((id) => ({ id, action: SearchIndexUpdateQueueAction.Update }))
+  );
+}
 
 /** Re-runs detection for an image and returns the version ids of the detected rows it removed. */
 export async function reconcileDetectedImageResources(imageId: number) {
