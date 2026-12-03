@@ -1,4 +1,5 @@
 import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
+import { WITHHELD_RULE_TABLES_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import { PGlite } from '@electric-sql/pglite';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -116,6 +117,7 @@ beforeAll(async () => {
     ${postModelTablesSql};
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
+  await db.exec(WITHHELD_RULE_TABLES_SQL);
   const raw = pgliteRaw(db);
   (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(raw.queryRaw);
 });
@@ -150,12 +152,17 @@ describe('image.getResources follows by-id image visibility', () => {
     it.each(['anonymous', 'stranger'] as const)('is not found for a %s viewer', async (who) => {
       await expect(call(id, who)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     });
-    it.each(['owner', 'moderator'] as const)(
+    // A csam hold is the CSAM review's, withheld from moderators too (`moderatorWithheldSql`).
+    it.each(id === 107 ? (['owner'] as const) : (['owner', 'moderator'] as const))(
       'returns its resources to the %s, kept out of the edge cache',
       async (who) => {
         expect(await call(id, who)).toEqual({ versionIds: [11], skip: true });
       }
     );
+  });
+
+  it('withholds an image held for csam review from a moderator', async () => {
+    await expect(call(107, 'moderator')).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
   it.each([
