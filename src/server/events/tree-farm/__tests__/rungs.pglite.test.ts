@@ -361,6 +361,18 @@ describe('setTreeFarmMilestoneTarget', () => {
 });
 
 describe('getMyTreeFarmMilestones', () => {
+  it('reads ownership from the primary: a claim the replica has not seen still says claimed', async () => {
+    await openReachedRungs(50, AFTER_START);
+    await h.pg.query(`INSERT INTO "UserCosmetic" ("userId", "cosmeticId") VALUES ($1, $2)`, [
+      PARTICIPANT,
+      idOf(0),
+    ]);
+    dbMock.dbRead.userCosmetic.findMany.mockResolvedValue([] as never);
+
+    const mine = await getMyTreeFarmMilestones(PARTICIPANT);
+    expect(mine[0].reason).toBe('claimed');
+  });
+
   it('says claimable only for an open rung and a participant, and claimed once owned', async () => {
     await openReachedRungs(50, AFTER_START);
     await h.pg.query(`INSERT INTO "UserCosmetic" ("userId", "cosmeticId") VALUES ($1, $2)`, [
