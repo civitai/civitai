@@ -1,5 +1,7 @@
 import type { SessionUser } from '~/types/session';
 import { resolveAuthGuard } from '~/server/auth/route-guard';
+import { isProd } from '~/env/other';
+import { resolveDatabaseEnvironment } from '~/env/database-target';
 
 // Preview-site access check (preview deploys only) — extracted from the former `preview-auth` edge middleware,
 // now that auth runs in the Node layer (_app getInitialProps). A user gets in if they're a moderator OR enabled
@@ -54,26 +56,49 @@ export async function checkPreviewAccess(user: SessionUser): Promise<boolean> {
   return !!hasAccess;
 }
 
-type PreviewGateEnv = { isProd: boolean; isPreview: boolean };
 type PreviewGateSession = { user?: SessionUser | null } | null | undefined;
+type PreviewGateDeps = {
+  env?: NodeJS.ProcessEnv;
+  checkAccess?: (user: SessionUser) => Promise<boolean>;
+};
+
+/**
+ * Where the API gate applies: a preview deploy whose database is explicitly a non-production one
+ * (`DATABASE_ENVIRONMENT=non-production`, the same signal the preview sign-in cookie requires). A preview
+ * that serves the production database, or one that does not say, is not gated on the API. The page gate
+ * (`resolveAuthGuard`, on `IS_PREVIEW` alone) is unchanged. Read at call time.
+ */
+export function isDevDatabasePreview(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.IS_PREVIEW === 'true' && resolveDatabaseEnvironment(env) === 'non-production';
+}
 
 /**
  * The page gate's decision (`resolveAuthGuard` + `checkPreviewAccess`) for an API request, so pages and
- * API cannot drift. A signed-in user the page gate would send to `/preview-restricted` is refused; its
- * exemptions (`isPreviewGateExempt`) apply unchanged. A request with no session is not refused here:
- * the page gate's answer for it is the sign-in redirect, and the API it needs to sign in (and the
- * public API any signed-out visitor gets) must keep answering. Outside a preview, always true.
+ * API cannot drift: a signed-out request is refused (the page gate sends it to sign in), a signed-in
+ * non-moderator needs the access check, and the gate's exemptions (`isPreviewGateExempt`) apply
+ * unchanged. Outside a dev-database preview, always true.
  */
 export async function isPreviewApiAllowed(
   path: string,
   session: PreviewGateSession,
-  env: PreviewGateEnv,
-  checkAccess: (user: SessionUser) => Promise<boolean> = checkPreviewAccess
+  { env = process.env, checkAccess = checkPreviewAccess }: PreviewGateDeps = {}
 ): Promise<boolean> {
-  const user = session?.user;
-  if (!user) return true;
-  const guard = resolveAuthGuard(path, session, env);
+  if (!isDevDatabasePreview(env)) return true;
+  const guard = resolveAuthGuard(path, session, { isProd, isPreview: true });
   if (!guard) return true;
-  if ('needsPreviewCheck' in guard) return checkAccess(user);
+  if ('needsPreviewCheck' in guard && session?.user) return checkAccess(session.user);
   return false;
+}
+
+/**
+ * The same decision for a bearer credential's user, which carries no request path: outside a
+ * dev-database preview always true, else the access check. Every bearer path reads its user through
+ * `getBearerTokenUser`, which applies this.
+ */
+export async function isPreviewBearerUserAllowed(
+  user: SessionUser,
+  { env = process.env, checkAccess = checkPreviewAccess }: PreviewGateDeps = {}
+): Promise<boolean> {
+  if (!isDevDatabasePreview(env)) return true;
+  return checkAccess(user);
 }

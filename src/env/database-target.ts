@@ -48,7 +48,8 @@
 // production" flag and must not become one. `IS_PREVIEW` remains correct for what it actually
 // means — environment identity — and still gates page access (src/server/auth/route-guard.ts). Do not
 // repoint that at this variable. The preview sign-in cookie (src/server/auth/preview-session-cookie.ts)
-// requires both: IS_PREVIEW and an explicit non-production database.
+// and the preview API gate (`isDevDatabasePreview` in src/server/auth/preview-access.ts) require both:
+// IS_PREVIEW and an explicit non-production database.
 
 /** The three states of `DATABASE_ENVIRONMENT`. `unknown` means "not configured", not "neither". */
 export type DatabaseEnvironment = 'production' | 'non-production' | 'unknown';

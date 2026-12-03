@@ -65,4 +65,19 @@ test.describe('gate denies anonymous', () => {
     await page.goto('/models', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/login/);
   });
+
+  test('anonymous user is refused on the API, except the session endpoint', async ({ page }) => {
+    for (const path of ['/api/v1/models?limit=1', '/api/trpc/user.getSettings']) {
+      const res = await page.request.get(path, { maxRedirects: 0 });
+      expect(res.status(), `HTTP status for ${path}`).toBe(403);
+    }
+    const session = await page.request.get('/api/auth/session', { maxRedirects: 0 });
+    expect(session.status(), 'HTTP status for /api/auth/session').toBe(200);
+  });
+
+  test('anonymous user can still load /preview-restricted', async ({ page }) => {
+    const resp = await page.goto('/preview-restricted', { waitUntil: 'domcontentloaded' });
+    expect(resp?.status(), 'HTTP status for /preview-restricted').toBe(200);
+    await expect(page.getByText('Preview Environment')).toBeVisible();
+  });
 });

@@ -10,13 +10,16 @@ export type AuthGuardResult =
   | null; // allowed
 
 /**
- * Paths the preview gate never refuses, for pages and API requests alike: the sign-in pages and the
- * restricted-access page, and the auth API routes behind them (sign-in callbacks, session, sign-out), so a
- * refused user can still sign out and switch accounts.
+ * Paths the preview gate never refuses, for pages and API requests alike: the sign-in pages, the
+ * restricted-access page, and the two auth API routes that read the session while signing in or out
+ * (`/api/auth/session`, polled by every page including these, and `/api/auth/post-login`, the sign-in
+ * landing). Auth routes that read no session (callback, authorize, logout, …) need no exemption.
  */
+const PREVIEW_GATE_EXEMPT_API = new Set(['/api/auth/session', '/api/auth/post-login']);
+
 export function isPreviewGateExempt(path: string): boolean {
   return (
-    path.startsWith('/login') || path === '/preview-restricted' || path.startsWith('/api/auth/')
+    path.startsWith('/login') || path === '/preview-restricted' || PREVIEW_GATE_EXEMPT_API.has(path)
   );
 }
 

@@ -11,8 +11,7 @@ import {
   sessionCookieMode,
 } from '@civitai/auth';
 import { env } from '~/env/server';
-import { isPreview, isProd } from '~/env/other';
-import { isPreviewApiAllowed } from './preview-access';
+import { isDevDatabasePreview, isPreviewApiAllowed } from './preview-access';
 import { readRequestBearerToken } from './request-bearer-token';
 import { getSessionFromBearerToken } from './bearer-token';
 import { applySessionScope, type SessionScope } from './session-scope';
@@ -63,29 +62,33 @@ export const getServerAuthSession = async ({
 }: ServerAuthSessionArgs): Promise<Session | null> =>
   applySessionScope(
     req,
-    await previewGatedSession(req, await resolveSession(req, res)),
+    // Refused once, refused for the whole request: no second resolve.
+    isPreviewApiRefused(req)
+      ? null
+      : await previewGatedSession(req, await resolveSession(req, res)),
     scope,
     query
   ).session;
 
 const PREVIEW_API_REFUSED = 'previewApiRefused';
 
-/** True once this request's session was refused by the preview gate (see `previewGatedSession`). */
+/** True once the preview gate refused this request (see `previewGatedSession`). */
 export function isPreviewApiRefused(req: AuthRequest): boolean {
   return req.context?.[PREVIEW_API_REFUSED] === true;
 }
 
 /**
- * Preview deploys only: on an API request, a user the preview gate refuses has no session, so no API
- * route can act as them, whichever wrapper (or none) it uses. Pages keep the session: `_app` sends
- * that user to `/preview-restricted`, which needs it. The routes that can answer 403 instead read
- * `isPreviewApiRefused` (`refusePreviewApiRequest`).
+ * Dev-database previews only (`isDevDatabasePreview`): on an `/api/` request the preview gate refuses
+ * (signed out, or a signed-in user without access), the request has no session, so no API route can act as that user, whichever wrapper (or none) it uses. Page renders keep the
+ * session: `_app` sends that user to `/preview-restricted`, which needs it. The routes that answer 403
+ * read `isPreviewApiRefused` (`refusePreviewApiRequest`).
  */
 async function previewGatedSession(req: AuthRequest, session: Session | null) {
-  if (!isPreview || !session?.user) return session;
+  // Also decided inside `isPreviewApiAllowed`; checked first so other deployments skip the await.
+  if (!isDevDatabasePreview()) return session;
   const path = (req.url ?? '').split('?', 1)[0];
   if (!path.startsWith('/api/')) return session;
-  if (await isPreviewApiAllowed(path, session, { isProd, isPreview })) return session;
+  if (await isPreviewApiAllowed(path, session)) return session;
   if (!req.context) req.context = {};
   req.context[PREVIEW_API_REFUSED] = true;
   // Readers of the memoized session (`req.context.session`) must not see the user either.
