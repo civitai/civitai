@@ -2841,9 +2841,9 @@ export const blocksRouter = router({
   startDevTunnel: appDeveloperProcedure
     // Scope gate: an OAuth token (the `civitai login` token the civitai-cli mints)
     // may open a dev tunnel ONLY if it carries the opt-in AppBlocksDevTunnel bit.
-    // NOTE: enforceTokenScope (trpc.ts) EARLY-RETURNS for `ctx.tokenScope === TokenScope.Full`,
-    // so a Full-scope PERSONAL API key still passes regardless of this meta — this is the
-    // no-regression guarantee. Do NOT "tighten" enforceTokenScope to also gate Full keys here.
+    // NOTE: enforceTokenScope skips the scope check for a session or a Full-scope PERSONAL
+    // API key, so those still pass regardless of this meta — this is the no-regression
+    // guarantee. A Full OAuth token or system key must carry the bit like any scoped token.
     .meta({ requiredScope: TokenScope.AppBlocksDevTunnel })
     .use(enforceAppBlocksFlag)
     // Shared with the server runner's start endpoint, so the two accept the same input.
@@ -2894,7 +2894,7 @@ export const blocksRouter = router({
    */
   stopDevTunnel: appDeveloperProcedure
     // Same AppBlocksDevTunnel scope gate as startDevTunnel. A Full personal API key
-    // still passes (enforceTokenScope early-returns on TokenScope.Full) — no regression.
+    // still passes (enforceTokenScope skips the check for it) — no regression.
     .meta({ requiredScope: TokenScope.AppBlocksDevTunnel })
     .use(enforceAppBlocksFlag)
     .input(
@@ -2928,7 +2928,7 @@ export const blocksRouter = router({
    */
   devTunnelStatus: appDeveloperProcedure
     // Same AppBlocksDevTunnel scope gate as startDevTunnel. A Full personal API key
-    // still passes (enforceTokenScope early-returns on TokenScope.Full) — no regression.
+    // still passes (enforceTokenScope skips the check for it) — no regression.
     .meta({ requiredScope: TokenScope.AppBlocksDevTunnel })
     .use(enforceAppBlocksFlag)
     .input(z.object({ blockId: z.string().min(1).max(64) }))
@@ -9926,7 +9926,7 @@ export const blocksRouter = router({
    * NO `.meta({ requiredScope })` — deliberate, and NOT an oversight left behind by
    * the getMyAppAnalytics annotation below. No CLI command calls this proc (nor
    * `getMyApps`), so it is reached only by the web panel, which is session-authed and
-   * therefore takes enforceTokenScope's Full early-return regardless. Annotate it the
+   * therefore skips enforceTokenScope's check regardless. Annotate it the
    * day something token-authed needs it — at which point AppBlocksSubmit is the
    * consistent choice, for the reasons spelled out on getMyAppAnalytics.
    *
@@ -10030,11 +10030,10 @@ export const blocksRouter = router({
     //   - NOT AppBlocksDevTunnel: that bit means "open an on-site dev tunnel" (its
     //     consent label is literally "Open on-site dev tunnels"). Reusing it would
     //     force analytics readers to grant tunnel-opening, and vice versa.
-    // A Full personal API key still passes — enforceTokenScope early-returns on
-    // `ctx.tokenScope === TokenScope.Full` — and createContext defaults a session (the
-    // web /apps/revenue panel) to Full.
+    // A Full personal API key and a session (the web /apps/revenue panel) still pass —
+    // enforceTokenScope skips the check for both (`isSessionOrFullUserKey`).
     //
-    // 🔴 That early return is EXACT EQUALITY, so the no-regression claim is CONDITIONAL,
+    // 🔴 That skip needs a scope EXACTLY Full, so the no-regression claim is CONDITIONAL,
     // not universal: a mask that is a strict SUPERSET of Full but lacks bit 25 (e.g.
     // `Full|AppBlocksDevTunnel` = 100663295) passed before and is FORBIDDEN now.
     //
@@ -10712,7 +10711,7 @@ export const blocksRouter = router({
    *   - TOKEN SCOPE: this proc is `.meta({ requiredScope: AppBlocksSubmit })` (below),
    *     because the CLI drives it. getMyAppRepo is deliberately NOT annotated — it is
    *     web-only (AuthorViaGit / git-access.ts), so it is session-authed and takes
-   *     enforceTokenScope's Full early-return regardless.
+   *     skips enforceTokenScope's check regardless.
    *   - INTENT: pull/sync here vs push instructions there.
    *   - COLLABORATOR PERMISSION: `read` here vs `write` there (see the note at the
    *     addCollaborator call below).
@@ -10737,7 +10736,7 @@ export const blocksRouter = router({
     // reports that failure as "not permitted (are you the app owner, and is Apps enabled
     // for your account?)", which sends the developer looking for an ownership problem
     // they do not have. A Full personal API key is unaffected (enforceTokenScope
-    // early-returns on Full).
+    // skips the check for it).
     //
     // 🔴 But NOT the same STAKE, so the bit choice is argued separately here rather than
     // inherited. Analytics is a pure read; this proc MINTS A CREDENTIAL — it lazily

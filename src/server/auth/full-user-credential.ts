@@ -1,5 +1,5 @@
 import { constants } from '~/server/common/constants';
-import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { hasScope, TokenScope } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
 
 export type BearerCredential = {
@@ -29,6 +29,14 @@ export function isSessionOrFullUserKey(ctx: BearerCredential & { apiKeyId?: numb
   // so it is not a bearer marker.
   const presentedBearer = ctx.apiKeyId != null || ctx.subject != null || ctx.apiKeyType != null;
   return !presentedBearer || isFullScopeUserKey(ctx);
+}
+
+/**
+ * Whether the credential may use App Blocks authoring: a session, a full-scope personal key, or a
+ * token carrying `AppBlocksSubmit`, as `checkAppBlocksCliCredential` rules for the REST CLI routes.
+ */
+export function mayAuthorAppBlocks(ctx: BearerCredential & { apiKeyId?: number | null }) {
+  return isSessionOrFullUserKey(ctx) || hasScope(ctx.tokenScope ?? 0n, TokenScope.AppBlocksSubmit);
 }
 
 export type CredentialViews = ReturnType<typeof credentialViews>;
