@@ -205,7 +205,9 @@ export const imageRouter = router({
     .query(getImageResourcesHandler),
   removeResource: moderatorProcedure
     .input(removeImageResourceSchema)
-    .mutation(({ input }) => removeImageResource(input)),
+    .mutation(({ input, ctx }) =>
+      removeImageResource({ ...input, userId: ctx.user.id, isModerator: !!ctx.user.isModerator })
+    ),
   rescan: moderatorProcedure
     .input(getByIdSchema)
     .mutation(({ input, ctx }) =>

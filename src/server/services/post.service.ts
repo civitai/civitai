@@ -121,6 +121,7 @@ import { readDownedVersion } from '~/server/services/model-takedown-lock';
 import {
   createImage,
   createImageResources,
+  logImageResourceRemoved,
   deleteImages,
   deleteImagesForModelVersionCache,
   getImageMetricsObject,
@@ -2878,6 +2879,14 @@ export const removeResourceFromPostImage = async ({
 
   const deleted = await dbWrite.imageResourceNew.delete({
     where: { imageId_modelVersionId: { imageId, modelVersionId } },
+  });
+  logImageResourceRemoved({
+    imageId,
+    modelVersionId,
+    detected: deleted.detected,
+    userId: user.id,
+    isModerator: !!user.isModerator,
+    via: 'post.removeResourceFromImage',
   });
 
   await queueImageSearchIndexUpdate({

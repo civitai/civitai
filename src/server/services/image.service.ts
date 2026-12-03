@@ -5573,15 +5573,37 @@ export const getImagesForPosts = async ({
   });
 };
 
+// A resource row keeps no history: without this, a credit missing from a model's gallery cannot be
+// told apart from one that detection never wrote.
+export function logImageResourceRemoved(props: {
+  imageId: number;
+  modelVersionId: number;
+  detected: boolean;
+  userId: number;
+  isModerator: boolean;
+  via: 'post.removeResourceFromImage' | 'image.removeResource';
+}) {
+  void logToAxiom({ type: 'info', name: 'image-resource-removed', ...props });
+}
+
 export const removeImageResource = async ({
   imageId,
   modelVersionId,
-}: RemoveImageResourceSchema) => {
+  userId,
+  isModerator,
+}: RemoveImageResourceSchema & { userId: number; isModerator: boolean }) => {
   try {
     const resource = await dbWrite.imageResourceNew.delete({
       where: { imageId_modelVersionId: { imageId, modelVersionId } },
     });
-    // if (!resource) throw throwNotFoundError(`No image resource with id ${id}`);
+    logImageResourceRemoved({
+      imageId,
+      modelVersionId,
+      detected: resource.detected,
+      userId,
+      isModerator,
+      via: 'image.removeResource',
+    });
 
     await imageResourcesCache.refresh(imageId);
 
@@ -8842,6 +8864,15 @@ async function withoutUnviewableMetaVersions({
     ? await filterViewableModelVersions(versions, image.user, { checkGrants: !inTransaction })
     : [];
   const allowed = new Set(viewable.map((v) => v.id));
+  const dropped = assertedIds.filter((id) => !allowed.has(id));
+  if (dropped.length)
+    void logToAxiom({
+      type: 'info',
+      name: 'image-resources-meta-version-dropped',
+      imageId,
+      modelVersionIds: dropped,
+      uploaderId: image?.user?.id ?? null,
+    });
   return resources.filter((r) => !isMetaAssertedResource(r) || allowed.has(r.modelversionid!));
 }
 
@@ -8858,6 +8889,13 @@ export async function createImageResources({
     resources: await getImageResourcesFromImageId({ imageId, tx }),
     dbClient,
     inTransaction: !!tx,
+  });
+  // Per run, so a credit later missing from a gallery shows whether detection ever wrote it.
+  void logToAxiom({
+    type: 'info',
+    name: 'image-resources-detected',
+    imageId,
+    modelVersionIds: uniq(resources.map((r) => r.modelversionid).filter(isDefined)),
   });
   if (!resources.length) return null;
 
