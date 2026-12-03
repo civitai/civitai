@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import '~/__tests__/mocks/logging.mock';
@@ -2218,5 +2218,87 @@ describe('the run budget', () => {
         [ids]
       )
     ).toEqual([]);
+  });
+});
+
+// The dirty pass rereads a budget of rows per run from a stored cursor. An old row is one behind
+// that cursor, and older than the last run.
+describe('the dirty pass on an old row', () => {
+  const kv = new Map<string, unknown>();
+  const spies: { mockRestore: () => void }[] = [];
+  beforeEach(async () => {
+    kv.clear();
+    const { dbKV } = await import('~/server/db/db-helpers');
+    const get = vi
+      .spyOn(dbKV, 'get')
+      .mockImplementation((async (key: string, fallback?: unknown) =>
+        kv.has(key) ? kv.get(key) : fallback) as typeof dbKV.get);
+    const set = vi.spyOn(dbKV, 'set').mockImplementation((async (key: string, value: unknown) => {
+      kv.set(key, JSON.parse(JSON.stringify(value)));
+    }) as typeof dbKV.set);
+    spies.push(get, set);
+  });
+  afterEach(() => spies.splice(0).forEach((s) => s.mockRestore()));
+
+  /** `old` by the author, `newer` by another; the cursor sits past `old` and the last run was a minute ago. */
+  const seedOld = async () => {
+    const old = (await seed('old')).comment.sourceId;
+    const newer = (await seed('newer', { userId: OTHER })).comment.sourceId;
+    kv.set('feature-pages-dirty-pass', {
+      after: old,
+      since: new Date(Date.now() - 60_000).toISOString(),
+    });
+    return { old, newer };
+  };
+  const isMarked = async (id: number) => {
+    const row = await mirrorRow(id);
+    return row.pendingDigest !== null && row.nextPushAt !== null;
+  };
+
+  it.each([
+    {
+      change: 'a csam hold',
+      apply: (id: number) =>
+        q(
+          `INSERT INTO "TextScanHold"("entityType", "entityId", label, status) VALUES ('CommentV3', $1, 'csam', 'Pending')`,
+          [id]
+        ),
+      pushed: 'mod-removed',
+    },
+    {
+      change: 'an author account deletion',
+      apply: () => q(`UPDATE "User" SET "deletedAt" = now() WHERE id = $1`, [AUTHOR]),
+      pushed: 'erased',
+    },
+    {
+      change: 'an author ban whose content removal bypassed the comment services',
+      apply: async (id: number) => {
+        await q(`UPDATE "User" SET "bannedAt" = now() WHERE id = $1`, [AUTHOR]);
+        await q(`UPDATE "CommentV3" SET "deletedAt" = now(), content = '' WHERE id = $1`, [id]);
+      },
+      pushed: 'mod-removed',
+    },
+  ])('$change is marked on the next run, then pushed', async ({ apply, pushed }) => {
+    const { old } = await seedOld();
+    expect(await isMarked(old)).toBe(false);
+    await apply(old);
+    await mirror.markChangedFpRows({ budget: 1 });
+    expect(await isMarked(old)).toBe(true);
+    await runMirror(mirror);
+    expect((await mirrorRow(old)).pushedState).toBe(pushed);
+  });
+
+  it('a delete written outside the comment services is marked once the cursor comes round', async () => {
+    const { old, newer } = await seedOld();
+    await q(`UPDATE "CommentV3" SET "deletedAt" = now(), content = '' WHERE id = $1`, [old]);
+    await mirror.markChangedFpRows({ budget: 1 });
+    expect(await isMarked(old)).toBe(false);
+    expect(kv.get('feature-pages-dirty-pass')).toMatchObject({ after: newer });
+    // The end of the table, then the start again.
+    await mirror.markChangedFpRows({ budget: 1 });
+    await mirror.markChangedFpRows({ budget: 1 });
+    expect(await isMarked(old)).toBe(true);
+    await runMirror(mirror);
+    expect((await mirrorRow(old)).pushedState).toBe('mod-removed');
   });
 });

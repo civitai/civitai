@@ -23,6 +23,7 @@ import {
   readFpMirrorFacts,
   readFpTextScan,
   readFpMirrorFactsPage,
+  readFpMirrorFactsTouchedSince,
   readFpRunbookCounts,
   readFpScanCandidates,
   recordFpPush,
@@ -90,6 +91,11 @@ const BACKOFF_MINUTES = [1, 5, 15, 60];
 const LEASE_BATCH = 100;
 const RUN_BUDGET_MS = 45_000;
 const FACTS_PAGE = 1_000;
+/** Rows the dirty pass rereads per run; past that, the next run carries on from its cursor. */
+export const FP_DIRTY_BUDGET = 5_000;
+const DIRTY_STATE_KEY = 'feature-pages-dirty-pass';
+/** Covers app-to-database clock skew and writes that commit after the run read them. */
+const TOUCHED_OVERLAP_MS = 5 * 60_000;
 const FP_SCAN_GRACE_MINUTES = 5;
 const FP_MAX_SCAN_ATTEMPTS = 5;
 const FP_ALERT_MINUTES = 15;
@@ -140,37 +146,57 @@ function evaluate(row: FpMirrorFactsRow): Evaluated {
 const isPushed = ({ row, state, postDigest }: Evaluated) =>
   row.pushedState === state && (state !== 'visible' || row.pushedDigest === postDigest);
 
+/** Marks the rows read whose platform state or post changed; one already scheduled for the same change keeps its backoff. */
+async function markFromFacts(facts: FpMirrorFactsRow[]) {
+  const evaluated = facts.map(evaluate);
+  // Before the marks: a mark moves updatedAt, so this clears only what nothing has changed since.
+  await clearFpRestricted(
+    kyselyWrite,
+    evaluated
+      .filter((e) => e.state === 'visible' && e.row.restrictedAt)
+      .map((e) => ({ commentId: e.row.commentId, readAt: e.row.mirrorUpdatedAt }))
+  );
+  const due = evaluated
+    .filter((e) => !isPushed(e) && e.row.pendingDigest !== e.want)
+    .map((e) => ({
+      commentId: e.row.commentId,
+      pendingDigest: e.want,
+      restrict: e.state !== 'visible',
+    }));
+  await markFpMirrorDue(kyselyWrite, due);
+  return due.length;
+}
+
+type DirtyPassState = { after: number; since: string };
+
 /**
- * The dirty pass: marks every row whose platform state or post changed since its last push, once
- * per change; a row already scheduled for the same change keeps its backoff. No hook is needed in
- * the paths that cause changes. Runs while the mirror is braked too, so the alert clock starts.
+ * The dirty pass. Rows whose author was banned or deleted, or whose comment was held, since the last
+ * run are reread at once; every other row is reread `budget` rows a run from a stored cursor, so
+ * any change (a rename, a write outside the comment services) lands within one cycle. No hook is
+ * needed in the paths that cause changes. Runs while the mirror is braked too, so the alert clock
+ * starts.
  */
-export async function markChangedFpRows() {
-  let after = 0;
+export async function markChangedFpRows({ budget = FP_DIRTY_BUDGET } = {}) {
+  const nextSince = new Date(Date.now() - TOUCHED_OVERLAP_MS).toISOString();
+  const state = await dbKV.get<DirtyPassState>(DIRTY_STATE_KEY);
   let marked = 0;
-  for (;;) {
-    const page = await readFpMirrorFactsPage(kyselyWrite, { after, limit: FACTS_PAGE });
-    if (!page.length) break;
-    after = page[page.length - 1].commentId;
-    const evaluated = page.map(evaluate);
-    // Before the marks: a mark moves updatedAt, so this clears only what nothing has changed since.
-    await clearFpRestricted(
-      kyselyWrite,
-      evaluated
-        .filter((e) => e.state === 'visible' && e.row.restrictedAt)
-        .map((e) => ({ commentId: e.row.commentId, readAt: e.row.mirrorUpdatedAt }))
+  if (state?.since)
+    marked += await markFromFacts(
+      await readFpMirrorFactsTouchedSince(kyselyWrite, new Date(state.since))
     );
-    const due = evaluated
-      .filter((e) => !isPushed(e) && e.row.pendingDigest !== e.want)
-      .map((e) => ({
-        commentId: e.row.commentId,
-        pendingDigest: e.want,
-        restrict: e.state !== 'visible',
-      }));
-    await markFpMirrorDue(kyselyWrite, due);
-    marked += due.length;
-    if (page.length < FACTS_PAGE) break;
+  let after = state?.after ?? 0;
+  for (let read = 0; read < budget; ) {
+    const limit = Math.min(FACTS_PAGE, budget - read);
+    const page = await readFpMirrorFactsPage(kyselyWrite, { after, limit });
+    read += page.length;
+    marked += await markFromFacts(page);
+    if (page.length < limit) {
+      after = 0;
+      break;
+    }
+    after = page[page.length - 1].commentId;
   }
+  await dbKV.set<DirtyPassState>(DIRTY_STATE_KEY, { after, since: nextSince });
   return marked;
 }
 
