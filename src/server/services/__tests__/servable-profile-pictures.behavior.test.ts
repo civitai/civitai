@@ -152,14 +152,9 @@ describe('servable profile pictures', () => {
       130,
     ]);
 
-    // Unscanned (Pending, Error), unrated, blocked, csam- and minor-held pictures are left out; a moderator's rating stands in
-    // for a scan.
-    expect(pictureUrls(pictures)).toEqual([
-      'clean',
-      'other-review',
-      'pending-mod-rated',
-      'restricted-pg',
-    ]);
+    // Unscanned (Pending, Error), unrated, blocked and held (any review) pictures are left out; a
+    // moderator's rating stands in for a scan.
+    expect(pictureUrls(pictures)).toEqual(['clean', 'pending-mod-rated', 'restricted-pg']);
   });
 
   it('serves a picture without the rule keys in its metadata', async () => {

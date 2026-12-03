@@ -250,26 +250,39 @@ describe('isImageServable', () => {
   });
   const B = 32;
   // Who is served: [uploader on a session or full key, uploader on a scoped key or app token,
-  // stranger on a session, signed-out, moderator, moderator with minorHoldVisible]
+  // stranger on a session, signed-out, moderator, moderator with moderatorHoldsVisible; and with
+  // everyReviewHolds (civitai/civitai#11442): stranger on a session, moderator with moderatorHoldsVisible]
   const cases: [string, ReturnType<typeof row>, boolean[]][] = [
-    ['clean', row(), [true, true, true, true, true, true]],
-    ['Blocked level', row({ nsfwLevel: B }), [true, true, false, false, false, false]],
-    ['csam review', row({ needsReview: 'csam' }), [true, false, false, false, false, false]],
+    ['clean', row(), [true, true, true, true, true, true, true, true]],
     [
-      'appeal review, not a hold',
-      row({ needsReview: 'appeal' }),
-      [true, true, true, true, true, true],
+      'Blocked level',
+      row({ nsfwLevel: B }),
+      [true, true, false, false, false, false, false, false],
     ],
-    ['minor review', row({ needsReview: 'minor' }), [true, false, false, false, false, true]],
+    [
+      'csam review',
+      row({ needsReview: 'csam' }),
+      [true, false, false, false, false, false, false, false],
+    ],
+    ...(['appeal', 'poi'] as const).map((needsReview): (typeof cases)[number] => [
+      `${needsReview} review, a hold only with everyReviewHolds`,
+      row({ needsReview }),
+      [true, true, true, true, true, true, false, true],
+    ]),
+    [
+      'minor review',
+      row({ needsReview: 'minor' }),
+      [true, false, false, false, false, true, false, true],
+    ],
     [
       'Blocked level, minor review',
       row({ nsfwLevel: B, needsReview: 'minor' }),
-      [true, false, false, false, false, false],
+      [true, false, false, false, false, false, false, false],
     ],
     [
       'restricted mature, minor review',
       row({ nsfwLevel: 4, modelRestricted: true, needsReview: 'minor' }),
-      [true, false, false, false, false, false],
+      [true, false, false, false, false, false, false, false],
     ],
   ];
 
@@ -280,7 +293,9 @@ describe('isImageServable', () => {
       isImageServable(image, 6, { ownerSeesHeld: true }),
       isImageServable(image, undefined),
       isImageServable(image, 7),
-      isImageServable(image, 7, { minorHoldVisible: true }),
+      isImageServable(image, 7, { moderatorHoldsVisible: true }),
+      isImageServable(image, 6, { ownerSeesHeld: true, everyReviewHolds: true }),
+      isImageServable(image, 7, { moderatorHoldsVisible: true, everyReviewHolds: true }),
     ]).toEqual(expected);
   });
 });

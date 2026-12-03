@@ -129,8 +129,17 @@ type WrittenImage = Parameters<typeof imageForViewer>[0] & {
 };
 
 /**
+ * The `ServableOptions` of a 3D model read: an image under any review is shown only to its uploader
+ * (with `asOwner`) and to moderators, and one under `CSAM_REVIEW_FLAG` to its uploader only.
+ */
+const model3dView = (view: { asOwner: boolean; asModerator: boolean }) => ({
+  ...servableView(view),
+  everyReviewHolds: true,
+});
+
+/**
  * A write's `model3dDetailSelect` row as its caller gets it back: each image past its review hold
- * (the writer's own upload, or a minor hold for a moderator), then stripped.
+ * (`model3dView`), then stripped.
  */
 const detailForDisplay = <
   T extends { thumbnailImage: WrittenImage | null; sourceImage: WrittenImage | null }
@@ -138,7 +147,7 @@ const detailForDisplay = <
   row: T,
   user: Pick<SessionUser, 'id' | 'isModerator'>
 ): T => {
-  const view = servableView({ asOwner: true, asModerator: !!user.isModerator });
+  const view = model3dView({ asOwner: true, asModerator: !!user.isModerator });
   const shown = <I extends WrittenImage>(image: I | null) =>
     image && isClearOfReviewHold(image, user.id, view) ? forDisplay(image) : null;
   return { ...row, thumbnailImage: shown(row.thumbnailImage), sourceImage: shown(row.sourceImage) };
@@ -255,7 +264,7 @@ export const getModel3DById = async ({
   user?: SessionUser | null;
   /** `isSessionOrFullUserKey(ctx)`: the viewer's own held image is served. */
   asOwner?: boolean;
-  /** `actsAsModerator(ctx)`: a moderator keeps a minor hold, not a csam hold. */
+  /** `actsAsModerator(ctx)`: a moderator keeps every hold but `CSAM_REVIEW_FLAG`. */
   asModerator?: boolean;
 }) => {
   try {
@@ -288,15 +297,10 @@ export const getModel3DById = async ({
       : null;
 
     const servable = withServableImage(
-      withServableImage(
-        model3d,
-        'thumbnailImage',
-        user?.id,
-        servableView({ asOwner, asModerator })
-      ),
+      withServableImage(model3d, 'thumbnailImage', user?.id, model3dView({ asOwner, asModerator })),
       'sourceImage',
       user?.id,
-      servableView({ asOwner, asModerator })
+      model3dView({ asOwner, asModerator })
     );
     return {
       ...servable,
@@ -511,7 +515,7 @@ async function withUserReviews(
       rest,
       'thumbnailImage',
       user?.id,
-      servableView({ asOwner, asModerator })
+      model3dView({ asOwner, asModerator })
     );
     return {
       ...servable,
@@ -536,7 +540,7 @@ export async function getModel3DFeedItemsByIds({
   user?: SessionUser | null;
   /** `isSessionOrFullUserKey(ctx)`: the viewer's own held thumbnail is served. */
   asOwner?: boolean;
-  /** `actsAsModerator(ctx)`: a moderator keeps a minor hold, not a csam hold. */
+  /** `actsAsModerator(ctx)`: a moderator keeps every hold but `CSAM_REVIEW_FLAG`. */
   asModerator?: boolean;
 }) {
   if (!ids.length) return [];
@@ -571,7 +575,7 @@ export const getModel3DsInfinite = async ({
   user?: SessionUser | null;
   /** `isSessionOrFullUserKey(ctx)`: the viewer's own held thumbnail is served. */
   asOwner?: boolean;
-  /** `actsAsModerator(ctx)`: a moderator keeps a minor hold, not a csam hold. */
+  /** `actsAsModerator(ctx)`: a moderator keeps every hold but `CSAM_REVIEW_FLAG`. */
   asModerator?: boolean;
 }) => {
   try {
@@ -1452,7 +1456,7 @@ export const getModel3DByPostId = async ({
     model3d,
     'thumbnailImage',
     userId,
-    servableView({ asOwner, asModerator })
+    model3dView({ asOwner, asModerator })
   );
   return {
     id: model3d.id,
@@ -1771,7 +1775,7 @@ export const getModel3DRelatedPosts = async ({
       ? {
           AND: [
             imageNotRestrictedWhere({ viewerId }),
-            notHeldForReviewWhere(undefined, { minorHoldVisible: true }),
+            notHeldForReviewWhere(undefined, { moderatorHoldsVisible: true }),
           ],
         }
       : viewerId

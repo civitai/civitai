@@ -40,14 +40,13 @@ it('every owner-hidden review is a review type the account restore can put back 
 });
 
 describe('copies of the owner-hidden review list', () => {
-  it.each(['apps/feed-go/internal/hydrate/users.go', 'apps/feed-go/internal/feed/query.go'])(
-    '%s holds exactly the shared list',
-    (file) => {
-      const lists = notInLists(read(file));
-      expect(lists.length).toBeGreaterThan(0);
-      for (const list of lists) expect(list).toEqual(sorted(OWNER_HIDDEN_REVIEWS));
-    }
-  );
+  // hydrate/users.go no longer holds a copy: its avatar lookup hides every hold, pinned in
+  // profile-picture-clear.parity.behavior.test.ts.
+  it.each(['apps/feed-go/internal/feed/query.go'])('%s holds exactly the shared list', (file) => {
+    const lists = notInLists(read(file));
+    expect(lists.length).toBeGreaterThan(0);
+    for (const list of lists) expect(list).toEqual(sorted(OWNER_HIDDEN_REVIEWS));
+  });
 
   it('reads a bound list that is wrapped over several lines', () => {
     const wrapped = [

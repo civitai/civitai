@@ -185,17 +185,8 @@ export function imageVisibilityConditions({
   if (isModerator) return [reportListedVisible];
   return [
     reportListedVisible,
-    Prisma.sql`(
-      i."needsReview" IS NULL AND ${imageReviewedSql()}
-      -- A manager of the collection the image owner's own post was submitted to, once reviewed.
-      OR p."collectionId" IS NOT NULL AND p."userId" = i."userId" AND ${imageReviewedSql()} AND EXISTS (
-        SELECT 1 FROM "CollectionContributor" cc
-        WHERE cc."collectionId" = p."collectionId"
-          AND cc."userId" = ${userId}
-          AND cc."permissions" && ARRAY['MANAGE']::"CollectionContributorPermission"[]
-      )
-      OR i."userId" = ${userId}
-    )`,
+    // No collection-manager exception: a held entry is not judgeable until review clears it.
+    Prisma.sql`(i."needsReview" IS NULL AND ${imageReviewedSql()} OR i."userId" = ${userId})`,
     // Post gates sit in the WHERE, not the JOIN: an image outlives a deleted post (`Image.postId`
     // is ON DELETE SET NULL) and an inner join drops it before ownership is tested. Nothing on
     // `Image` separates that from a never-posted upload, so a postless image is owner-only unless
