@@ -300,6 +300,12 @@ type Config struct {
 	// whatever its value (feed.InfinitePorts.ClientKeys). Off, such a request is the
 	// `input-unknown-key` fallback, as before the port.
 	InfiniteServeInputClientKeys bool
+	// InfiniteNullParity is FEED_GO_INFINITE_NULL_PARITY (default off): read an `image.getInfinite`
+	// input's JSON nulls as getInfiniteImagesSchema does (feed.InfinitePorts.NullParity): a null the
+	// schema refuses is the app's 400 BAD_REQUEST, answered here with this service's message once the
+	// viewer resolves, or the `input-invalid` hand-back (a batch included); a level null only where
+	// nothing is capped. Off, a null reads as an absent key and the request is computed, as before.
+	InfiniteNullParity bool
 	// InfiniteServeSortRandom is FEED_GO_INFINITE_SERVE_SORT_RANDOM (default off): compute an
 	// image.getInfinite request for a collection's `sort: 'Random'` (feed.InfinitePorts.SortRandom). Off,
 	// it is the `input-sort` fallback, as before the port. It changes nothing while ServeInfinite is
@@ -891,6 +897,7 @@ func Load() (*Config, error) {
 		InfiniteServeInputNextCursor:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR", false),
 		InfiniteServeInputWithTags:         boolEnv("FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS", false),
 		InfiniteServeInputClientKeys:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS", false),
+		InfiniteNullParity:                 boolEnv("FEED_GO_INFINITE_NULL_PARITY", false),
 
 		InfiniteServeJudgeScore:     boolEnv("FEED_GO_INFINITE_SERVE_JUDGE_SCORE", false),
 		InfiniteServeHatTurfIgnored: boolEnv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", false),

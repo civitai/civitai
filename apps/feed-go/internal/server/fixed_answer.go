@@ -113,6 +113,9 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.InfiniteServeUsernameMiss
 	case nodeanswer.InfiniteInputSort:
 		return s.InfiniteAnswerInputSort
+	case nodeanswer.InfiniteInputNull:
+		// Marked only with the port on (feed.InfinitePorts.NullParity, FEED_GO_INFINITE_NULL_PARITY).
+		return s.Infinite != nil && s.Infinite.Ports.NullParity
 	case nodeanswer.InfiniteKeyScope:
 		return s.InfiniteServeCredential
 	case nodeanswer.GetAllKeyScope:
@@ -546,7 +549,7 @@ func (s *Server) answerTRPCFixed(ctx context.Context, span trace.Span, start tim
 		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
 	case endpoint == EndpointInfinite && (a.Kind == nodeanswer.InfiniteFeedRefused ||
 		a.Kind == nodeanswer.InfiniteUserNotFound || a.Kind == nodeanswer.InfiniteInputSort ||
-		a.Kind == nodeanswer.InfiniteKeyScope):
+		a.Kind == nodeanswer.InfiniteInputNull || a.Kind == nodeanswer.InfiniteKeyScope):
 		// The app's own BAD_REQUEST / NOT_FOUND (answerWithoutFeed's, getAllImagesIndex's), the input
 		// schema's BAD_REQUEST with this service's message, and enforceTokenScope's FORBIDDEN (its own
 		// message).

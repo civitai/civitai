@@ -144,12 +144,52 @@ const InputSortMessage = "Invalid input: sort is not an image sort"
 // noInputAfterViewer. Like the malformed envelope, the app's bulkhead 429 is not weighed (operator
 // decision 2026-12-01). Otherwise fb stands.
 func (s *Server) inputSortAfterViewer(ctx context.Context, r *http.Request, fb error) error {
+	return s.schemaAfterViewer(ctx, r, fb, nodeanswer.InfiniteInputSort, InputSortMessage)
+}
+
+// schemaAfterViewer is image.getInfinite's answer to an input its schema certainly refuses (fb, the
+// fallback the parser returned): the schema's 400 BAD_REQUEST of kind with message, once everything
+// ahead of the validator runs as the app runs it (inputSortAfterViewer's conditions). Otherwise fb.
+func (s *Server) schemaAfterViewer(ctx context.Context, r *http.Request, fb error, kind nodeanswer.Kind, message string) error {
 	if s.Resolver == nil || !inputReadAsNode(r) || s.verifiedBotFallback(r) != nil {
 		return fb
 	}
 	if err := s.viewerAheadOfInput(ctx, r, EndpointInfinite); err != nil {
 		return keyScopeOr(err, fb)
 	}
-	return nodeanswer.Wrap(fb, nodeanswer.Answer{Kind: nodeanswer.InfiniteInputSort, Status: http.StatusBadRequest,
-		TRPCCode: "BAD_REQUEST", TRPCMessage: InputSortMessage})
+	return nodeanswer.Wrap(fb, nodeanswer.Answer{Kind: kind, Status: http.StatusBadRequest,
+		TRPCCode: "BAD_REQUEST", TRPCMessage: message})
+}
+
+// InputNullMessage is this service's message for image.getInfinite's 400 to a JSON null its input
+// schema refuses at path (a schema key, `key.N` or `key.N.field`; the app's message is the ZodError's).
+func InputNullMessage(path string) string {
+	return "Invalid input: " + path + " does not accept null"
+}
+
+// inputNullAfterViewer is image.getInfinite's answer to an input holding a JSON null its schema refuses
+// at path (fb, the `input-invalid` fallback feed.NullRefusedPath marks), with
+// feed.InfinitePorts.NullParity: the schema's 400 under schemaAfterViewer's conditions, otherwise fb,
+// the hand-back (never the page the null would be computed as).
+func (s *Server) inputNullAfterViewer(ctx context.Context, r *http.Request, fb error, path string) error {
+	return s.schemaAfterViewer(ctx, r, fb, nodeanswer.InfiniteInputNull, InputNullMessage(path))
+}
+
+// levelNullAnswer decides an image.getInfinite input whose level key (`browsingLevel` or
+// `preCapBrowsingLevel`) is a JSON null (feed.InfiniteInput.LevelNull), once the viewer resolved: applyDomainFeature rewrites the
+// null to the domain cap where there is one (nil: the page is computed, the level read as absent,
+// which is the cap too), and where there is none (cap 0) the schema refuses it: the 400 here for an
+// input the app reads as ParseInput read it, with no verified crawler (whose cap is decided apart),
+// and a viewer that is not banned (createContext keeps a banned user, whose cap this service reads as
+// a signed-out one); anything else is the `input-invalid` hand-back, never the computed page.
+func levelNullAnswer(r *http.Request, key string, cap int, crawler, banned bool) error {
+	if cap != 0 && !banned {
+		return nil
+	}
+	fb := fallback.NewfSafe("input-invalid", "null", "a level null the schema refuses")
+	if cap != 0 || crawler || banned || !inputReadAsNode(r) {
+		return fb
+	}
+	return nodeanswer.Wrap(fb, nodeanswer.Answer{Kind: nodeanswer.InfiniteInputNull, Status: http.StatusBadRequest,
+		TRPCCode: "BAD_REQUEST", TRPCMessage: InputNullMessage(key)})
 }

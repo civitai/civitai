@@ -125,6 +125,12 @@ type InfiniteInput struct {
 	// ImageID is `imageId` (z.number(), an int4 integer; 0 = none, Node's falsy check; read only with
 	// InfinitePorts.ImageID): one image by id, always the Postgres path, held by its own post's model.
 	ImageID int
+	// LevelNull names the level key (`browsingLevel`, else `preCapBrowsingLevel`) sent as a JSON null
+	// ("" = none; read only with InfinitePorts.NullParity; the level itself is read as absent):
+	// applyDomainFeature rewrites it to the domain cap where there is one, and where there is none the
+	// schema refuses it (the app's 400). The route decides which once the viewer, and so the cap,
+	// resolves.
+	LevelNull string
 }
 
 // InfinitePorts are image.getInfinite's input shapes and fallback reasons ported behind their own
@@ -208,6 +214,12 @@ type InfinitePorts struct {
 	// as absent, as zod strips them, whatever their value. Off, it is the `input-unknown-key` fallback,
 	// as before the port.
 	ClientKeys bool
+	// NullParity is FEED_GO_INFINITE_NULL_PARITY: read a JSON null as getInfiniteImagesSchema does
+	// (infinite_null.go). A null the schema refuses is the `input-invalid` fallback marked as such
+	// (NullRefusedPath), which the route answers with the schema's 400; a null on a level key is read
+	// as absent and marked (InfiniteInput.LevelNull) for the route to decide by the domain cap. Off, a
+	// null reads as an absent key, as before.
+	NullParity bool
 }
 
 // maxInputIDs is the `ids` schema's `.max(200)`: a longer list is Node's BAD_REQUEST.
@@ -325,6 +337,14 @@ func ParseInfinite(m map[string]any) (*InfiniteInput, error) {
 // is a fallback, and so is a value the schema rejects (Node answers it with its own BAD_REQUEST). A
 // shape in ports is read rather than refused only when its switch is on.
 func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, error) {
+	levelNull := ""
+	if ports.NullParity {
+		// Before every other key: a null the schema refuses is its 400 whatever else the input holds.
+		var err error
+		if levelNull, err = infiniteNullRefused(m); err != nil {
+			return nil, err
+		}
+	}
 	if !ports.HatTurfIgnored {
 		for _, k := range hatKeys {
 			if v, ok := m[k]; ok && !isEmpty(v) {
@@ -396,7 +416,7 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 	if err != nil {
 		return nil, err
 	}
-	in := &InfiniteInput{Input: *base, Hat: hat, MetaSelect: metaSelect}
+	in := &InfiniteInput{Input: *base, Hat: hat, MetaSelect: metaSelect, LevelNull: levelNull}
 	if collectionSort != "" {
 		in.Sort = collectionSort
 	}

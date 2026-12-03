@@ -968,18 +968,16 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 		if s.InfiniteAnswerInputSort && feed.SortOutsideSchema(err) {
 			return feed.InfiniteRequest{}, nil, false, s.inputSortAfterViewer(ctx, r, err)
 		}
+		if path, ok := feed.NullRefusedPath(err); ok {
+			// FEED_GO_INFINITE_NULL_PARITY: the schema's 400 to a null it refuses.
+			return feed.InfiniteRequest{}, nil, false, s.inputNullAfterViewer(ctx, r, err, path)
+		}
 		return feed.InfiniteRequest{}, nil, false, err
 	}
 	crawler := verifiedCrawler(r)
 	user, keyUser, err := s.infiniteViewer(ctx, r)
 	if err != nil {
 		return feed.InfiniteRequest{}, nil, false, err
-	}
-	if in.HubID != 0 {
-		// getInfiniteImagesHandler's first step: the `userHubs` feature gate.
-		if err := s.userHubs(ctx, user); err != nil {
-			return feed.InfiniteRequest{}, nil, false, err
-		}
 	}
 	authorized := user != nil && !user.Banned
 	isModerator := authorized && user.IsModerator
@@ -990,6 +988,19 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 		Input:      in,
 		Cap:        browsing.DomainCap(authorized || (crawler && canViewNsfw), canViewNsfw),
 		BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries),
+	}
+	if in.LevelNull != "" {
+		// FEED_GO_INFINITE_NULL_PARITY: a level null is the cap under one (applyDomainFeature), the
+		// schema's 400 where nothing is capped; decided ahead of the handler, as the schema runs first.
+		if err := levelNullAnswer(r, in.LevelNull, req.Cap, crawler, user != nil && user.Banned); err != nil {
+			return feed.InfiniteRequest{}, nil, false, err
+		}
+	}
+	if in.HubID != 0 {
+		// getInfiniteImagesHandler's first step: the `userHubs` feature gate.
+		if err := s.userHubs(ctx, user); err != nil {
+			return feed.InfiniteRequest{}, nil, false, err
+		}
 	}
 	if authorized {
 		v := &feed.Viewer{ID: user.ID, IsModerator: isModerator, CanSeeSongs: s.canSeeSongs(ctx, user, isModerator)}
