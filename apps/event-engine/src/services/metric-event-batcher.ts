@@ -47,6 +47,8 @@ export function toMetricEventRow(event: MetricEvent): MetricEventRow | { invalid
 /**
  * ClickHouse error codes that mean the rows themselves could not be parsed, as opposed to the
  * server, network or table being unavailable. Only these are worth splitting a batch over.
+ * Not TYPE_MISMATCH or CANNOT_CONVERT_TYPE: a changed column or a materialized view on the
+ * table raises those for every row, and a bad row surfaces as a parse error anyway.
  */
 const ROW_DATA_ERROR_CODES = new Set([
   '6', // CANNOT_PARSE_TEXT
@@ -55,8 +57,6 @@ const ROW_DATA_ERROR_CODES = new Set([
   '27', // CANNOT_PARSE_INPUT_ASSERTION_FAILED
   '38', // CANNOT_PARSE_DATE
   '41', // CANNOT_PARSE_DATETIME
-  '53', // TYPE_MISMATCH
-  '70', // CANNOT_CONVERT_TYPE
   '72', // CANNOT_PARSE_NUMBER
   '117', // INCORRECT_DATA
 ])
@@ -118,8 +118,8 @@ export class MetricEventBatcher {
     private maxQueueSize: number = 500_000,
     // Optional copy of every inserted batch to a second destination: must never block or fail the flush.
     private secondary: MetricRowSink | null = null,
-    // Rows ClickHouse refuses one at a time are dropped, at most this many per flush. Beyond it the
-    // rest of the batch is re-queued: so many bad rows suggests the table changed, not the data.
+    // Rows ClickHouse refuses one at a time are dropped, at most this many per flush. Beyond it
+    // nothing is dropped and the batch is re-queued: so many bad rows suggests the table changed.
     private maxRejectedRowsPerFlush: number = 10,
   ) {}
 
@@ -315,10 +315,15 @@ export class MetricEventBatcher {
    * refused rows stand alone and drop those, so one bad row cannot wedge the pipeline (a re-queued
    * batch fails the same way forever and its offsets never commit). Any other failure throws an
    * UnlandedInsertError carrying the rows that did not land, for re-queueing.
+   *
+   * Refused rows are dropped only once the whole batch is through, and only when some other row in
+   * it landed and no more than maxRejectedRowsPerFlush were refused. Otherwise they are re-queued
+   * with the rest: a table that refuses every row loses nothing, it backs up as in an outage.
    */
   private async insertIsolatingRejectedRows(items: Item[]): Promise<void> {
     const pending: Item[][] = items.length > 0 ? [items] : []
-    let rejected = 0
+    const refused: { item: Item; err: unknown }[] = []
+    let landedAny = false
     while (pending.length > 0) {
       const chunk = pending.pop() as Item[]
       const rows = chunk.map(i => i.row)
@@ -328,20 +333,26 @@ export class MetricEventBatcher {
           values: rows,
           format: 'JSONEachRow',
         })
+        landedAny = true
         this.teeToSecondary(rows)
       } catch (err) {
-        const exhausted = chunk.length === 1 && rejected >= this.maxRejectedRowsPerFlush
-        if (!isRowDataError(err) || exhausted) {
-          throw new UnlandedInsertError(err, chunk.concat(...pending))
+        const capped = chunk.length === 1 && refused.length >= this.maxRejectedRowsPerFlush
+        if (!isRowDataError(err) || capped) {
+          throw new UnlandedInsertError(err, refused.map(r => r.item).concat(chunk, ...pending))
         }
         if (chunk.length === 1) {
-          rejected += 1
-          this.reject(chunk[0].event, `ClickHouse code ${(err as { code: string }).code}`, err)
+          refused.push({ item: chunk[0], err })
         } else {
           const mid = Math.ceil(chunk.length / 2)
           pending.push(chunk.slice(mid), chunk.slice(0, mid))
         }
       }
+    }
+    if (refused.length > 0 && !landedAny) {
+      throw new UnlandedInsertError(refused[0].err, refused.map(r => r.item))
+    }
+    for (const { item, err } of refused) {
+      this.reject(item.event, `ClickHouse code ${(err as { code: string }).code}`, err)
     }
   }
 

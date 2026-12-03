@@ -135,8 +135,9 @@ describe('a batch with one row ClickHouse cannot parse', () => {
     expect((await rejectedCount()) - before).toBe(1);
   });
 
-  test('more refused rows than the per-flush cap: drops at most the cap, re-queues the rest, commits nothing', async () => {
-    // Every row refused looks like a changed table, not bad data: losing it all would be silent.
+  test('more refused rows than the per-flush cap: nothing is dropped, every row re-queued with its offsets', async () => {
+    // A table that refuses every row (a changed column, a server setting) must back up like an
+    // outage, not lose up to the cap on every flush and then commit past them once it recovers.
     const ch = fakeClickhouse({ refuses: () => true });
     const { batcher, commits } = batcherOn(ch.client, 3);
     events(40).forEach((e) => batcher.add(e));
@@ -145,8 +146,24 @@ describe('a batch with one row ClickHouse cannot parse', () => {
 
     await expect(batcher.flush()).rejects.toThrow(/Cannot parse input/);
 
-    expect((await rejectedCount()) - before).toBe(3);
-    expect(batcher.getStats()).toEqual({ currentQueueSize: 37, partitionsTracked: 1 });
+    expect((await rejectedCount()) - before).toBe(0);
+    expect(batcher.getStats()).toEqual({ currentQueueSize: 40, partitionsTracked: 1 });
+    expect(commits).toEqual([]);
+  });
+
+  test('a batch refused row by row, under the cap, with nothing landing: nothing is dropped', async () => {
+    // With no row landing there is no telling bad rows from a bad table; keep them. A later flush
+    // that also carries good rows drops them.
+    const ch = fakeClickhouse({ refuses: () => true });
+    const { batcher, commits } = batcherOn(ch.client, 10);
+    events(5).forEach((e) => batcher.add(e));
+    batcher.markOffset({ topic: 't', partition: 2, offset: '5' });
+    const before = await rejectedCount();
+
+    await expect(batcher.flush()).rejects.toThrow(/Cannot parse input/);
+
+    expect((await rejectedCount()) - before).toBe(0);
+    expect(batcher.getStats()).toEqual({ currentQueueSize: 5, partitionsTracked: 1 });
     expect(commits).toEqual([]);
   });
 });
@@ -195,6 +212,30 @@ describe('a failure that is not about the rows', () => {
     expect(ch.client.insert).toHaveBeenCalledTimes(1);
     expect(batcher.getStats().currentQueueSize).toBe(30);
     expect(commits).toEqual([]);
+
+    down = false;
+    await batcher.flush();
+    expect(ch.landed).toHaveLength(30);
+  });
+
+  test('TYPE_MISMATCH (a changed column or a throwing materialized view) re-queues, never splits or drops', async () => {
+    let down = true;
+    const ch = fakeClickhouse({
+      outage: () =>
+        down
+          ? new ClickHouseError({ message: 'Type mismatch', code: '53', type: 'TYPE_MISMATCH' })
+          : undefined,
+    });
+    const { batcher, commits } = batcherOn(ch.client);
+    events(30).forEach((e) => batcher.add(e));
+    batcher.markOffset({ topic: 't', partition: 0, offset: '30' });
+    const before = await rejectedCount();
+
+    await expect(batcher.flush()).rejects.toThrow('Type mismatch');
+    expect(ch.client.insert).toHaveBeenCalledTimes(1);
+    expect(batcher.getStats()).toEqual({ currentQueueSize: 30, partitionsTracked: 1 });
+    expect(commits).toEqual([]);
+    expect((await rejectedCount()) - before).toBe(0);
 
     down = false;
     await batcher.flush();
