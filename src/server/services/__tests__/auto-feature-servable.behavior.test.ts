@@ -18,7 +18,7 @@ const BLOCKED_VIDEO = 14; // Scanned, but carries a block marker the query must 
 const PHASH_TWIN = 15; // servable, but a copy of a held image's bytes (same pHash)
 const HELD = 16; // the held original; not a candidate itself
 const AUDIO = 18; // passes the candidate query, but the gate marks every audio unservable
-const ACCEPTABLE_MINOR = 19; // only its owner can see it; the gate row here says servable
+const ACCEPTABLE_MINOR = 19; // acceptableMinor: hidden from everyone but its owner
 
 let db: PGlite;
 
@@ -115,8 +115,8 @@ describe('auto-feature candidates and the shared image gate', () => {
     expect(ids).not.toContain(BLOCKED_VIDEO);
   });
 
-  // The gate already drops these, so nothing featured changes; the query refuses what the gate
-  // refuses, as it does for \`minor\`. The gate row above says servable so this test sees the query alone.
+  // Deliberately repeats the gate's rule, as `NOT i.minor` does, so a gate change alone can't let
+  // one through. Its gate row says servable, so only the query's own clause can exclude it.
   it('refuses an image only its owner can see; an otherwise identical image stays (the control)', async () => {
     const q = buildCandidatesQuery({
       collectionIds: [SOURCE],
