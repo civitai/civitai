@@ -28,6 +28,9 @@ import { createTtlMemo } from '~/server/utils/ttl-memoize';
  *   invalid refuses every submit.
  * - Budget: one row and the submit's spend are reserved in `redis` before the submit, so in-flight work counts.
  * - Output: a label_store prediction under the producer's own question, then a ClickHouse row.
+ * - Route: `general` from v3_route judges a subject by what the database holds. A training_entry is judged by its
+ *   model, version and owner only, never by the scan of the entry itself: a training producer applies the entry's
+ *   own scan result before submitting, and `general` does not mean that scan passed.
  */
 
 const NAME = /^[a-z][a-z0-9_]*$/;

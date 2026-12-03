@@ -101,18 +101,22 @@ export type V3SubmitResult = {
   error: string | null;
 };
 
+/** submit_prediction's refusal of a V3 question on a subject not routed to 'general'. */
+const V3_RESTRICTED_ERROR = 'submit_prediction: V3 subject is restricted';
+
 export async function submitV3Prediction(db: Kysely<DB>, p: V3Prediction): Promise<V3SubmitResult> {
   const item = JSON.stringify({ ...p, predictedAt: p.predictedAt.toISOString() });
   const { rows } = await sql<{
     status: 'recorded' | 'duplicate' | 'rejected';
     error: string | null;
   }>`
-    SELECT s.status, s.error FROM label_store.submit_predictions(
-      CASE WHEN label_store.v3_route(${p.subjectType}, ${p.subjectId}) = 'general'
-        THEN jsonb_build_array(${item}::jsonb) ELSE '[]'::jsonb END
-    ) s
+    SELECT s.status, s.error FROM label_store.submit_predictions(jsonb_build_array(${item}::jsonb)) s
   `.execute(db);
-  return rows[0] ?? { status: 'restricted', error: null };
+  const [row] = rows;
+  // submit_prediction routes the subject itself and refuses anything not 'general'; one route read per write.
+  if (!row || (row.status === 'rejected' && row.error?.includes(V3_RESTRICTED_ERROR)))
+    return { status: 'restricted', error: null };
+  return row;
 }
 
 /** Deletes V3 predictions on these subjects, at most V3_DELETE_BATCH per call; loop until it returns 0. */
