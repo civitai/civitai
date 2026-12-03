@@ -83,8 +83,8 @@ export const crucibleDetailSelect = Prisma.validator<Prisma.CrucibleSelect>()({
       width: true,
       height: true,
       ingestion: true,
-      // needsReview and tosViolation: read by isCrucibleHiddenByScan; the crucible page handler drops
-      // them before responding.
+      // tosViolation and needsReview (from imageRestrictionSelect): read by isCrucibleHiddenByScan
+      // and isImageServable; the crucible page handler drops them before responding.
       tosViolation: true,
       ...imageRestrictionSelect,
     },
@@ -99,7 +99,8 @@ export const crucibleDetailSelect = Prisma.validator<Prisma.CrucibleSelect>()({
       width: true,
       height: true,
       ingestion: true,
-      // needsReview: read by the crucible page handler, which drops it before responding.
+      // needsReview (from imageRestrictionSelect): read by isImageServable; the crucible page handler
+      // drops it before responding.
       ...imageRestrictionSelect,
     },
   },

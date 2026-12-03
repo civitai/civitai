@@ -1036,3 +1036,74 @@ describe('a block that has not reached the replica', () => {
     );
   });
 });
+
+describe("a held panel's url on the owner's other panel reads", () => {
+  // A full-scope OAuth token: past each scope check, yet not a full user credential.
+  const appTokenCaller = (viewer: { id: number; isModerator: boolean }) =>
+    comicsRouter.createCaller({
+      user: { ...viewer, onboarding: OnboardingSteps.Buzz, muted: false },
+      acceptableOrigin: true,
+      tokenScope: TokenScope.Full,
+      apiKeyId: 9,
+      subject: { type: 'oauth', id: 'client' },
+      features: { trpcFlagGuardPerRequest: true, comicCreator: true, isGreen: false },
+      req: undefined,
+      res: { setHeader: () => undefined },
+      cache: { edgeTTL: 0 },
+      track: {},
+      ip: '127.0.0.1',
+    } as never);
+  const callers = (appToken: boolean) =>
+    appToken ? appTokenCaller(UPLOADER) : callerFor(UPLOADER);
+  const panelRow = (needsReview: string) => ({
+    id: 7,
+    projectId: 3,
+    chapterPosition: 0,
+    position: 0,
+    status: 'Ready',
+    prompt: 'p',
+    enhancedPrompt: null,
+    imageUrl: 'panel-key',
+    imageId: 2,
+    workflowId: null,
+    errorMessage: null,
+    metadata: null,
+    createdAt: new Date(0),
+    updatedAt: new Date(0),
+    references: [],
+    image: { ...cleanImage, needsReview },
+    chapter: { project: { userId: OWNER, id: 3, baseModel: 'Flux1' } },
+  });
+
+  beforeEach(() => {
+    dbMock.dbWrite.image.findMany.mockResolvedValue([] as never);
+    dbMock.dbRead.image.findMany.mockResolvedValue([] as never);
+  });
+
+  it.each(['csam', 'minor'])(
+    'pollPanelStatus serves it on a session, not on an app token (%s)',
+    async (hold) => {
+      dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue(panelRow(hold) as never);
+      const url = async (appToken: boolean) =>
+        (await callers(appToken).pollPanelStatus({ panelId: 7 })).imageUrl;
+      expect(await url(false)).toBe('panel-key');
+      expect(await url(true)).toBeNull();
+    }
+  );
+
+  it.each(['csam', 'minor'])(
+    'duplicatePanel serves it on a session, not on an app token (%s)',
+    async (hold) => {
+      dbMock.dbRead.comicPanel.findUnique.mockResolvedValue(panelRow(hold) as never);
+      dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue(panelRow(hold) as never);
+      dbMock.dbWrite.comicPanel.create.mockImplementation((async ({ data }: { data: object }) => ({
+        id: 9,
+        ...data,
+      })) as never);
+      const url = async (appToken: boolean) =>
+        (await callers(appToken).duplicatePanel({ panelId: 7 } as never)).imageUrl;
+      expect(await url(false)).toBe('panel-key');
+      expect(await url(true)).toBeNull();
+    }
+  );
+});

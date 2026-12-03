@@ -6,7 +6,8 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /**
  * A held image is served to its owner and to moderators only on a session or a full-access key,
- * as the SQL feeds decide it: an app token reads as anyone else, even at full scope.
+ * as the SQL feeds decide it: an app token reads as anyone else, even at full scope
+ * (civitai/civitai#11411).
  */
 
 const CRUCIBLE_ID = 7;
@@ -120,5 +121,25 @@ describe("a crucible's held background image", () => {
   it('is served to anyone once nothing holds it (control)', async () => {
     dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible(null));
     expect(await heroFor(999, false, true)).toBe(11);
+  });
+});
+
+describe("the host's held cover on their active crucibles", () => {
+  const coverFor = async (hold: string, appToken: boolean) => {
+    dbMock.dbRead.crucibleEntry.findMany.mockResolvedValue([
+      {
+        id: 1,
+        position: 1,
+        crucibleId: CRUCIBLE_ID,
+        crucible: { ...crucible(null), image: image(10, hold), _count: { entries: 1 } },
+      },
+    ] as never);
+    const [active] = await caller(HOST_ID, false, appToken).getUserActiveCrucibles({});
+    return active?.imageUrl;
+  };
+
+  it.each(['csam', 'minor'])('is served on a session, not on an app token (%s)', async (hold) => {
+    expect(await coverFor(hold, false)).toBe('url-10');
+    expect(await coverFor(hold, true)).toBeNull();
   });
 });

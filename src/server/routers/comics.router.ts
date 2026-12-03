@@ -747,7 +747,7 @@ async function assertReferencePanelImageUnblocked(
 }
 
 type ViewerCtx = Parameters<typeof actsAsModerator>[0] & { features: { isGreen?: boolean } };
-type PanelImageRow = Parameters<typeof blockLeavesMedia>[0];
+type PanelImageRow = Parameters<typeof blockLeavesMedia>[0] & RestrictableImage;
 type PanelMediaRow = { imageUrl: string | null; metadata: unknown };
 /** How a read builds panel metadata: by default for the panel's owner, with every source image the
  *  block leaves them. getChapter passes its own, for a moderator reading another owner's chapter. */
@@ -789,9 +789,13 @@ async function panelsForViewer<P extends PanelMediaRow & { image?: PanelImageRow
   }: PanelDisplay<P> = {}
 ): Promise<(Omit<P, 'metadata'> & { metadata: Record<string, unknown> | null })[]> {
   const moderator = actsAsModerator(ctx);
+  const ownerSeesHeld = isSessionOrFullUserKey(ctx);
   const isGreen = !!ctx.features.isGreen;
+  // The chapter read's rule (`withholdRestrictedPanelImages`): the block, and the review hold.
   const mediaRefused = (panel: P) =>
-    !!panel.image && !blockLeavesMedia(panel.image, ctx.user?.id, moderator);
+    !!panel.image &&
+    (!blockLeavesMedia(panel.image, ctx.user?.id, moderator) ||
+      isComicImageWithheld(panel.image, ctx.user?.id, moderator, ownerSeesHeld));
   const keys = panels.filter((p) => !mediaRefused(p)).flatMap((p) => storedImageKeys(p.metadata));
   const selectedIds = [...new Set(panels.flatMap((p) => selectedImageIdsOf(p.metadata)))];
   const [refused, shownSelectedIds] = await Promise.all([
@@ -3184,17 +3188,7 @@ export const comicsRouter = router({
           enhancedPrompt: panel.enhancedPrompt,
           ...(await panelForViewer(
             {
-              // The url `withholdRestrictedPanelImages` withholds on the chapter read.
-              imageUrl:
-                panel.image &&
-                isComicImageWithheld(
-                  panel.image,
-                  ctx.user!.id,
-                  actsAsModerator(ctx),
-                  isSessionOrFullUserKey(ctx)
-                )
-                  ? null
-                  : panel.imageUrl,
+              imageUrl: panel.imageUrl,
               metadata: panel.metadata,
             },
             panel.image,
