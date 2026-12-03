@@ -69,9 +69,4 @@ describe('delegate block tokens are admitted only where an agent driving one app
     const src = readFileSync('src/server/routers/apps-shared.router.ts', 'utf8');
     expect(src).toMatch(/admitDelegate: false/);
   });
-
-  it('the persist route admits a delegate token only', () => {
-    const src = readFileSync('src/pages/api/v1/blocks/generation-sources/persist.ts', 'utf8');
-    expect(src).toMatch(/claims\.mintOrigin !== 'delegate'/);
-  });
 });

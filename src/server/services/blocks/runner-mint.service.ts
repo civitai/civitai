@@ -1,5 +1,9 @@
 import { createHash } from 'node:crypto';
-import { SIMPLE_BUZZ_LIMIT_PERIOD_DAYS, SIMPLE_BUZZ_LIMIT_PERIODS } from '@civitai/auth/buzz-limit';
+import type { SIMPLE_BUZZ_LIMIT_PERIODS } from '@civitai/auth/buzz-limit';
+import {
+  isSimpleBuzzLimitPeriod as isPeriod,
+  SIMPLE_BUZZ_LIMIT_PERIOD_DAYS,
+} from '@civitai/auth/buzz-limit';
 import {
   isRunnerClient,
   type RunnerAppBlockRow,
@@ -14,10 +18,6 @@ export const SYSTEM_CLIENT_OWNER_ID = constants.system.user.id;
 export const RUNNER_TOKEN_SCOPE = TokenScope.RunnerMint | TokenScope.UserRead;
 
 export type RunnerPeriod = (typeof SIMPLE_BUZZ_LIMIT_PERIODS)[number];
-
-function isPeriod(v: unknown): v is RunnerPeriod {
-  return (SIMPLE_BUZZ_LIMIT_PERIODS as readonly unknown[]).includes(v);
-}
 
 export function periodStart(period: RunnerPeriod, now: Date): Date {
   return new Date(now.getTime() - SIMPLE_BUZZ_LIMIT_PERIOD_DAYS[period] * 24 * 60 * 60 * 1000);

@@ -4,7 +4,7 @@ import { FLIPT_FEATURE_FLAGS, readFliptBoolean } from '~/server/flipt/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { subjectUserIdOrNull } from '~/server/services/block-token-subject';
 import { periodStart, SYSTEM_CLIENT_OWNER_ID } from '~/server/services/blocks/runner-mint.service';
-import { SIMPLE_BUZZ_LIMIT_PERIODS } from '@civitai/auth/buzz-limit';
+import { isSimpleBuzzLimitPeriod, type SimpleBuzzLimit } from '@civitai/auth/buzz-limit';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 // Delegated agent access to one App Block: an agent client, Civitai-owned and bound to one app by a
@@ -25,11 +25,6 @@ export const DELEGATE_BLOCK_SCOPES: readonly string[] = [
   'user:read:self',
 ];
 
-type Period = (typeof SIMPLE_BUZZ_LIMIT_PERIODS)[number];
-export function isCapPeriod(v: unknown): v is Period {
-  return (SIMPLE_BUZZ_LIMIT_PERIODS as readonly unknown[]).includes(v);
-}
-
 export type DelegateGrantRefusal =
   | 'scope'
   | 'client'
@@ -42,7 +37,7 @@ export type DelegateGrantRefusal =
 export interface DelegateGrant {
   appBlock: RunnerAppBlockRow;
   cap: number;
-  capPeriod: Period;
+  capPeriod: SimpleBuzzLimit['period'];
   /** What remains of the cap in its rolling period. */
   headroom: number;
 }
@@ -80,7 +75,8 @@ export async function decideDelegateMint(
   if (!consent || consent.offlineGrantedAt == null) return refuse('consent');
   const cap = consent.offlineBuzzLimit;
   const capPeriod = consent.offlineBuzzPeriod;
-  if (typeof cap !== 'number' || !(cap > 0) || !isCapPeriod(capPeriod)) return refuse('cap');
+  if (typeof cap !== 'number' || !(cap > 0) || !isSimpleBuzzLimitPeriod(capPeriod))
+    return refuse('cap');
 
   const headroom = cap - (await reads.capUsed(userId, clientId, periodStart(capPeriod, now)));
   if (!(headroom > 0)) return refuse('cap');

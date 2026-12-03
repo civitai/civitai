@@ -1,7 +1,11 @@
 import { sql, type Kysely, type RawBuilder } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import {
+  readAppBlock,
+  readOfflineCapUsed,
+  readOfflineConsent,
   readRunnerClient,
+  type OfflineCapLedger,
   type RunnerAppBlockRow,
   type RunnerClientRow,
   type RunnerConsentRow,
@@ -31,6 +35,11 @@ export interface DelegateGrantReads {
 
 /** Attempt states that hold or spent budget. `failed` is counted at its charge. */
 export const DELEGATE_CAP_STATES = ['reserved', 'unknown', 'submitted', 'settled'];
+const DELEGATE_CAP_LEDGER: OfflineCapLedger = {
+  table: sql`block_delegate_attempts`,
+  clientColumn: sql`delegate_client_id`,
+  capStates: DELEGATE_CAP_STATES,
+};
 
 export function delegateGrantReads(db: Kysely<DB>): DelegateGrantReads {
   const one = async <T>(query: RawBuilder<T>): Promise<T | null> => {
@@ -50,28 +59,10 @@ export function delegateGrantReads(db: Kysely<DB>): DelegateGrantReads {
           SELECT 1 FROM runner_client_bindings WHERE runner_client_id = ${clientId}
         ) AS bound`)
       )?.bound !== false,
-    appBlock: (appBlockId) =>
-      one<RunnerAppBlockRow>(sql`
-        SELECT id, app_id AS "appId", block_id AS "blockId", status
-        FROM app_blocks WHERE id = ${appBlockId}`),
-    consent: (userId, clientId) =>
-      one<RunnerConsentRow>(sql`
-        SELECT ("offlineGrantedAt" AT TIME ZONE 'UTC') AS "offlineGrantedAt",
-               "offlineBuzzLimit", "offlineBuzzPeriod"
-        FROM "OauthConsent" WHERE "userId" = ${userId} AND "clientId" = ${clientId}`),
-    capUsed: async (userId, clientId, since) => {
-      const row = await one<{ used: string | number | null }>(sql`
-        SELECT COALESCE(SUM(
-          CASE WHEN state = 'failed' THEN COALESCE(charged_amount, 0)
-               ELSE COALESCE(charged_amount, reserved_amount) END
-        ), 0) AS used
-        FROM block_delegate_attempts
-        WHERE user_id = ${userId} AND delegate_client_id = ${clientId}
-          AND created_at > ${since}
-          AND (state = ANY(${DELEGATE_CAP_STATES}) OR state = 'failed')`);
-      // A missing row is not "nothing spent": refuse by counting the cap as used.
-      return row ? Number(row.used) : Number.POSITIVE_INFINITY;
-    },
+    appBlock: (appBlockId) => readAppBlock(db, appBlockId),
+    consent: (userId, clientId) => readOfflineConsent(db, userId, clientId),
+    capUsed: (userId, clientId, since) =>
+      readOfflineCapUsed(db, DELEGATE_CAP_LEDGER, userId, clientId, since),
   };
 }
 

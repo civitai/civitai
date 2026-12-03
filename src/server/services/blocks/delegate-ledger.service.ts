@@ -34,7 +34,7 @@ export const DELEGATE_LEDGER: AttemptLedger<DelegateAttemptState> = {
   name: 'block-delegate',
   transitions: {
     reserved: ['submitted', 'refunded', 'unknown'],
-    // Resolved by the reconciler once the workflow is found, or by hand.
+    // Resolved by hand only; the sweep alarms while it stays (docs/features/app-blocks-delegate-mint.md).
     unknown: ['submitted', 'refunded'],
     submitted: ['settled', 'failed', 'refunded'],
   },

@@ -37,7 +37,7 @@ export const DELEGATE_TOKEN_SCOPE = TokenScope.BlockDelegate | TokenScope.UserRe
 
 /**
  * Whether `clientId` is a delegate agent: runner-shaped (`isRunnerClient`) and bound to an app block
- * by `block_delegate_bindings`. Same answers as `readRunnerAdmission`. A client bound both ways is
+ * by `block_delegate_bindings`. Answers as `readRunnerAdmission`, plus `conflict`: a client bound both ways is
  * `conflict`: it holds nothing more than UserRead, so one consent's offline cap is never metered by
  * two ledgers.
  */
