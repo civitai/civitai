@@ -62,6 +62,8 @@ import {
   createModel3DReviewReport,
 } from '~/server/services/model3d-report.service';
 import { relatedPostsBrowsingLevel } from '~/server/utils/browsing-level';
+import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 
 // All model3d procedures are gated by the `model3dFeed` flag. The feed flag
 // controls viewing + commenting + reviewing the Model3D entity itself; the
@@ -117,7 +119,14 @@ export const model3dRouter = router({
   getById: publicProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(getModel3DByIdSchema)
-    .query(({ input, ctx }) => getModel3DById({ ...input, user: ctx.user })),
+    .query(({ input, ctx }) =>
+      getModel3DById({
+        ...input,
+        user: ctx.user,
+        asOwner: isSessionOrFullUserKey(ctx),
+        asModerator: actsAsModerator(ctx),
+      })
+    ),
   // Look up a Model3D by orchestrator workflowId — used by the queue-card
   // "Post from Generation" flow. Requires login + ownership (or mod); the
   // service returns null instead of throwing when the draft hasn't landed yet
@@ -137,6 +146,8 @@ export const model3dRouter = router({
         ...input,
         userId: ctx.user?.id,
         isModerator: !!ctx.user?.isModerator,
+        asOwner: isSessionOrFullUserKey(ctx),
+        asModerator: actsAsModerator(ctx),
       })
     ),
   // Lazy materialization for the "Post from Generation" CTA. The webhook
@@ -159,7 +170,14 @@ export const model3dRouter = router({
   getInfinite: publicProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(getModel3DsInfiniteSchema)
-    .query(({ input, ctx }) => getModel3DsInfinite({ ...input, user: ctx.user })),
+    .query(({ input, ctx }) =>
+      getModel3DsInfinite({
+        ...input,
+        user: ctx.user,
+        asOwner: isSessionOrFullUserKey(ctx),
+        asModerator: actsAsModerator(ctx),
+      })
+    ),
   upsert: guardedProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(upsertModel3DSchema)

@@ -54,6 +54,7 @@ import { reportRouter } from './report.router';
 import { resourceReviewRouter } from './resourceReview.router';
 import { semanticImageSearchRouter } from './semantic-image-search.router';
 import { imageSearchUploadRouter } from './image-search-upload.router';
+import { isThisAiRouter } from './is-this-ai.router';
 import { semanticArticleSearchRouter } from './semantic-article-search.router';
 import { semanticComicSearchRouter } from './semantic-comic-search.router';
 import { semanticChallengeSearchRouter } from './semantic-challenge-search.router';
@@ -198,6 +199,7 @@ export const routers = {
   resourceReview: () => Promise.resolve(resourceReviewRouter),
   semanticImageSearch: () => Promise.resolve(semanticImageSearchRouter),
   imageSearchUpload: () => Promise.resolve(imageSearchUploadRouter),
+  isThisAi: () => Promise.resolve(isThisAiRouter),
   semanticArticleSearch: () => Promise.resolve(semanticArticleSearchRouter),
   semanticComicSearch: () => Promise.resolve(semanticComicSearchRouter),
   semanticChallengeSearch: () => Promise.resolve(semanticChallengeSearchRouter),
