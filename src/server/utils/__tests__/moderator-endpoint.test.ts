@@ -44,23 +44,32 @@ function createMocks({
   return { req, res };
 }
 
-const { mockGetSession, mockServerSession, mockAudit, mockBearerUser, trackerSessions, hubKey } =
-  await vi.hoisted(async () => {
-    const { generateKeyPairSync } = await import('node:crypto');
-    return {
-      mockGetSession: vi.fn(),
-      mockServerSession: vi.fn(),
-      mockAudit: vi.fn(),
-      mockBearerUser: vi.fn(),
-      trackerSessions: [] as unknown[],
-      // Signs the exchanged tokens below; the real verifier checks them with its public half.
-      hubKey: generateKeyPairSync('ec', {
-        namedCurve: 'P-256',
-        publicKeyEncoding: { type: 'spki', format: 'pem' },
-        privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
-      }),
-    };
-  });
+const {
+  mockGetSession,
+  mockServerSession,
+  mockAudit,
+  mockBearerUser,
+  trackerSessions,
+  hubKey,
+  hubKeysUnreachable,
+} = await vi.hoisted(async () => {
+  const { generateKeyPairSync } = await import('node:crypto');
+  return {
+    mockGetSession: vi.fn(),
+    mockServerSession: vi.fn(),
+    mockAudit: vi.fn(),
+    mockBearerUser: vi.fn(),
+    trackerSessions: [] as unknown[],
+    // While set, verifying a token throws, as it does when the hub's keys cannot be fetched.
+    hubKeysUnreachable: { value: false },
+    // Signs the exchanged tokens below; the real verifier checks them with its public half.
+    hubKey: generateKeyPairSync('ec', {
+      namedCurve: 'P-256',
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    }),
+  };
+});
 
 // `sysRedis` comes from the canonical redis mock, registered globally in
 // src/__tests__/setup.ts — see docs/testing/shared-module-mocks.md. Only the two commands this
@@ -104,12 +113,17 @@ vi.mock('@civitai/auth', async (orig) => {
     ...actual,
     createAccessTokenJwtVerifier: (
       cfg: Parameters<typeof actual.createAccessTokenJwtVerifier>[0]
-    ) =>
-      actual.createAccessTokenJwtVerifier({
+    ) => {
+      const verify = actual.createAccessTokenJwtVerifier({
         ...cfg,
         jwksUri: undefined,
         publicKeyPem: hubKey.publicKey,
-      }),
+      });
+      return ((...args: Parameters<typeof verify>) => {
+        if (hubKeysUnreachable.value) return Promise.reject(new Error('JWKS fetch failed'));
+        return verify(...args);
+      }) as typeof verify;
+    },
   };
 });
 vi.mock('@civitai/next-axiom', () => ({ withAxiom: (fn: unknown) => fn }));
@@ -519,6 +533,38 @@ describe('defineModeratorEndpoint with exchange', () => {
     expect(write).not.toHaveBeenCalled();
   });
 
+  it('503s and writes nothing when the jti claim never answers', async () => {
+    const token = await exchanged();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let reached!: () => void;
+      const claimStarted = new Promise<void>((resolve) => (reached = resolve));
+      redisMock.sysRedis.set.mockImplementation(() => {
+        reached();
+        return new Promise(() => undefined);
+      });
+      const pending = call(token);
+      await claimStarted;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await pending).toEqual({ status: 503, body: { error: 'exchange-unavailable' } });
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('503s and writes nothing when the hub keys cannot be read', async () => {
+    const token = await exchanged();
+    hubKeysUnreachable.value = true;
+    try {
+      expect(await call(token)).toEqual({ status: 503, body: { error: 'exchange-unavailable' } });
+    } finally {
+      hubKeysUnreachable.value = false;
+    }
+    expect(write).not.toHaveBeenCalled();
+    expect(jtiKeys()).toEqual([]);
+  });
+
   it('refuses two items with 400, and the same token then works for one', async () => {
     const token = await exchanged();
     const two = await call(token, { items: [{ imageId: 101 }, { imageId: 102 }] });
@@ -568,9 +614,11 @@ describe('defineModeratorEndpoint with exchange', () => {
   });
 
   it('refuses a token that is not an at+jwt (a session token) with 401', async () => {
-    const res = await call(await exchanged({}, { typ: 'JWT' }));
+    const token = await exchanged({}, { typ: 'JWT' });
+    const res = await call(token);
     // Not an at+jwt, so it is looked up as an opaque key, which finds nothing.
-    expect(res.status).toBe(401);
+    expect(res).toEqual({ status: 401, body: { error: 'Invalid API key' } });
+    expect(mockGetSession).toHaveBeenCalledWith(token);
     expect(write).not.toHaveBeenCalled();
   });
 

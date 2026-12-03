@@ -110,7 +110,7 @@ export async function userRefusal(
   userId: number,
   scope: bigint,
   app: ExchangeClient,
-  /** The session exchange mints only for moderator endpoints: refuse anyone who is not a moderator. */
+  /** Also refuse a user who is not a moderator. */
   { requireModerator = false }: { requireModerator?: boolean } = {}
 ): Promise<{ reason: string; refusal: 'unauthorized_client' | 'invalid_grant' } | null> {
   const access = await checkClientAccess(app.accessMode, userId);

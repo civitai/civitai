@@ -31,6 +31,9 @@ const h = await vi.hoisted(async () => {
     sysNull: false,
     sysReadThrows: false,
     rate: new Map<string, number>(),
+    // Keys whose next `checkRateLimit` answers over the limit whatever the count, as when another
+    // request spent the last of the budget between the exhausted check and the charge.
+    rateRefuse: new Set<string>(),
     clientIp: '203.0.113.7' as string | null,
     logs: [] as Record<string, unknown>[],
     audit: [] as unknown[],
@@ -110,10 +113,11 @@ vi.mock('$lib/server/auth/rate-limit', () => ({
     const key = `${bucket}:${id}`;
     const n = (h.rate.get(key) ?? 0) + 1;
     h.rate.set(key, n);
-    return n <= limit;
+    return n <= limit && !h.rateRefuse.has(key);
   },
-  async isRateLimited() {
-    return false;
+  async isRateLimited(bucket: string, id: string | null | undefined, limit: number) {
+    if (!id) return false;
+    return (h.rate.get(`${bucket}:${id}`) ?? 0) >= limit;
   },
 }));
 
@@ -141,12 +145,13 @@ import { POST as tokenPOST } from '../../../../routes/api/auth/oauth/token/+serv
 import { POST as introspectPOST } from '../../../../routes/api/auth/oauth/introspect/+server';
 import { GET as jwksGET } from '../../../../routes/.well-known/jwks.json/+server';
 import { invalidateRoleCache } from '../access';
+import { KNIGHTS_CLIENT_ID, KNIGHTS_RATING_PATH } from './fixtures/knights-rating-resource';
 
 const NOW = 1_800_000_000; // a fixed second, so lifetimes are exact
 const ISSUER = 'https://auth.test';
-const RESOURCE = 'https://site.test/api/mod/image/set-nsfw-level';
+const RESOURCE = `https://site.test${KNIGHTS_RATING_PATH}`;
 const OLD_RESOURCE = 'https://orchestration.test';
-const KNIGHTS = 'knights';
+const KNIGHTS = KNIGHTS_CLIENT_ID;
 const OTHER = 'other-confidential';
 const WORKER = 'worker-client';
 const SECRET = 'client-secret-value';
@@ -202,6 +207,7 @@ beforeEach(() => {
   h.sysNull = false;
   h.sysReadThrows = false;
   h.rate.clear();
+  h.rateRefuse.clear();
   h.clientIp = '203.0.113.7';
   h.logs = [];
   h.audit = [];
@@ -433,6 +439,44 @@ describe('session token exchange — the subject session', () => {
     expect(res.status).toBe(400);
     expect(res.body.error).toBe('invalid_grant');
     expect(lastReason()).toBe('not a moderator');
+  });
+});
+
+describe('session token exchange — limits', () => {
+  // The limits in oauth/rate-limit.ts: 30 subject misses a minute per (client, IP), 600 exchanges a
+  // minute per client without its own tokenRateLimit.
+  const MISS_KEY = 'oauth:token-exchange-miss:knights:203.0.113.7';
+  const CLIENT_KEY = 'oauth:token-exchange:knights';
+
+  it('answers 429 once the subject misses pass their limit', async () => {
+    h.rate.set(MISS_KEY, 29);
+    const last = await exchange('not-a-session');
+    expect(last.status).toBe(400);
+    expect(lastReason()).toBe('session not valid');
+    const over = await exchange('not-a-session');
+    expect(over.status).toBe(429);
+    expect(over.body.error).toBe('rate_limited');
+    expect(lastReason()).toBe('subject miss limit');
+  });
+
+  it('answers 429 for a client past its limit before reading the session', async () => {
+    h.rate.set(CLIENT_KEY, 600);
+    const res = await exchange('not-a-session');
+    expect(res.status).toBe(429);
+    expect(lastReason()).toBe('client limit');
+    // Refused before the subject: no miss charged, no user known.
+    expect(h.rate.has(MISS_KEY)).toBe(false);
+    expect(sessionLogs().at(-1)?.userId).toBeUndefined();
+  });
+
+  it('answers 429 when the client budget runs out after the session checks', async () => {
+    h.rateRefuse.add(CLIENT_KEY);
+    const res = await exchange(await sessionToken());
+    expect(res.status).toBe(429);
+    expect(lastReason()).toBe('client limit');
+    // Refused after the subject: the user is known, nothing minted.
+    expect(sessionLogs().at(-1)?.userId).toBe(USER_ID);
+    expect(records()).toEqual([]);
   });
 });
 

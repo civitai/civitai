@@ -5,6 +5,13 @@ import { defineModeratorEndpoint } from '~/server/utils/moderator-endpoint';
 import { imageId, nsfwLevel } from '~/server/schema/moderator/image';
 import { ReportStatus } from '~/shared/utils/prisma/enums';
 
+// Exported for set-nsfw-level-exchange.test.ts, which pins it to the resource the hub registers.
+export const exchange = {
+  path: '/api/mod/image/set-nsfw-level',
+  clientId: 'knights',
+  oneItem: (input: { items: unknown[] }) => input.items.length === 1,
+};
+
 export default defineModeratorEndpoint('image.setNsfwLevel', {
   summary: 'Set the rating on images, and lock it against further automatic change.',
   returns: '{ count }',
@@ -14,12 +21,7 @@ export default defineModeratorEndpoint('image.setNsfwLevel', {
     'The deprecated `research_ratings` insert the original Retool query did is deliberately not carried over — Knights of New Order replaced that data source.',
   ],
   rateLimit: { max: 30, windowSeconds: 60 },
-  // Knights writes an agreed Inquisitor rating as the moderator, one image per token.
-  exchange: {
-    path: '/api/mod/image/set-nsfw-level',
-    clientId: 'knights',
-    oneItem: (input) => input.items.length === 1,
-  },
+  exchange,
   input: z.object({
     items: z
       .array(z.object({ imageId, nsfwLevel }))

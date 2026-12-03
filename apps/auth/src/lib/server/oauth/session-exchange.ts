@@ -112,7 +112,6 @@ export async function handleSessionTokenExchange(input: SessionExchangeInput): P
   };
 
   try {
-    // Parameters.
     if (!input.formEncoded) return refuse('invalid_request', 'not form-encoded');
     const subjectToken = body.subject_token;
     if (typeof subjectToken !== 'string' || !subjectToken) {
@@ -133,7 +132,7 @@ export async function handleSessionTokenExchange(input: SessionExchangeInput): P
     const resourceId = input.resources[0];
     ctx.resource = resourceId;
 
-    // 1. Client authentication and limits. Only failed checks are charged to the caller's IP.
+    // Only failed client checks are charged to the caller's IP.
     const basicAttempted = /^basic /i.test(request.headers.get('authorization') ?? '');
     const unauthenticated = async (reason: string) => {
       const withinLimit = await chargeTokenExchangeFailure(input.clientIp);
@@ -158,17 +157,16 @@ export async function handleSessionTokenExchange(input: SessionExchangeInput): P
       return refuse('unauthorized_client', 'caller disabled');
     }
 
-    // 2. Resource, from the session registry only.
     const resource = await findSessionExchangeResource(resourceId);
     if (!resource) return refuse('invalid_target', 'resource not registered');
 
-    // 3. The caller is listed for it. Answered as an unregistered resource, so a caller cannot list the
+    // An unlisted caller is answered as for an unregistered resource, so a caller cannot list the
     // session resources by probing; only the log tells the two apart.
     if (!resource.sessionApps.includes(authenticated.id)) {
       return refuse('invalid_target', 'caller not listed for resource');
     }
 
-    // 4. The subject session. A session that does not verify, or that is refused below, is a miss:
+    // A subject session that does not verify, or that is refused below, is a miss:
     // charged to the (client, caller IP), and past that key's limit answered 429 instead.
     const miss = async (reason: string) => {
       if (!(await chargeTokenExchangeMiss(authenticated.id, input.clientIp))) {
@@ -202,7 +200,7 @@ export async function handleSessionTokenExchange(input: SessionExchangeInput): P
       return refuse('rate_limited', 'client limit', undefined, 'token-exchange');
     }
 
-    // 5. Scope: the resource's, within the caller's allowed scopes. The session's own scope is not used.
+    // The scope is the resource's within the caller's; the session's own scope is not used.
     const caller = await findExchangeClient(authenticated.id);
     if (!caller) return refuse('invalid_client', 'caller not found');
     const ceiling = resource.scopes & caller.allowedScopes & ~TokenScope.UserRead;
@@ -218,11 +216,9 @@ export async function handleSessionTokenExchange(input: SessionExchangeInput): P
     if (scope === 0n) return refuse('invalid_scope', 'empty scope');
     ctx.scope = scopeNames(scope);
 
-    // 6. The user, against the final scope.
     const userProblem = await userRefusal(userId, scope, caller, { requireModerator: true });
     if (userProblem) return refuse(userProblem.refusal, userProblem.reason);
 
-    // 7. Issuer, key and lifetime: never past the session, never more than the resource's maxTtl.
     const issuer = env.AUTH_JWT_ISSUER;
     const tokenSigner = getSigner();
     if (!issuer || !tokenSigner) {
@@ -235,7 +231,7 @@ export async function handleSessionTokenExchange(input: SessionExchangeInput): P
     const jti = randomUUID();
     ctx.jti = jti;
 
-    // 8-9. Mint and record: no `act` and no block claims; the record is stored before the token leaves.
+    // No `act` and no block claims.
     const minted = await mintExchangedJwt(
       tokenSigner,
       {
@@ -262,7 +258,6 @@ export async function handleSessionTokenExchange(input: SessionExchangeInput): P
     );
     if (!minted.ok) return refuse('server_error', minted.reason);
 
-    // 10. Response.
     log('issued', ctx);
     return json(
       {
