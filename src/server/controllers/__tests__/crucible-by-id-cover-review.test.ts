@@ -63,6 +63,19 @@ const detail = (cover: {
     ...cover,
   },
 });
+// A background image with every checked field clear; tests override one at a time.
+const HERO = {
+  id: 11,
+  url: 'hero',
+  ingestion: 'Scanned',
+  nsfwLevel: 1,
+  needsReview: null,
+  tosViolation: false,
+  blockedFor: null,
+  minor: false,
+  acceptableMinor: false,
+  poi: false,
+};
 const asViewer = (id: number, isModerator = false) =>
   getCrucibleByIdHandler({
     input: { id: 1 },
@@ -104,7 +117,7 @@ describe('getCrucibleByIdHandler and the cover review fields', () => {
   });
 
   it('falls back to the cover when the background image is unrated, except for its owner', async () => {
-    const hero = { id: 11, url: 'hero', ingestion: 'Scanned', nsfwLevel: 0 };
+    const hero = { ...HERO, nsfwLevel: 0 };
     h.detail = { ...detail({ needsReview: null, tosViolation: false }), heroImage: hero };
     expect((await asViewer(9))?.heroImage).toBeNull();
     h.detail = { ...detail({ needsReview: null, tosViolation: false }), heroImage: hero };
@@ -112,7 +125,7 @@ describe('getCrucibleByIdHandler and the cover review fields', () => {
   });
 
   it('withholds an unrated background image on green too, where adult text is cut', async () => {
-    const hero = { id: 11, url: 'hero', ingestion: 'Scanned', nsfwLevel: 0 };
+    const hero = { ...HERO, nsfwLevel: 0 };
     h.detail = {
       ...detail({ needsReview: null, tosViolation: false }),
       textNsfw: true,
@@ -127,7 +140,7 @@ describe('getCrucibleByIdHandler and the cover review fields', () => {
   });
 
   it('falls back to the cover when the background image is held for review, except for its owner', async () => {
-    const held = { id: 11, url: 'hero', ingestion: 'Scanned', nsfwLevel: 1, needsReview: 'minor' };
+    const held = { ...HERO, needsReview: 'minor' };
     h.detail = { ...detail({ needsReview: null, tosViolation: false }), heroImage: held };
     expect((await asViewer(9))?.heroImage).toBeNull();
     h.detail = { ...detail({ needsReview: null, tosViolation: false }), heroImage: held };
@@ -137,11 +150,19 @@ describe('getCrucibleByIdHandler and the cover review fields', () => {
   });
 
   it('serves a scanned, rated background image not held for review (control)', async () => {
-    const clean = { id: 11, url: 'hero', ingestion: 'Scanned', nsfwLevel: 1, needsReview: null };
+    const clean = HERO;
     h.detail = { ...detail({ needsReview: null, tosViolation: false }), heroImage: clean };
     const other = await asViewer(9);
     expect(other?.heroImage).toMatchObject({ id: 11, url: 'hero' });
-    expect(other?.heroImage).not.toHaveProperty('needsReview');
+    for (const field of [
+      'needsReview',
+      'tosViolation',
+      'blockedFor',
+      'minor',
+      'acceptableMinor',
+      'poi',
+    ])
+      expect(other?.heroImage).not.toHaveProperty(field);
   });
 });
 
@@ -170,5 +191,36 @@ describe('getCrucibleByIdHandler and a cover the list surfaces would not show', 
   it('serves a minor-flagged cover at PG, as the image feed does (control)', async () => {
     h.detail = detail({ ...clean, minor: true });
     expect((await asViewer(9))?.image).toMatchObject({ id: 10, url: 'cover' });
+  });
+});
+
+describe('getCrucibleByIdHandler and a background image the list surfaces would not show as a cover', () => {
+  const clean = { needsReview: null, tosViolation: false };
+  it.each([
+    ['minor-flagged at R', { minor: true, nsfwLevel: 4 }],
+    ['poi', { poi: true }],
+    ['a block reason', { blockedFor: 'reason' }],
+    ['acceptable-minor', { acceptableMinor: true }],
+    ['a ToS violation', { tosViolation: true }],
+  ])(
+    'withholds a background image that is %s, except from its owner and moderators',
+    async (_, flag) => {
+      h.detail = { ...detail(clean), heroImage: { ...HERO, ...flag } };
+      const other = await asViewer(9);
+      expect(other?.id).toBe(1);
+      expect(other?.heroImage).toBeNull();
+      h.detail = { ...detail(clean), heroImage: { ...HERO, ...flag } };
+      expect((await asViewer(OWNER))?.heroImage).toMatchObject({ id: 11 });
+      h.detail = { ...detail(clean), heroImage: { ...HERO, ...flag } };
+      expect((await asViewer(9, true))?.heroImage).toMatchObject({ id: 11 });
+    }
+  );
+
+  it('withholds one image serving as both cover and background in both places', async () => {
+    const shared = { ...HERO, id: 10, url: 'cover', acceptableMinor: true };
+    h.detail = { ...detail({ ...clean, acceptableMinor: true }), heroImage: shared };
+    const other = await asViewer(9);
+    expect(other?.image).toBeNull();
+    expect(other?.heroImage).toBeNull();
   });
 });
