@@ -27,6 +27,10 @@ export const WATERMARK_CHECK_TAG = 'is-this-ai';
 
 /** New checks per user per 24 hours. The site's system account pays for each one. */
 export const WATERMARK_CHECK_DAILY_LIMIT = 100;
+/** New checks across the site per 24 hours: the system account's ceiling. */
+export const WATERMARK_CHECK_GLOBAL_DAILY_LIMIT = 5000;
+// Every user draws from one bucket: the rate-limit engine keys a bucket by user id.
+const GLOBAL_BUCKET_USER = { id: 0 } as SessionUser;
 
 /** The blob key ends in an extension the orchestrator takes from the declared type. */
 const SCANNED_KEY = /\.(jpg|jpeg|png|webp|mp4)$/i;
@@ -80,15 +84,26 @@ const secondsLeft = (createdAt: number) =>
  * costs the system account. The scope is fail-closed, so an unreadable store refuses.
  */
 async function claimDailyCheck(userId: number, req: NextApiRequest) {
-  const record = await claimRateLimitAttempt({
-    rules: [{ limit: WATERMARK_CHECK_DAILY_LIMIT, period: 24 * 60 * 60 }],
-    keyName: 'isThisAi:daily-check',
-    scope: 'isThisAi.checkWatermark',
+  // The user's own cap first, so a user at it cannot use up the site's.
+  const buckets = [
     // Only the id, so moderators are counted too.
-    user: { id: userId } as SessionUser,
-    req,
-  });
-  await record();
+    { keyName: 'isThisAi:daily-check', limit: WATERMARK_CHECK_DAILY_LIMIT, user: { id: userId } },
+    {
+      keyName: 'isThisAi:global',
+      limit: WATERMARK_CHECK_GLOBAL_DAILY_LIMIT,
+      user: GLOBAL_BUCKET_USER,
+    },
+  ];
+  for (const { keyName, limit, user } of buckets) {
+    const record = await claimRateLimitAttempt({
+      rules: [{ limit, period: 24 * 60 * 60 }],
+      keyName,
+      scope: 'isThisAi.checkWatermark',
+      user: user as SessionUser,
+      req,
+    });
+    await record();
+  }
 }
 
 /** Registers a check of an uploaded blob and returns at once; the client polls its status. */

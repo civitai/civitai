@@ -11,6 +11,7 @@ import {
   getWatermarkCheckStatus,
   startWatermarkCheck,
   WATERMARK_CHECK_DAILY_LIMIT,
+  WATERMARK_CHECK_GLOBAL_DAILY_LIMIT,
   WATERMARK_CHECK_SCAN_TIMEOUT_MS,
 } from '~/server/services/is-this-ai-watermark.service';
 
@@ -398,6 +399,16 @@ describe('the daily cap', () => {
 
   it('answers quota past the cap and submits nothing', async () => {
     usedToday(WATERMARK_CHECK_DAILY_LIMIT);
+    expect(await (await poll('jpg')).status()).toEqual({ status: 'quota' });
+    expect(submitted).toHaveLength(0);
+  });
+
+  it("answers quota once the site's cap is reached, though the user is under theirs", async () => {
+    const recent = (n: number) => Array.from({ length: n }, () => Date.now() - 60_000);
+    redisMock.redis.packed.hGet.mockImplementation((async (key: string) =>
+      key.includes('isThisAi:global')
+        ? recent(WATERMARK_CHECK_GLOBAL_DAILY_LIMIT)
+        : recent(1)) as never);
     expect(await (await poll('jpg')).status()).toEqual({ status: 'quota' });
     expect(submitted).toHaveLength(0);
   });
