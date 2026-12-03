@@ -9,7 +9,11 @@ import type { AiToolkitTrainingInput } from '@civitai/orchestration-client';
 import { buildKohyaInput } from './kohya-training';
 import { engineTakesRepeats, expandRepeats, isRepeatExt, MAX_REPEATS } from './repeats';
 import { kohyaFamily, type KohyaOptions, type KohyaInput } from './data/kohya';
-import { formatYue2SamplePrompt } from '@civitai/shared/training-audio';
+import {
+  formatYue2SamplePrompt,
+  isAceStepEcosystem,
+  splitAceStepSamplePrompt,
+} from '@civitai/shared/training-audio';
 import { getTrainingLicenseTerms } from '@civitai/shared/generation-license';
 // Client-safe training submit builders: pure body construction + SDK calls against a provided
 // client. Env-derived concerns are parameters — the shell's server wrappers (lib/server/train.ts)
@@ -315,15 +319,30 @@ function buildStep(run: TrainingRunInput, traceMode: string): WorkflowStepTempla
           ...(run.continueFrom ? { continueFrom: run.continueFrom } : {}),
           ...(traceMode !== 'none' ? { trace: traceMode } : {}),
           trainingData,
-          samples: {
-            prompts:
-              run.ecosystem === 'yue2' ? run.prompts.map(formatYue2SamplePrompt) : run.prompts,
-            ...(run.sourceImages?.length ? { sourceImages: run.sourceImages } : {}),
-          },
+          ...samplesInput(run.ecosystem, run.prompts, run.sourceImages),
         },
       };
 
   return step as unknown as WorkflowStepTemplate;
+}
+
+/** `samples` (and, for ACE-Step, `samplesOverrides`) in the shape each audio sampler reads. */
+function samplesInput(
+  ecosystem: string,
+  prompts: string[],
+  sourceImages?: string[]
+): Record<string, unknown> {
+  const images = sourceImages?.length ? { sourceImages } : {};
+  if (ecosystem === 'yue2')
+    return { samples: { prompts: prompts.map(formatYue2SamplePrompt), ...images } };
+  if (!isAceStepEcosystem(ecosystem)) return { samples: { prompts, ...images } };
+
+  const split = prompts.map(splitAceStepSamplePrompt);
+  const samplesOverrides = split.map((s) => s.override);
+  return {
+    samples: { prompts: split.map((s) => s.prompt), ...images },
+    ...(samplesOverrides.some((o) => Object.keys(o).length) ? { samplesOverrides } : {}),
+  };
 }
 
 // The workflow carries the run name both as `metadata.name` (the displayed title) and a `name:<slug>` tag
@@ -1118,7 +1137,7 @@ async function buildContinuation(
           continueFrom,
           ...(traceMode !== 'none' ? { trace: traceMode } : {}),
           trainingData: input.trainingData,
-          samples: input.samples,
+          ...continuedSamples(String(input.ecosystem), input),
         };
   const continuedStep = {
     $type: 'training',
@@ -1143,6 +1162,24 @@ async function buildContinuation(
     matureCount,
     unreadable,
   };
+}
+
+/** The source run's samples. ACE-Step runs submitted with the tags still in the prompts get the
+ *  same split a fresh submit does. */
+function continuedSamples(
+  ecosystem: string,
+  input: Record<string, unknown>
+): Record<string, unknown> {
+  const samples = input.samples as { prompts?: unknown; sourceImages?: string[] } | undefined;
+  const overrides = input.samplesOverrides;
+  if (Array.isArray(overrides) && overrides.length) return { samples, samplesOverrides: overrides };
+  if (
+    isAceStepEcosystem(ecosystem) &&
+    Array.isArray(samples?.prompts) &&
+    samples.prompts.every(isString)
+  )
+    return samplesInput(ecosystem, samples.prompts, samples.sourceImages);
+  return { samples };
 }
 
 const KOHYA_CONTINUE_KEYS = SHARED_KOHYA_CONTINUE_KEYS satisfies readonly (keyof KohyaInput)[];
