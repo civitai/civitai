@@ -11751,6 +11751,30 @@
    "goHandsBackUnicodeAllow": true
   },
   {
+   "input": "<p><span data-type=\"mention\" data-id=\"9\" data-label=\"bob\">@bob shit</span> shit</p>",
+   "shipped": "<p><span data-type=\"mention\" data-id=\"9\" data-label=\"bob\">@bob ****</span> ****</p>",
+   "managedShipped": null,
+   "emptyAllow": "<p><span data-type=\"mention\" data-id=\"9\" data-label=\"bob\">@bob ****</span> ****</p>",
+   "unicodeAllow": "<p><span data-type=\"mention\" data-id=\"9\" data-label=\"bob\">@bob ****</span> ****</p>",
+   "goHandsBackUnicodeAllow": true
+  },
+  {
+   "input": "<p><span data-type=\"mention\" data-id=\"9\" data-label=\"bob\">@bob\rshit</span> shit</p>",
+   "shipped": "<p><span data-type=\"mention\" data-id=\"9\" data-label=\"bob\">@bob\r****</span> ****</p>",
+   "managedShipped": null,
+   "emptyAllow": "<p><span data-type=\"mention\" data-id=\"9\" data-label=\"bob\">@bob\r****</span> ****</p>",
+   "unicodeAllow": "<p><span data-type=\"mention\" data-id=\"9\" data-label=\"bob\">@bob\r****</span> ****</p>",
+   "goHandsBackUnicodeAllow": false
+  },
+  {
+   "input": "<p><a href=\"/ü\">fuck</a></p>",
+   "shipped": "<p><a href=\"/ü\">****</a></p>",
+   "managedShipped": null,
+   "emptyAllow": "<p><a href=\"/ü\">****</a></p>",
+   "unicodeAllow": "<p><a href=\"/ü\">****</a></p>",
+   "goHandsBackUnicodeAllow": true
+  },
+  {
    "input": "<p><ſpan data-type=\"mention\" data-id=\"9\">@shit</ſpan> shit</p>",
    "shipped": "<p><ſpan data-type=\"mention\" data-id=\"9\">@****</ſpan> ****</p>",
    "managedShipped": null,

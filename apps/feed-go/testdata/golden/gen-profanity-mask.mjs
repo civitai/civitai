@@ -82,6 +82,9 @@ const HTML = [
   `<p><span data-type="MENTION" data-id="5" data-label="shit">@shit</span></p>`,
   `<p>${mention(9, 'bob')} shit</p>`,
   `<p><span data-type="mention" data-id="9" data-label="bob">@bob shit</span> shit</p>`,
+  `<p><span data-type="mention" data-id="9" data-label="bob">@bob${'\u2029'}shit</span> shit</p>`,
+  `<p><span data-type="mention" data-id="9" data-label="bob">@bob${'\r'}shit</span> shit</p>`,
+  `<p><a href="/ü">fuck</a></p>`,
   `<p><ſpan data-type="mention" data-id="9">@shit</ſpan> shit</p>`,
   '<p>unclosed <b tag shit</p>',
   'shit < fuck > bitch',

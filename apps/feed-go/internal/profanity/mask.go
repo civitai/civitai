@@ -104,8 +104,14 @@ func asciiFold(s string) string {
 }
 
 // MaskOutsideMarkup is maskProfanityOutsideMarkup(html, filter): Clean on each run of text between
-// markup matches, the markup (a whole mention span, or one tag) kept verbatim.
+// markup matches, the markup (a whole mention span, or one tag) kept verbatim. Under an allow entry
+// outside ASCII any non-ASCII html is handed back whole (errListUnicode), wherever the non-ASCII
+// sits: Clean would answer a run that is all ASCII, but the conservative rule is the one the golden
+// states and the one a reader can check.
 func (f *Filter) MaskOutsideMarkup(html string) (string, error) {
+	if f.uni != nil && f.allowNonASCII && !isASCII(html) {
+		return "", errListUnicode
+	}
 	var b strings.Builder
 	last := 0
 	for _, m := range markup.FindAllStringIndex(html, -1) {
@@ -156,7 +162,9 @@ func (c *Checker) Masking(ctx context.Context) (f *Filter, off bool, reason stri
 	default:
 		return nil, false, ReasonFlag
 	}
-	f, reason = c.filter(ctx)
+	// The state read above, not a second read: a flip between two reads would mask with the flag-off
+	// filter while reporting the flag on.
+	f, reason = c.filterFor(ctx, true)
 	return f, false, reason
 }
 
