@@ -29,6 +29,12 @@ export type GatedRow = {
   terms: unknown;
 };
 
+/**
+ * Free cells' `ecosystem` for a (rating, type) total across the ecosystem cells kept by the floor. A model with
+ * versions in two ecosystems is in both of their cells but counted once here, as the paid side counts it.
+ */
+export const ALL_ECOSYSTEMS = '*';
+
 /** One fine cell of free models, counted in SQL. */
 export type FreeCellRow = {
   rating: Rating;
@@ -83,7 +89,7 @@ const isPaid = (r: GatedRow) =>
     paidAccess: { endsAt: r.endsAt, terms: r.terms as ModelVersionTerms },
   }).free;
 
-/** Models with an active gate where no gate charges anything: they count as free, as the site's "Hide paid" reads them. */
+/** Models with an active gate where no gate charges anything: they count as free. */
 export function gatedFreeModelIds(rows: GatedRow[]): number[] {
   const paid = new Set(rows.filter(isPaid).map((r) => r.modelId));
   return [...new Set(rows.filter((r) => !paid.has(r.modelId)).map((r) => r.modelId))];
@@ -149,9 +155,13 @@ export function buildMarketSnapshot(
 
   const kept = free.filter((c) => c.sellers >= MIN_SELLERS_PER_CELL);
   for (const c of kept) cellSellers[freeKey(c)] = c.sellers;
+  const keptByEcosystem = kept.filter((c) => c.ecosystem !== ALL_ECOSYSTEMS);
+  const hiddenFree = free.filter(
+    (c) => c.ecosystem !== ALL_ECOSYSTEMS && c.sellers < MIN_SELLERS_PER_CELL
+  ).length;
 
-  const ecosystems = [...new Set([...paid, ...kept].map((e) => e.ecosystem))].sort((a, b) =>
-    a === OTHER_ECOSYSTEM ? 1 : b === OTHER_ECOSYSTEM ? -1 : a.localeCompare(b)
+  const ecosystems = [...new Set([...paid, ...keptByEcosystem].map((e) => e.ecosystem))].sort(
+    (a, b) => (a === OTHER_ECOSYSTEM ? 1 : b === OTHER_ECOSYSTEM ? -1 : a.localeCompare(b))
   );
 
   const snapshot: MarketSnapshot = {
@@ -165,7 +175,7 @@ export function buildMarketSnapshot(
     })),
     cellSellers,
     ecosystems,
-    suppressed: { paid: suppressedPaid, free: free.length - kept.length },
+    suppressed: { paid: suppressedPaid, free: hiddenFree },
     builtAt: now.toISOString(),
   };
   assertFloor(snapshot);
@@ -200,7 +210,12 @@ export function marketView(s: MarketSnapshot, f: MarketFilters): MarketView {
     (!f.ecosystem || e.ecosystem === f.ecosystem);
 
   const paid = s.paid.filter((e) => matches(e) && (!f.access || e.access === f.access));
-  const free = s.free.filter(matches);
+  const free = s.free.filter(
+    (c) =>
+      (!f.rating || c.rating === f.rating) &&
+      (!f.type || c.type === f.type) &&
+      c.ecosystem === (f.ecosystem ?? ALL_ECOSYSTEMS)
+  );
   const paidModels = new Set(paid.map((e) => e.modelId)).size;
   const freeModels = free.reduce((n, c) => n + c.models, 0);
   const all = paidModels + freeModels;

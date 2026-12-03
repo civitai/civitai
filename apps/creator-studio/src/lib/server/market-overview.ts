@@ -10,6 +10,7 @@ import { getLogger } from '$lib/server/logger';
 import { modFallbackFlagEnabled } from '$lib/server/main-app-flags';
 import { shownOnSomeSiteSql } from '$lib/server/models';
 import {
+  ALL_ECOSYSTEMS,
   buildMarketSnapshot,
   displayEcosystem,
   gatedFreeModelIds,
@@ -18,6 +19,8 @@ import {
   type FreeCellRow,
   type GatedRow,
   marketView,
+  MIN_SELLERS_PER_CELL,
+  OTHER_ECOSYSTEM,
   parseMarketFilters,
   type MarketSnapshot,
 } from '$lib/analytics/market-overview';
@@ -54,31 +57,47 @@ export async function readFreeCells(
   const names = [...new Set([...baseModels, ...baseModelGroups])];
   const ecoMap = sql.join(names.map((n) => sql`(${n}::text, ${displayEcosystem(n, named)}::text)`));
   const namedTypes = sql.join(NAMED_TYPES.map((t) => sql.lit(t)));
+  const floor = sql.lit(MIN_SELLERS_PER_CELL);
   const { rows } = await sql<FreeCellRow>`
     with eco(base, ecosystem) as (values ${ecoMap}),
-    v as (
-      select mv."modelId",
-        count(*)::int as versions,
-        max(mv."baseModel") as base,
-        bool_or(pa."entityId" is not null) as gated
+    pv as (
+      select mv."modelId", coalesce(eco.ecosystem, ${OTHER_ECOSYSTEM}::text) as ecosystem,
+        pa."entityId" is not null as gated
       from "ModelVersion" mv
       left join "PaidAccess" pa on pa."entityId" = mv.id and ${LIVE_GATE}
+      left join eco on eco.base = mv."baseModel"
       where ${PUBLIC_VERSION}
-      group by mv."modelId"
+    ),
+    ids as (
+      select "modelId" as id from pv group by 1 having not bool_or(gated)
+      union
+      select unnest(${gatedFree}::int[])
     ),
     fm as (
-      select m.id, m."userId", v.base, v.versions,
+      select m.id, m."userId",
         case when (m."nsfwLevel" & ~${sql.lit(sfwBrowsingLevelsFlag)}) = 0 then 'sfw' else 'nsfw' end as rating,
         case when m.type::text in (${namedTypes}) then m.type::text else 'Other' end as type
-      from v join "Model" m on m.id = v."modelId"
+      from ids join "Model" m on m.id = ids.id
       where m."deletedAt" is null and ${shownOnSomeSiteSql('m', { publicVersionKnown: true })}
-        and (not v.gated or m.id = any(${gatedFree}::int[]))
+    ),
+    -- A free model is in the cell of every ecosystem it has a public version in.
+    fe as (
+      select fm.id, fm."userId", fm.rating, fm.type, pv.ecosystem, count(*)::int as versions
+      from fm join pv on pv."modelId" = fm.id
+      group by 1, 2, 3, 4, 5
+    ),
+    cells as (
+      select rating, type, ecosystem, count(*)::int as models, sum(versions)::int as versions,
+        count(distinct "userId")::int as sellers
+      from fe group by 1, 2, 3
     )
-    select fm.rating, fm.type, coalesce(eco.ecosystem, 'Other') as ecosystem,
-      count(*)::int as models, sum(fm.versions)::int as versions,
-      count(distinct fm."userId")::int as sellers
-    from fm left join eco on eco.base = fm.base
-    group by 1, 2, 3
+    select * from cells
+    union all
+    select fe.rating, fe.type, ${ALL_ECOSYSTEMS}::text, count(distinct fe.id)::int, sum(fe.versions)::int,
+      count(distinct fe."userId")::int
+    from fe join cells c using (rating, type, ecosystem)
+    where c.sellers >= ${floor}
+    group by 1, 2
   `.execute(db);
   return rows;
 }
@@ -120,10 +139,8 @@ const marketCache = createCache({
   },
 });
 
-// Each instance keeps its last good snapshot, so a Redis outage (where createCache fails open and would refill on
-// every request) doesn't turn each view into a catalogue scan. A fill scans every public version, so once a snapshot
-// exists a stale one is served while the refill runs; only the first view waits.
-// Concurrent misses share one fill, and a failed fill (including a floor breach) never replaces the snapshot.
+// A per-instance snapshot, because createCache fails open: in a Redis outage every view would otherwise scan the
+// catalogue. A stale one is served during the refill, since a fill scans every public version.
 export const TTL_MS = 3_600_000;
 export const RETRY_AFTER_MS = 60_000;
 

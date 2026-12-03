@@ -172,6 +172,17 @@ beforeAll(async () => {
     INSERT INTO "ModelVersion" (id, "modelId", "baseModel", status) VALUES (9997, ${drafted.modelId}, '${SDXL}', 'Draft');
     INSERT INTO "PaidAccess" ("entityType", "entityId", "timeframeDays", terms) VALUES ('ModelVersion', 9997, 7, '${JSON.stringify(download(150))}');
   `);
+  // Free LoRAs from 5 sellers with an SDXL and a Pony version each. Pony has too few paid sellers to be named, so
+  // those versions fill a free 'Other' cell of their own.
+  const twoEcosystems = [36, 37, 38, 39, 40].map((owner) => model({ owner }));
+  await holder.db.exec(
+    twoEcosystems
+      .map(
+        (f, i) =>
+          `${f.sql}\nINSERT INTO "ModelVersion" (id, "modelId", "baseModel") VALUES (${9980 + i}, ${f.modelId}, '${PONY}');`
+      )
+      .join('\n')
+  );
 });
 
 let snap: Awaited<ReturnType<typeof readMarketSnapshot>>;
@@ -208,14 +219,24 @@ describe('Creator Studio paid-model market overview', () => {
     const view = marketView(await readMarketSnapshot({} as never), {});
     // Free: free-generation, ungated, gated only on a draft, and an expired window. Not the mixed model, and not
     // the 4-seller Checkpoint cell.
-    expect(view.free.models).toBe(13);
-    expect(view.free.versions).toBe(14);
-    expect(view.paidShare).toBeCloseTo(21 / 34);
+    expect(view.free.models).toBe(18);
+    expect(view.free.versions).toBe(24);
+    expect(view.paidShare).toBeCloseTo(21 / 39);
     expect(marketView(snapshot0(), { rating: 'nsfw' }).free.models).toBe(5);
-    expect(marketView(snapshot0(), { rating: 'sfw' }).free.models).toBe(8);
+    expect(marketView(snapshot0(), { rating: 'sfw' }).free.models).toBe(13);
     expect(marketView(snapshot0(), { type: 'Checkpoint' }).free.models).toBe(0);
     expect(snapshot0().suppressed.free).toBe(1);
     expect(marketView(snapshot0(), { access: 'early' }).paidShare).toBeNull();
+  });
+
+  it('counts a free model in each ecosystem it has a version in, and once in the totals', () => {
+    const sdxl = marketView(snapshot0(), { ecosystem: 'SDXL', rating: 'sfw', type: 'LORA' }).free;
+    const other = marketView(snapshot0(), { ecosystem: 'Other', rating: 'sfw', type: 'LORA' }).free;
+    const all = marketView(snapshot0(), { rating: 'sfw', type: 'LORA' }).free;
+    expect(other).toEqual({ models: 5, versions: 5 });
+    expect(sdxl.models).toBe(13);
+    expect(all.models).toBe(13);
+    expect(all.versions).toBe(sdxl.versions + other.versions);
   });
 
   it('refuses a snapshot that holds a cell under the floor', async () => {
