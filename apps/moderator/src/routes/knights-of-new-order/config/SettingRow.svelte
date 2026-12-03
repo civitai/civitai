@@ -58,8 +58,10 @@
             </Tooltip.Trigger>
             <Tooltip.Content class="max-w-xs">
               {#if !custom && env}
-                Knights' built-in default. <code class="break-all">{env}</code> on the Knights server overrides
-                it when set; this page can't see that.
+                <p>
+                  Knights' built-in default. <code class="break-all">{env}</code> on the Knights server
+                  overrides it when set; this page can't see that.
+                </p>
               {:else}
                 {tip}
               {/if}

@@ -282,14 +282,14 @@ function sourceChanges(settings: SourcesSettings, draft: Draft) {
     sources.enabled !== seed.enabled,
     sources.sfw.trim() !== seed.sfw,
     sources.nsfw.trim() !== seed.nsfw,
-    yesNoChange(settings, draft) !== null,
     maxOpenChange(settings, draft) !== null,
+    yesNoChange(settings, draft) !== null,
   ];
 }
 
-const SOURCE_LABELS = ['Sources on', 'SFW rate', 'NSFW rate', 'Yes/no share', MAX_OPEN_LABEL];
+const SOURCE_LABELS = ['Sources on', 'SFW rate', 'NSFW rate', MAX_OPEN_LABEL, 'Yes/no share'];
 
-/** The labels of the settings the draft changes, in page order: what the unsaved bar lists. */
+/** The labels of the settings the draft changes: what the unsaved bar lists. */
 export function changedSettingLabels(settings: SourcesSettings, draft: Draft): string[] {
   return [
     ...SOURCE_LABELS.filter((_, i) => sourceChanges(settings, draft)[i]),

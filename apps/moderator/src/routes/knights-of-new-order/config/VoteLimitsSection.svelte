@@ -103,6 +103,7 @@
       <NumberInput
         id="vl-{key}"
         unit="votes"
+        placeholder=""
         value={draft.limits[key]}
         invalid={Boolean(errors[key])}
         oninput={(value) => {
