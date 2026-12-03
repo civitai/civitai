@@ -308,7 +308,10 @@ const BankableBuzzInfo = ({
             <li>Generation compensation</li>
             {!bankable.boughtBankable && <li>Buzz you bought</li>}
             <li>Rewards and credits from Civitai</li>
-            <li>Buzz you still hold after paying other users used up your bankable Buzz</li>
+            <li>
+              Payments to other users use up bankable Buzz first, so more of what you hold can count
+              here
+            </li>
           </ul>
         </div>
       </div>
