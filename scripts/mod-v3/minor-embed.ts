@@ -5,7 +5,9 @@
  *
  *   DATABASE_URL=<replica> ORCHESTRATOR_ENDPOINT=<url> NEXT_PUBLIC_IMAGE_LOCATION=<edge base> \
  *   pnpm exec tsx scripts/mod-v3/minor-embed.ts --sets <dir>/sets.csv --out <dir>/vectors --token-env <NAME> \
- *     --max-steps N [--steps 32] [--sleep-ms 1000] [--wait-s 60] [--dry-run]
+ *     --max-steps N [--steps 32] [--sleep-ms 1000] [--wait-s 60] [--dry-run] [--only-sets eval,train --expect-ids N]
+ *
+ * --only-sets embeds only the rows of those sets; --expect-ids refuses to start unless the list holds exactly N ids.
  *
  * --max-steps is the cost cap over every run (sent.json): reaching it stops with exit 5. A later run resumes from
  * ids.i32 and never re-sends an id it marked pending, so a batch lost to a crash is not paid for twice.
@@ -73,6 +75,22 @@ type Workflow = {
   callbacks?: unknown[];
 };
 
+/** The ids to embed: unique, sorted, from the rows of `only` sets (every row without it). */
+export function embedIds(csv: string, { only, expect }: { only?: string[]; expect?: number } = {}) {
+  const [header, ...lines] = csv.trim().split(/\r?\n/);
+  const cols = header.split(',');
+  const [idCol, setCol] = [cols.indexOf('imageId'), cols.indexOf('set')];
+  if (idCol === -1 || (only && setCol === -1))
+    throw new Error('sets.csv needs imageId and set columns');
+  const rows = lines.map((l) => l.split(',')).filter((v) => !only || only.includes(v[setCol]));
+  const ids = [...new Set(rows.map((v) => Number(v[idCol])))].sort((a, b) => a - b);
+  if (expect !== undefined && ids.length !== expect)
+    throw new Error(
+      `embed list has ${ids.length} ids, expected exactly ${expect}: refusing to start`
+    );
+  return ids;
+}
+
 async function main() {
   const setsPath = arg('--sets');
   const out = arg('--out') && resolve(arg('--out')!);
@@ -89,9 +107,10 @@ async function main() {
   if (!dryRun && (!tokenEnv || !process.env[tokenEnv] || !endpoint))
     throw new Error('--token-env naming a set variable, and ORCHESTRATOR_ENDPOINT, required');
 
-  const [header, ...lines] = readFileSync(setsPath, 'utf8').trim().split(/\r?\n/);
-  const idCol = header.split(',').indexOf('imageId');
-  const ids = [...new Set(lines.map((l) => Number(l.split(',')[idCol])))].sort((a, b) => a - b);
+  const ids = embedIds(readFileSync(setsPath, 'utf8'), {
+    only: arg('--only-sets')?.split(','),
+    expect: arg('--expect-ids') === undefined ? undefined : num('--expect-ids'),
+  });
 
   mkdirSync(out, { recursive: true });
   const idPath = join(out, 'ids.i32');
