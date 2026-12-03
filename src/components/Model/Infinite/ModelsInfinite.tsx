@@ -38,7 +38,7 @@ type InfiniteModelsProps = {
   showEmptyCta?: boolean;
   /** The models page: with `modelFeedSearch`, its `?query=` is answered by the semantic search. */
   searchable?: boolean;
-  /** Called once the feed's first page has loaded. */
+  /** Called when the feed's first page has settled, loaded or failed. */
   onFirstPageLoaded?: () => void;
 };
 

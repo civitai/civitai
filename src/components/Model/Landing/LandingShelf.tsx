@@ -26,7 +26,7 @@ export function LandingHeading({ icon, title, subtitle, action }: LandingHeading
   );
 }
 
-// The feed's ModelCard needs about 220px for its chips, stats and title; narrower crowds them.
+// The narrowest width the compact ModelCard's chips, stats and title fit in.
 const cardWidth = 'w-[220px] shrink-0';
 
 /** A row of model cards that scrolls sideways, with next/previous buttons on desktop. */

@@ -19,11 +19,8 @@ import type { RouterOutput } from '~/types/router';
 
 const iconProps = { size: 22, stroke: 2, className: 'max-sm:size-[18px]' };
 
-/**
- * The shelves above the /models feed: Hot, For you and Recently viewed. For you waits for
- * `feedLoaded`, so it never competes with the feed's first page.
- */
 // @ai: open product decision: a model may repeat across shelves and the feed; accepted while mod-only.
+/** For you waits for `feedLoaded`, so it never competes with the feed's first page. */
 export function ModelsLanding({ feedLoaded }: { feedLoaded: boolean }) {
   const browsingLevel = useBrowsingLevelDebounced();
   const currentUser = useCurrentUser();
