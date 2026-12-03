@@ -31,13 +31,13 @@ export const parseAudioCaption = (text: string | undefined | null): ParsedAudioC
   return result;
 };
 
-/** The ecosystems whose sampler takes `samplesOverrides` in the `AceStepSampleOverride` shape. */
+/** ACE-Step `samplesOverrides` are orchestration-client `AceStepSampleOverride`s; YuE2's differ. */
 export const isAceStepEcosystem = (ecosystem: string | undefined): boolean =>
   ecosystem === 'ace_step_15' || ecosystem === 'ace_step_15_xl';
 
-/** ACE-Step sampling reads the style from the prompt and lyrics/duration/language only from
- *  `samplesOverrides`; tags left in the prompt are sampled as style text. Unwraps `<CAPTION>`, keeps
- *  any text outside the tags (the trigger word), and moves the other tags into the override. */
+/** ACE-Step sampling reads lyrics/duration/language only from `samplesOverrides`; tags left in the
+ *  prompt are sampled as style text. The `<CAPTION>` body and any untagged text (the trigger word)
+ *  must stay in the prompt. */
 export function splitAceStepSamplePrompt(text: string): {
   prompt: string;
   override: Omit<ParsedAudioCaption, 'caption'>;
