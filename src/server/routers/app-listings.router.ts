@@ -22,6 +22,7 @@ import {
   getForkSessionSchema,
   getWorkTargetSchema,
   toWorkListingRef,
+  workListingRefSchema,
   listAllListingsForModerationSchema,
   listAppListingsSchema,
   listListingForksSchema,
@@ -2566,6 +2567,17 @@ export const appListingsRouter = router({
       import('~/server/db/client'),
     ]);
     return resolveWorkTarget(dbRead, { ...toWorkListingRef(input), userId: ctx.user.id });
+  }),
+
+  /**
+   * WORK ON THIS APP — build and stage the seed App Assistant creates the caller's workspace copy
+   * of the app from (`startAppWork`). Every gate lives there: App Assistant access, the
+   * `app-blocks-work-on-app` flag, the team check (NOT_FOUND for anyone else), the per-user rate
+   * limit. Writes nothing.
+   */
+  startWork: protectedProcedure.input(workListingRefSchema).mutation(async ({ ctx, input }) => {
+    const { startAppWork } = await import('~/server/services/blocks/app-work-start.service');
+    return startAppWork({ user: ctx.user, listing: toWorkListingRef(input), req: ctx.req });
   }),
 
   /** Per-listing public detail, by EXACTLY ONE of slug or id (approved only). */

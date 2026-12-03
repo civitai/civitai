@@ -50,7 +50,7 @@ import {
 } from '~/server/redis/client';
 import { throwAppRateLimited } from '~/server/utils/app-rate-limit';
 import { resolveUserAppLimit } from '~/server/services/blocks/user-app-caps.service';
-import { getUsageLimitDef } from '~/shared/constants/usage-limits';
+import { getUsageLimitDef, type UsageLimitId } from '~/shared/constants/usage-limits';
 import { boundedClusterCall, takeClusterWindowCount } from '~/server/utils/cluster-window-count';
 import { forkSeedExclusionReason } from '~/server/services/blocks/fork-seed-exclusions';
 import { MANIFEST_PATH } from '~/server/services/blocks/app-source-repo.plan';
@@ -141,11 +141,13 @@ export type ForkSeedZip = {
  * The one seed builder: a fork ({@link buildForkSeedZip}) and "Work on this app" differ only in
  * their manifest rewrite.
  *
- * Throws {@link TRPCError} PRECONDITION_FAILED when there is no manifest to rewrite.
+ * Throws {@link TRPCError} PRECONDITION_FAILED (`unreadableMessage`) when there is no manifest to
+ * rewrite.
  */
 export async function buildSeedZip(
   entries: Array<{ path: string; content: Buffer }>,
-  rewriteManifest: (manifest: Record<string, unknown>) => void
+  rewriteManifest: (manifest: Record<string, unknown>) => void,
+  unreadableMessage: string = FORK_SOURCE_UNREADABLE_MESSAGE
 ): Promise<ForkSeedZip> {
   const kept: Array<{ path: string; content: Buffer }> = [];
   const excluded: string[] = [];
@@ -157,7 +159,7 @@ export async function buildSeedZip(
   }
   const manifestIndex = kept.findIndex((f) => f.path === MANIFEST_PATH);
   if (manifestIndex < 0) {
-    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: FORK_SOURCE_UNREADABLE_MESSAGE });
+    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: unreadableMessage });
   }
   let manifest: Record<string, unknown>;
   try {
@@ -165,7 +167,7 @@ export async function buildSeedZip(
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('shape');
     manifest = parsed as Record<string, unknown>;
   } catch {
-    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: FORK_SOURCE_UNREADABLE_MESSAGE });
+    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: unreadableMessage });
   }
   rewriteManifest(manifest);
   kept[manifestIndex] = {
@@ -355,7 +357,10 @@ export const FORK_SEED_MAX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024;
  * an approved commit, so it already passed the publish caps; the running total here only stops a
  * copy the sandbox service would refuse from being built at all.
  */
-async function readZipFiles(buffer: Buffer): Promise<Array<{ path: string; content: Buffer }>> {
+export async function readSeedSourceFiles(
+  buffer: Buffer,
+  tooLargeMessage: string = FORK_TOO_LARGE_MESSAGE
+): Promise<Array<{ path: string; content: Buffer }>> {
   const zip = await JSZip.loadAsync(buffer);
   const out: Array<{ path: string; content: Buffer }> = [];
   let total = 0;
@@ -364,7 +369,7 @@ async function readZipFiles(buffer: Buffer): Promise<Array<{ path: string; conte
     const content = await entry.async('nodebuffer');
     total += content.length;
     if (total > FORK_SEED_MAX_UNCOMPRESSED_BYTES) {
-      throw new TRPCError({ code: 'PRECONDITION_FAILED', message: FORK_TOO_LARGE_MESSAGE });
+      throw new TRPCError({ code: 'PRECONDITION_FAILED', message: tooLargeMessage });
     }
     out.push({ path, content });
   }
@@ -469,36 +474,49 @@ export async function readForkSession(forkSlug: string): Promise<ForkSession | n
 // Rate limit
 // ---------------------------------------------------------------------------
 
+/** The rolling windows one kind of start is counted in, and what its refusals say. */
+export type StartWindows = {
+  /** Two usage-limit registry ids, hourly then daily, each a rolling window. */
+  limitIds: readonly [UsageLimitId, UsageLimitId];
+  /** The Redis key prefix the per-user, per-window counters live under. */
+  keyBase: typeof REDIS_KEYS.BLOCKS.FORK_RATE_LIMIT | typeof REDIS_KEYS.BLOCKS.WORK_RATE_LIMIT;
+  /** The refusal past a cap, naming the user's resolved hourly and daily limits. */
+  rateLimitedMessage: (hourly: number, daily: number) => string;
+  /** The refusal when the counter cannot be read. */
+  busyMessage: string;
+};
+
 /**
- * Count one fork start against each of the user's windows ({@link FORK_START_LIMIT_IDS}). Refuses
- * with TOO_MANY_REQUESTS past any cap, and FAILS CLOSED (SERVICE_UNAVAILABLE) when the counter
- * cannot be read: every start builds and uploads a copy of an app's source.
+ * Count one start against each of the user's windows. Refuses with TOO_MANY_REQUESTS past any
+ * cap, and FAILS CLOSED (SERVICE_UNAVAILABLE) when the counter cannot be read: every start builds
+ * and uploads a copy of an app's source. Shared by a fork start and a "Work on this app" start,
+ * each with its own ids and counters.
  */
-async function consumeForkStart(user: SessionUser): Promise<void> {
+export async function consumeStartWindows(user: SessionUser, windows: StartWindows): Promise<void> {
   // The user's limits, from the registry (a KeyValue override, else the code defaults).
   const limits = await Promise.all(
-    FORK_START_LIMIT_IDS.map(async (id) => {
+    windows.limitIds.map(async (id) => {
       const { window } = getUsageLimitDef(id);
       if (window.type !== 'rolling') throw new Error(`${id} is not a rolling window`);
       return { id, windowSeconds: window.seconds, max: await resolveUserAppLimit(id, user) };
     })
   );
-  const message = forkRateLimitedMessage(limits[0].max, limits[1].max);
+  const message = windows.rateLimitedMessage(limits[0].max, limits[1].max);
   const userId = user.id;
   for (const { id, windowSeconds, max } of limits) {
-    const key = `${REDIS_KEYS.BLOCKS.FORK_RATE_LIMIT}:${userId}:${windowSeconds}` as const;
+    const key = `${windows.keyBase}:${userId}:${windowSeconds}` as const;
     let count: number;
     try {
-      count = await takeClusterWindowCount('consumeForkStart', key, windowSeconds);
+      count = await takeClusterWindowCount('consumeStartWindows', key, windowSeconds);
     } catch {
-      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: FORK_BUSY_MESSAGE });
+      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: windows.busyMessage });
     }
     if (!Number.isFinite(count)) {
-      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: FORK_BUSY_MESSAGE });
+      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: windows.busyMessage });
     }
     if (count > max) {
       // A failed TTL read falls back to the whole window: the wait is at most that.
-      const ttl = await boundedClusterCall('consumeForkStart', () => redis.ttl(key)).catch(
+      const ttl = await boundedClusterCall('consumeStartWindows', () => redis.ttl(key)).catch(
         () => windowSeconds
       );
       throwAppRateLimited(id, ttl > 0 ? ttl : windowSeconds, message, {
@@ -510,6 +528,14 @@ async function consumeForkStart(user: SessionUser): Promise<void> {
     }
   }
 }
+
+/** A fork start's windows ({@link FORK_START_LIMIT_IDS}). */
+const FORK_START_WINDOWS: StartWindows = {
+  limitIds: FORK_START_LIMIT_IDS,
+  keyBase: REDIS_KEYS.BLOCKS.FORK_RATE_LIMIT,
+  rateLimitedMessage: forkRateLimitedMessage,
+  busyMessage: FORK_BUSY_MESSAGE,
+};
 
 // ---------------------------------------------------------------------------
 // startAppFork
@@ -628,7 +654,7 @@ export async function startAppFork(input: StartAppForkInput): Promise<ForkStartR
     throw new TRPCError({ code: 'PRECONDITION_FAILED', message: FORK_NO_APPROVED_VERSION_MESSAGE });
   }
 
-  await consumeForkStart(user);
+  await consumeStartWindows(user, FORK_START_WINDOWS);
 
   // Reserve a slug: free in the database, then claimed atomically by the session's SET NX.
   const now = new Date();
@@ -662,7 +688,7 @@ export async function startAppFork(input: StartAppForkInput): Promise<ForkStartR
   try {
     const { reconstructBundleFromForgejo } = await import('./publish-request.service');
     const bundle = await reconstructBundleFromForgejo(parentBlock.blockId, parentCommitSha);
-    const seedZip = await buildForkSeedZip(await readZipFiles(bundle), forkSlug);
+    const seedZip = await buildForkSeedZip(await readSeedSourceFiles(bundle), forkSlug);
     if (seedZip.buffer.length > FORK_SEED_MAX_BYTES || seedZip.files.length > FORK_SEED_MAX_FILES) {
       throw new TRPCError({ code: 'PRECONDITION_FAILED', message: FORK_TOO_LARGE_MESSAGE });
     }
