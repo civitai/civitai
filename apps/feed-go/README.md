@@ -245,7 +245,9 @@ them back (DESIGN.md §16.3). `FEED_GO_V1_MODELS_SERVE_FILTERS`,
 `checkpointType`, `fileFormats`, `modelVersionIds`, `rating`, `availability` and `user` filters as the app
 computes them instead of handing them back (DESIGN.md §16.3). `FEED_GO_V1_MODELS_SERVE_IDS_NUMBER` and
 `FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING` (default off) read an `ids` part spelled as Number() spells an
-int4 integer, and a `%` not followed by two hex digits, as the app reads them; on `[id]`,
+int4 integer, and a `%` not followed by two hex digits, as the app reads them, and
+`FEED_GO_V1_MODELS_SERVE_QUERY_UTF8` (default off; needs `_SERVE_QUERY_ENCODING`) escaped bytes that are
+not UTF-8, each maximal invalid subpart one U+FFFD as URLSearchParams reads it; on `[id]`,
 `FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED` (default off) answers the not-found 404 for a model whose lag flag is set too, as the app does; `FEED_GO_V1_MODELS_ID_ANSWER_ID` (default off) reads the path segment as its schema does and answers a
 refused one with the app's own 400 body (DESIGN.md §16.3). On `GET /api/v1/images`,
 `FEED_GO_V1_IMAGES_SERVE_BEARER` answers an Authorization key, and `FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN`

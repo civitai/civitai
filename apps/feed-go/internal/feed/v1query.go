@@ -221,7 +221,7 @@ var (
 // repeated key becomes an array, in first-seen key order). A malformed escape or a non-UTF-8 value
 // falls back: URLSearchParams and Node's querystring disagree there.
 func ParseSearch(raw string) ([]QueryParam, error) {
-	return parseSearch(raw, false)
+	return parseSearch(raw, decodeStrict)
 }
 
 // ParseSearchLenient is ParseSearch with a `%` not followed by two hex digits kept as it is, as
@@ -229,10 +229,33 @@ func ParseSearch(raw string) ([]QueryParam, error) {
 // token `a%%2041` as `a% 41`, `%41%2` as `A%2`, `%` as `%`, `a%zz` as `a%zz`). A value whose decoded bytes are not UTF-8 still
 // falls back: the two decoders replace invalid sequences differently.
 func ParseSearchLenient(raw string) ([]QueryParam, error) {
-	return parseSearch(raw, true)
+	return parseSearch(raw, decodeLenient)
 }
 
-func parseSearch(raw string, lenient bool) ([]QueryParam, error) {
+// ParseSearchReplacing is ParseSearchLenient with decoded bytes that are not UTF-8 read as
+// URLSearchParams reads them: its percent-decode is followed by "UTF-8 decode without BOM", which
+// replaces each maximal invalid subpart with U+FFFD (DecodeUTF8WHATWG; civitai.com 2026-12-02:
+// `/api/v1/models?zz=%E2%82x%F0%9F%98%ED%A0%80` echoed `zz` in nextPage as
+// `%EF%BF%BDx%EF%BF%BD%EF%BF%BD%EF%BF%BD%EF%BF%BD`). A pair holding a raw byte outside ASCII (no
+// escape) still falls back: what the app reads for one depends on how the request line was decoded
+// before the URL parser saw it, which is not decided here.
+func ParseSearchReplacing(raw string) ([]QueryParam, error) {
+	return parseSearch(raw, decodeReplacing)
+}
+
+// decodeMode is how formDecode reads what the strict decoder refuses.
+type decodeMode int
+
+const (
+	// decodeStrict: a malformed escape, or decoded bytes that are not UTF-8, fall back.
+	decodeStrict decodeMode = iota
+	// decodeLenient: a `%` not followed by two hex digits is kept; bytes that are not UTF-8 fall back.
+	decodeLenient
+	// decodeReplacing: decodeLenient, and decoded bytes that are not UTF-8 are read as WHATWG reads them.
+	decodeReplacing
+)
+
+func parseSearch(raw string, mode decodeMode) ([]QueryParam, error) {
 	raw = strings.TrimPrefix(raw, "?")
 	var out []QueryParam
 	index := map[string]int{}
@@ -241,11 +264,11 @@ func parseSearch(raw string, lenient bool) ([]QueryParam, error) {
 			continue
 		}
 		k, v, _ := strings.Cut(seg, "=")
-		key, err := formDecode(k, lenient)
+		key, err := formDecode(k, mode)
 		if err != nil {
 			return nil, err
 		}
-		val, err := formDecode(v, lenient)
+		val, err := formDecode(v, mode)
 		if err != nil {
 			return nil, err
 		}
@@ -259,7 +282,7 @@ func parseSearch(raw string, lenient bool) ([]QueryParam, error) {
 	return objectKeyOrder(out), nil
 }
 
-func formDecode(s string, lenient bool) (string, error) {
+func formDecode(s string, mode decodeMode) (string, error) {
 	s = strings.ReplaceAll(s, "+", " ")
 	if !strings.Contains(s, "%") {
 		if !utf8.ValidString(s) {
@@ -274,7 +297,7 @@ func formDecode(s string, lenient bool) (string, error) {
 			continue
 		}
 		if i+2 >= len(s) || !isHex(s[i+1]) || !isHex(s[i+2]) {
-			if lenient {
+			if mode != decodeStrict {
 				b.WriteByte('%')
 				continue
 			}
@@ -286,9 +309,32 @@ func formDecode(s string, lenient bool) (string, error) {
 	}
 	out := b.String()
 	if !utf8.ValidString(out) {
+		if mode == decodeReplacing && asciiOnly(s) {
+			return DecodeUTF8WHATWG(out), nil
+		}
 		return "", fallback.New("v1-query-encoding")
 	}
 	return out, nil
+}
+
+// asciiOnly reports whether s holds no byte outside ASCII.
+func asciiOnly(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// DecodeUTF8WHATWG is the Encoding Standard's UTF-8 decoder (https://encoding.spec.whatwg.org/#utf-8-decoder)
+// in replacement mode, as URLSearchParams (and every WHATWG "UTF-8 decode") reads bytes: a byte that
+// cannot start a sequence, and each maximal prefix of a sequence that is cut short (by a byte outside the
+// range the next position allows, or by the end), is one U+FFFD; the byte that cut it short is read
+// again. Go's own decoders differ: utf8.DecodeRune yields one U+FFFD per byte of a truncated sequence,
+// strings.ToValidUTF8 one per run.
+func DecodeUTF8WHATWG(b string) string {
+	return b // red-first stub: replaced by the decoder in the next commit
 }
 
 func isHex(c byte) bool {
