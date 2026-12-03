@@ -270,6 +270,22 @@ type v1Issues struct {
 	// unserved is the first value the schema takes that this service does not serve (unservable): the
 	// parse's error when no issue was recorded.
 	unserved error
+	// routed is the first routing check's fallback the parse read past (route, with
+	// AnswerInputRouting): the parse's error, ahead of unserved, when no issue was recorded.
+	routed error
+}
+
+// route is a routing check's fallback fb: the error the parse returns at once (fail(fb)'s), or, with
+// AnswerInputRouting, nil after recording fb, so the parse reads every later key (the app writes the
+// schema's 400 before it routes). The first one is kept.
+func (c *v1Issues) route(fb error) error {
+	if !c.ports.AnswerInputRouting {
+		return fb
+	}
+	if c.routed == nil {
+		c.routed = fb
+	}
+	return nil
 }
 
 // add records key's issue text of kind, standing for fb; false (nothing recorded) when the kind's
@@ -384,10 +400,14 @@ func jsonStringASCII(s string) (string, bool) {
 }
 
 // fail is the error a parse that cannot answer returns: the first issue's fallback when one was
-// recorded (the reason the query had before), else err.
+// recorded (the reason the query had before), else a routing check's the parse read past (route: the
+// parse stopped there before), else err.
 func (c *v1Issues) fail(err error) (*V1Input, error) {
 	if c.first != nil {
 		return nil, c.first
+	}
+	if c.routed != nil {
+		return nil, c.routed
 	}
 	return nil, err
 }
@@ -407,6 +427,9 @@ func (c *v1Issues) answer() error {
 		if p != "" && !slices.Contains(ports, p) {
 			ports = append(ports, p)
 		}
+	}
+	if c.routed != nil {
+		ports = append(ports, V1PortInputRouting)
 	}
 	if len(ports) == 0 {
 		ports = nil // the first batch's kinds: no port counted, the answer as before

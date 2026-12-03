@@ -426,20 +426,29 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 			return iss.fail(fb)
 		}
 	}
+	// The routing checks below (and withTags' at the end) decide nothing the schema reads: the app's
+	// handler writes the schema's 400 before it routes, so with AnswerInputRouting a query with an
+	// issue reads on past them (iss.route).
 	if has("userId") && in.UserID == 0 {
 		// `userId=0` is not nullish, so no username is looked up for the feed, while getAllImages
-		// still resolves the username for the hydrate: not ported.
-		return iss.fail(fallback.New("v1-user-zero"))
+		// still resolves the username for the hydrate: not ported. A NaN userId reads as 0 here.
+		if fb := iss.route(fallback.New("v1-user-zero")); fb != nil {
+			return iss.fail(fb)
+		}
 	}
 	if has("imageId") && in.ImageID == 0 {
 		// `imageId=0` is falsy to runImageSearch (no legacy path) yet a present key to the feed query
 		// mapper, which refuses it (an empty page, a 400 beside a feed cursor): not ported, so it stays
-		// the shape's fallback with the switch on.
-		return iss.fail(fallback.New("v1-image-id"))
+		// the shape's fallback with the switch on. A NaN imageId reads as 0 here.
+		if fb := iss.route(fallback.New("v1-image-id")); fb != nil {
+			return iss.fail(fb)
+		}
 	}
 	if in.ModelID != 0 && in.ModelVersionID == 0 && !ports.ModelOnly {
 		// A modelId without a version takes the legacy Postgres path (served with ports.ModelOnly).
-		return iss.fail(fallback.New("v1-model-only"))
+		if fb := iss.route(fallback.New("v1-model-only")); fb != nil {
+			return iss.fail(fb)
+		}
 	}
 	if v, ok := vals["username"]; ok {
 		if fb := fallback.New("v1-input-username"); !usernameRE.MatchString(v) {
@@ -572,12 +581,17 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 	}
 	if withTags {
 		if !ports.WithTags {
-			return iss.fail(fallback.New("v1-with-tags"))
+			if fb := iss.route(fallback.New("v1-with-tags")); fb != nil {
+				return iss.fail(fb)
+			}
 		}
 		in.WithTags = true
 	}
 	if len(iss.issues) > 0 {
 		return nil, iss.answer()
+	}
+	if iss.routed != nil {
+		return nil, iss.routed
 	}
 	if iss.unserved != nil {
 		return nil, iss.unserved
