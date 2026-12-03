@@ -69,7 +69,7 @@ describe('getLandingHot', () => {
     expect(pg.map((m) => m.id)).toEqual([1]);
   });
 
-  it('keeps one domain\'s row out of another domain at the same level', async () => {
+  it("keeps one domain's row out of another domain at the same level", async () => {
     const hydrate = fakeHydrate([
       { id: 1, nsfwLevel: PG, domain: 'green' },
       { id: 2, nsfwLevel: PG, domain: 'blue' },
