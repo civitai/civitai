@@ -36,6 +36,10 @@ const detail = (cover: {
   needsReview: string | null;
   tosViolation: boolean;
   nsfwLevel?: number;
+  blockedFor?: string | null;
+  minor?: boolean;
+  acceptableMinor?: boolean;
+  poi?: boolean;
 }) => ({
   id: 1,
   userId: OWNER,
@@ -46,7 +50,18 @@ const detail = (cover: {
   ingestion: 'Scanned',
   takenDownAt: null,
   heroImage: null,
-  image: { id: 10, url: 'cover', ingestion: 'Scanned', nsfwLevel: 1, ...cover },
+  imageId: 10,
+  image: {
+    id: 10,
+    url: 'cover',
+    ingestion: 'Scanned',
+    nsfwLevel: 1,
+    blockedFor: null,
+    minor: false,
+    acceptableMinor: false,
+    poi: false,
+    ...cover,
+  },
 });
 const asViewer = (id: number, isModerator = false) =>
   getCrucibleByIdHandler({
@@ -77,6 +92,8 @@ describe('getCrucibleByIdHandler and the cover review fields', () => {
     const other = await asViewer(9);
     expect(other?.image).toMatchObject({ id: 10, url: 'cover' });
     expect(other?.image).not.toHaveProperty('needsReview');
+    for (const flag of ['blockedFor', 'minor', 'acceptableMinor', 'poi'])
+      expect(other?.image).not.toHaveProperty(flag);
   });
 
   it('hides a crucible whose cover is unrated from everyone but its owner and moderators', async () => {
@@ -125,5 +142,33 @@ describe('getCrucibleByIdHandler and the cover review fields', () => {
     const other = await asViewer(9);
     expect(other?.heroImage).toMatchObject({ id: 11, url: 'hero' });
     expect(other?.heroImage).not.toHaveProperty('needsReview');
+  });
+});
+
+describe('getCrucibleByIdHandler and a cover the list surfaces would not show', () => {
+  const clean = { needsReview: null, tosViolation: false };
+  it.each([
+    ['minor-flagged at R', { minor: true, nsfwLevel: 4 }],
+    ['poi', { poi: true }],
+    ['a block reason', { blockedFor: 'reason' }],
+    ['acceptable-minor', { acceptableMinor: true }],
+  ])(
+    'serves the crucible without a cover that is %s, except to its owner and moderators',
+    async (_, flag) => {
+      h.detail = detail({ ...clean, ...flag });
+      const other = await asViewer(9);
+      expect(other?.id).toBe(1);
+      expect(other?.image).toBeNull();
+      expect(other?.imageId).toBeNull();
+      h.detail = detail({ ...clean, ...flag });
+      expect((await asViewer(OWNER))?.image).toMatchObject({ id: 10 });
+      h.detail = detail({ ...clean, ...flag });
+      expect((await asViewer(9, true))?.image).toMatchObject({ id: 10 });
+    }
+  );
+
+  it('serves a minor-flagged cover at PG, as the image feed does (control)', async () => {
+    h.detail = detail({ ...clean, minor: true });
+    expect((await asViewer(9))?.image).toMatchObject({ id: 10, url: 'cover' });
   });
 });

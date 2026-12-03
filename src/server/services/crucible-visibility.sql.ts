@@ -1,6 +1,11 @@
 import { Prisma } from '@prisma/client';
 import { NsfwLevel } from '~/server/common/enums';
-import { coverCoreSql, coverCoreWhere, hasBlockMarkerSql } from '~/server/common/image-visibility';
+import {
+  coverCoreSql,
+  coverCoreWhere,
+  hasBlockMarkerSql,
+  isCoverCore,
+} from '~/server/common/image-visibility';
 import {
   CrucibleIngestionStatus,
   CrucibleStatus,
@@ -30,6 +35,14 @@ export const crucibleCoverListedWhere = {
     { poi: false },
   ],
 } satisfies Prisma.ImageWhereInput;
+
+/** `crucibleCoverListedWhere` over a cover already read. */
+export const isCrucibleCoverListed = (
+  image: Parameters<typeof isCoverCore>[0] & { poi: boolean }
+) =>
+  image.ingestion === ImageIngestionStatus.Scanned &&
+  isCoverCore(image, 'minorContent') &&
+  !image.poi;
 
 /**
  * Which crucibles the semantic search index keeps: the scans every list surface requires, a cover

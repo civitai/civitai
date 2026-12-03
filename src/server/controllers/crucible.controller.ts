@@ -29,6 +29,7 @@ import type {
   ToggleCrucibleFollowInput,
 } from '~/server/schema/crucible.schema';
 import { crucibleListSelect } from '~/server/selectors/crucible.selector';
+import { isCrucibleCoverListed } from '~/server/services/crucible-visibility.sql';
 import {
   assertCanJudgeCrucible,
   getCrucibleCreateEligibility,
@@ -105,7 +106,14 @@ export const getInfiniteCruciblesHandler = async ({
 
 /** The images' review fields decide visibility on the server; they never reach the client. */
 const withoutCoverReview = <
-  I extends { needsReview?: unknown; tosViolation?: unknown },
+  I extends {
+    needsReview?: unknown;
+    tosViolation?: unknown;
+    blockedFor?: unknown;
+    minor?: unknown;
+    acceptableMinor?: unknown;
+    poi?: unknown;
+  },
   H extends { needsReview?: unknown },
   T extends { image: I | null; heroImage?: H | null }
 >(
@@ -116,7 +124,15 @@ const withoutCoverReview = <
     ? (({ needsReview: _review, ...hero }) => hero)(crucible.heroImage)
     : crucible.heroImage;
   if (!crucible.image) return { ...crucible, heroImage } as T & { image: null };
-  const { needsReview: _review, tosViolation: _tos, ...image } = crucible.image;
+  const {
+    needsReview: _review,
+    tosViolation: _tos,
+    blockedFor: _blocked,
+    minor: _minor,
+    acceptableMinor: _acceptable,
+    poi: _poi,
+    ...image
+  } = crucible.image;
   return { ...crucible, image, heroImage };
 };
 
@@ -165,7 +181,16 @@ const crucibleForViewer = async ({
       crucible.heroImage.nsfwLevel === 0 ||
       crucible.heroImage.needsReview != null) &&
     !canPreview;
-  const served = crucible && withheldHero ? { ...crucible, heroImage: null } : crucible;
+  // A cover the list surfaces would not show is withheld too; the crucible itself still shows.
+  const withheldCover = !!crucible?.image && !isCrucibleCoverListed(crucible.image) && !canPreview;
+  const served =
+    crucible && (withheldHero || withheldCover)
+      ? {
+          ...crucible,
+          ...(withheldHero ? { heroImage: null } : {}),
+          ...(withheldCover ? { image: null, imageId: null } : {}),
+        }
+      : crucible;
   if (served && ctx.features?.isGreen && served.textNsfw && !canPreview)
     return { ...served, name: 'Crucible', description: null };
   return served;
