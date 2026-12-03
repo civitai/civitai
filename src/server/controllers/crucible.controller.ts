@@ -139,7 +139,7 @@ const crucibleForViewer = async ({
     asOwner: isSessionOrFullUserKey(ctx),
     blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
   });
-  const viewer = { viewerId: ctx.user?.id, isModerator: !!ctx.user?.isModerator };
+  const viewer = { viewerId: ctx.user?.id, isModerator: actsAsModerator(ctx) };
   if (crucible && isCrucibleTakenDownForViewer(crucible, viewer)) {
     // Its owner sees why it was removed, not what was removed.
     if (crucible.userId !== viewer.viewerId) return null;
@@ -156,7 +156,7 @@ const crucibleForViewer = async ({
   if (crucible?.hiddenByScan) return null;
   // On green a non-SFW crucible is returned so the page can point to the mature site; its adult
   // text stays off green.
-  const canPreview = !!ctx.user?.isModerator || crucible?.userId === ctx.user?.id;
+  const canPreview = actsAsModerator(ctx) || crucible?.userId === ctx.user?.id;
   // A background image that hasn't passed its scan, has no rating or is held for review falls back
   // to the cover for everyone else.
   const withheldHero =

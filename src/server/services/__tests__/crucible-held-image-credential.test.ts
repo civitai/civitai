@@ -46,7 +46,7 @@ const image = (id: number, needsReview: string | null) => ({
   tosViolation: false,
 });
 
-const crucible = (heroReview: string | null) => ({
+const crucible = (heroReview: string | null, over: Record<string, unknown> = {}) => ({
   id: CRUCIBLE_ID,
   userId: HOST_ID,
   name: 'Crucible',
@@ -64,6 +64,7 @@ const crucible = (heroReview: string | null) => ({
   allowedResources: [],
   allowedBaseModels: [],
   minViewSeconds: null,
+  ...over,
 });
 
 const heroFor = async (id: number, isModerator: boolean, appToken: boolean) =>
@@ -97,6 +98,23 @@ describe("a crucible's held background image", () => {
     dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible('csam'));
     expect(await heroFor(MODERATOR_ID, true, false)).toBe(11);
     expect(await heroFor(MODERATOR_ID, true, true)).toBeNull();
+  });
+
+  it('is previewed by a moderator on a session, not on an app token, before its scan', async () => {
+    const unscanned = { ...image(11, null), ingestion: 'Pending' };
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible(null, { heroImage: unscanned }));
+    expect(await heroFor(MODERATOR_ID, true, false)).toBe(11);
+    expect(await heroFor(MODERATOR_ID, true, true)).toBeNull();
+  });
+
+  it('is read whole by a moderator on a session, not on an app token, once taken down', async () => {
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue(
+      crucible(null, { takenDownAt: new Date(), takenDownReason: 'tos' })
+    );
+    const read = (appToken: boolean) =>
+      caller(MODERATOR_ID, true, appToken).getById({ id: CRUCIBLE_ID });
+    expect((await read(false))?.id).toBe(CRUCIBLE_ID);
+    expect(await read(true)).toBeNull();
   });
 
   it('is served to anyone once nothing holds it (control)', async () => {
