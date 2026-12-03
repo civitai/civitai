@@ -1,6 +1,7 @@
 import { Button } from '@mantine/core';
 import { useLocalStorage } from '@mantine/hooks';
 import { IconGift } from '@tabler/icons-react';
+import { useEffect } from 'react';
 import { useTreeFarmMine } from './tree-farm.data';
 
 /**
@@ -16,6 +17,9 @@ export function TreeFarmHangHint() {
   });
   const hasHung = mine.ornaments.some((o) => o.hungToday);
   const hasHangable = mine.ornaments.some((o) => !o.hungToday);
+  useEffect(() => {
+    if (hasHung) setDismissed(true);
+  }, [hasHung, setDismissed]);
   if (dismissed || hasHung || !hasHangable) return null;
   return (
     <div className="flex items-center gap-3 rounded-2xl border border-yellow-400/50 bg-yellow-400/10 px-4 py-3">
