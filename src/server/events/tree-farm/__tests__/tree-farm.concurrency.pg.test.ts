@@ -176,22 +176,39 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
   const reasons = (outcomes: PromiseSettledResult<unknown>[]) =>
     outcomes.flatMap((o) => (o.status === 'rejected' ? [(o.reason as Error).message] : []));
   const count = async (q: string) => Number((await sql.query(q)).rows[0].n);
+  const hung: { placementId: number; ornaments: number; full: boolean; shipsAt: Date | null }[] =
+    [];
   const hang = (placerId: number, imageId: number) =>
     placeOrnament({
       placerId,
       imageId,
       data: { ...pose, cosmeticId: ORNAMENT },
       hasTrack: false,
+      onHung: ({ row, ornaments, full, shipsAt }) =>
+        void hung.push({ placementId: row.id, ornaments, full, shipsAt }),
     });
 
   it(`takes exactly one when ${PLAYERS} players race for the last slot`, async () => {
     const imageId = await treeWith(0, TREE_CAPACITY - 1);
 
+    hung.length = 0;
     const outcomes = await Promise.allSettled(
       Array.from({ length: PLAYERS }, (_, i) => hang(i + 1, imageId))
     );
 
     expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
+    // The live push: once, for the committed hang only, filling the tree with its ship time.
+    const winner = outcomes.find((o) => o.status === 'fulfilled') as PromiseFulfilledResult<{
+      placementId: number;
+    }>;
+    expect(hung).toEqual([
+      {
+        placementId: winner.value.placementId,
+        ornaments: TREE_CAPACITY,
+        full: true,
+        shipsAt: expect.any(Date),
+      },
+    ]);
     // Refused by the rule, not by a lock timeout or a pool error that would also leave one winner.
     expect(reasons(outcomes)).toEqual(
       Array(PLAYERS - 1).fill(expect.stringMatching(/This tree is full|loading onto the truck/))

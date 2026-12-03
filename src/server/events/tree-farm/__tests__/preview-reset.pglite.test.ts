@@ -15,6 +15,9 @@ import {
   TREE_FARM_2026_STARTS_AT as START,
 } from '~/shared/constants/treefarm2026.constants';
 
+// The reset busts the line, which tells viewers over signals; answer that request here.
+vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 200 })));
+
 /**
  * The reset before launch, on a real Postgres: what it selects, what it keeps, and the read-back
  * guard. The ornament takedown is the real write. Unpublish and uncollect are the app's services

@@ -241,6 +241,31 @@ export function dropPlacementFromBundle(
 }
 
 /**
+ * One cached combined response with a placement that arrived live added and counted — or `undefined`
+ * when this entry does not cover its image or already holds it, so the write is skipped, as in
+ * `dropPlacementFromBundle`.
+ */
+export function addPlacementToBundle(
+  bundle: StickerPlacementBundle | undefined,
+  imageIds: unknown,
+  placement: PlacedSticker
+) {
+  if (!bundle || !Array.isArray(imageIds) || !imageIds.includes(placement.imageId))
+    return undefined;
+  if (bundle.placements.some((p) => p.id === placement.id)) return undefined;
+  return {
+    placements: [...bundle.placements, placement],
+    counts: incrementPlacementCount(bundle.counts, placement.imageId),
+  };
+}
+
+/** One on the count for that image. */
+export const incrementPlacementCount = (counts: Record<number, number>, imageId: number) => ({
+  ...counts,
+  [imageId]: (counts[imageId] ?? 0) + 1,
+});
+
+/**
  * Drops one placement out of whatever is already cached, without refetching.
  *
  * `utils.placement.invalidate()` is the obvious call and the wrong one on a
