@@ -79,31 +79,42 @@ const refKey = (userId: number, blobId: string) =>
 const secondsLeft = (createdAt: number) =>
   Math.max(1, Math.ceil((createdAt + WATERMARK_CHECK_TTL_MS - Date.now()) / 1000));
 
+const claimDailyBucket = (keyName: string, limit: number, user: SessionUser, req: NextApiRequest) =>
+  claimRateLimitAttempt({
+    rules: [{ limit, period: 24 * 60 * 60 }],
+    keyName,
+    scope: 'isThisAi.checkWatermark',
+    user,
+    req,
+  });
+
 /**
- * Counts one daily check before anything is submitted. Never refund it: a failed submit still
- * costs the system account. The scope is fail-closed, so an unreadable store refuses.
+ * Counts one daily check, against the user's cap and the site's, before anything is submitted.
+ * Never refunded once both admit: a failed submit still costs the system account. The scope is
+ * fail-closed, so an unreadable store refuses.
  */
 async function claimDailyCheck(userId: number, req: NextApiRequest) {
-  // The user's own cap first, so a user at it cannot use up the site's.
-  const buckets = [
-    // Only the id, so moderators are counted too.
-    { keyName: 'isThisAi:daily-check', limit: WATERMARK_CHECK_DAILY_LIMIT, user: { id: userId } },
-    {
-      keyName: 'isThisAi:global',
-      limit: WATERMARK_CHECK_GLOBAL_DAILY_LIMIT,
-      user: GLOBAL_BUCKET_USER,
-    },
-  ];
-  for (const { keyName, limit, user } of buckets) {
-    const record = await claimRateLimitAttempt({
-      rules: [{ limit, period: 24 * 60 * 60 }],
-      keyName,
-      scope: 'isThisAi.checkWatermark',
-      user: user as SessionUser,
-      req,
-    });
-    await record();
+  // The user's own cap first, so a user at it cannot use up the site's. Only the id, so
+  // moderators are counted too.
+  const user = await claimDailyBucket(
+    'isThisAi:daily-check',
+    WATERMARK_CHECK_DAILY_LIMIT,
+    { id: userId } as SessionUser,
+    req
+  );
+  try {
+    await claimDailyBucket(
+      'isThisAi:global',
+      WATERMARK_CHECK_GLOBAL_DAILY_LIMIT,
+      GLOBAL_BUCKET_USER,
+      req
+    );
+  } catch (error) {
+    // Nothing ran, so the site's refusal does not cost the user a check.
+    await user.refund();
+    throw error;
   }
+  await user();
 }
 
 /** Registers a check of an uploaded blob and returns at once; the client polls its status. */
@@ -237,14 +248,24 @@ async function submitCheck(record: CheckRecord, checkId: string) {
 
 type DetectionOutput = { detected?: boolean };
 
+const PERMANENT_READ_ERRORS = new Set<TRPCError['code']>([
+  'BAD_REQUEST',
+  'UNAUTHORIZED',
+  'FORBIDDEN',
+  'NOT_FOUND',
+]);
+
 async function readResult(workflowId: string): Promise<Terminal | { status: 'pending' }> {
-  // A failed read is asked again on the next poll. Its error describes the system account, so it
-  // never reaches the caller.
-  const workflow = await getWorkflow({
-    client: internalOrchestratorClient,
-    path: { workflowId },
-  }).catch(() => null);
-  if (!workflow) return { status: 'pending' };
+  // Its error describes the system account, so it never reaches the caller. A read the
+  // orchestrator refuses ends the check; any other failure is asked again on the next poll.
+  let workflow;
+  try {
+    workflow = await getWorkflow({ client: internalOrchestratorClient, path: { workflowId } });
+  } catch (error) {
+    return error instanceof TRPCError && PERMANENT_READ_ERRORS.has(error.code)
+      ? { status: 'unavailable' }
+      : { status: 'pending' };
+  }
   switch (workflow.status) {
     case 'succeeded': {
       const output = (workflow.steps?.[0] as { output?: DetectionOutput } | undefined)?.output;

@@ -365,6 +365,13 @@ describe('the submit', () => {
     expect(submitted).toHaveLength(1);
   });
 
+  it('ends a check whose workflow the orchestrator will not read', async () => {
+    const check = await poll('jpg');
+    await check.status();
+    workflow.readStatus = 404;
+    expect(await check.status()).toEqual({ status: 'cannot_check' });
+  });
+
   it('submits again on the next poll when the queue is busy', async () => {
     routes.submitStatus = 429;
     const check = await poll('jpg');
@@ -378,7 +385,7 @@ describe('the submit', () => {
   it("keeps a failed read's error from the caller and asks again", async () => {
     const check = await poll('jpg');
     await check.status();
-    workflow.readStatus = 403;
+    workflow.readStatus = 503;
     expect(await check.status()).toEqual({ status: 'pending' });
     workflow.readStatus = undefined;
     workflow.status = 'succeeded';
@@ -409,8 +416,15 @@ describe('the daily cap', () => {
       key.includes('isThisAi:global')
         ? recent(WATERMARK_CHECK_GLOBAL_DAILY_LIMIT)
         : recent(1)) as never);
+    const userClaims = () =>
+      redisMock.redis.eval.mock.calls.filter(([, opts]) =>
+        String((opts as { keys?: string[] })?.keys?.[0]).includes('daily-check')
+      ).length;
+    const before = userClaims();
     expect(await (await poll('jpg')).status()).toEqual({ status: 'quota' });
     expect(submitted).toHaveLength(0);
+    // The user's slot is claimed, then given back: the site's refusal costs the user nothing.
+    expect(userClaims()).toBe(before + 2);
   });
 
   it('submits the last check under the cap (control)', async () => {
