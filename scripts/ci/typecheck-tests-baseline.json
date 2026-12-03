@@ -646,8 +646,6 @@
     "src/shared/form-graph/generation/__tests__/custom-aspect-ratio.test.ts": 1,
     "src/shared/form-graph/generation/__tests__/flux3-mature-source.test.ts": 1,
     "src/shared/form-graph/generation/__tests__/flux3-video-max.test.ts": 2,
-    "src/shared/form-graph/generation/__tests__/moss-image-turbo-lora.test.ts": 10,
-    "src/shared/form-graph/generation/__tests__/turbo-lora-to-add.test.ts": 1,
     "src/shared/form-graph/generation/__tests__/version-gate.test.ts": 3,
     "src/shared/generation/__tests__/preset-sizes.test.ts": 2,
     "src/shared/hidden-preferences/__tests__/compact.test.ts": 2,

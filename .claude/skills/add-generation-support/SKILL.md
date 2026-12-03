@@ -225,7 +225,7 @@ pnpm exec tsx scripts/catalogue/render-explicit-catalogue.ts
 pnpm run prettier:write
 ```
 
-A new generation row takes its ecosystem's default checkpoint from `ecosystemSettings` on its first render; after that, `data.ts` keeps the row's `defaultVersionId` and `defaultFor` as written. If the script fails partway, restore `data.ts` and `workflow-base-models.ts` before running it again.
+A re-render keeps a generation row's `defaultFor`, and its `defaultVersionId` where the base model shares its ecosystem. A base model alone in its ecosystem always takes the ecosystem's default from `ecosystemSettings`, so change that default in the constants, not in `data.ts`. A new row takes the ecosystem's default only if it is the ecosystem's first base model; otherwise it has none until you set one in `data.ts`. If the script fails partway, restore `data.ts` and `workflow-base-models.ts` before running it again.
 
 ### 7. Typecheck
 

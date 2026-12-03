@@ -1,11 +1,12 @@
 # Catalogue integration plan
 
-> 2026-10-22, updated 2026-11-04. How the explicit catalogue in
+> 2026-10-22, updated 2026-12-02. How the explicit catalogue in
 > `packages/civitai-shared/src/catalogue/explicit/` (tables and readers in `model.ts`, rows in
 > `data.ts`, parity pinned by `packages/civitai-shared/src/__tests__/basemodel2.test.ts` and the app-side
 > `src/shared/utils/__tests__/catalogue-*-parity.test.ts`) replaces what the site does today. The
-> design is `docs/basemodel-catalogue-design.md`. Nothing is wired into the site; the replacement
-> functions are staged (step 6).
+> design is `docs/basemodel-catalogue-design.md`. The generator reads the catalogue (steps 1–3, 5, 7
+> and 9 are built on `feat/weights-lineage-mockup`, unreleased); everything outside the generator
+> still reads `basemodel.constants.ts` until the step 6 cutover.
 >
 > **End state:** the catalogue is the source of truth and `basemodel.constants.ts` is deleted, with
 > every caller on the catalogue (closing condition). Until then the catalogue is a placeholder in
@@ -42,12 +43,10 @@ Several PRs, not one release:
         alone still reads as kind turbo until the cleanup PR; item 4's run is the one that must
         come before that PR. First applied to prod on 2026-11-06, covering 128 versions with the
         block kept.
-      - The search index needs nothing. `versions.accelerator` goes out ahead of the release, in
-        its own PR to main (branch `feat/search-index-accelerator`). That PR's indexer reads a
-        turbo block as `turbo`, so documents written before the release are already right.
-        Once it deploys: apply the filterable attribute with
-        `apply-models-index-filterable-attributes` (dry run first), which can take hours. Then
-        queue the models with `queue-accelerator-models-reindex` (102 on 2026-11-06).
+      - The search index needs nothing. `versions.accelerator` is already on main, with its
+        filterable attribute (on the models index by 2026-12-02) and its reindex endpoint
+        (`queue-accelerator-models-reindex`, 102 models on 2026-11-06); its indexer reads a turbo
+        block as `turbo`, so documents written before the release are already right.
    2. **Just after it ships:**
       - Apply the settings backfill again, to catch what the previous release saved during
         the rollout.
@@ -172,7 +171,7 @@ attribute and the queue endpoint (see the release checklist). The picker's move 
 
 **Built (2026-11-06)**, decided with Briant:
 
-- **One option, on the graphs that mount the accelerator block (Anima, MOSS Image), wherever the
+- **One option, on the graphs that mount the accelerator block (Anima, MOSS Image, Fibo 2.0), wherever the
   checkpoint's base model has an accelerator row.** A new row on another base model also needs
   its graph to mount the block. It is named by the
   kind where there is one ("Turbo"), and called "Accelerator" with a kind choice where there are
@@ -262,8 +261,9 @@ by `tablesFromConstants` (`from-constants.ts`) through
 `pnpm exec tsx scripts/catalogue/render-explicit-catalogue.ts` (not `pnpm run tsscript`, which
 fails on Windows), which also writes `workflow-base-models.ts`. Re-run it after every merge of
 main that touches the constants, the trainers or the graphs. A re-render keeps each generation
-row's `defaultVersionId` and `defaultFor` as `data.ts` declares them, matched by base model key;
-everything else is regenerated. Base models the constants lack (the Turbo targets and few-step
+row's `defaultFor`, and its `defaultVersionId` where the base model shares its ecosystem, as
+`data.ts` declares them, matched by base model key; a base model alone in its ecosystem always takes
+the constants' default, and everything else is regenerated. Base models the constants lack (the Turbo targets and few-step
 builds) and every surface get their ids in order on each render, so they move when main adds a
 base model. Nothing may store those ids until `data.ts` is the source (step 8).
 
@@ -326,6 +326,7 @@ Decided 2026-11-04:
 - **A licence is optional.** A base model can have none: today only the catch-alls (ODOR, Other, and the Upscaler for upscale models) do.
 - **Selling generation means Civitai holds an agreement.** Every base model the generator offers is covered by one, whatever its public licence says about hosting, revenue caps or commercial use; the catalogue does not track the agreements themselves. It records an agreement only where the product shows it (MiniMax H3's notice).
 - **Attribution is set per base model, not on the licence.** The string a base model must show ("Built on NVIDIA Cosmos" for Anima, "Powered by PurpleSmartAI, INC" for Pony V7) depends on that model's lineage or agreement, not on the licence text another model could share. It moves to the base model's settings, beside Civitai's own agreements, and the licence keeps name, link, notice and its restriction flags. Not built yet: `LicenceRow` still carries `poweredBy` and `attribution`, and `baseModelSettingsSchema` has no key for either.
+
 **The mature restriction is set per base model, not on the licence.** Main replaced the licence's `disableMature`, `nsfwRestrictedBaseModels` and the `RestrictedBaseModels` table with one list on the base model record, `matureRestricted?: ('generation' | 'models' | 'images')[]`, read through `isMatureRestricted(baseModel, surface)`. The catalogue's `base_model` row carries it, rendered from the record; nothing reads it from the catalogue yet, so `isMatureRestricted` gets a reader in `base-models.ts` when its callers move. `capsGenerationOutput` caps a submit on its selected `baseModel`; the ecosystem rule ("every base in it restricts") stays only for callers that send an ecosystem key (App Blocks).
 
 **Database tables that copy base model facts.** Two tables hold base model lists today, kept
@@ -346,9 +347,10 @@ export that has no counterpart (`getBaseModelGroup`, `getBaseModelsByGroup`) mov
 answers its question, usually a surface or the base model itself. `training.ts` holds the
 training AIR lookups; the trainer's parameters join it when the trainer moves.
 `packages/civitai-shared/src/__tests__/basemodel2.test.ts` holds each function to the export it
-replaces for every base model. Written: `resolveBaseModel`, `getDefaultBaseModel` and the
-workflow availability (step 7). Not written yet: the rest of the routing group (the graph arms,
-handlers and gate rules). A grouped picker entry names each member as its ecosystem did ("LTX
+replaces for every base model. Written: `resolveBaseModel`, `getDefaultBaseModel`, the
+workflow availability and the generator's routing (graph arms, handlers, gate rules: steps 7 and 9).
+The routing group's other exports (`getBaseModelGroup`, `getBaseModelsByGroup` and the app-side
+callers listed below) are not moved yet. A grouped picker entry names each member as its ecosystem did ("LTX
 Video 2" for LTXV2), which the generation row keeps as `label` (`getGeneratorLabel`); the base
 model's own `name` stays as the select lists show it today.
 
@@ -394,10 +396,10 @@ be fixed in today's constants first:
 
 - **`base_model.key`** replaces the ecosystem key the graphs and orchestrator handlers branch on;
   display names and ids are not branched on. Once the handlers branch on a key that is data, a
-  fallback for an unknown key is reachable, so the commit that moves them makes these throw, as
-  `stable-diffusion.handler.ts` already does: `z-image.handler.ts` (`?? 'turbo'`),
-  `flux2-klein.handler.ts` (`?? '9b'`), `flux2-klein.graph.ts` (`ecosystemToMode[…] ?? '9b'`) and
-  `zimage.graph.ts`'s `modeOf` (`default: 'turbo'`).
+  fallback for an unknown key is reachable. Not done in the step 7/9 pass: `z-image.handler.ts`
+  (`?? 'turbo'`), `flux2-klein.handler.ts` and `flux2-klein.graph.ts` (`?? '9b'`), and
+  `zimage.graph.ts`'s `modeOf` still fall back on an unknown base model; they are to throw, as
+  `stable-diffusion.handler.ts` does.
 - **`getBaseModelGroup` has callers a grep for its name misses:** two wrappers in
   `generation.constants.ts` call it. `getBaseModelSetType` is called by the bid button,
   `ResourceSelectCard`, `blocks.router.ts`, and the App Block checkpoint and workflow services.
@@ -539,9 +541,8 @@ place of `ecosystem`. Old params and `Image.meta` hold an ecosystem key in `ecos
 otherwise `ecosystem`, then `baseModel`, goes through `resolveBaseModel`: a surface key is the
 surface's default base model (even where an older base model shares the key, `LTXV`), then a
 base model key, then a base model's `legacyEcosystemKey`, then the AIR of exactly one base model. Every ecosystem key in the
-constants that has a base model resolves to one on its own family's surface, except the four
-`Flux2Klein_*` keys, whose base models share the AIR `flux2`: those params always carry a model,
-which decides. (`Haiper` and `Lightricks` have no base model and resolve to nothing.)
+constants that has a base model resolves to one on its own family's surface; the split families'
+keys, `Flux2Klein_*` included, resolve through `legacyEcosystemKey`. (`Haiper` and `Lightricks` have no base model and resolve to nothing.)
 An old value cannot be
 told from a new one (`Anima` was the ecosystem and is now the base model), and need not be: both
 land on the same surface, and the selected model decides the base model wherever there is one.
@@ -562,7 +563,7 @@ base model ids instead of ecosystem ids, in code beside the graphs. Base models 
 workflow through their ecosystem today (SDXL Lightning and Hyper under SDXL) are listed
 explicitly, and the `aliases` entries fold into the lists. The Wan `workflowGroups` override,
 which shows T2V and I2V on every Wan base model, folds in too: every Wan base model is listed
-under both, since the graph picks the T2V or I2V backend from the mode. Staged as `workflow-base-models.ts` (written by the
+under both, since the graph picks the T2V or I2V backend from the mode. Held in `workflow-base-models.ts` (written by the
 renderer) and `workflow-availability.ts` in `src/shared/generation/config/`; a parity test holds
 them to today's functions for every base model that generates (a base model switched off, such as
 Ideogram 4.0, offers no workflow, where today its ecosystem's list still offers it), and checks that every base model that generates offers a workflow and
@@ -618,17 +619,19 @@ stable.
   `ecosystem-seo.service.ts`, which lists base models by ecosystem id) move to surfaces, keeping
   their public slugs (`slug`, else the key lower-cased). The `ZImageTurbo` entry, whose surface is
   `ZImage`, keeps `/ecosystems/z-image`.
-- **Saved browser state** is mapped once by the function above: `workflow-preferences.store`,
+- **Saved browser state.** The form's `ecosystem@<output>` selection is copied once to
+  `baseModel@<output>` (`migrateSelectionStorage`), and the old key is kept for a rollback; the recent
+  list (`recent-surfaces.store.ts`) keeps its stored name and reads the older
+  `generation-recent-ecosystems` key once. The workflow and group
+  preference stores are deleted. Still to map when the old checkpoint key is retired:
   `workflow-history.store` and the old `generation-graph.ecosystem.<key>` checkpoint key.
-  `ecosystem-group-preferences.store` is deleted. (The form's `ecosystem@<output>` selection is
-  mapped in phase 1.)
 - **Old values elsewhere:** the lineage passthrough that returns old params unchanged runs them
   through the function, and the queue filter matches orchestrator workflow tags by old ecosystem
   keys as well as new base model keys, since old tags are permanent.
 - **Readers to reassign:** `QueueItem` and `MetadataExtractionPanel` stop writing
   `params.ecosystem` and send only the model; the hard-coded `PolyGen` replays and the
   `ecosystem_*` correction reasons feeding the substitution metric move to `baseModel`. (The reset
-  exclude lists name `baseModel` since phase 1.)
+  exclude lists name `baseModel` since step 7.)
 - The `imageGen` input's `ecosystem` is each handler's engine name and stays as it is.
 
 ### 8. The catalogue moves to Postgres

@@ -151,8 +151,8 @@ const fitBlock = [...new Set(t.fit.map((f) => f.fromBaseModelId))]
 const file = `/**
  * The catalogue's rows (shape and rules in model.ts). Written from basemodel.constants.ts by
  * scripts/catalogue/render-explicit-catalogue.ts, through from-constants.ts in this folder; do
- * not edit by hand while the constants exist, except a generation row's defaultVersionId and
- * defaultFor, which a re-render keeps.
+ * not edit by hand while the constants exist, except a generation row's defaultFor, and its
+ * defaultVersionId where the base model shares its ecosystem: a re-render keeps those.
  * packages/civitai-shared/src/__tests__/basemodel2.test.ts checks it answers what the constants
  * answer.
  *

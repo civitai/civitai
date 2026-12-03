@@ -108,7 +108,7 @@ pnpm exec tsx scripts/catalogue/render-explicit-catalogue.ts
 pnpm run prettier:write
 ```
 
-This rewrites `data.ts` and `src/shared/generation/config/workflow-base-models.ts`. Don't edit either by hand, except a generation row's `defaultVersionId` and `defaultFor`, which a re-render keeps. If the script fails partway, restore both files (`git checkout -- <file>`) before running it again: it reads them, and a half-written pair refers to ids the other lacks.
+This rewrites `data.ts` and `src/shared/generation/config/workflow-base-models.ts`. Don't edit either by hand, except a generation row's `defaultFor`, and its `defaultVersionId` where the base model shares its ecosystem: a re-render keeps those. A base model alone in its ecosystem always takes the ecosystem's default from `ecosystemSettings`. If the script fails partway, restore both files (`git checkout -- <file>`) before running it again: it reads them, and a half-written pair refers to ids the other lacks.
 
 ### 6. Typecheck and parity
 

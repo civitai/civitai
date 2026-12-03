@@ -76,7 +76,6 @@ const qwen1 = defineGraph<FamilyExt>()
       defaultModelId: isEdit ? qwenVersionIds.img2img_v2511 : qwenVersionIds.txt2img_v2512,
     });
   })
-  // Hardcoded 'Qwen' base model, and no compatibility filter.
   .field('resources', ({ _ext }) =>
     resourcesDef({ baseModel: 'Qwen', limit: _ext.limits.maxResources, filterIncompatible: false })
   )

@@ -67,8 +67,9 @@ const mediaTypesToday = (b: {
 
 /**
  * Default checkpoints are declared on each generation row of data.ts and kept as written, as is
- * `defaultFor`. A base model data.ts lacks takes its ecosystem's default from the constants when
- * it is that ecosystem's first base model.
+ * `defaultFor`, except that a base model alone in its ecosystem always takes the constants'
+ * default. A base model data.ts lacks takes its ecosystem's default when it is that ecosystem's
+ * first base model.
  */
 function defaultVersionToday(
   baseModelId: number,
@@ -79,7 +80,7 @@ function defaultVersionToday(
   const today =
     ecosystemSettings.find((e) => e.ecosystemId === ecosystemId)?.defaults?.model?.id ?? null;
   const members = baseModelRecords.filter((b) => b.ecosystemId === ecosystemId);
-  // A base model alone in its ecosystem takes today's default, so a change to it in the constants
+  // A base model alone in its ecosystem takes the constants' default, so a change to it there
   // is never masked by the default carried over from the written file.
   if (members.length === 1 && members[0]!.id === baseModelId) return today;
   if (declared.has(key)) return declared.get(key)!.defaultVersionId;
@@ -388,7 +389,7 @@ export function tablesFromConstants(
     builds.push({ id: row.id, sourceId: source.id });
   }
 
-  // Each entry opens on the base model in its default ecosystem holding today's default checkpoint,
+  // Each entry opens on the base model in its default ecosystem holding the constants' default checkpoint,
   // else on the first that names one, else on the ecosystem's first base model.
   const openingBaseModel = (ecosystemId: number) => {
     const ids = baseModelRecords.filter((b) => b.ecosystemId === ecosystemId).map((b) => b.id);

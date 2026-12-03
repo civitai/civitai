@@ -1,9 +1,10 @@
 # The generator catalogue: design decisions
 
 > Current state, 2026-10-28. Supersedes this file's earlier nine-section design (ecosystem,
-> lineage, groups), which reviews and three mock-ups replaced. Nothing here is wired into the
-> site. The mock-up is `packages/civitai-shared/src/catalogue/explicit/`; its replacement
-> functions are staged in `packages/civitai-shared/src/basemodel2/`, one file per area.
+> lineage, groups), which reviews and three mock-ups replaced. The generator reads
+> it (see `docs/catalogue-integration-plan.md`); the rest of the site still reads the constants. The
+> catalogue is `packages/civitai-shared/src/catalogue/explicit/`; its readers are in
+> `packages/civitai-shared/src/basemodel2/`, one file per area.
 
 ## What the catalogue answers
 
@@ -123,7 +124,7 @@ experimental, defaultFor?, label? }`**: the checkpoint the form starts on (null 
    `accelerator { kind, fromBaseModelId, toBaseModelId }`, unique on (kind, fromBaseModelId).
    A LoRA version names only the kind, `settings.accelerator = 'lightning'`, wherever it is
    filed, so a Lightning LoRA filed under SDXL 1.0 samples as SDXL Lightning on a Pony
-   checkpoint through Pony's Lightning row (a later data edit: today only the two turbo rows exist). (Found 2026-10-23: a LoRA pointing at a
+   checkpoint through Pony's Lightning row (a later data edit: today only the three turbo rows exist, for Anima, Fibo 2.0 and MOSS Image). (Found 2026-10-23: a LoRA pointing at a
    source-specific row only worked on the base model it was filed under.) With a LoRA of that
    kind applied, the generation uses the target's sampling, under the LoRA's own band where its
    uploader set one. There is no separate recipe band (decided 2026-10-28): the target's band is

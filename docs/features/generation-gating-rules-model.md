@@ -6,8 +6,8 @@
 > gating now lives in one normalized **rules** store (sysRedis hash
 > `generation:gate-rules:by-id`, one field per rule).
 > Each rule names **who keeps access** (`availableTo`) + **how it appears to
-> everyone else** (`presentation`) + any mix of ecosystem / workflow /
-> modelVersion targets. The self-hosted toggle is kept as its own feature.
+> everyone else** (`presentation`) + any mix of base model / workflow /
+> modelVersion targets (an older rule's ecosystems read as their base models). The self-hosted toggle is kept as its own feature.
 >
 > Supersedes the "descriptor-form" idea in
 > [generation-gating-consolidation.md](./generation-gating-consolidation.md).
