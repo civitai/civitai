@@ -31,6 +31,7 @@ import {
   getServerProxySSGHelpers,
   resolveAdsGated,
 } from '~/server/utils/server-side-helpers';
+import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
 
 /**
  * `GET /api/page-data/images/[imageId]` — everything a server render of `/images/[imageId]`
@@ -73,7 +74,7 @@ const JSON_CONTENT_TYPE = 'application/json; charset=utf-8';
 
 const jsonRoundTrip = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
-export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+async function handler(req: NextApiRequest, res: NextApiResponse) {
   res.setHeader('Cache-Control', CACHE_CONTROL);
   const send = (status: number, body: unknown) => {
     res.setHeader('Cache-Control', CACHE_CONTROL);
@@ -210,3 +211,5 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     else if (!res.writableEnded) res.end();
   }
 }
+
+export default withPreviewApiGate(handler);

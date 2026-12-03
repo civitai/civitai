@@ -43,6 +43,7 @@ import { createImage } from '~/server/services/image.service';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import { publishModel3D, upsertModel3DFromWorkflow } from '~/server/services/model3d.service';
 import { normalizeModel3DFormat } from '~/shared/orchestrator/model3d-output';
+import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
 
 const fileSchema = z.object({
   format: z.string().min(1).max(16).transform(normalizeModel3DFormat),
@@ -87,7 +88,7 @@ const bodySchema = z
 
 type SeedBody = z.infer<typeof bodySchema>;
 
-export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     return res.status(405).json({ error: 'POST only' });
@@ -225,3 +226,5 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     viewUrl: `/3d-models/${id}`,
   });
 }
+
+export default withPreviewApiGate(handler);

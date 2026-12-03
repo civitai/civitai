@@ -11,6 +11,7 @@ import { ImageIngestionUrlBlockedError } from '~/server/utils/image-scan-url';
 // third copy. Re-exported so the existing test's import keeps working.
 import { redactKnownValues } from '~/server/utils/redact-known-values';
 import type { MediaType } from '~/shared/utils/prisma/enums';
+import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
 
 export { redactKnownValues as redactSecrets };
 
@@ -25,7 +26,7 @@ export { redactKnownValues as redactSecrets };
  * On orchestrator failure, returns `{ error, status, body }` so the caller can
  * inspect the exact request body that was submitted.
  */
-export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'GET') {
     res.setHeader('Allow', 'GET');
     return res.status(405).json({ error: 'Method not allowed' });
@@ -90,3 +91,5 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       );
   }
 }
+
+export default withPreviewApiGate(handler);

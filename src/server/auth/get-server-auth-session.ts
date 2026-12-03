@@ -71,6 +71,7 @@ export const getServerAuthSession = async ({
   ).session;
 
 const PREVIEW_API_REFUSED = 'previewApiRefused';
+const PREVIEW_API_ALLOWED = 'previewApiAllowed';
 
 /** True once the preview gate refused this request (see `previewGatedSession`). */
 export function isPreviewApiRefused(req: AuthRequest): boolean {
@@ -83,12 +84,16 @@ export function isPreviewApiRefused(req: AuthRequest): boolean {
  * `/preview-restricted`, which needs it.
  */
 async function previewGatedSession(req: AuthRequest, session: Session | null) {
-  // Also decided inside `isPreviewApiAllowed`; checked first so other deployments skip the await.
   if (!isDevDatabasePreview()) return session;
   const path = (req.url ?? '').split('?', 1)[0];
   if (!path.startsWith('/api/')) return session;
-  if (await isPreviewApiAllowed(path, session)) return session;
   if (!req.context) req.context = {};
+  // Decided once per request: a route and its wrapper both resolve the session.
+  if (req.context[PREVIEW_API_ALLOWED] === true) return session;
+  if (await isPreviewApiAllowed(path, session)) {
+    req.context[PREVIEW_API_ALLOWED] = true;
+    return session;
+  }
   req.context[PREVIEW_API_REFUSED] = true;
   // Readers of the memoized session (`req.context.session`) must not see the user either.
   req.context.session = null;
