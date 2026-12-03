@@ -178,6 +178,7 @@ export function splitRuled(ruled: Row[], scanRows: Row[], seed: string) {
   return {
     evalRows,
     evalOwners,
+    modDroppedByCap: trainRuled.filter((r) => r.y === false).length - modNeg.length,
     train: [
       ...positives,
       ...modNeg.map((r) => ({ ...r, negSource: 'mod' as const })),
@@ -248,11 +249,13 @@ export async function buildSets({
     .map((r) => (r.y ? r : { ...r, negSource: 'mod' as const }));
   const scanAll = applyExclusions(scanRows, scannerCsam, 'train_scan');
   console.log(`split seed: ${seed}`);
-  const { evalRows, evalOwners, train } = splitRuled(
+  const { evalRows, evalOwners, train, modDroppedByCap } = splitRuled(
     ruledAll.filter((r) => !r.deleted),
     scanAll,
     seed
   );
+  // Mod-cleared rows the cap drops are written nowhere, so no grade sees them: printed so a binding cap shows.
+  console.log(`train mod-cleared dropped by the 4x cap: ${modDroppedByCap}`);
   const evalIds = new Set(evalRows.map((r) => Number(r.id)));
   const trainScan = scanAll.filter(
     (r) => !evalIds.has(Number(r.id)) && (r.owner === null || !evalOwners.has(r.owner))

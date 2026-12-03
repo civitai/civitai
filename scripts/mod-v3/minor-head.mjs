@@ -69,6 +69,12 @@ ids.forEach((id, i) => {
 });
 
 const sets = readCsv(setsPath);
+// A sets.csv from before the owner folds has neither column: every fold would train on all rows and score none.
+for (const col of ['fold', 'negSource'])
+  if (!(col in (sets[0] ?? {}))) {
+    console.error(`sets.csv has no ${col} column: rebuild it with this minor-sets.ts`);
+    process.exit(1);
+  }
 const detector = new Map(readCsv(detectorPath).map((r) => [Number(r.imageId), r]));
 const withVectors = (set) => {
   const all = sets.filter((r) => r.set === set);

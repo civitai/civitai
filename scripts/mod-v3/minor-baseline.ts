@@ -68,6 +68,11 @@ async function main() {
   const [idCol, setCol, yCol, negCol] = ['imageId', 'set', 'y', 'negSource'].map((c) =>
     cols.indexOf(c)
   );
+  // Without negSource, scanner negatives would be graded as moderator rulings.
+  if ([idCol, setCol, yCol, negCol].includes(-1))
+    throw new Error(
+      'sets.csv needs imageId, set, y and negSource: rebuild it with this minor-sets.ts'
+    );
   // Every moderator-ruled row, so minor-head.mjs can grade the out-of-fold ruling head on the same rows.
   const evalRows = lines
     .map((l) => l.split(','))

@@ -91,6 +91,36 @@ describe('minor-head.mjs', () => {
     });
   });
 
+  it('refuses a sets.csv without the fold column instead of grading nothing', () => {
+    const dir = join(root, 'no-fold');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'sets.csv'), 'imageId,set,y,animeLabel,negSource\n1,eval,1,,\n');
+    writeFileSync(join(dir, 'ids.i32'), Buffer.from(Int32Array.from([1]).buffer));
+    writeFileSync(join(dir, 'vectors.f32'), Buffer.from(new Float32Array(D).buffer));
+    writeFileSync(
+      join(dir, 'detector.csv'),
+      'imageId,scanned,triggered,score,animeLabel\n1,1,0,0,\n'
+    );
+    const run = () =>
+      execFileSync(
+        process.execPath,
+        [
+          resolve(__dirname, '../minor-head.mjs'),
+          ...[
+            '--sets',
+            join(dir, 'sets.csv'),
+            '--vectors',
+            dir,
+            '--detector',
+            join(dir, 'detector.csv'),
+          ],
+          ...['--anime-labels', 'anime', '--out', join(dir, 'head')],
+        ],
+        { stdio: 'pipe' }
+      );
+    expect(run).toThrow(/no fold column/);
+  });
+
   it('scores each ruled row with a head that never saw it', () => {
     // Random vectors carry no signal, but 70 points in 256 dimensions can be memorised: a head scored on
     // rows it was fitted on gets them all right; out-of-fold, it is near chance.
