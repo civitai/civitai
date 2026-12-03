@@ -1215,6 +1215,9 @@ func run(log *slog.Logger) error {
 		// FEED_GO_INFINITE_SERVE_CREDENTIAL: image.getInfinite's narrow-scope API keys decided here, as
 		// createContext and enforceTokenScope decide them.
 		InfiniteServeCredential: cfg.InfiniteServeCredential,
+		// FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS: the same decision on the refused-Origin, no-input and
+		// sort paths (inert without FEED_GO_INFINITE_SERVE_CREDENTIAL).
+		InfiniteServeCredentialPaths: cfg.InfiniteServeCredentialPaths,
 		// FEED_GO_SEARCH_SERVE_CREDENTIAL: an API key's site search decided here, as the wrapper decides it.
 		SearchServeCredential: sc.ServeCredential,
 		// FEED_GO_SEARCH_ANSWER_INVALID: the route's 400 / 404 / 403 to a request it refuses, written here.
@@ -1388,6 +1391,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_SERVE_USERNAME_MISS", cfg.InfiniteServeUsernameMiss,
 		"FEED_GO_INFINITE_ANSWER_INPUT_SORT", cfg.InfiniteAnswerInputSort,
 		"FEED_GO_INFINITE_SERVE_CREDENTIAL", cfg.InfiniteServeCredential,
+		"FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS", cfg.InfiniteServeCredentialPaths,
 		"FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", cfg.InfiniteServeIncludeMetaSelect,
 		"FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", cfg.InfiniteServeInputHubID, "user_hubs_flag_read", userHubs != nil)
 	log.Info("fixed answers", "FEED_GO_V1_MODELS_ANSWER_METHOD", cfg.V1ModelsAnswerMethod,

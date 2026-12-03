@@ -604,8 +604,10 @@ type Server struct {
 	// (nodeanswer.InfiniteKeyScope); a moderator's key reads as its user without moderator rights.
 	InfiniteServeCredential bool
 	// InfiniteServeCredentialPaths is FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS (default off; inert without
-	// InfiniteServeCredential): the same decision on image.getInfinite's paths that resolve the key
-	// outside infiniteViewer.
+	// InfiniteServeCredential): image.getInfinite's paths that read the key outside infiniteViewer decide
+	// it with infiniteViewer too (infiniteCredentialPaths): the refused-Origin path (bearerOrigin) and the
+	// no-input and sort answers (viewerAheadOfInput). Off, a scoped key on the refused-Origin path is the
+	// `bearer-scoped-key` hand-back with the safe detail `origin`.
 	InfiniteServeCredentialPaths bool
 	// SearchServeCredential is FEED_GO_SEARCH_SERVE_CREDENTIAL (default off): a public `/api/search/*`
 	// request carrying an API key in its Authorization header is decided as MixedAuthEndpoint decides
@@ -837,7 +839,7 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 	}
 	raw, err := trpc.ParseInput(r)
 	if err != nil {
-		return feed.Request{}, nil, s.inputEnvelopeError(ctx, r, err)
+		return feed.Request{}, nil, s.inputEnvelopeError(ctx, r, EndpointAsPosts, err)
 	}
 	in, err := feed.ParseGallery(raw, s.galleryPorts())
 	if err != nil {
@@ -912,7 +914,7 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 		if fb := errNoInputFor(r, err); isKind(fb, nodeanswer.InfiniteNoInput) {
 			return feed.InfiniteRequest{}, nil, false, fb
 		}
-		return feed.InfiniteRequest{}, nil, false, s.inputEnvelopeError(ctx, r, err)
+		return feed.InfiniteRequest{}, nil, false, s.inputEnvelopeError(ctx, r, EndpointInfinite, err)
 	}
 	in, err := feed.ParseInfiniteWith(raw, s.Infinite.Ports)
 	if err != nil {
@@ -1004,7 +1006,7 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 	}
 	raw, err := trpc.ParseInput(r)
 	if err != nil {
-		return modelfeed.Request{}, nil, s.inputEnvelopeError(ctx, r, err)
+		return modelfeed.Request{}, nil, s.inputEnvelopeError(ctx, r, EndpointModelGetAll, err)
 	}
 	in, err := modelfeed.ParseWith(raw, s.Models.Config.Ports)
 	// The schema's 400 for `page` (FEED_GO_GETALL_SERVE_INPUT_PAGE) or a null
@@ -1687,11 +1689,22 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 
 // bearerOrigin is fn for a request whose Origin the app would refuse unless its API key resolves to a
 // session: the key is resolved first (inside the serve slot and the budget), the answer kept on the
-// context for fn's own Resolve, and anything but an API-key viewer is the `origin` fallback.
+// context for fn's own Resolve, and anything but an API-key viewer is the `origin` fallback. A key that
+// is not a full-scope personal key (`bearer-scoped-key`) still stands for a session, so the app admits
+// the Origin (isBearerAuth); on image.getInfinite with infiniteCredentialPaths, fn runs with that
+// answer kept and infiniteViewer decides it there, as on an allowed Origin; otherwise on
+// image.getInfinite it is handed back naming this path (`origin`), and on every other endpoint it is
+// handed back unchanged.
 func (s *Server) bearerOrigin(endpoint string, fn func(context.Context, *http.Request) (*computed, error)) func(context.Context, *http.Request) (*computed, error) {
 	return func(ctx context.Context, r *http.Request) (*computed, error) {
 		user, err := s.Resolver.Resolve(ctx, r)
 		if err != nil {
+			if _, scoped := auth.ScopedKeyOf(err); scoped && endpoint == EndpointInfinite {
+				if s.infiniteCredentialPaths() {
+					return fn(auth.WithResolved(ctx, nil, err), r)
+				}
+				return nil, fallback.Safef("bearer-scoped-key", "%s", "origin")
+			}
 			return nil, err
 		}
 		if user == nil || !user.APIKey {
