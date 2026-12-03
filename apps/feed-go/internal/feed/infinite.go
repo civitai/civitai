@@ -195,6 +195,19 @@ type InfinitePorts struct {
 	// production sends (strippedUnknownKeys) are read as absent, as zod strips them. Off, and for any
 	// other key outside the schema, it is the `input-unknown-key` fallback.
 	UnknownKey bool
+	// NextCursor is FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR: a `nextCursor` key (outside
+	// getInfiniteImagesSchema; a client echoing the previous page's field) is read as absent, as zod
+	// strips it, whatever its value. Off, it is the `input-unknown-key` fallback, as before the port.
+	NextCursor bool
+	// WithTags is FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS: compute a request with `withTags`
+	// (z.boolean().optional(); the schema's transform adds 'tags' to `include` when it is true). Off,
+	// a truthy one is the `input-withTags` fallback, as before the port.
+	WithTags bool
+	// ClientKeys is FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS: the keys outside getInfiniteImagesSchema
+	// in strippedClientKeys (`accept_types`, `deletedUser`; sent by a client outside this repo) are read
+	// as absent, as zod strips them, whatever their value. Off, it is the `input-unknown-key` fallback,
+	// as before the port.
+	ClientKeys bool
 }
 
 // maxInputIDs is the `ids` schema's `.max(200)`: a longer list is Node's BAD_REQUEST.
@@ -359,6 +372,7 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 	}{
 		{"notPublished", ports.NotPublished}, {"scheduled", ports.Scheduled}, {"jumpTo", ports.JumpTo},
 		{"includeBaseModel", ports.IncludeBaseModel}, {"hidden", ports.Hidden}, {"imageId", ports.ImageID},
+		{"withTags", ports.WithTags},
 	} {
 		if p.on {
 			unsupported = withoutKey(unsupported, p.key)
@@ -369,6 +383,14 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 		// zod strips every key outside the schema (z.object's default); only the ones production sends
 		// are read as absent here (strippedUnknownKeys).
 		absent = withStrippedUnknownKeys(absent)
+	}
+	if ports.NextCursor {
+		// zod strips it too, whatever its value; it alone is lifted (strippedNextCursor).
+		absent = withAbsentKeys(absent, strippedNextCursor)
+	}
+	if ports.ClientKeys {
+		// zod strips them too, whatever their value; only they are lifted (strippedClientKeys).
+		absent = withAbsentKeys(absent, strippedClientKeys...)
 	}
 	base, err := parseInput(parsed, unsupported, absent, true)
 	if err != nil {
@@ -566,6 +588,17 @@ func (in *InfiniteInput) parseInputPorts(m map[string]any, ports InfinitePorts) 
 			return err
 		}
 	}
+	if ports.WithTags {
+		// The schema's transform: a true `withTags` adds 'tags' to `include` (after its default), so the
+		// page is the one an `include` holding 'tags' gets; false adds nothing.
+		withTags, err := optionalBool(m, "withTags")
+		if err != nil {
+			return err
+		}
+		if withTags {
+			in.IncludeTags = true
+		}
+	}
 	if v, ok := m["imageId"]; ok && ports.ImageID {
 		f, err := number(v)
 		if err != nil {
@@ -602,13 +635,34 @@ func optionalBool(m map[string]any, key string) (bool, error) {
 // gains one.
 var strippedUnknownKeys = []string{"deleted", "id", "imageIds", "includeMeta", "nsfw"}
 
+// strippedNextCursor is the key InfinitePorts.NextCursor reads as absent: outside
+// getInfiniteImagesSchema, so zod strips it, and nothing ahead of the schema reads it
+// (applyDomainFeature reads the levels, noEdgeCacheWhen the viewer-scoped keys). Production's
+// image.getInfinite requests carry it (2026-12-02: every `input-unknown-key` hand-back over 6h was
+// this key). TestStrippedNextCursorIsStrippedByZod fails when the schema gains it.
+const strippedNextCursor = "nextCursor"
+
+// strippedClientKeys are the keys InfinitePorts.ClientKeys reads as absent: outside
+// getInfiniteImagesSchema, so zod strips them, and nothing in the app reads either one, ahead of the
+// schema or anywhere else (no source in this repository sends or names them: a client outside it
+// does). Production's image.getInfinite requests carry them in bursts (2026-12-02: after the
+// nextCursor port, nearly every `input-unknown-key` hand-back named one of the two). Matched
+// case-sensitively, as zod matches keys. TestStrippedClientKeysAreStrippedByZod fails when the schema
+// gains one.
+var strippedClientKeys = []string{"accept_types", "deletedUser"}
+
 // withStrippedUnknownKeys is absent plus strippedUnknownKeys (a copy).
 func withStrippedUnknownKeys(absent map[string]bool) map[string]bool {
-	out := make(map[string]bool, len(absent)+len(strippedUnknownKeys))
+	return withAbsentKeys(absent, strippedUnknownKeys...)
+}
+
+// withAbsentKeys is absent plus keys (a copy).
+func withAbsentKeys(absent map[string]bool, keys ...string) map[string]bool {
+	out := make(map[string]bool, len(absent)+len(keys))
 	for k := range absent {
 		out[k] = true
 	}
-	for _, k := range strippedUnknownKeys {
+	for _, k := range keys {
 		out[k] = true
 	}
 	return out
@@ -1301,6 +1355,12 @@ type InfiniteRequest struct {
 	Viewer *Viewer
 	// ViewerUsername is the session user's name (the own-scope check reads it); "" when signed out.
 	ViewerUsername string
+	// KeyUser is the user of an API key with neither the owner's nor the moderator's view
+	// (credentialViews: any key but a full-scope personal key), with Viewer nil: Node's `ctx.user`, read
+	// only where getInfiniteImagesHandler and getAllImages read `user?.id` (`currentUserId`, `userId`)
+	// rather than feedViewer's owner id. Its IsModerator is always false (withModeratorRightsFor withholds a
+	// moderator's rights on such a key), and CanSeeSongs is canSeeSongs for that user. nil for every other request.
+	KeyUser *Viewer
 	// Cap is the domain cap (browsing.DomainCap); 0 = uncapped.
 	Cap int
 	// BoardColor is getRequestBoardDomainColor of the request's host (browsing.HostColors.BoardColorOf):
@@ -1347,16 +1407,21 @@ func infiniteFilters(in *InfiniteInput, addons []browsing.Addon, level int, view
 // value) for the supported subset.
 func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*InfiniteAnswer, error) {
 	in := req.Input
-	if req.Viewer != nil {
-		in = in.withPublishedOnlyScoped(req.Viewer.ID)
-	} else {
-		in = in.withPublishedOnlyScoped(0)
+	// user is Node's `ctx.user` (`user?.id`, `currentUserId`): the viewer, or a key user (KeyUser), who
+	// has neither the owner's nor the moderator's view (viewer stays zero for them, below).
+	var user Viewer
+	switch {
+	case req.Viewer != nil:
+		user = *req.Viewer
+	case req.KeyUser != nil:
+		user = Viewer{ID: req.KeyUser.ID, CanSeeSongs: req.KeyUser.CanSeeSongs}
 	}
+	in = in.withPublishedOnlyScoped(user.ID)
 	now := clock.Now()
 	if d.Now != nil {
 		now = d.Now()
 	}
-	if in.Hat && req.Viewer != nil && !in.scopedFeed() && (!d.Ports.HatTurf || turfEventMayRun(now)) {
+	if in.Hat && user.ID != 0 && !in.scopedFeed() && (!d.Ports.HatTurf || turfEventMayRun(now)) {
 		// `turfEvent`: hat keys on a signed-in viewer's main feed ask the hat-turf flags and the event
 		// engine (getHatTurfFeedEvent) whether the viewer plays, neither read here. Signed out (or
 		// banned) or on a scoped feed Node never asks, and serves the feed without the keys; with
@@ -1465,11 +1530,12 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 	}
 	// `followed`, signed in only: the viewer's follow list, read once and used by both the feed query
 	// (serveImagesFromFeedService's followedUserIds) and the page query (getAllImagesUncaptured's
-	// prefetchedUserFollows), each of which reads it again in Node (followedOn below).
-	followedOn := in.Followed && viewer.ID != 0
+	// prefetchedUserFollows), each of which reads it again in Node (followedOn below). The user's, a key
+	// user's too (`currentUserId`, `userId`: `user?.id`).
+	followedOn := in.Followed && user.ID != 0
 	var follows []int
 	if followedOn {
-		if follows, err = d.Sources.UserFollows(ctx, viewer.ID); err != nil {
+		if follows, err = d.Sources.UserFollows(ctx, user.ID); err != nil {
 			return nil, err
 		}
 		if !useIndex && len(follows) > maxFollowedBinds {
@@ -1519,17 +1585,18 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		ExcludedUsers:  in.ExcludedUserIDs,
 		ViewerID:       viewer.ID,
 		IsModerator:    viewer.IsModerator,
-		CanSeeSongs:    viewer.CanSeeSongs,
-		PostID:         in.PostID,
-		PostIDs:        in.PostIDs,
-		TargetUserID:   userID,
-		TagIDs:         tags,
-		IndexOrder:     in.PostID != 0 && in.ModelID == 0,
-		Pending:        in.Pending,
-		Techniques:     in.Techniques,
-		Tools:          in.Tools,
-		BaseModels:     in.BaseModels,
-		CollectionID:   in.CollectionID,
+		// songsHiddenSql's `music: canSeeSongs(user, isModerator)`: the user's flag, a key user's too.
+		CanSeeSongs:  user.CanSeeSongs,
+		PostID:       in.PostID,
+		PostIDs:      in.PostIDs,
+		TargetUserID: userID,
+		TagIDs:       tags,
+		IndexOrder:   in.PostID != 0 && in.ModelID == 0,
+		Pending:      in.Pending,
+		Techniques:   in.Techniques,
+		Tools:        in.Tools,
+		BaseModels:   in.BaseModels,
+		CollectionID: in.CollectionID,
 		// The tag filter only beside a collection (ParseInfinite refuses it alone).
 		CollectionTagID:   in.CollectionTagID,
 		IDs:               in.IDs,
@@ -1549,10 +1616,16 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		ImageID:       in.ImageID,
 		JumpTo:        in.JumpTo,
 	}
-	if viewer.ID != 0 {
+	if user.ID != 0 {
 		// `userId && reactions?.length`: signed out, the input still routes to Postgres but adds no
 		// clause.
 		q.Reactions = in.Reactions
+	}
+	if req.KeyUser != nil {
+		// getAllImages' `userId` (`user?.id`), where it differs from the owner view (ViewerID: none for
+		// a key user): the reactions, the personalized page, the hidden and collection reads, the feed's
+		// viewerId and the hydrate's reactions and votes (ImagesQuery.sessionUser).
+		q.SessionUserID = user.ID
 	}
 	if in.prioritized() {
 		q.PrioritizedUserIDs = in.PrioritizedUserIDs
@@ -1576,18 +1649,19 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 func infiniteFromFeed(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q ImagesQuery, viewer Viewer, now time.Time,
 	followedOn bool, follows []int, board []int, hub *feedsvc.Hub, hubLevel int) (*InfiniteAnswer, error) {
 	fq := feedsvc.Query{
-		BrowsingLevel:         hubLevel,
-		ExcludedTagIDs:        q.ExcludedTagIDs,
-		ExcludedUserIDs:       in.ExcludedUserIDs,
-		ModelID:               in.ModelID,
-		ModelVersionID:        in.ModelVersionID,
-		Model3DID:             in.Model3DID,
-		Types:                 in.Types,
-		WithMeta:              in.WithMetaFlag,
-		FromPlatform:          in.FromPlatform,
-		DisableMinor:          q.DisableMinor,
-		DisablePoi:            q.DisablePoi,
-		ViewerID:              viewer.ID,
+		BrowsingLevel:   hubLevel,
+		ExcludedTagIDs:  q.ExcludedTagIDs,
+		ExcludedUserIDs: in.ExcludedUserIDs,
+		ModelID:         in.ModelID,
+		ModelVersionID:  in.ModelVersionID,
+		Model3DID:       in.Model3DID,
+		Types:           in.Types,
+		WithMeta:        in.WithMetaFlag,
+		FromPlatform:    in.FromPlatform,
+		DisableMinor:    q.DisableMinor,
+		DisablePoi:      q.DisablePoi,
+		// `currentUserId` (`user?.id`): a key user's too.
+		ViewerID:              q.sessionUser(),
 		UserID:                q.TargetUserID,
 		Tags:                  q.TagIDs,
 		Sort:                  in.Sort,
@@ -1643,7 +1717,8 @@ func infiniteFromFeed(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q
 	// Node's `timeout` / `error` / `status:5xx`: its 503, or a last-good page (UnavailableError); any
 	// other status is Node's empty page. Retried once when the route answers that 503 here
 	// (WithFeedRetry).
-	ans, err := fetchInfiniteFeed(ctx, d.Feed, query, viewer)
+	// lastGoodKey reads `currentUserId`: a key user's page is never a last-good copy either.
+	ans, err := fetchInfiniteFeed(ctx, d.Feed, query, Viewer{ID: q.sessionUser()})
 	if err != nil {
 		return nil, err
 	}
@@ -1763,7 +1838,7 @@ func infiniteFromDB(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q I
 		// getAllImagesUncaptured's `hidden`, ahead of its collection, prioritized and cursor branches:
 		// signed out it throws (a 401 left to Node); signed in, the viewer's Hide engagements, none being
 		// its own `{ items: [], nextCursor: undefined }` (stamped by the handler).
-		ids, err := hiddenImageIDs(ctx, d.Sources, viewer.ID)
+		ids, err := hiddenImageIDs(ctx, d.Sources, q.sessionUser())
 		if err != nil {
 			return nil, err
 		}
@@ -1778,11 +1853,13 @@ func infiniteFromDB(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q I
 		// `if (!prefetchedCollectionPermissions?.read)`: getAllImagesUncaptured's own empty page,
 		// stamped by the handler. Read after this service's own fallbacks above, so a request it
 		// hands back never reads the collection.
-		perm, err := d.Sources.CollectionPermission(ctx, in.CollectionID, viewer.ID)
+		// getUserCollectionPermissionsById({ userId, isModerator }): the user (a key user's too), with
+		// feedViewer's moderator flag.
+		perm, err := d.Sources.CollectionPermission(ctx, in.CollectionID, q.sessionUser())
 		if err != nil {
 			return nil, err
 		}
-		readable, err := collectionReadable(perm, viewer, d.Ports.CollectionContributor)
+		readable, err := collectionReadable(perm, Viewer{ID: q.sessionUser(), IsModerator: viewer.IsModerator}, d.Ports.CollectionContributor)
 		if err != nil {
 			return nil, err
 		}
@@ -1947,7 +2024,7 @@ func fetchInfiniteRows(ctx context.Context, d *InfiniteDeps, q ImagesQuery, view
 			return nil, nil, fallback.New("collection-judge-score")
 		}
 	}
-	hy, err := hydrateRows(ctx, d.Hydrator, rows, viewer, d.Config.VisibleDecorationEvents, inc)
+	hy, err := hydrateRows(ctx, d.Hydrator, rows, viewer, q.sessionUser(), d.Config.VisibleDecorationEvents, inc)
 	if err != nil {
 		return nil, nil, err
 	}

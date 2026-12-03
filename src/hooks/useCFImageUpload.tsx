@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { constants } from '~/server/common/constants';
 import { MediaType } from '~/shared/utils/prisma/enums';
-import { calculateSizeInMegabytes } from '~/utils/json-helpers';
 import { auditImageMeta, preprocessFile } from '~/utils/media-preprocessors';
 import { showErrorNotification } from '~/utils/notifications';
 import { isDefined } from '~/utils/type-guards';
@@ -265,20 +264,6 @@ export const getDataFromFile = async (file: File, options?: { allowAnimatedWebP?
         );
     } catch (error: any) {
       showErrorNotification({ error });
-      return null;
-    }
-  }
-
-  if (processed.type === 'image' && processed.meta.comfy) {
-    const { comfy } = processed.meta;
-    // if comfy metadata is larger than 1MB, we don't want to store it
-    const tooLarge = calculateSizeInMegabytes(comfy) > 1;
-    try {
-      if (tooLarge)
-        throw new Error('Comfy metadata is too large. Please consider updating your workflow');
-    } catch (e) {
-      const error = e as Error;
-      showErrorNotification({ title: 'Unable to parse image metadata', error });
       return null;
     }
   }

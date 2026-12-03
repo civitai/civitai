@@ -62,7 +62,9 @@ export async function callSandboxTool(
   name: string,
   args: Record<string, unknown>,
   fetchImpl: typeof fetch = (...a) => fetch(...a),
-  refresh = false
+  refresh = false,
+  /** How long to wait for the answer: a status read's 10 s unless set (a capture takes longer). */
+  timeoutMs = TUNNEL_STATUS_TIMEOUT_MS
 ): Promise<string | null> {
   let res: Response;
   try {
@@ -80,13 +82,13 @@ export async function callSandboxTool(
         method: 'tools/call',
         params: { name, arguments: args },
       }),
-      signal: AbortSignal.timeout(TUNNEL_STATUS_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
     return null;
   }
   if (res.status === 401 && !refresh)
-    return callSandboxTool(mcpUrl, getToken, name, args, fetchImpl, true);
+    return callSandboxTool(mcpUrl, getToken, name, args, fetchImpl, true, timeoutMs);
   if (!res.ok) return null;
   return res.text().catch(() => null);
 }
@@ -96,13 +98,22 @@ export async function callSandboxTool(
  * `null` when the body is not such an answer.
  */
 export function toolResultOf(body: string): { isError: boolean; text: string | undefined } | null {
+  const result = toolContentOf(body);
+  if (!result) return null;
+  const text = result.content.find((part) => part?.type === 'text' && typeof part.text === 'string')
+    ?.text as string | undefined;
+  return { isError: result.isError, text };
+}
+
+/** A `tools/call` answer's content parts (text and images), as JSON or as one server-sent event. */
+export function toolContentOf(body: string): {
+  isError: boolean;
+  content: { type?: unknown; text?: unknown; data?: unknown; mimeType?: unknown }[];
+} | null {
   const message = parseJson(body) ?? parseJson(lastEventData(body));
   const result = (message as { result?: { isError?: unknown; content?: unknown } } | null)?.result;
   if (!result || !Array.isArray(result.content)) return null;
-  const text = (result.content as { type?: unknown; text?: unknown }[]).find(
-    (part) => part?.type === 'text' && typeof part.text === 'string'
-  )?.text as string | undefined;
-  return { isError: result.isError === true, text };
+  return { isError: result.isError === true, content: result.content };
 }
 
 /**

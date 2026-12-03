@@ -32,6 +32,7 @@ import {
 import { queueWornCosmeticsUpdate } from '~/server/search-index/users.search-index';
 import { throwAuthorizationError, throwBadRequestError } from '~/server/utils/errorHandling';
 import { getEntityOwnerId } from '~/server/services/entity-owner.service';
+import { takeOffEventHats } from '~/server/services/event-hat-removal.sql';
 import {
   WITHHELD_COSMETIC_ERROR,
   getWithheldCosmeticIds,
@@ -407,6 +408,17 @@ export async function unequipCosmetic({
     );
 
   return updated;
+}
+
+/** Takes every hat of `event` the user has on their content off it. */
+export async function unequipEventHats({ userId, event }: { userId: number; event: string }) {
+  const takenOff = await takeOffEventHats(dbWrite, { userId, event });
+  if (takenOff.length)
+    await afterHoldingsRemoved(
+      [userId],
+      takenOff.map(({ data, ...hat }) => ({ ...hat, cosmetic: { data } }))
+    );
+  return { removed: takenOff.length };
 }
 
 export async function getCosmeticsForEntity({

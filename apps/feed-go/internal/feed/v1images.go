@@ -980,7 +980,7 @@ func publicVideoThumbnail(r RawImage, h V1Hydrated, level int, location string) 
 }
 
 // maxAnimationDurationSeconds is MAX_ANIMATION_DURATION_SECONDS.
-const maxAnimationDurationSeconds = 30
+const maxAnimationDurationSeconds = 60
 
 // The member types of videoMetadataSchema (src/server/schema/media.schema.ts): "number", "string",
 // "boolean"; a "?" suffix admits null too (nullish); height and width are required.

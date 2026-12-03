@@ -3,6 +3,7 @@ import { IconPlugConnected, IconX } from '@tabler/icons-react';
 import Link from 'next/link';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { canMountModelSlot } from '~/shared/utils/app-blocks-access';
 import { trpc } from '~/utils/trpc';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 
@@ -21,8 +22,10 @@ interface Props {
 export function PublisherSubscriptionBanner({ modelId, modelType }: Props) {
   const features = useFeatureFlags();
   const utils = trpc.useUtils();
+  // Model-slot surface: it describes what the model-page slot would render, so it follows the
+  // slot's own gate, not `appBlocks` alone (else it promises a block the slot never mounts).
   const { data: subs } = trpc.blocks.listMySubscriptions.useQuery(undefined, {
-    enabled: !!features.appBlocks,
+    enabled: canMountModelSlot(features),
   });
 
   // Filter to subscriptions that would actually affect this model.

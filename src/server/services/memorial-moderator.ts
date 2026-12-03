@@ -1,7 +1,9 @@
 import { TRPCError } from '@trpc/server';
+import { revokeRunnerAuthorizations } from '@civitai/db-queries/recipe-runner';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
 import { invalidateSession, refreshSession } from '~/server/auth/session-invalidation';
+import { kyselyWrite } from '~/server/db/kyselyDb';
 import { syncEventRosterMember } from '~/server/events/points/roster-sync';
 import { syncOwnerEventHats } from '~/server/events/points/sync';
 import { expireUserApiKeys } from '~/server/services/api-key.service';
@@ -27,6 +29,8 @@ export const memorialEffects: MemorialEffects = {
   refreshSession: (userId) => refreshSession(userId, { caller: 'moderation' }),
   expireUserApiKeys,
   bustUserCreator,
+  revokeRunnerAuthorizations: (userId) =>
+    revokeRunnerAuthorizations(kyselyWrite, { userId, clientId: null, reason: 'memorialized' }),
   syncEventStanding: async (userId) => {
     void syncOwnerEventHats(userId);
     void syncEventRosterMember(userId);

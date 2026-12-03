@@ -32,6 +32,16 @@ func TestViewerOf(t *testing.T) {
 			Viewer{UserID: 9, IsModerator: true}},
 		{"moderator on the SFW host", Session{SignedIn: true, ID: 9, IsModerator: true, BrowsingLevel: 63, ShowNsfw: true},
 			Viewer{UserID: 9, IsModerator: true, Cap: 3, ShowSfwFace: true}},
+		// A key user (an OAuth client's key, an `Access` token): restOwnerOrModeratorViewer reads no one,
+		// so no UserID; restModeratorViewer withholds the flag, so a moderator's key is no moderator and
+		// gets the collection image level its own browsing level gives (collectionImageLevelFor reads the
+		// withheld flag).
+		{"key user", Session{SignedIn: true, ID: 7, KeyUser: true, BrowsingLevel: 3, ShowNsfw: true, CanViewNsfw: true},
+			Viewer{CollectionImageLevel: 3, ShowSfwFace: true}},
+		{"key user on the SFW host", Session{SignedIn: true, ID: 7, KeyUser: true, BrowsingLevel: 31, ShowNsfw: true},
+			Viewer{Cap: 3, ShowSfwFace: true}},
+		{"a moderator's key", Session{SignedIn: true, ID: 9, IsModerator: true, KeyUser: true, BrowsingLevel: 7, ShowNsfw: true, CanViewNsfw: true},
+			Viewer{CollectionImageLevel: 7}},
 	} {
 		if got := ViewerOf(c.in); got != c.want {
 			t.Errorf("%s: ViewerOf = %+v, want %+v", c.name, got, c.want)

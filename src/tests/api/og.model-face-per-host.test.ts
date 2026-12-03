@@ -102,6 +102,7 @@ beforeEach(() => {
   dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
 });
 
+// Which face each host serves: docs/features/model-com-face.md.
 describe('/api/og?type=model face by host', () => {
   it.each([
     ['without a .com cover', matureNoCover],

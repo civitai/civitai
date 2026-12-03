@@ -3175,6 +3175,14 @@ const REDIS_KEYS_UNPREFIXED = {
      * (`app-source-repo.service.ts`). Released by its holder; the TTL frees a dead holder's lock.
      */
     SOURCE_REPO_LOCK: 'system:blocks:source-repo-lock',
+    /**
+     * PUBLISHED SOURCE VIEW (`app-source-view.service.ts`), all with a TTL: the file tree of a
+     * published commit (`...:tree:${slug}:${sha}`) and a file's text by blob sha
+     * (`...:blob:${sha}`), both immutable for their key; and a one-minute, single-use zip download
+     * ticket (`SOURCE_ZIP_TICKET`).
+     */
+    SOURCE_VIEW: 'system:blocks:source-view',
+    SOURCE_ZIP_TICKET: 'system:blocks:source-zip-ticket',
     // Per app slug (`...:${slug}`): LOCK (SET NX EX) serialises the live pointer Jobs of one app;
     // DIRTY asks the lock holder to look at the app again before it lets go. The takedown mark
     // beside them is durable and stays in REDIS_SYS_KEYS.
@@ -3400,6 +3408,10 @@ const REDIS_KEYS_UNPREFIXED = {
     ACCOUNT_STANDING: 'packed:caches:account-standing',
     // The song ids with the most plays in the last 7 days, for /music's "Rising this week". See song-rising.service.ts.
     RISING_SONGS: 'packed:caches:rising-songs',
+    // `<prefix>:<songId>` — the workflow id of a song's waveform measurement still running, and a
+    // marker after one failed. See song-peaks.service.ts.
+    SONG_PEAKS_RUNNING: 'packed:caches:song-peaks-running',
+    SONG_PEAKS_FAILED: 'packed:caches:song-peaks-failed',
     // `<prefix>:<blobId>` — an App Block media blob's scan verdict. See blobRatings.ts `readBlobState`.
     BLOCK_MEDIA_BLOB_STATE: 'packed:caches:block-media-blob-state',
     // `<prefix>:<blobId>` — set after a failed, timed-out or pending verdict read (see `BLOB_STATE_BACKOFF_SECONDS`).

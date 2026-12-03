@@ -251,6 +251,12 @@ export type GetMyPendingForSlugInput = z.infer<typeof getMyPendingForSlugSchema>
 export const listPendingRequestsSchema = z.object({
   limit: z.number().int().min(1).max(100).optional(),
   cursor: z.string().min(1).max(64).optional(),
+  /**
+   * The build gate's split of the pending requests: `reviewable` (default) is what a moderator can
+   * act on; `unverified` is what it keeps out (build still being checked, or the app's own build
+   * failed), listed only when a moderator asks for it.
+   */
+  view: z.enum(['reviewable', 'unverified']).optional(),
 });
 
 export type ListPendingRequestsInput = z.infer<typeof listPendingRequestsSchema>;

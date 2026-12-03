@@ -679,7 +679,20 @@ export async function listRepoTreeAtRef(
   ref: string,
   org: string = FORGEJO_ORG
 ): Promise<Map<string, string>> {
-  const result = new Map<string, string>();
+  const entries = await listRepoTreeEntriesAtRef(slug, ref, org);
+  return new Map([...entries].map(([path, entry]) => [path, entry.sha]));
+}
+
+/**
+ * {@link listRepoTreeAtRef} with each blob's size as the host reports it (`null` when it reports
+ * none), so a caller can refuse an oversized tree before reading any blob.
+ */
+export async function listRepoTreeEntriesAtRef(
+  slug: string,
+  ref: string,
+  org: string = FORGEJO_ORG
+): Promise<Map<string, { sha: string; size: number | null }>> {
+  const result = new Map<string, { sha: string; size: number | null }>();
   let seen = 0;
   let complete = false;
 
@@ -692,7 +705,7 @@ export async function listRepoTreeAtRef(
     const tree = await unwrap<{
       // Past the end of the tree the API answers with a null/absent list, so
       // this is not guaranteed to be an array.
-      tree?: Array<{ path: string; type: string; sha: string }> | null;
+      tree?: Array<{ path: string; type: string; sha: string; size?: number }> | null;
       truncated?: boolean;
       total_count?: number;
     } | null>(treeRes);
@@ -707,7 +720,11 @@ export async function listRepoTreeAtRef(
 
     const entries = tree.tree ?? [];
     for (const item of entries) {
-      if (item.type === 'blob') result.set(item.path, item.sha);
+      if (item.type === 'blob')
+        result.set(item.path, {
+          sha: item.sha,
+          size: typeof item.size === 'number' ? item.size : null,
+        });
     }
     seen += entries.length;
 
@@ -1461,6 +1478,58 @@ export async function syncForkBranch(opts: {
   }
   await unwrap<unknown>(res);
   return 'synced';
+}
+
+/** `civitai-apps-src/<slug>`: the `*SourceRepo*` read helpers below take no org and never write. */
+const sourceRepoPath = (slug: string) =>
+  `/api/v1/repos/${FORGEJO_SOURCE_ORG}/${encodeURIComponent(slug)}`;
+
+/**
+ * The raw bytes of file `path` of a source repo at commit `sha` (the raw endpoint: no base64
+ * envelope, and none of the blob API's size limit). Throws when the host does not answer with them.
+ */
+export async function getSourceRepoRawFile(
+  slug: string,
+  sha: string,
+  path: string
+): Promise<Buffer> {
+  const encoded = path.split('/').map(encodeURIComponent).join('/');
+  const res = await fjFetch(
+    `${sourceRepoPath(slug)}/raw/${encoded}?ref=${encodeURIComponent(sha)}`,
+    undefined,
+    commitTimeoutMs()
+  );
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`Forgejo raw ${res.status}: ${body.slice(0, 240)}`);
+  }
+  return Buffer.from(await res.arrayBuffer());
+}
+
+/**
+ * The zip of a source repo at commit `sha` (the host's archive endpoint), as the raw response so the
+ * caller can stream it; `null` when the repo or the commit does not exist.
+ */
+export async function getSourceRepoArchive(
+  slug: string,
+  sha: string,
+  /** Covers reading the body too: a download streamed to a slow client needs far longer. */
+  timeoutMs: number = commitTimeoutMs()
+): Promise<Response | null> {
+  const res = await fjFetch(
+    `${sourceRepoPath(slug)}/archive/${encodeURIComponent(sha)}.zip`,
+    undefined,
+    timeoutMs
+  );
+  if (res.status === 404) {
+    await res.text().catch(() => '');
+    return null;
+  }
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`Forgejo archive ${res.status}: ${body.slice(0, 240)}`);
+  }
+  return res;
 }
 
 function fetchCommit(org: string, slug: string, sha: string): Promise<Response> {

@@ -52,7 +52,8 @@ import { STICKER_REVEAL_PARAM, stickerRevealRequested } from '~/components/Place
 import { useStickerRevealParam } from '~/store/sticker-reveal.store';
 import { env } from '~/env/client';
 import { AdhesiveAd } from '~/components/Ads/AdhesiveAd';
-import { AdUnitSide_2 } from '~/components/Ads/AdUnit';
+import { AdSide } from '~/components/Ads/AdPlacements';
+import { NoAdsOnPage } from '~/components/Ads/AdsProvider';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { BrowsingLevelProvider } from '~/components/BrowsingLevel/BrowsingLevelProvider';
@@ -132,7 +133,6 @@ import { Availability, CollectionType, EntityType } from '~/shared/utils/prisma/
 import { RemixMenu, isRemixMenuVisible } from '~/components/Image/Remix/RemixMenu';
 import { useRemixTrayClearanceRef } from '~/store/remix-tray-clearance.store';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
-import { AdUnitOutstream } from '~/components/Ads/AdUnitOutstream';
 import { ClientOnlySection } from '~/components/ClientOnlySection/ClientOnlySection';
 import { isSongDetail } from '~/components/Music/SongDetail/SongDetailStage';
 import { SongContextMenu } from '~/components/Music/SongContextMenu';
@@ -1004,8 +1004,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                         </Text>
                       </AlertWithIcon>
                     )}
-                    {!hideAds && image.id !== 97016897 && <AdUnitSide_2 />}
-                    {!hideAds && image.id === 97016897 && <AdUnitOutstream />}
+                    {!hideAds && <AdSide />}
                     {/* `ssr-client-only-sections`: the page is deindexed (see `deIndex` above), so
                         nothing below is read by search engines, and it is the tail of the sidebar,
                         so its arrival after hydration moves nothing above it. */}
@@ -1074,7 +1073,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                 </ScrollArea>
               </div>
             </div>
-            {!hideAds && <AdhesiveAd closeable={false} preserveLayout />}
+            {hideAds ? <NoAdsOnPage /> : <AdhesiveAd closeable={false} preserveLayout />}
           </div>
         </BrowsingSettingsAddonsProvider>
       </BrowsingLevelProvider>

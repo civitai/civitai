@@ -167,6 +167,13 @@ type goldenFixture struct {
 		ServeHidden           bool `json:"serveHidden"`
 		ServeImageID          bool `json:"serveImageId"`
 		ServeUnknownKey       bool `json:"serveUnknownKey"`
+		// ServeNextCursor and ServeWithTags are FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR / _WITH_TAGS
+		// (infinite/ fixtures; absent: off, the fixture's `nextCursor` / `withTags` falls back).
+		ServeNextCursor bool `json:"serveNextCursor"`
+		ServeWithTags   bool `json:"serveWithTags"`
+		// ServeClientKeys is FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS (infinite/ fixtures; absent: off,
+		// the fixture's `accept_types` / `deletedUser` falls back).
+		ServeClientKeys bool `json:"serveClientKeys"`
 		// ServeV1ImageID / ServeV1ModelOnly are FEED_GO_V1_IMAGES_SERVE_IMAGE_ID / _MODEL_ONLY
 		// (v1-images/ fixtures; absent: off, the fixture's `imageId` / model without a version falls back).
 		ServeV1ImageID   bool `json:"serveV1ImageId"`
@@ -2111,7 +2118,8 @@ func goldenSetupMode(t testing.TB, fx *goldenFixture, writeBack bool) *goldenEnv
 			MetaSelect:   fx.Config.ServeIncludeMetaSelect,
 			NotPublished: fx.Config.ServeNotPublished, Scheduled: fx.Config.ServeScheduled, JumpTo: fx.Config.ServeJumpTo,
 			IncludeBaseModel: fx.Config.ServeIncludeBaseModel, Hidden: fx.Config.ServeHidden, ImageID: fx.Config.ServeImageID,
-			UnknownKey: fx.Config.ServeUnknownKey},
+			UnknownKey: fx.Config.ServeUnknownKey, NextCursor: fx.Config.ServeNextCursor, WithTags: fx.Config.ServeWithTags,
+			ClientKeys: fx.Config.ServeClientKeys},
 		RandomSeed:   &feed.RandomSeed{Sys: sys},
 		GalleryHolds: sources}
 	s := &Server{Resolver: resolver, Deps: deps, Hosts: goldenHosts, HostPrimaries: goldenPrimaries, V1: v1, Infinite: infinite}

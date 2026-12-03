@@ -28,19 +28,19 @@ import { describe, it, expect } from 'vitest';
  *   - `AppListingsMarketplaceBody.storeGate.browser.test.tsx` — the grid query gate
  *   - `hasAppsStoreAccess.test.ts`                 — the predicate + the SSR seam
  *
- * THREE of the eight sites are pinned STRUCTURALLY ONLY — `pages/apps/index.tsx`
+ * Some sites are pinned STRUCTURALLY ONLY — among them `pages/apps/index.tsx`
  * and `pages/apps/store-preview/[slug].tsx` (Next pages, no component harness) and
  * `components/Apps/RelatedListings.tsx` (its only existing test covers the pure
  * selection helper and never mounts the component, so it never touches
  * `useFeatureFlags` / `canSeeStore`). Those three are covered against REVERSION,
- * not against a wrong-argument call. Stated rather than implied. The seventh —
- * `appsNavVisibility.ts` — has behavioural cover in the same unit project
+ * not against a wrong-argument call. Stated rather than implied.
+ * `appsNavVisibility.ts` has behavioural cover in the same unit project
  * (`AppHeader/appsNavVisibility.test.ts`, which asserts the external-only and
  * catalog-only cohorts resolve `marketplace: true`), so its own argument IS
- * checked. The eighth — `nav-registry.ts` — has behavioural cover in
- * `HomeContentToggle/__tests__/nav-defaults.characterization.test.ts`, which drives
- * `resolveNavItems` over the per-flag cohorts (listings-only, blocks-only,
- * external-only, none) against the REAL registry.
+ * checked. The top-nav pill (`nav-registry.ts`) is NOT a site of this ledger any more:
+ * it reads `appsNavVisibility(...).marketplace` (store access AND the `appsNavLink`
+ * flag), pinned by the NAV-LINK ledger at the bottom of this file and behaviourally by
+ * `HomeContentToggle/__tests__/nav-defaults.characterization.test.ts`.
  *
  * ⚠️ THE SEAM THIS PARAGRAPH USED TO CALL UNTESTED IS NOW HALF-COVERED, and the
  * remaining half is named rather than implied. It said: "that `useGetMenuItems`
@@ -55,13 +55,14 @@ import { describe, it, expect } from 'vitest';
  * other object — a source scan cannot see that, and no render-level test mounts this
  * hook.
  *
- * 🔴 AND THE SCOPE THAT MATTERS IN THE NODE TIER: five of the eight sites are pinned
+ * 🔴 AND THE SCOPE THAT MATTERS IN THE NODE TIER: most sites are pinned
  * STRUCTURALLY ONLY there, by this file — which is why a hole in its masker (see below) still
- * matters. (`appsNavVisibility`, `nav-registry` and `resolveAppsPageAccess` are the exceptions:
+ * matters. (`appsNavVisibility` and `resolveAppsPageAccess` are the exceptions:
  * their behavioural tests are unit tests too — the resolver's cover is the two
  * `resolveAppsPageAccess` describe blocks inside `hasAppsStoreAccess.test.ts`. Two more are
- * browser-covered (`AppsRailNav`, `AppListingsMarketplaceBody`) and have no node-tier pin:
- * enumerated, 3 + 2 + 3 = 8.)
+ * browser-covered (`AppsRailNav`, `AppListingsMarketplaceBody`) and have no node-tier pin.
+ * `nav-registry` was a third unit-covered exception until it moved to the nav-link
+ * ledger at the bottom of this file. `STORE_GATE_SITES` below is the list; count it there.)
  *
  * 🔴 TWO MEASURED LIMITS OF THIS FILE — issue #3932, not fixed here. Read them
  * before treating a green run as "no site re-inlines the gate":
@@ -113,8 +114,8 @@ const SRC = path.resolve(__dirname, '../../..');
  *    false, and the reason it changed is worth keeping:
  *
  *    that entry was the ONLY in-product route TO `/apps` when it was converted —
- *    the top-nav pill (`components/HomeContentToggle/nav-registry.ts`, the eighth
- *    ledger site) is the second. (The sub-nav's Marketplace tab still only appears
+ *    the top-nav pill (`components/HomeContentToggle/nav-registry.ts`, which reads
+ *    the same `appsNavVisibility` answer) is the second. (The sub-nav's Marketplace tab still only appears
  *    once you are already on `/apps/*`.) It read
  *    `!!features.appBlocks`. So `{appListings, NOT appBlocks}` — the documented
  *    shape of the store launch — and `{appListingsPublicExternal, NOT appBlocks,
@@ -124,13 +125,9 @@ const SRC = path.resolve(__dirname, '../../..');
  *    behind `/apps` keeps its own `appBlocks` gate (see 1).
  */
 const STORE_GATE_SITES = [
+  // The header Apps links: the user-menu entry AND the top-nav pill both read this helper's
+  // answer (see NAV_LINK_SITES below), which is store access AND the `appsNavLink` flag.
   'components/AppLayout/AppHeader/appsNavVisibility.ts',
-  // 🔴 THE TOP-NAV PILL — the `apps` entry in `navRegistry` (`/apps`, store access only).
-  // Same defect class as the user-menu entry above: a pill visible under different flags
-  // is a menu entry into the `notFound` the `/apps` SSR resolver answers for an
-  // ineligible viewer. Its behavioural cover is the per-flag cohort vectors in
-  // `HomeContentToggle/__tests__/nav-defaults.characterization.test.ts`.
-  'components/HomeContentToggle/nav-registry.ts',
   // 🔴 THE `App` COLUMN'S NAME LINK ON `/apps/activity`. It points at
   // `/apps/store-preview/<slug>`, which `getServerSideProps`-gates on
   // `resolveAppsPageAccess` and answers `notFound` for — so an UNGATED link there is a
@@ -147,8 +144,10 @@ const STORE_GATE_SITES = [
   // fires only with store access. Pinned structurally only, like `RelatedListings.tsx`.
   'components/Apps/DeveloperTrackRecord.tsx',
   // The profile Apps tab's grid (`/user/<name>/apps`): its store read fires only with store
-  // access. The tab and the page gate on `canShowProfileAppsTab` (outside these roots), which
-  // `components/Profile/__tests__/profile-apps-tab.test.ts` covers behaviourally.
+  // access. The page gates on `canOpenProfileApps` and the tab on `canShowProfileAppsTab`
+  // (that AND a non-zero store-visible app count), both outside these roots and both routed
+  // through `hasAppsStoreAccess`; `components/Profile/__tests__/profile-apps-tab.test.ts`
+  // covers them behaviourally and pins their callers.
   'components/Apps/UserAppsGrid.tsx',
   'components/Apps/resolveAppsPageAccess.ts',
   // 🔴 THE EMPTY-STATE `/apps` ANCHOR ON `/apps/activity` — the sibling of the panel
@@ -156,7 +155,7 @@ const STORE_GATE_SITES = [
   // page itself is runtime-gated; this ONE anchor points at a store-gated route.
   'pages/apps/activity.tsx',
   // `/apps` is the viewer's "My apps" home now; its body keeps the same store gate as its
-  // SSR resolver (`resolveAppsHomeAccess` → `resolveAppsPageAccess`).
+  // SSR resolver (`resolveAppsHomeAccess` → `resolveStorePageGate` → `resolveAppsPageAccess`).
   'pages/apps/index.tsx',
   // 🔴 THE STORE, MOVED HERE FROM `/apps`. Same page, same gate, new address.
   'pages/apps/store.tsx',
@@ -720,5 +719,56 @@ describe('🔴 no store surface re-inlines the gate', () => {
     // expression belongs; assert it is still there so "zero offenders" cannot be
     // achieved by the rule having evaporated entirely.
     expect(flatten(maskNonCode(read(DEFINING_MODULE), DEFINING_MODULE))).toMatch(INLINED_GATE);
+  });
+});
+
+/**
+ * 🔒 THE NAV-LINK LEDGER. The header Apps links (user-menu entry in `hooks.tsx`, top-nav
+ * pill in `nav-registry.ts`) are store access AND the `appsNavLink` flag, decided in ONE
+ * place: `appsNavVisibility.ts`. This pins the relationship from both sides: the exact
+ * set of modules that consume that helper (fails when it GROWS or SHRINKS, e.g. the pill
+ * reverted to `hasAppsStoreAccess` alone, which would show it to everyone the store
+ * widens to), and that no other scanned module reads the flag directly (an open-coded
+ * second copy that could drift from the first). Behavioural cover lives in
+ * `appsNavVisibility.test.ts` and `nav-defaults.characterization.test.ts`.
+ */
+const NAV_LINK_SITES = [
+  'components/AppLayout/AppHeader/hooks.tsx',
+  'components/HomeContentToggle/nav-registry.ts',
+] as const;
+const NAV_LINK_HELPER = 'components/AppLayout/AppHeader/appsNavVisibility.ts';
+
+describe('🔒 the header Apps links route through appsNavVisibility', () => {
+  const IMPORTS_HELPER =
+    /import\s*\{[^}]*\bappsNavVisibility\b[^}]*\}\s*from\s*['"]~\/components\/AppLayout\/AppHeader\/appsNavVisibility['"]/;
+
+  it('POSITIVE CONTROL: the import pattern matches the real import line', () => {
+    expect(
+      flatten(
+        maskComments(
+          "import { appsNavVisibility } from '~/components/AppLayout/AppHeader/appsNavVisibility';"
+        )
+      )
+    ).toMatch(IMPORTS_HELPER);
+  });
+
+  for (const rel of NAV_LINK_SITES) {
+    it(`${rel} imports AND calls appsNavVisibility`, () => {
+      const raw = read(rel);
+      expect(flatten(maskComments(raw, rel))).toMatch(IMPORTS_HELPER);
+      expect(maskNonCode(raw, rel)).toMatch(/\bappsNavVisibility\s*\(/);
+    });
+  }
+
+  it('the nav-link ledger is EXACT — it fails if a consumer is added OR reverted', () => {
+    const importers = SCANNED.filter((f) => IMPORTS_HELPER.test(flatten(f.comments))).map(
+      (f) => f.rel
+    );
+    expect(importers.sort()).toEqual([...NAV_LINK_SITES].sort());
+  });
+
+  it('only the helper reads the appsNavLink flag in live code', () => {
+    const readers = SCANNED.filter((f) => /\bappsNavLink\b/.test(f.code)).map((f) => f.rel);
+    expect(readers).toEqual([NAV_LINK_HELPER]);
   });
 });

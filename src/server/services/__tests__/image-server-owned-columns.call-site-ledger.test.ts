@@ -629,6 +629,11 @@ const IMAGE_FK_WRITE_LEDGER: Record<
     writes: ['imageId'],
     decision: 'server-derived',
   },
+  // The song getVisibleSongIds admitted; the row only gains the peaks the orchestrator measured.
+  'src/server/services/song-peaks.service.ts#settle': {
+    writes: ['imageId'],
+    decision: 'server-derived',
+  },
   'src/server/services/auto-feature-images.service.ts#runAutoFeatureImages': {
     writes: ['imageId: p.imageId'],
     decision: 'server-derived',

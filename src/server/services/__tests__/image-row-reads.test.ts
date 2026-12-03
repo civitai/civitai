@@ -1,10 +1,22 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PGlite } from '@electric-sql/pglite';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { IMAGE_WRITE_TABLES_SQL } from '~/__tests__/pglite-image-writes';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import type * as CoverVisibility from '~/server/services/collection-cover-visibility';
 import type * as DbLag from '~/server/db/db-lag-helpers';
 
 // Image rows that reach a non-moderator's response carry only the fields the caller uses: the
 // Image fakes below answer like Prisma, a full row without a `select` and only its keys with one.
+
+vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
+
+// The acceptance write runs on PGlite, against a row that has scanJobs.
+const holder = vi.hoisted(() => ({ db: null as unknown as PGlite }));
+vi.mock('~/server/db/kyselyDb', () => {
+  const db = pgliteKysely(() => holder.db);
+  return { kyselyRead: db, kyselyWrite: db };
+});
 
 vi.mock('~/server/services/collection-cover-visibility', async (importOriginal) => ({
   ...(await importOriginal<typeof CoverVisibility>()),
@@ -51,6 +63,10 @@ beforeEach(() => {
 });
 
 describe('image rows returned to non-moderators', () => {
+  afterAll(async () => {
+    await holder.db?.close();
+  });
+
   it("a collection's cover image keeps the cover gate flags and carries no scanJobs", async () => {
     dbMock.dbRead.$queryRaw.mockResolvedValueOnce([
       { id: 1, name: 'c', userId: 5, imageId: IMAGE.id, read: 'Public', write: 'Public' },
@@ -72,6 +88,14 @@ describe('image rows returned to non-moderators', () => {
   });
 
   it('the acceptable-minor update returns no scanJobs', async () => {
+    holder.db = new PGlite();
+    await holder.db.exec(`${IMAGE_WRITE_TABLES_SQL}
+      ALTER TABLE "Image" ADD "scanJobs" jsonb;`);
+    await holder.db.query(`INSERT INTO "Image" (id, url, "scanJobs") VALUES ($1, $2, $3)`, [
+      IMAGE.id,
+      IMAGE.url,
+      JSON.stringify(IMAGE.scanJobs),
+    ]);
     const image = await updateImageAcceptableMinor({
       csamReview: true,
       isModerator: true,

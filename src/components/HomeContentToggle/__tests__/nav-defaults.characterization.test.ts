@@ -80,11 +80,13 @@ describe('sub-nav default layout', () => {
 });
 
 /**
- * The `apps` pill's gate is the `/apps` page's own SSR gate (`hasAppsStoreAccess`) restated
- * as a viewer fact. The all-on/all-off vectors above cannot tell its three disjuncts apart,
- * so these isolate each one: a re-inline to `!!features.appBlocks` (the exact historical
- * defect this class of gate shipped, #3907) leaves the whole default-layout suite above
- * green while the external-only and listings-only vectors here go red.
+ * The `apps` pill's gate is the `appsNavLink` flag AND the `/apps` page's own SSR gate
+ * (`hasAppsStoreAccess`), via `appsNavVisibility` — the same answer as the user-menu entry.
+ * The all-on/all-off vectors above cannot tell its terms apart, so these isolate each one: a
+ * re-inline to `!!features.appBlocks` (the exact historical defect this class of gate
+ * shipped, #3907) leaves the whole default-layout suite above green while the external-only
+ * and listings-only vectors here go red, and dropping either half of the AND turns the
+ * store-only or the flag-only vector red.
  */
 describe('the apps pill gate', () => {
   /** A feature vector answering true ONLY for the named flags, false for everything else. */
@@ -93,8 +95,8 @@ describe('the apps pill gate', () => {
       get: (_target, key) => (names as readonly string[]).includes(key as string),
     }) as FeatureAccess;
 
-  it('shows the pill for the EXTERNAL-ONLY cohort (appListingsPublicExternal alone)', () => {
-    const { bar, more } = resolve(onlyFlags('appListingsPublicExternal'));
+  it('shows the pill for the EXTERNAL-ONLY cohort (appListingsPublicExternal + appsNavLink)', () => {
+    const { bar, more } = resolve(onlyFlags('appsNavLink', 'appListingsPublicExternal'));
     // Every OTHER gated item is hidden on this vector (`shop`'s own `cosmeticShop` gate
     // among them), so the pill's presence here rides on NOTHING but its own gate —
     // exactly the discrimination the all-on vector cannot make.
@@ -109,18 +111,34 @@ describe('the apps pill gate', () => {
     expect(more).toEqual([]);
   });
 
-  it.each([['appListings'], ['appBlocks']])('shows the pill when %s alone is on', (flag) => {
-    const { bar } = resolve(onlyFlags(flag));
+  it.each([['appListings'], ['appBlocks']])('shows the pill for %s + appsNavLink', (flag) => {
+    const { bar } = resolve(onlyFlags('appsNavLink', flag));
     expect(bar.some((e) => e.key === 'apps')).toBe(true);
+  });
+
+  // 🔴 Store access no longer shows the pill by itself: the store can be wider than the
+  // cohort that gets header links. Each store term is checked alone so a pill gated on
+  // `hasAppsStoreAccess` only (the pre-flag gate) fails here.
+  it.each([['appListings'], ['appBlocks'], ['appListingsPublicExternal']])(
+    'hides the pill when %s is on WITHOUT appsNavLink',
+    (flag) => {
+      const { bar, more } = resolve(onlyFlags(flag));
+      expect([...bar, ...more].some((e) => e.key === 'apps')).toBe(false);
+    }
+  );
+
+  it('hides the pill for appsNavLink WITHOUT store access (no pill into the /apps 404)', () => {
+    const { bar, more } = resolve(onlyFlags('appsNavLink'));
+    expect([...bar, ...more].some((e) => e.key === 'apps')).toBe(false);
   });
 
   it('shows the pill for a signed-OUT store-flag holder — the gate is flags, not auth', () => {
     // Every OTHER vector passes isAuthed: true, so the mutant
-    // `hasAppsStoreAccess(features) && ctx.isAuthed` survives the rest of the battery.
+    // `appsNavVisibility(features).marketplace && ctx.isAuthed` survives the rest of the battery.
     // /apps itself is anon-capable behind the flag (`resolveAppsPageAccess` F-E E1),
     // so a signed-OUT holder must keep the pill the day a segment widens to anon.
     const { bar } = resolveNavItems(navRegistry, {
-      features: onlyFlags('appListings'),
+      features: onlyFlags('appsNavLink', 'appListings'),
       isAuthed: false,
     });
     expect(bar.some((e) => e.key === 'apps')).toBe(true);

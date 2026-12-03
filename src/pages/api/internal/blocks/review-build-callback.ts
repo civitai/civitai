@@ -19,6 +19,8 @@ import {
   recordBuildAttempt,
 } from '~/server/services/blocks/build-attempts.service';
 import { deriveFailureClass, parseBuildSignals } from '~/server/services/blocks/build-signals';
+import { redactBuildFailureExcerpt } from '~/server/services/blocks/build-failure-reason';
+import { settleFailedReviewBuild } from '~/server/services/blocks/review-autodeploy.service';
 import {
   markReviewPreviewState,
   parseReviewDetail,
@@ -90,6 +92,10 @@ type CallbackBody = {
   ts?: unknown;
   // `true` only from a review build that published the preview itself (no image, no apply Job).
   directPublish?: unknown;
+  // OPTIONAL build-log excerpt of a FAILED build (the same field, and the same extractor, as the
+  // production build-callback). App-produced text: only read when it is a string, and always
+  // re-sanitized and redacted here (`redactBuildFailureExcerpt`) before it is stored or shown.
+  failureReason?: unknown;
   // OPTIONAL structured signals, read and validated by `parseBuildSignals` (same contract
   // as the production build-callback; an invalid one is dropped, never fatal).
 };
@@ -377,20 +383,29 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
       res.status(200).json({ ok: true, applied: false, reason: 'superseded run' });
       return;
     }
-    await markReviewPreviewState(
-      body.publishRequestId,
-      'preview-failed',
-      {
+    // THE BUILD GATE: classify the failure (app / platform / unknown) and put the request where
+    // that leaves it — the app's fault goes to the author, anything else is retried or shown to
+    // moderators (review-autodeploy.service). Never the author's fault without evidence.
+    const settled = await settleFailedReviewBuild({
+      publishRequestId: body.publishRequestId,
+      baseDetail: {
         ...baseDetail,
         // A failure is never a build-only pass, whatever an earlier run of this sha recorded.
         buildOnly: undefined,
         // A direct build may have published its meta to the shared server before it failed:
         // record that, so a different-sha rebuild and a teardown unpublish it the shared way.
         ...(directPublish ? { sharedServer: true } : {}),
+        // Kept for older readers: the step and the pipeline-derived class, as before.
         error: reviewBuildFailureError(body.status, signals.failedStep, failureClass),
       },
-      { requireActivePreview: true }
-    );
+      source: {
+        kind: 'callback',
+        failedStep: signals.failedStep,
+        failedReason: signals.failedReason,
+        excerpt: redactBuildFailureExcerpt(body.failureReason, { hosts: internalHosts() }),
+      },
+      guard: { requireActivePreview: true },
+    });
     // The build publishes files + meta BEFORE this callback, so a failed direct build may have
     // left its preview on the shared server: unpublish this sha. Only past the stale-run guard
     // above (a newer run of the same sha may have published the preview being reviewed), and
@@ -418,8 +433,17 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
       failedStep: signals.failedStep ?? 'unreported',
       failureClass: failureClass ?? 'unknown',
     });
-    reviewBuildSettled(body.publishRequestId, false);
-    res.status(200).json({ ok: true, applied: false, reason: 'review build failed' });
+    // The agent review waits for a request moderators will see: not for the app's own failure,
+    // and not while an automatic retry is coming.
+    reviewBuildSettled(body.publishRequestId, false, {
+      startAgentReview: settled.state === 'preview-failed',
+    });
+    res.status(200).json({
+      ok: true,
+      applied: false,
+      reason: 'review build failed',
+      outcome: settled.state,
+    });
     return;
   }
 
@@ -439,13 +463,21 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
   // `preview-deploying`, which would hold a build slot until it went stale. The row ends
   // `preview-failed` with `buildOnly: true`, so nothing reads it as a live preview.
   if (env.APPS_REVIEW_BUILD_ONLY) {
-    await markReviewPreviewState(
+    const markedBuildOnly = await markReviewPreviewState(
       body.publishRequestId,
       'preview-failed',
       // sharedServer: false — nothing was published, so a teardown must not unpublish.
-      { ...baseDetail, sharedServer: false, buildOnly: true, error: REVIEW_BUILD_ONLY_PASSED },
+      {
+        ...baseDetail,
+        ...passedBuild(baseDetail, body.sha),
+        sharedServer: false,
+        buildOnly: true,
+        error: REVIEW_BUILD_ONLY_PASSED,
+      },
       { requireActivePreview: true }
     );
+    // A passed build: reviewable from now on (the build gate), so moderators are alerted, once.
+    if (!baseDetail.verifiedSha && markedBuildOnly > 0) notifyReviewable(body.publishRequestId);
     // The replay mark guards an apply Job, and there is none here: free it, or a same-sha
     // rebuild within its TTL would have its own success swallowed as a duplicate and keep its
     // slot until stale.
@@ -476,11 +508,19 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
   const sharedServer = directPublish
     ? true
     : await isAppBlocksReviewSharedServerEnabled().catch(() => false);
-  baseDetail = { ...baseDetail, sharedServer };
+  // THE BUILD GATE: the build passed, so this request is verified from here on, whatever happens
+  // to its preview (the watchers below spread this detail, so a failed deploy keeps it).
+  const firstPass = !baseDetail.verifiedSha;
+  baseDetail = { ...baseDetail, sharedServer, ...passedBuild(baseDetail, body.sha) };
 
-  await markReviewPreviewState(body.publishRequestId, 'preview-deploying', baseDetail, {
-    requireActivePreview: true,
-  });
+  const markedDeploying = await markReviewPreviewState(
+    body.publishRequestId,
+    'preview-deploying',
+    baseDetail,
+    { requireActivePreview: true }
+  );
+  // Reviewable from now on: the moderator alert that used to fire at submit fires here, once.
+  if (firstPass && markedDeploying > 0) notifyReviewable(body.publishRequestId);
   await recordBuildAttempt({
     mode: 'review',
     status: 'succeeded',
@@ -790,10 +830,48 @@ export function reviewBuildFailureError(
  * A review build stopped holding a build slot: start the next queued one and, when it went live,
  * possibly the agent review (review-autodeploy.service). Fire-and-forget, never rejects.
  */
-function reviewBuildSettled(publishRequestId: string, live: boolean): void {
+function reviewBuildSettled(
+  publishRequestId: string,
+  live: boolean,
+  opts: { startAgentReview?: boolean } = {}
+): void {
   void import('~/server/services/blocks/review-autodeploy.service')
-    .then((m) => m.onReviewBuildSettled({ publishRequestId, live }))
+    .then((m) => m.onReviewBuildSettled({ publishRequestId, live, ...opts }))
     .catch(() => undefined);
+}
+
+/**
+ * The build gate's record of a passed review build: the commit it built, and when. An earlier pass
+ * of this request is kept as it was (its first pass is the one recorded).
+ */
+export function passedBuild(
+  baseDetail: { verifiedSha?: string; verifiedAt?: string },
+  sha: string
+): { verifiedSha: string; verifiedAt: string } {
+  if (baseDetail.verifiedSha && baseDetail.verifiedAt) {
+    return { verifiedSha: baseDetail.verifiedSha, verifiedAt: baseDetail.verifiedAt };
+  }
+  return { verifiedSha: sha, verifiedAt: new Date().toISOString() };
+}
+
+/** The request just became reviewable: alert moderators (review-autodeploy.service). */
+function notifyReviewable(publishRequestId: string): void {
+  void import('~/server/services/blocks/review-autodeploy.service')
+    .then((m) => m.notifyModsOfReviewableRequest(publishRequestId, 'build-passed'))
+    .catch(() => undefined);
+}
+
+/** The platform's own service hosts, removed from a stored excerpt (redactBuildFailureExcerpt). */
+function internalHosts(): string[] {
+  const hosts: string[] = [];
+  for (const raw of [env.FORGEJO_BASE_URL]) {
+    try {
+      if (raw) hosts.push(new URL(raw).host);
+    } catch {
+      /* not a URL: nothing to remove */
+    }
+  }
+  return hosts;
 }
 
 /** The review image built but its deploy did not go live: a platform-class failure. */
