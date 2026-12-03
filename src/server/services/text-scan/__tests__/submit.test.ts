@@ -297,6 +297,13 @@ describe('scanEntity', () => {
     expect(await scanEntity({ entityType: 'Post', entityId: 7 })).toMatchObject({
       status: 'submitted',
     });
+    // Reset without a workflow (a shared draft's new text): nothing is in flight to wait for.
+    em.findUnique.mockResolvedValueOnce(
+      row({ status: 'Pending', contentHash: hash, workflowId: null, updatedAt: new Date() })
+    );
+    expect(await scanEntity({ entityType: 'Post', entityId: 7 })).toMatchObject({
+      status: 'submitted',
+    });
   });
 
   it('carries the uncapped text hash of the submitted subject', async () => {

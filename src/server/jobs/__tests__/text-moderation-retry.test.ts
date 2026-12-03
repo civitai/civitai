@@ -97,8 +97,6 @@ describe('retryFailedTextModeration', () => {
     expect(dbMock.dbWrite.entityModeration.deleteMany).not.toHaveBeenCalled();
   });
 
-  // Before lowering the 3 h: a row with a workflow may still be queued, and resending it adds a
-  // second workflow to that queue.
   it('resends a Pending row with a workflow after 3 hours, and one without after 30 minutes', async () => {
     const now = new Date('2026-12-03T12:00:00Z');
     vi.useFakeTimers({ toFake: ['Date'] });

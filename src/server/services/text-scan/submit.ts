@@ -599,6 +599,7 @@ async function submitTextScanPass({
     !force &&
     !fromRetry &&
     existing?.status === 'Pending' &&
+    !!existing.workflowId &&
     existing.contentHash === contentHash &&
     Date.now() - existing.updatedAt.getTime() < TEXT_MODERATION_PENDING_TIMEOUT_MINUTES * 60_000
   )
