@@ -16,7 +16,9 @@ import pg from 'pg';
 import { csamInBlockedForSql } from '@civitai/shared/csam-blocked-for';
 import {
   csamReportListedImageIdsSql,
+  csamSignalImageSql,
   heldPHashTwinSql,
+  ownerHeldImageSql,
   sharedFileHeldImageSql,
 } from '@civitai/shared/held-media';
 
@@ -31,6 +33,8 @@ export const EXCLUSION_LEGS: [string, string][] = [
   ['csam_listed_image', `(src.id)::text IN (${csamReportListedImageIdsSql()})`],
   ['csam_shared_file', sharedFileHeldImageSql('img')],
   ['csam_phash_twin', heldPHashTwinSql('img')],
+  ['csam_signal', csamSignalImageSql('img')],
+  ['owner_held', ownerHeldImageSql('img')],
 ];
 
 const legColumns = EXCLUSION_LEGS.map(
@@ -50,16 +54,21 @@ SELECT src.id, src.y, img."userId" AS owner, NULL::text AS "animeLabel", img.id 
 FROM src LEFT JOIN "Image" img ON img.id = src.id
 WHERE img.type = 'image' OR img.id IS NULL`;
 
-/** The newest orchestrator-scan flag per image. Only the binary minorDetected is read as a label. */
+/**
+ * The newest orchestrator-scan flag per image. Only the binary minorDetected is read as a label. Flags are
+ * written only for blocked scans, so this is the blocked subset, not a sample of uploads.
+ * `ScanLabelFlag."itemId"` is a ScanLabelItem id; the image is `ScanLabelItem."imageId"`.
+ */
 export const TRAIN_SQL = `
 WITH src AS (
-  SELECT DISTINCT ON (f."itemId") f."itemId" AS id,
+  SELECT DISTINCT ON (si."imageId") si."imageId" AS id,
     (f.snapshot->>'minorDetected')::boolean AS y,
     lower(btrim(f.snapshot->'animeRecognition'->>'label')) AS "animeLabel"
   FROM "ScanLabelFlag" f
+  JOIN "ScanLabelItem" si ON si.id = f."itemId"
   WHERE f.source = 'orchestrator-scan' AND f."flaggedAt" >= now() - make_interval(days => $1::int)
     AND f.snapshot ? 'minorDetected'
-  ORDER BY f."itemId", f."flaggedAt" DESC, f.id DESC
+  ORDER BY si."imageId", f."flaggedAt" DESC, f.id DESC
 )
 SELECT src.id, src.y, img."userId" AS owner, src."animeLabel", false AS deleted,
   ${legColumns}

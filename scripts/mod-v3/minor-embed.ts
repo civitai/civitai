@@ -34,7 +34,7 @@ const num = (name: string, fallback?: number) => {
 };
 export const redact = (value: unknown) =>
   (typeof value === 'string' ? value : JSON.stringify(value) ?? String(value))
-    .replace(/https?:\/\/[^\s"'\\]+/g, '<url>')
+    .replace(/https?:(?:\\?\/){2}[^\s"']+/g, '<url>')
     .slice(0, 2000);
 
 export function imageUrl(base: string, key: string) {
@@ -133,14 +133,38 @@ async function main() {
     return JSON.parse(text) as Workflow;
   };
 
-  let sent = 0;
-  let workflows = 0;
+  // The cap is cumulative across resumes: a resumed run cannot spend past it without the file being edited.
+  const sentPath = join(out, 'sent.json');
+  let sent = existsSync(sentPath) ? Number(JSON.parse(readFileSync(sentPath, 'utf8')).sent) : 0;
+  const nonEmpty = (v: unknown) =>
+    Array.isArray(v)
+      ? v.length > 0
+      : !!v && Object.keys(v as object).length > 0 && JSON.stringify(v) !== '{"list":[]}';
+  /** Stops on any money or callback on a workflow, read on the submit and again once terminal. */
+  const carriesMoney = (wf: Workflow, when: string) => {
+    const stored = {
+      currencies: wf.currencies ?? [],
+      transactions: wf.transactions ?? [],
+      callbacks: wf.callbacks ?? [],
+    };
+    if (
+      !nonEmpty(stored.currencies) &&
+      !nonEmpty(stored.transactions) &&
+      !nonEmpty(stored.callbacks)
+    )
+      return false;
+    console.error(
+      `workflow ${wf.id} ${when} carries money or callbacks: ${redact(stored)}. STOPPED`
+    );
+    process.exitCode = 4;
+    return true;
+  };
   try {
     for (let i = 0; i < todo.length; i += steps) {
       const slice = todo.slice(i, i + steps);
       if (sent + slice.length > maxSteps) {
         console.error(
-          `cap reached: ${sent} steps sent, next batch would pass ${maxSteps}. STOPPED.`
+          `cap reached: ${sent} steps sent over all runs, next batch would pass ${maxSteps}. STOPPED.`
         );
         process.exitCode = 5;
         return;
@@ -165,35 +189,32 @@ async function main() {
       }
       let wf = await request('POST', `/v2/consumer/workflows?wait=${waitS}`, body);
       sent += items.length;
+      writeFileSync(sentPath, JSON.stringify({ sent }));
       workflows++;
       console.error(`workflow ${wf.id} submitted (${items.length} steps, ${sent} total)`);
-      if (workflows === 1) {
-        const stored = {
-          currencies: wf.currencies ?? [],
-          transactions: wf.transactions ?? [],
-          callbacks: wf.callbacks ?? [],
-        };
-        console.error(`first workflow stored: ${redact(stored)}`);
-        const nonEmpty = (v: unknown) =>
-          Array.isArray(v)
-            ? v.length > 0
-            : !!v && Object.keys(v as object).length > 0 && JSON.stringify(v) !== '{"list":[]}';
-        if (
-          nonEmpty(stored.currencies) ||
-          nonEmpty(stored.transactions) ||
-          nonEmpty(stored.callbacks)
-        ) {
-          console.error('workflow carries currencies, transactions or callbacks: STOPPED');
-          process.exitCode = 4;
-          return;
-        }
-      }
-      while (!TERMINAL.has(String(wf.status))) {
-        wf = await request(
-          'GET',
-          `/v2/consumer/workflows/${encodeURIComponent(wf.id!)}?wait=${waitS}&until=completion`
+      if (workflows === 1)
+        console.error(
+          `first workflow stored: ${redact({
+            currencies: wf.currencies,
+            transactions: wf.transactions,
+            callbacks: wf.callbacks,
+          })}`
         );
+      if (carriesMoney(wf, 'at submit')) return;
+      try {
+        while (!TERMINAL.has(String(wf.status))) {
+          wf = await request(
+            'GET',
+            `/v2/consumer/workflows/${encodeURIComponent(wf.id!)}?wait=${waitS}&until=completion`
+          );
+        }
+      } catch (error) {
+        // An ephemeral workflow can vanish once terminal. Mark the batch lost rather than leave it to be re-sent
+        // (and paid for) by the next run; re-sending it is the operator's call.
+        appendFileSync(failPath, items.map((it) => `${it.imageId},lost\n`).join(''));
+        throw error;
       }
+      if (carriesMoney(wf, 'when terminal')) return;
       const byName = new Map((wf.steps ?? []).map((s) => [s.name, s]));
       const okIds: number[] = [];
       const vecs: number[] = [];

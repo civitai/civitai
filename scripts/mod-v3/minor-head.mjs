@@ -155,11 +155,12 @@ function mcnemar(truth, a, b, positivesOnly) {
   });
   const n = onlyA + onlyB;
   const k = Math.min(onlyA, onlyB);
+  // Exact two-sided binomial in log space: 2 ** n overflows past ~1000 discordant pairs.
+  let logC = 0;
   let p = 0;
-  let c = 1;
-  for (let i = 0; i <= n; i++) {
-    if (i <= k) p += c / 2 ** n;
-    c = (c * (n - i)) / (i + 1);
+  for (let i = 0; i <= k; i++) {
+    p += Math.exp(logC - n * Math.LN2);
+    logC += Math.log(n - i) - Math.log(i + 1);
   }
   return { detectorOnlyRight: onlyA, headOnlyRight: onlyB, p: n ? Math.min(1, 2 * p) : null };
 }
