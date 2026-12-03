@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import { NsfwLevel } from '~/server/common/enums';
+import { BlockedReason, NsfwLevel } from '~/server/common/enums';
 import { relatedPostsBrowsingLevel } from '~/server/utils/browsing-level';
 import { VERIFIED_BOT_HEADER } from '~/server/utils/bot-detection/header';
 import {
@@ -105,6 +105,8 @@ const POSTS = [
   // A post level that has drifted from its images: rated XXX, its one image PG.
   post(17, XXX, [image(PG)]),
   post(18, PG, [image(PG, { needsReview: 'minor' })]),
+  // The owner's own image under a block the owner may still see.
+  post(19, PG, [image(PG, { ingestion: 'Blocked', blockedFor: BlockedReason.AiNotVerified })]),
 ];
 
 type Args = {
@@ -220,6 +222,13 @@ describe('getModel3DRelatedPosts', () => {
     // Post 7's one image is the owner's, under a csam hold.
     expect(await ownCover(true)).toBe(PG);
     expect(await ownCover(false)).toBe(null);
+  });
+
+  it("gives the owner no cover from their own blocked image, but keeps an exempt block's", async () => {
+    const own = await listed({ id: OWNER }, allBrowsingLevelsFlag, { limit: 50 });
+    // Post 14's one image is blocked for ToS; post 19's for a reason the owner may still see.
+    expect(own.find((p) => p.id === 14)).toEqual({ id: 14, cover: null });
+    expect(own.find((p) => p.id === 19)).toEqual({ id: 19, cover: PG });
   });
 
   it('pages through what the viewer may see', async () => {
