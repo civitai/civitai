@@ -192,7 +192,7 @@ describe('updateCreatorShopItem re-hashes swapped artwork', () => {
   });
 
   // Every card wearing it reads the cosmetic's data through this cache.
-  it('refreshes the cached cosmetic when its artwork changes, and only then', async () => {
+  it('refreshes the cached cosmetic when its content changes, not for a price change', async () => {
     const refresh = vi.spyOn(cosmeticCache, 'refresh').mockResolvedValue(undefined as never);
     await updateCreatorShopItem({ id: 42, userId: 11, price: 600 });
     expect(refresh).not.toHaveBeenCalled();
