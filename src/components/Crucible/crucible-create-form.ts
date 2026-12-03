@@ -53,7 +53,11 @@ export const CRUCIBLE_CREATE_STEP_COUNT = 4;
  */
 const CRUCIBLE_HIDDEN_BASE_MODELS = new Set(['YuE2']);
 
-/** The base models a Crucible of this content type may require, in the shared picker's order. */
+/**
+ * The base models a Crucible of this content type may require. Built from the list that keeps hidden
+ * bases (`imageBaseModelSelectData`), so an allowed one sits with its family; `baseModelSelectData`
+ * has already dropped them.
+ */
 export const getCrucibleBaseModelSelectData = (contentType: CrucibleContentType) =>
   imageBaseModelSelectData.flatMap(({ items }) =>
     items.filter(

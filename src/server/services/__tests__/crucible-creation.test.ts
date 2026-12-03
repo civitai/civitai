@@ -479,8 +479,6 @@ describe('createCrucible — resource requirements', () => {
     expect(crucibleCreate).toHaveBeenCalled();
   });
 
-  // YuE2 is hidden from upload and generation lists, but it is a known audio base, so a music
-  // crucible may require it.
   it('lets a video crucible require the hidden YuE2 base and a YuE2 checkpoint', async () => {
     modelVersionFindMany.mockResolvedValue([{ baseModel: 'YuE2' }]);
     expect(createCrucibleInputSchema.shape.allowedBaseModels.safeParse(['YuE2']).success).toBe(
