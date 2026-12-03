@@ -15,6 +15,7 @@ import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { MyImagesSection } from './MyImagesSection';
 import { UNTITLED_SONG } from '~/components/Music/SongCard';
+import { songCardHeightForWidth } from '~/components/Music/song-card.constants';
 import { MusicSection } from './MusicSection';
 import { MyModelsSection } from './MyModelsSection';
 import { OnSaleSection } from './OnSaleSection';
@@ -312,8 +313,18 @@ describe('MusicSection', () => {
     h.items = Array.from({ length: 3 }, (_, i) => ({ id: i + 1, type: 'audio', user: user }));
     const screen = await mount(MusicSection, `music-body-${providerCount++}`, 0);
     await expect.element(screen.getByText(UNTITLED_SONG).first()).toBeVisible();
-    // One row: the 600px host fits two columns of at least 240px.
-    await expect.poll(() => screen.getByText(UNTITLED_SONG).elements().length).toBe(2);
+    // One row: the 600px host fits two columns of at least 240px; the third card is hidden.
+    const shown = () =>
+      screen
+        .getByText(UNTITLED_SONG)
+        .elements()
+        .filter((el) => getComputedStyle(el).visibility !== 'hidden');
+    await expect.poll(() => shown().length).toBe(2);
+    // Each card is as tall as a song card as wide as its cell.
+    const cell = shown()[0].closest('[data-song-cell]') as HTMLElement;
+    await expect
+      .poll(() => (cell.firstElementChild as HTMLElement).getBoundingClientRect().height)
+      .toBe(songCardHeightForWidth(cell.getBoundingClientRect().width));
     expect(
       screen.getByRole('link', { name: 'View all songs' }).element().getAttribute('href')
     ).toBe('/user/someone/music');

@@ -5,38 +5,39 @@ import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLe
 import { useInViewDynamic } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import { SongListProviders } from '~/components/Music/FeedSongList';
 import { SongCard } from '~/components/Music/SongCard';
-import { profileSongColumns, songCardHeightForWidth } from '~/components/Music/song-card.constants';
+import { songCardHeightForWidth } from '~/components/Music/song-card.constants';
 import { useSongList } from '~/components/Music/useSongList';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import type { ProfileSectionProps } from '~/components/Profile/ProfileSection';
 import { ProfileSection, ProfileSectionPreview } from '~/components/Profile/ProfileSection';
 import classes from '~/components/Profile/ProfileSection.module.css';
+import { ShowcaseGrid } from '~/components/Profile/Sections/ShowcaseGrid';
 import { useResizeObserver } from '~/hooks/useResizeObserver';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { ImageSort } from '~/server/common/enums';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import { trpc } from '~/utils/trpc';
 
-// The most columns SongRow fills; raise it if the profile body widens or the column minimum shrinks.
 const MUSIC_SECTION_LIMIT = 8;
-const GAP = 16;
+const SONG_MIN_COLUMN_WIDTH = 240;
 
-// Mounted only once the row exists: useResizeObserver attaches on mount.
+// ShowcaseGrid's columns, so cards line up with the sibling sections and swipe on a phone. Every
+// cell has the same width, so the first one sizes all the cards.
 function SongRow({ songs }: { songs: ImagesInfiniteModel[] }) {
-  const [width, setWidth] = useState(0);
-  const ref = useResizeObserver<HTMLDivElement>((entry) => setWidth(entry.contentRect.width));
-  const { count: columns, width: columnWidth } = profileSongColumns(width, GAP);
+  const [cardWidth, setCardWidth] = useState(SONG_MIN_COLUMN_WIDTH);
+  const firstRef = useResizeObserver<HTMLDivElement>((entry) => {
+    if (entry.contentRect.width > 0) setCardWidth(entry.contentRect.width);
+  });
+  const height = songCardHeightForWidth(cardWidth);
 
   return (
-    <div
-      ref={ref}
-      className="grid"
-      style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, gap: GAP }}
-    >
-      {songs.slice(0, columns).map((song) => (
-        <SongCard key={song.id} data={song} height={songCardHeightForWidth(columnWidth)} />
+    <ShowcaseGrid itemCount={songs.length} rows={1} minWidth={SONG_MIN_COLUMN_WIDTH}>
+      {songs.map((song, index) => (
+        <div key={song.id} ref={index === 0 ? firstRef : undefined} data-song-cell>
+          <SongCard data={song} height={height} />
+        </div>
       ))}
-    </div>
+    </ShowcaseGrid>
   );
 }
 
