@@ -45,11 +45,7 @@ export async function readGatedRows(db: Db): Promise<GatedRow[]> {
   return rows.map((r) => ({ ...r, nsfwLevel: Number(r.nsfwLevel) }));
 }
 
-/**
- * Free models, one fine cell each by the ecosystem of one of their public versions: no active gate on a public
- * version, or only gates that charge nothing (`gatedFree`). The ecosystem is mapped in SQL before
- * `count(distinct)`, because seller counts per raw base model do not add up.
- */
+// Ecosystems are mapped in SQL before `count(distinct)`: seller counts per raw base model do not add up.
 export async function readFreeCells(
   db: Db,
   named: Set<string>,
