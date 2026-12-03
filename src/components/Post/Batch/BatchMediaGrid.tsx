@@ -63,7 +63,10 @@ export function BatchMediaGrid({
           100
       )
     : 100;
-  const postCount = groupIntoPosts(uploaded, imagesPerPost).length;
+  const groups = groupIntoPosts(uploaded, imagesPerPost);
+  const postCount = groups.length;
+  const largest = groups[0]?.length ?? 0;
+  const smallest = groups[groups.length - 1]?.length ?? 0;
 
   const retry = async (item: MediaUploadOnCompleteProps) => {
     const blob = await fetch(item.objectUrl).then((response) => response.blob());
@@ -205,7 +208,9 @@ export function BatchMediaGrid({
             {uploaded.length > 0 && (
               <Text size="sm" c="dimmed" data-testid="batch-grouping-summary">
                 → {postCount} post{postCount === 1 ? '' : 's'}
-                {imagesPerPost > 1 ? ` of up to ${imagesPerPost}` : ''}
+                {imagesPerPost > 1
+                  ? ` of ${smallest === largest ? largest : `${smallest}–${largest}`}`
+                  : ''}
               </Text>
             )}
           </div>
