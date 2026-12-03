@@ -14,6 +14,7 @@ import {
   recordTrpcAnonBatch,
   refererBucket,
   REFERER_BUCKETS,
+  requestHosts,
   TRPC_ANON_BATCH_METRIC,
   uaFamily,
   UA_FAMILIES,
@@ -124,6 +125,23 @@ describe('refererBucket', () => {
     for (const r of ['//', 'https://', 'https://site.test/%E0%A4%A', ['x', 'y'], 'file:///etc']) {
       expect(allowed.has(refererBucket(r, own))).toBe(true);
     }
+  });
+});
+
+describe('requestHosts', () => {
+  it('reads host and the first x-forwarded-host, lower-cased', () => {
+    expect([
+      ...requestHosts({ host: 'Site.Test', 'x-forwarded-host': 'Alias.Test, proxy.test' }),
+    ]).toEqual(['site.test', 'alias.test']);
+  });
+  it('is empty without either header', () => {
+    expect([...requestHosts({})]).toEqual([]);
+    expect([...requestHosts(undefined)]).toEqual([]);
+  });
+  it('makes a referer on the request host same-site and any other host external', () => {
+    const own = requestHosts({ host: 'site.test' });
+    expect(refererBucket('https://site.test/posts/1', own)).toBe('posts');
+    expect(refererBucket('https://other.test/posts/1', own)).toBe('external');
   });
 });
 

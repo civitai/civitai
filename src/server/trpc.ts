@@ -25,6 +25,10 @@ import {
   type TrpcCallerClass,
   type TrpcRequestShape,
 } from '~/server/prom/trpc-caller.metrics';
+import {
+  recordTrpcAnonBatch,
+  requestHosts,
+} from '~/server/prom/trpc-anon-batch-attribution.metrics';
 import { canDecodeDevalueResponse, isWebClient } from '~/server/utils/client-version-saturation';
 import { maybeLogTrpcSlow } from '~/server/logging/trpc-slow-log';
 import { longTaskLabelsArmed, runWithLongTaskLabel } from '~/server/eventloop-longtask';
@@ -338,6 +342,9 @@ const recordProcedureDuration = t.middleware(({ path, type, ctx, next }) => {
         })
       : undefined;
   const shape = caller ? trpcRequestShape(path, caller, ctx.req) : undefined;
+  // TEMPORARY: who sends signed-out batched feed GETs (see trpc-anon-batch-attribution.metrics.ts).
+  if (shape && shape.batch === '1')
+    recordTrpcAnonBatch(path, caller, shape, ctx.req, requestHosts(ctx.req?.headers));
   // When the long-task LABELS tier is armed, wrap the procedure in an ALS store
   // tagged with its path so a detected synchronous block can be attributed to the
   // running procedure. This costs one AsyncLocalStorage.run() per request — the
