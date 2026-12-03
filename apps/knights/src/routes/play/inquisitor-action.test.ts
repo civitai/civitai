@@ -1,7 +1,6 @@
 import type { PGlite } from '@electric-sql/pglite';
 import type { Kysely } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { hostSessionCookieName, sessionCookieName } from '@civitai/auth';
 import type { DB } from '@civitai/db-schema/kysely';
 import { KNIGHTS_VOTE_NSFW_LEVEL_REASON } from '@civitai/shared/new-order';
 import {
@@ -44,10 +43,14 @@ const { inquisitorActions, inquisitorLevel, inquisitorView } = await import('./i
 let pg: PGlite;
 let db: Kysely<DB>;
 const fetchMock = vi.fn<typeof fetch>();
-// An https issuer, as in production, so the shared (`__Secure-`) and host-only (`__Host-`) slots have different names.
 process.env.AUTH_JWT_ISSUER = 'https://auth.example';
-const SESSION = `${sessionCookieName()}=mod-session`;
-const RELAYED = `${hostSessionCookieName()}=mod-session`;
+const TOKEN_URL = 'https://auth.example/api/auth/oauth/token';
+const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+/** The hub's answer to an exchange: a token for the moderator and the image asked for. */
+const hubExchange = vi.fn(async (body: URLSearchParams) => {
+  const claims = { sub: String(MOD), client_id: 'knights', image_id: Number(body.get('image_id')) };
+  return new Response(JSON.stringify({ access_token: `${b64({})}.${b64(claims)}.sig` }));
+});
 
 beforeAll(async () => {
   // The view runs the review read and the stats read at once, each in its own transaction; in prod each has its own
@@ -59,13 +62,23 @@ afterAll(() => pg.close());
 beforeEach(async () => {
   skips.current = memorySkipStore();
   process.env.CIVITAI_APP_URL = 'https://main.example';
-  vi.stubGlobal('fetch', fetchMock);
+  process.env.AUTH_CLIENT_ID = 'knights';
+  process.env.AUTH_CLIENT_SECRET = 'client-secret';
+  // `fetchMock` sees only the main app; the hub's exchange is answered here.
+  vi.stubGlobal('fetch', (url: string | URL | Request, init?: RequestInit) =>
+    String(url) === TOKEN_URL
+      ? hubExchange(new URLSearchParams(String(init?.body)))
+      : fetchMock(url, init)
+  );
   await pg.exec(
     `TRUNCATE "ModActivity","KnightsInquisitorVote","KnightsInquisitorReview","KnightsReferenceImage","KnightsQueueItem","Image","Post","Report","ImageReport","TagsOnImageDetails" RESTART IDENTITY CASCADE`
   );
 });
 afterEach(() => {
   fetchMock.mockReset();
+  hubExchange.mockClear();
+  delete process.env.AUTH_CLIENT_ID;
+  delete process.env.AUTH_CLIENT_SECRET;
   vi.unstubAllGlobals();
   delete process.env.CIVITAI_APP_URL;
 });
@@ -95,7 +108,7 @@ const call = (
   action: keyof typeof inquisitorActions,
   fields: Record<string, string>,
   user: Record<string, unknown> = { id: MOD, isModerator: true },
-  session: { cookie?: string; sessionSlot?: 'host' | 'shared' } = {}
+  sessionToken: string | undefined = 'mod-session'
 ) => {
   const body = new FormData();
   for (const [key, value] of Object.entries(fields)) body.set(key, value);
@@ -103,9 +116,9 @@ const call = (
     request: new Request('http://knights.test/play', {
       method: 'POST',
       body,
-      headers: { cookie: session.cookie ?? `theme=dark; ${SESSION}` },
+      headers: { cookie: 'theme=dark; civ-token=cookie-session' },
     }),
-    locals: { user, sessionSlot: session.sessionSlot },
+    locals: { user, sessionToken },
   } as never);
 };
 const counts = async () => ({
@@ -149,7 +162,7 @@ describe('inquisitor actions', () => {
     expect(await counts()).toEqual({ votes: 0, sent: 0, skips: 0, open: 1 });
   });
 
-  it("writes an agreed new level through the main app with only the moderator's session, then confirms", async () => {
+  it("writes an agreed new level through the main app with a token exchanged from the moderator's session, then confirms", async () => {
     const id = await review([{ moderatorId: OTHER, answer: '8' }]);
     // The main app writes the ruling as the moderator, as its endpoint does.
     fetchMock.mockImplementation(async () => {
@@ -168,25 +181,26 @@ describe('inquisitor actions', () => {
     });
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toBe('https://main.example/api/mod/image/set-nsfw-level');
-    expect(new Headers(init?.headers).get('cookie')).toBe(RELAYED);
+    expect(new Headers(init?.headers).has('cookie')).toBe(false);
+    expect(new Headers(init?.headers).get('authorization')).toMatch(/^Bearer /);
+    const [exchanged] = hubExchange.mock.calls[0];
+    expect(exchanged.get('subject_token')).toBe('mod-session');
+    expect(exchanged.get('image_id')).toBe('1');
     expect((await pg.query(`SELECT pool,source,answer FROM "KnightsReferenceImage"`)).rows).toEqual(
       [{ pool: 'skillCheck', source: 'inquisitor', answer: '8' }]
     );
   });
 
-  it('relays the session that signed the moderator in, not a dead shared cookie beside it', async () => {
+  it('exchanges the session the guard signed the moderator in with, never one read from the cookie header', async () => {
     const id = await review([{ moderatorId: OTHER, answer: '8' }]);
     fetchMock.mockResolvedValue(new Response('{}', { status: 403 }));
     await call(
       'inquisitorVote',
       { token: sealReview('secret', MOD, id), answer: '8' },
       { id: MOD, isModerator: true },
-      {
-        cookie: `${sessionCookieName()}=dead; ${hostSessionCookieName()}=mod-session`,
-        sessionSlot: 'host',
-      }
+      'guard-session'
     );
-    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('cookie')).toBe(RELAYED);
+    expect(hubExchange.mock.calls[0][0].get('subject_token')).toBe('guard-session');
   });
 
   it("writes an agreed level that keeps the image out of the pool, and says it won't be a skill check", async () => {

@@ -20,9 +20,10 @@ describe('set-nsfw-level exchange config', () => {
     expect((await routes[key]()).default).toBe(setNsfwLevel);
   });
 
-  it('lets a token act on one image only', () => {
+  it('lets a token act on the one image it names only', () => {
     const item = { imageId: 1, nsfwLevel: 1 };
-    expect(exchange.oneItem({ items: [item] })).toBe(true);
-    expect(exchange.oneItem({ items: [item, { ...item, imageId: 2 }] })).toBe(false);
+    expect(exchange.actsOnlyOn({ items: [item] }, 1)).toBe(true);
+    expect(exchange.actsOnlyOn({ items: [item] }, 2)).toBe(false);
+    expect(exchange.actsOnlyOn({ items: [item, { ...item, imageId: 2 }] }, 1)).toBe(false);
   });
 });

@@ -133,7 +133,7 @@ export async function getSessionFromBearerToken(key: string, options: BearerToke
     return null;
   }
   if (!options.allowRunnerMint && (tokenScope & RUNNER_ONLY_SCOPES) !== 0n) return null;
-  // Only an exchanged JWT carries these, and only the moderator endpoint that opts in reads it.
+  // An opaque key may not carry a session-exchange scope.
   if ((tokenScope & SESSION_EXCHANGE_ONLY_SCOPES) !== 0n) return null;
 
   // Update lastUsedAt (debounced — at most once per hour per key, fire-and-forget)

@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
  * The files that opt a moderator endpoint in to exchanged session tokens (`exchange` in
  * `defineModeratorEndpoint`). An exchanged token acts with the moderator's full authority on the endpoint
  * that accepts it; what keeps it narrow is that only these endpoints accept one.
+ * Adding an endpoint here needs design review from the identity and moderation owners first.
  */
 const OPTED_IN = ['src/server/api-routes/mod/image/set-nsfw-level.ts'];
 
@@ -30,10 +31,10 @@ function sourceFiles(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-// `oneItem` and `ModeratorExchangeOptions` exist only for this option, so a file naming either opts in
+// `actsOnlyOn` and `ModeratorExchangeOptions` exist only for this option, so a file naming either opts in
 // wherever it builds the definition. An `exchange` key, written out or shorthand, counts in any file
 // that defines a moderator endpoint.
-const OPTION_ONLY = /\boneItem\b|\bModeratorExchangeOptions\b/;
+const OPTION_ONLY = /\bactsOnlyOn\b|\bModeratorExchangeOptions\b/;
 const EXCHANGE_KEY = /\bexchange\s*[:,}]|['"]exchange['"]\s*:/;
 const DEFINES_ENDPOINT = /\bdefineModerator(Stream)?Endpoint\b/;
 

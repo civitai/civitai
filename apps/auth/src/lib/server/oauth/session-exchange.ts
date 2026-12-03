@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import { env } from '$env/dynamic/private';
 import { familyId } from '@civitai/auth';
 import { TokenScope } from '@civitai/auth/token-scope';
+import { parseImageIdParam, USER_SUB_RE } from '@civitai/auth/token-claims';
 import { logToAxiom } from '$lib/server/axiom';
 import { checkRevocation, verifier } from '$lib/server/auth/verifier';
 import { authenticatedConfidentialClient, clientIdMismatch } from './client-auth';
@@ -62,8 +63,6 @@ const DESCRIPTION: Record<ExchangeError, string> = {
   temporarily_unavailable: 'Try again',
 };
 
-const USER_ID_RE = /^[1-9][0-9]{0,15}$/;
-
 interface LogContext {
   caller?: string;
   resource?: string;
@@ -81,6 +80,8 @@ export interface SessionExchangeInput {
   body: Record<string, string>;
   /** Every `resource` value the request carried (a form can repeat it). */
   resources: string[];
+  /** Every `image_id` value the request carried. */
+  imageIds: string[];
   clientIp: string | null;
   /** Whether the body was form-encoded, as RFC 8693 requires. */
   formEncoded: boolean;
@@ -120,6 +121,10 @@ export async function handleSessionTokenExchange(input: SessionExchangeInput): P
     if (input.resources.length !== 1 || !input.resources[0]) {
       return refuse('invalid_request', 'exactly one resource is required');
     }
+    // Every session resource acts on one image today (see session-exchange-resources.ts).
+    const imageId = input.imageIds.length === 1 ? parseImageIdParam(input.imageIds[0]) : null;
+    if (imageId === null)
+      return refuse('invalid_request', 'exactly one valid image_id is required');
     if (
       body.requested_token_type !== undefined &&
       body.requested_token_type !== ACCESS_TOKEN_TYPE
@@ -183,7 +188,7 @@ export async function handleSessionTokenExchange(input: SessionExchangeInput): P
     if (typeof sessionJti !== 'string' || !sessionJti || !sid) {
       return await miss('session without jti');
     }
-    if (typeof claims.sub !== 'string' || !USER_ID_RE.test(claims.sub)) {
+    if (typeof claims.sub !== 'string' || !USER_SUB_RE.test(claims.sub)) {
       return await miss('session subject not a user');
     }
     if (typeof claims.exp !== 'number') return await miss('session without exp');
@@ -243,6 +248,7 @@ export async function handleSessionTokenExchange(input: SessionExchangeInput): P
         jti,
         iat,
         exp,
+        image_id: imageId,
       },
       {
         kind: 'session-exchange',
