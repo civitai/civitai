@@ -186,4 +186,8 @@ describe('getImagesForModelVersion pending: images held for review', () => {
       CLEAN,
     ]);
   });
+
+  it('shows the owner on a scoped key or app token neither of their own held images', async () => {
+    expect(await pendingIds({ id: OWNER }, {})).toEqual([CLEAN]);
+  });
 });
