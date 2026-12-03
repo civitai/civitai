@@ -44,7 +44,7 @@ export function TreeFarmHomeHeader() {
         </div>
         <Text size="sm" className="relative z-[3] min-w-0 flex-1 truncate">
           <b>Holiday Tree Farm</b> ·{' '}
-          {next
+          {next?.at != null
             ? `${goal.treesShipped} / ${next.at} trees shipped`
             : `${goal.treesShipped} trees shipped`}
         </Text>
