@@ -91,7 +91,7 @@ func TestParseListFiltersRefused(t *testing.T) {
 // ids; hidePaid and onSale after paidAccess; the availability in place of `!= 'Private'`; fileFormats
 // after the cursor (the golden fixtures list-filter-* pin the whole statement against Node's).
 func TestRawQueryFilterClauses(t *testing.T) {
-	text, args, err := RawQuery(&RawInput{
+	text, args, err := RawQuery(&RawInput{IncludeWithheld: true,
 		Sort: SortHighestRated, IDs: []int{5}, ModelVersionIDs: []int{12, 0}, CheckpointType: "Merge",
 		Types: []string{"Checkpoint", "LORA"}, HidePaid: true, OnSale: true, Availability: "EarlyAccess",
 		FileFormats: []string{"GGUF"}, BrowsingLevel: 7,
@@ -122,17 +122,17 @@ func TestRawQueryFilterClauses(t *testing.T) {
 		t.Errorf("args %#v", args)
 	}
 	// hidePrivateModels holds the free version to Public.
-	text, _, _ = RawQuery(&RawInput{Sort: SortHighestRated, HidePaid: true, hidePrivate: true, BrowsingLevel: 1})
+	text, _, _ = RawQuery(&RawInput{IncludeWithheld: true, Sort: SortHighestRated, HidePaid: true, hidePrivate: true, BrowsingLevel: 1})
 	if !strings.Contains(NormalizeSQL(text), `AND fv.status = 'Published'::"ModelStatus" AND fv.availability = 'Public'::"Availability" AND NOT EXISTS`) {
 		t.Errorf("hidePrivate: the free version is not held to Public:\n %s", NormalizeSQL(text))
 	}
 	// checkpointType with no types: every non-Checkpoint type stays.
-	text, _, _ = RawQuery(&RawInput{Sort: SortHighestRated, CheckpointType: "Trained", BrowsingLevel: 1})
+	text, _, _ = RawQuery(&RawInput{IncludeWithheld: true, Sort: SortHighestRated, CheckpointType: "Trained", BrowsingLevel: 1})
 	if !strings.Contains(NormalizeSQL(text), `(m."checkpointType" = $3::"CheckpointType" OR m."type" != 'Checkpoint')`) {
 		t.Errorf("checkpointType alone:\n %s", NormalizeSQL(text))
 	}
 	// checkpointType with types that hold no Checkpoint: no clause.
-	text, _, _ = RawQuery(&RawInput{Sort: SortHighestRated, CheckpointType: "Trained", Types: []string{"LORA"}, BrowsingLevel: 1})
+	text, _, _ = RawQuery(&RawInput{IncludeWithheld: true, Sort: SortHighestRated, CheckpointType: "Trained", Types: []string{"LORA"}, BrowsingLevel: 1})
 	if strings.Contains(text, `"checkpointType"`) {
 		t.Errorf("checkpointType without a Checkpoint type:\n %s", NormalizeSQL(text))
 	}

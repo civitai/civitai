@@ -27,7 +27,10 @@ import {
   assertSourceRepoWritable,
   readListingSourceRepoUrl,
 } from '~/server/services/blocks/app-listing-source-repo.service';
-import { isMissingTableError } from '~/server/services/blocks/app-access.service';
+import {
+  isMissingTableError,
+  resolveListingAccess,
+} from '~/server/services/blocks/app-access.service';
 import {
   SOURCE_MAIN_BRANCH,
   SOURCE_MAX_TOTAL_BYTES,
@@ -247,6 +250,29 @@ async function resolveTarget(
   };
 }
 
+/**
+ * Whether `appListingId` is `actor`'s own on-site listing that was never approved (no app block yet).
+ * Its source cannot be published until a moderator approves it, which a publish says in those words
+ * rather than as a missing repo. Read only after {@link resolveTarget} refused, and only the owner
+ * (by the canonical resolver, `resolveListingAccess`) learns this; anyone else still gets the
+ * not-found answer.
+ */
+async function isOwnNeverApprovedListing(
+  appListingId: string,
+  actor: SourcePublishActor
+): Promise<boolean> {
+  if (actor.bannedAt) return false;
+  const access = await resolveListingAccess(appListingId, actor.id);
+  return (
+    !!access &&
+    access.role === 'owner' &&
+    access.kind === 'onsite' &&
+    access.appBlockId === null &&
+    // Not a revision: a publish names the listing itself.
+    access.seatListingId === access.appListingId
+  );
+}
+
 /** Set (or, with `null`, clear where it is `url`) the link on the listing and its open revision. */
 async function writeListingLink(listingId: string, url: string, value: string | null) {
   await dbWrite.appListing.updateMany({
@@ -288,7 +314,21 @@ async function publishAppSourceUnlogged(args: {
   appListingId: string;
   actor: SourcePublishActor;
 }): Promise<SourcePublishResult> {
-  const t = await resolveTarget(args.appListingId, args.actor, false);
+  let t: Target;
+  try {
+    t = await resolveTarget(args.appListingId, args.actor, false);
+  } catch (err) {
+    if (
+      err instanceof TRPCError &&
+      err.code === 'NOT_FOUND' &&
+      (await isOwnNeverApprovedListing(args.appListingId, args.actor))
+    )
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: SOURCE_PUBLISH_NOT_LIVE_MESSAGE,
+      });
+    throw err;
+  }
   if (t.status !== 'approved')
     throw new TRPCError({ code: 'PRECONDITION_FAILED', message: SOURCE_PUBLISH_NOT_LIVE_MESSAGE });
   // primary: a takedown a moderator just wrote must hold.

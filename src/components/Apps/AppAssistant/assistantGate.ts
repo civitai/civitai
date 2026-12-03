@@ -27,8 +27,10 @@ import {
   createGateCore,
   createSourcePublishTools,
   createListingTextTools,
+  listingStatusFrom,
   makeOfferedCover,
   normalizeChecklist,
+  unconfiguredFeedbackSource,
   type AppFeedbackSource,
   type CaptureDeps,
   type CoverArtDeps,
@@ -105,6 +107,7 @@ export function createAssistantGate({
   listingMedia,
   sourcePublish,
   listingText,
+  tell,
   onAppChanged,
 }: {
   /** The page's own refusal for a call, if any; counted against the per-reply limit like any call. */
@@ -143,6 +146,11 @@ export function createAssistantGate({
    * block.manifest.json). Without it, no `update_listing_text`.
    */
   listingText?: ListingTextCardDeps;
+  /**
+   * Sends a chat message as the user. Once a press on a listing-text, screenshot or icon card did
+   * what it offered, the card says so through it, and App Assistant replies with the next step.
+   */
+  tell?: (text: string) => void;
   /** Told after a call changed the open app's files (`createGateCore`): the source-repo save. */
   onAppChanged?: (app: string) => void;
 } = {}): AssistantGate {
@@ -202,6 +210,7 @@ export function createAssistantGate({
         },
         keep: (offer, kept, signal) =>
           addKeptScreenshots(listingMedia.screenshots, offer, kept, signal),
+        tell,
       })
     : null;
   const iconCards = listingMedia
@@ -212,6 +221,7 @@ export function createAssistantGate({
         },
         setCropped: (offer, file, signal) => setCroppedIcon(listingMedia.icon, offer, file, signal),
         make: (offer, signal) => makeOfferedIcon(listingMedia.icon, offer, signal),
+        tell,
       })
     : null;
   const mediaTools = listingMedia
@@ -226,10 +236,12 @@ export function createAssistantGate({
     ? createSourcePublishTools({
         current: () => openApp?.() ?? null,
         nextId: () => `${feedbackPrefix}-source-${++sourceOffers}`,
+        // Offered only for an approved listing; without a feedback read, civitai's check decides.
+        listingStatus: listingStatusFrom(feedback?.source ?? unconfiguredFeedbackSource),
       })[PUBLISH_APP_SOURCE]!
     : null;
   let listingTextOffers = 0;
-  const listingTextCards = listingText ? createListingTextCards(listingText) : null;
+  const listingTextCards = listingText ? createListingTextCards({ ...listingText, tell }) : null;
   const listingTextTool: ChatTool | null = listingText
     ? createListingTextTools({
         current: () => openApp?.() ?? null,

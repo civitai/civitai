@@ -13,11 +13,15 @@ import { createAssistantGate } from '~/components/Apps/AppAssistant/assistantGat
  */
 
 const tools = (app: string | null) =>
-  createSourcePublishTools({ current: () => app, nextId: () => 'offer-7' });
+  createSourcePublishTools({
+    current: () => app,
+    nextId: () => 'offer-7',
+    listingStatus: async () => 'approved',
+  });
 
 describe('publish_app_source', () => {
-  it('returns an offer naming the open app and the change, for the card', () => {
-    const output = tools('pixel-garden')[PUBLISH_APP_SOURCE]!.execute({ public: true });
+  it('returns an offer naming the open app and the change, for the card', async () => {
+    const output = await tools('pixel-garden')[PUBLISH_APP_SOURCE]!.execute({ public: true });
     expect(output).toMatchObject({
       awaitsUser: true,
       sourcePublish: 'offer-7',
@@ -29,17 +33,17 @@ describe('publish_app_source', () => {
     ).toEqual(output);
   });
 
-  it('offers nothing without an open app, or without a yes-or-no', () => {
-    expect(() => tools(null)[PUBLISH_APP_SOURCE]!.execute({ public: true })).toThrow(
-      NO_APP_FOR_SOURCE
-    );
-    expect(() => tools('pixel-garden')[PUBLISH_APP_SOURCE]!.execute({ public: 'yes' })).toThrow(
-      'public must be true or false.'
-    );
+  it('offers nothing without an open app, or without a yes-or-no', async () => {
+    await expect(
+      (async () => tools(null)[PUBLISH_APP_SOURCE]!.execute({ public: true }))()
+    ).rejects.toThrow(NO_APP_FOR_SOURCE);
+    await expect(
+      (async () => tools('pixel-garden')[PUBLISH_APP_SOURCE]!.execute({ public: 'yes' }))()
+    ).rejects.toThrow('public must be true or false.');
   });
 
-  it('a refused, failed or subagent call is no offer: the card shows no button for it', () => {
-    const output = tools('pixel-garden')[PUBLISH_APP_SOURCE]!.execute({ public: true });
+  it('a refused, failed or subagent call is no offer: the card shows no button for it', async () => {
+    const output = await tools('pixel-garden')[PUBLISH_APP_SOURCE]!.execute({ public: true });
     const base = { name: PUBLISH_APP_SOURCE, input: {}, output, isError: false };
     expect(sourcePublishOfferOf({ ...base, refused: 'no' })).toBeNull();
     expect(sourcePublishOfferOf({ ...base, isError: true })).toBeNull();

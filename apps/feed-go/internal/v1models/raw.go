@@ -29,13 +29,15 @@ const (
 // ListViewer, never a moderator.
 type RawInput struct {
 	// ViewerID is the list's signed-in viewer (ListViewer.ID), 0 when signed out.
-	ViewerID       int
-	Take           int // 0 = undefined (the query then reads 100 + 1)
-	Cursor         string
-	Archived       bool
-	DisablePoi     bool
-	DisableMinor   bool
-	ExcludedTagIDs []int
+	ViewerID int
+	Take     int // 0 = undefined (the query then reads 100 + 1)
+	Cursor   string
+	Archived bool
+	// IncludeWithheld keeps taken-down models (the by-id route only), as getModelsRaw's includeWithheld.
+	IncludeWithheld bool
+	DisablePoi      bool
+	DisableMinor    bool
+	ExcludedTagIDs  []int
 	// TagID is the `tag` filter's tag as the replica named it (nil: no filter, or a name no tag has).
 	TagID        *int
 	TargetUserID int // the `username` filter's resolved user, 0 = none
@@ -374,6 +376,13 @@ func RawQuery(in *RawInput) (string, []any, error) {
 	var viewer any
 	if in.ViewerID != 0 {
 		viewer = in.ViewerID
+	}
+	// Port of modelNotWithheldSql (src/server/utils/model-withheld.ts): a taken-down model is its
+	// owner's and moderators' alone. A list viewer here is never a moderator.
+	if !in.IncludeWithheld {
+		and = append(and, sqlRaw("( "+pAlias+`."mode" IS DISTINCT FROM `).arg("TakenDown").
+			raw(`::"ModelModifier" OR (`).arg(in.ViewerID != 0).raw(`::boolean AND mm."userId" = `).arg(viewer).
+			raw(`) OR `).arg(false).raw(`::boolean )`))
 	}
 	if in.DisablePoi {
 		and = append(and, sqlRaw("("+pAlias+`."poi" = false OR mm."userId" = `).arg(viewer).raw(")"))

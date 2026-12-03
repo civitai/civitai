@@ -1522,7 +1522,20 @@ function schemaCarriesBlockToken(
   const def = definitionText(file, ident);
   if (def == null) {
     const imported = importsOf(file).get(ident);
-    if (!imported) return null;
+    if (!imported) {
+      // A re-export shim (`export * from '<spec>'`): the declaration lives in the module it
+      // names, and is walked there, with THAT file's imports. Followed only for specifiers
+      // `resolveModule` reads (`~/` and `@civitai/*` exports), so a relative shim stays unread
+      // and is still reported, as NESTED_UNREADABLE_LEDGER describes.
+      for (const m of (readIfPresent(file) ?? '').matchAll(
+        /^export\s+\*\s+from\s+['"]([^'"]+)['"]/gm
+      )) {
+        const target = resolveModule(m[1]);
+        if (!target || definitionText(target, ident) == null) continue;
+        return schemaCarriesBlockToken(ident, target, seen, depth + 1, truncated, unreadable);
+      }
+      return null;
+    }
     const target = resolveModule(imported.spec);
     if (!target) return null;
     // A null from here propagates to THIS call's own caller, which records it if that caller
