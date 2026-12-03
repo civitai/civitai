@@ -822,8 +822,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // the copy and the generation gate answer the same for one app.
   APP_BLOCK_SOURCE_SCANNED_ROWS = 'app-block-source-scanned-rows',
   // On: App Blocks generation inputs on an external host are refused. Off: they are allowed and
-  // each one is logged as `app-block-source-refusal`. Unreadable: answers on (refused), read
-  // through `readAppBlockSourceFlag`.
+  // each one is logged as `app-block-source-refusal`. Unreadable: answers on (refused). EVALUATED
+  // PER APP (entityId = the app block id, NO context): ramp it with an ENTITY_ID segment of app
+  // block ids. Read through `appRefusesExternalSources`.
   APP_BLOCK_REFUSE_EXTERNAL_SOURCES = 'app-block-refuse-external-sources',
 
   // On: the followed creator-announcements feed first narrows to authors this viewer follows who
