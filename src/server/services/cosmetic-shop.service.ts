@@ -15,7 +15,7 @@ import {
   isItemOfEvent,
   isEventShopItemData,
 } from '~/server/events/event-shop-item';
-import { refreshOwnedStickerCache } from '~/server/redis/caches';
+import { cosmeticCache, refreshOwnedStickerCache } from '~/server/redis/caches';
 import { dbReadFallbackCounter } from '~/server/prom/client';
 import { logToAxiom } from '~/server/logging/client';
 import { homeBlockCacheBust } from '~/server/services/home-block-cache.service';
@@ -64,7 +64,7 @@ import {
   getAllImages,
   enqueueImageIngestion,
 } from '~/server/services/image.service';
-import { validateStickerCosmetic } from '~/server/services/cosmetic.service';
+import { updateCosmetic, validateStickerCosmetic } from '~/server/services/cosmetic.service';
 import {
   diffSectionItems,
   logSectionPlacements,
@@ -212,42 +212,29 @@ export const getPaginatedCosmeticShopItems = async (input: GetPaginatedCosmeticS
   return getPagingData({ items: withSold, count: (count as number) ?? 0 }, limit, page);
 };
 
-export const upsertCosmetic = async (input: UpsertCosmeticInput) => {
-  const { id, videoUrl, name, description, type, source, permanentUnlock, data } = input;
+export const upsertCosmetic = async (
+  input: UpsertCosmeticInput,
+  deps?: Parameters<typeof updateCosmetic>[1]
+) => {
+  const { id, videoUrl, name, description, type, source, permanentUnlock, data, unsetData } = input;
 
-  if (id) {
-    const existing = await dbWrite.cosmetic.findUnique({
-      where: { id },
-      select: { type: true, data: true },
-    });
-    await validateStickerCosmetic({
-      id,
-      type: type ?? existing?.type,
-      data: data ?? existing?.data,
-    });
-
-    const previous =
-      data !== undefined ? await dbRead.cosmetic.findUnique({ where: { id } }) : null;
-    const cosmetic = await dbWrite.cosmetic.update({
-      where: { id },
-      data: {
-        videoUrl,
-        ...(name !== undefined ? { name } : {}),
-        ...(description !== undefined ? { description } : {}),
-        ...(type !== undefined ? { type } : {}),
-        ...(source !== undefined ? { source } : {}),
-        ...(permanentUnlock !== undefined ? { permanentUnlock } : {}),
-        ...(data !== undefined ? { data: data as Prisma.InputJsonValue } : {}),
+  if (id)
+    return updateCosmetic(
+      {
+        id,
+        data: {
+          videoUrl,
+          name,
+          description,
+          type,
+          source,
+          permanentUnlock,
+          data: data as Prisma.InputJsonValue | undefined,
+        },
+        unsetData,
       },
-    });
-
-    const url = getCosmeticArtworkUrl(cosmetic.data);
-    if (previous && url && url !== getCosmeticArtworkUrl(previous.data)) {
-      queueCosmeticPerceptualHash({ id: cosmetic.id, url });
-    }
-
-    return cosmetic;
-  }
+      deps
+    );
 
   // Create — schema-level refinement guarantees these are present.
   if (!name || !type || !source) {
@@ -472,10 +459,10 @@ export const upsertCosmeticShopItem = async ({
   if (archived && item.cosmeticId != null) await delistPacksContaining(item.cosmeticId);
 
   if (videoUrl && item.cosmeticId != null) {
-    await upsertCosmetic({
-      id: item.cosmeticId,
-      videoUrl,
-    });
+    // The shop item's own preview video: a write through the catalog route would be refused for a
+    // creator's cosmetic after the item above has already saved.
+    await dbWrite.cosmetic.update({ where: { id: item.cosmeticId }, data: { videoUrl } });
+    await cosmeticCache.refresh([item.cosmeticId]);
   }
 
   return item;
