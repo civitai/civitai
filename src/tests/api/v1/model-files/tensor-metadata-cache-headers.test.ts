@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as TensorMetadataService from '~/server/services/tensor-metadata.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
@@ -14,13 +15,12 @@ import { redisMock } from '~/__tests__/mocks/redis.mock';
 const IMMUTABLE = 'public, max-age=31536000, s-maxage=31536000, immutable';
 const NO_STORE = 'private, no-store';
 
-const { mockGetFileForModelVersion, mockGetFullTensorAnalysisCached } = vi.hoisted(
-  () => ({
-    mockGetFileForModelVersion: vi.fn(),
-    mockGetFullTensorAnalysisCached: vi.fn(),
-  })
-);
+const { mockGetFileForModelVersion, mockGetFullTensorAnalysisCached } = vi.hoisted(() => ({
+  mockGetFileForModelVersion: vi.fn(),
+  mockGetFullTensorAnalysisCached: vi.fn(),
+}));
 const mockFindUnique = dbMock.dbRead.modelFile.findUnique;
+const mockUpdate = dbMock.dbWrite.modelFile.updateMany;
 
 vi.mock('~/server/utils/endpoint-helpers', () => ({
   MixedAuthEndpoint: (handler: any) => (req: any, res: any) => handler(req, res, undefined),
@@ -30,12 +30,12 @@ vi.mock('~/server/services/file.service', () => ({
   getFileForModelVersion: (...args: any[]) => mockGetFileForModelVersion(...args),
 }));
 
-vi.mock('~/server/services/tensor-metadata.service', () => ({
+vi.mock('~/server/services/tensor-metadata.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof TensorMetadataService>()),
   getFullTensorAnalysisCached: (...args: any[]) => mockGetFullTensorAnalysisCached(...args),
 }));
 
-// Both caches are pass-through here: this test pins response headers, not cache behaviour
-// (that contract lives in tensor-metadata-cache-split.test.ts).
+// The full cache is pass-through here, so every parse reaches mockGetFullTensorAnalysisCached.
 vi.mock('~/server/utils/cache-helpers', () => ({
   fetchThroughCache: (_key: string, fetcher: () => Promise<unknown>) => fetcher(),
 }));
@@ -157,5 +157,67 @@ describe('/api/v1/model-files/[id]/tensor-metadata cache headers', () => {
 
     expect(res.statusCode).toBe(403);
     expect(res._getHeader('Cache-Control')).toBe(NO_STORE);
+  });
+});
+
+describe('/api/v1/model-files/[id]/tensor-metadata summary stored on the file', () => {
+  const summary = {
+    format: 'SafeTensor',
+    tensorCount: 1,
+    totalTensorBytes: 8,
+    dtypeCounts: [{ dtype: 'F16', count: 1, bytes: 8 }],
+    largestTensor: { name: 'weight', shape: [2, 2], dtype: 'F16', sizeBytes: 8 },
+    vramEstimate: null,
+    precision: 'fp16',
+  };
+
+  const fileRow = (tensorSummary: unknown) => ({
+    id: 3057178,
+    modelVersionId: 3176604,
+    name: 'moody-cutie-mix.safetensors',
+    type: 'Model',
+    sizeKB: 24_000_000,
+    metadata: { format: 'SafeTensor' },
+    tensorSummary,
+    modelVersion: { model: { type: 'Checkpoint' } },
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetFileForModelVersion.mockResolvedValue({
+      status: 'success',
+      url: 'https://delivery.example/file.safetensors',
+    });
+    mockGetFullTensorAnalysisCached.mockResolvedValue({
+      ...summary,
+      tensors: [summary.largestTensor],
+    });
+    mockUpdate.mockResolvedValue({});
+  });
+
+  it('answers from the stored summary without parsing the header', async () => {
+    mockFindUnique.mockResolvedValue(fileRow({ ...summary, version: 1 }));
+
+    const res = await invoke({ id: '3057178', summaryOnly: 'true' });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toEqual(summary);
+    expect(mockGetFullTensorAnalysisCached).not.toHaveBeenCalled();
+    expect(mockUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no stored summary', null],
+    ['a summary from another version', { tensorCount: 99, version: 0 }],
+    ['a file the fill job could not read', { error: 'unsupported format', version: 1 }],
+  ])('parses the header when the file has %s, without writing anything', async (_case, stored) => {
+    mockFindUnique.mockResolvedValue(fileRow(stored));
+
+    const res = await invoke({ id: '3057178', summaryOnly: 'true' });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toEqual(summary);
+    expect(mockGetFullTensorAnalysisCached).toHaveBeenCalledTimes(1);
+    expect(mockUpdate).not.toHaveBeenCalled();
   });
 });

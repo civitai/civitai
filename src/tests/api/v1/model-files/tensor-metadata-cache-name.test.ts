@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as TensorMetadataService from '~/server/services/tensor-metadata.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
 /**
@@ -7,7 +8,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
  *
  * `cacheName` is observational — it only decides the `cache_name` label on the packed codec
  * duration histogram — so deleting it here changes no response, no cached value and no status
- * code. Every other test of this endpoint (cache headers, cache split) therefore stays green with
+ * code. Every other test of this endpoint (cache headers, stored summary) therefore stays green with
  * the option gone, while the histogram quietly collapses this cache's samples into the redis
  * client's 'unknown' fallback alongside every other unnamed compressed caller.
  *
@@ -20,7 +21,6 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
  */
 
 const FULL_CACHE_NAME = 'packed:caches:tensor-metadata';
-const SUMMARY_CACHE_PREFIX = 'packed:caches:tensor-metadata-summary';
 const FILE_ID = 3057178;
 
 const analysis = {
@@ -65,7 +65,8 @@ vi.mock('~/utils/model-tensor-metadata', () => ({
 // Pass-through in beforeEach, so the FULL `fetchThroughCache` the endpoint composes INSIDE it
 // actually runs. (The sibling header test stubs this with a resolved value, which short-circuits
 // the composition — which is exactly why that file cannot see this defect.)
-vi.mock('~/server/services/tensor-metadata.service', () => ({
+vi.mock('~/server/services/tensor-metadata.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof TensorMetadataService>()),
   getFullTensorAnalysisCached: (...args: any[]) => mockGetFullTensorAnalysisCached(...args),
 }));
 
@@ -113,8 +114,6 @@ async function invoke(query: Record<string, unknown>) {
 
 const fullCall = () =>
   fetchThroughCacheCalls.find((c) => c.key === `${FULL_CACHE_NAME}:${FILE_ID}`);
-const summaryCall = () =>
-  fetchThroughCacheCalls.find((c) => c.key === `${SUMMARY_CACHE_PREFIX}:${FILE_ID}`);
 
 describe('/api/v1/model-files/[id]/tensor-metadata — codec cache_name at the call site', () => {
   beforeEach(() => {
@@ -168,22 +167,13 @@ describe('/api/v1/model-files/[id]/tensor-metadata — codec cache_name at the c
     ).not.toBe(call.key);
   });
 
-  it('the summary cache stays uncompressed and unnamed (no codec runs there)', async () => {
-    const res = await invoke({ id: String(FILE_ID), summaryOnly: 'true' });
-    expect(res.statusCode).toBe(200);
-
-    expect(summaryCall(), 'the endpoint fetched the SUMMARY cache').toBeDefined();
-    expect(summaryCall()!.options?.compress).toBeFalsy();
-    expect(
-      summaryCall()!.options?.cacheName,
-      'an uncompressed cache records no codec samples, so a label there would name nothing'
-    ).toBeUndefined();
-  });
-
-  it('reaches the FULL cache (still named) on a summary MISS', async () => {
+  it('reaches the FULL cache (still named) when no summary is stored yet', async () => {
     await invoke({ id: String(FILE_ID), summaryOnly: 'true' });
 
-    expect(fullCall(), 'a summary miss falls through to the full fetch').toBeDefined();
+    expect(
+      fullCall(),
+      'a file with no stored summary falls through to the full fetch'
+    ).toBeDefined();
     expect(fullCall()!.options?.cacheName).toBe(FULL_CACHE_NAME);
   });
 });

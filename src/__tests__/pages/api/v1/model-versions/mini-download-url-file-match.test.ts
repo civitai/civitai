@@ -460,6 +460,25 @@ describe('GET /api/v1/model-versions/mini/[id] — isPromoted', () => {
   });
 });
 
+describe('GET /api/v1/model-versions/mini/[id] — precision', () => {
+  // The query reads the summary's version and precision out of the column, as these two fields.
+  it.each([
+    ['the stored summary', 1, 'bf16', 'bf16'],
+    ['no stored summary', null, null, null],
+    ['a file the fill job could not read', 1, null, null],
+    ['a summary stored under another version', 2, 'bf16', null],
+  ])(
+    'reports the precision from %s',
+    async (_case, tensorSummaryVersion, tensorPrecision, expected) => {
+      const { status, body } = await run([
+        { ...SAFETENSOR, tensorSummaryVersion, tensorPrecision },
+      ]);
+      expect(status).toBe(200);
+      expect(body.precision).toBe(expected);
+    }
+  );
+});
+
 describe('GET /api/v1/model-versions/mini/[id] — non-public files', () => {
   /**
    * The mini query does not filter `visibility`, so a non-Public file could be

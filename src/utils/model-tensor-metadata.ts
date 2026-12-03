@@ -59,8 +59,12 @@ export type ModelTensorAnalysis = {
   dtypeCounts: ModelTensorDtypeSummary[];
   largestTensor: ModelTensorInfo | null;
   vramEstimate: ModelVramEstimate | null;
+  /** fp8, bf16, int8 and so on, for safetensors; null for GGUF. See getWeightPrecision. */
+  precision: string | null;
   tensors: ModelTensorInfo[];
 };
+
+export type ModelTensorSummary = Omit<ModelTensorAnalysis, 'tensors'>;
 
 type ParseModelTensorMetadataOptions = {
   url: string;
@@ -117,8 +121,65 @@ export function analyzeModelTensors(
     dtypeCounts: [...dtypeCounts.values()].sort((a, b) => b.bytes - a.bytes),
     largestTensor,
     vramEstimate: estimateVram ? estimateComfyDynamicOffloadVram(tensors) : null,
+    // Pricing reads safetensors only, and a GGUF quantisation names no precision.
+    precision: format === 'SafeTensor' ? getWeightPrecision(tensors) : null,
     tensors,
   };
+}
+
+const DIFFUSION_MODEL_PREFIX = 'model.diffusion_model.';
+const PRECISION_BY_DTYPE: Record<string, string> = {
+  BF16: 'bf16',
+  F16: 'fp16',
+  F32: 'fp32',
+  F64: 'fp32',
+  F8_E4M3: 'fp8',
+  F8_E5M2: 'fp8',
+  I8: 'int8',
+};
+
+/**
+ * The precision of the safetensors dtype holding most of the weight bytes, judging an all-in-one
+ * checkpoint by its diffusion model alone. Null when that dtype states none, as with 4-bit formats
+ * packed into U8. Generation pricing reads the same rule in the orchestrator's
+ * `SafetensorsPrecision`, so the two must change together.
+ */
+export function getWeightPrecision(tensors: ModelTensorInfo[]): string | null {
+  const diffusionModel = tensors.filter((tensor) => tensor.name.startsWith(DIFFUSION_MODEL_PREFIX));
+  const weights = diffusionModel.length ? diffusionModel : tensors;
+
+  const bytesByDtype = new Map<string, number>();
+  for (const { dtype, sizeBytes } of weights)
+    bytesByDtype.set(dtype, (bytesByDtype.get(dtype) ?? 0) + sizeBytes);
+
+  let dominant: string | undefined;
+  let dominantBytes = -1;
+  for (const [dtype, bytes] of bytesByDtype)
+    if (bytes > dominantBytes) [dominant, dominantBytes] = [dtype, bytes];
+
+  return dominant ? PRECISION_BY_DTYPE[dominant] ?? null : null;
+}
+
+/** The model host did not hand over the bytes asked for, which says nothing about the file. */
+export class ModelFileFetchError extends Error {
+  constructor(message: string, readonly status?: number) {
+    super(message);
+    this.name = 'ModelFileFetchError';
+  }
+}
+
+/**
+ * Whether a failed header read is worth trying again because the host or the network failed, not
+ * the file. A 404 or 410 means the bytes are gone; anything else thrown is about the header itself.
+ */
+export function isTransientTensorReadError(error: unknown) {
+  if (error instanceof ModelFileFetchError) return error.status !== 404 && error.status !== 410;
+  // fetch rejects with a TypeError when the network fails, and with an AbortError or TimeoutError
+  // when its signal fires.
+  return (
+    error instanceof TypeError ||
+    (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
+  );
 }
 
 export function supportsTensorVramEstimate({ modelType, fileType }: ModelTensorVramSupport) {
@@ -460,7 +521,12 @@ async function fetchByteRange(
     signal,
   });
 
-  if (!response.ok) throw new Error(`Failed to fetch model metadata range: ${response.status}`);
+  if (!response.ok) {
+    throw new ModelFileFetchError(
+      `Failed to fetch model metadata range: ${response.status}`,
+      response.status
+    );
+  }
 
   const bytes =
     response.status === 206
@@ -469,7 +535,7 @@ async function fetchByteRange(
 
   const expectedLength = end - start + 1;
   if (!allowShort && bytes.length < expectedLength) {
-    throw new Error('Model metadata range response was shorter than expected');
+    throw new ModelFileFetchError('Model metadata range response was shorter than expected');
   }
 
   return bytes;
@@ -602,7 +668,12 @@ const SAFETENSORS_DTYPE_BYTES: Record<string, number> = {
   BOOL: 1,
 };
 
-const CHECKPOINT_WEIGHT_FILE_TYPES = new Set(['Model', 'Pruned Model', 'UNet', 'Diffusion Model']);
+export const CHECKPOINT_WEIGHT_FILE_TYPES = new Set([
+  'Model',
+  'Pruned Model',
+  'UNet',
+  'Diffusion Model',
+]);
 
 // Mirrors llama.cpp's current ggml_type enum and block sizes for GGUF tensor-info parsing.
 const GGML_TYPES: Record<number, { name: string; blockSize: number; typeSize: number }> = {

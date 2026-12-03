@@ -33,9 +33,61 @@
  * origin parse.
  */
 
+import { Prisma } from '@prisma/client';
 import { LRUCache } from 'lru-cache';
+import { dbWrite } from '~/server/db/client';
 import { cacheHitCounter, cacheMissCounter } from '~/server/prom/client';
-import type { ModelTensorAnalysis } from '~/utils/model-tensor-metadata';
+import type { ModelTensorAnalysis, ModelTensorSummary } from '~/utils/model-tensor-metadata';
+
+// Readers ignore a row stored under another version. Bumping it also means setting the column back
+// to NULL, since the fill job only picks up NULL rows.
+const TENSOR_SUMMARY_VERSION = 1;
+
+/**
+ * Why a file has no summary. `retryable` marks a read the host or network failed, so
+ * `UPDATE "ModelFile" SET "tensorSummary" = NULL WHERE "tensorSummary" ->> 'retryable' = 'true'`
+ * queues those files again.
+ */
+export type TensorSummaryFailure = { error: string; retryable?: true };
+
+/** What the fill job wrote: the header's summary, or why the file has none. */
+export type StoredTensorSummary = { version: number } & (ModelTensorSummary | TensorSummaryFailure);
+
+/** For a reader that selects single fields out of the column instead of the whole of it. */
+export function isCurrentTensorSummaryVersion(version: unknown) {
+  return version === TENSOR_SUMMARY_VERSION;
+}
+
+function isCurrentTensorSummary(stored: unknown): stored is StoredTensorSummary {
+  return (
+    typeof stored === 'object' &&
+    stored !== null &&
+    'version' in stored &&
+    isCurrentTensorSummaryVersion(stored.version)
+  );
+}
+
+/** The summary on `ModelFile.tensorSummary`; null when the job hasn't read the file or couldn't. */
+export function readStoredTensorSummary(stored: unknown): ModelTensorSummary | null {
+  if (!isCurrentTensorSummary(stored) || 'error' in stored) return null;
+  const { version: _version, ...summary } = stored;
+  return summary;
+}
+
+/**
+ * Writes only over NULL, so a second run reading the same file changes nothing, and a file deleted
+ * since it was queued is skipped rather than throwing.
+ */
+export async function storeTensorSummary(
+  fileId: number,
+  result: ModelTensorSummary | TensorSummaryFailure
+) {
+  const stored: StoredTensorSummary = { ...result, version: TENSOR_SUMMARY_VERSION };
+  await dbWrite.modelFile.updateMany({
+    where: { id: fileId, tensorSummary: { equals: Prisma.DbNull } },
+    data: { tensorSummary: stored },
+  });
+}
 
 const CACHE_NAME = 'tensor-metadata-full';
 
@@ -45,9 +97,7 @@ const MAX_ITEMS = Number(process.env.TENSOR_METADATA_LRU_MAX_ITEMS ?? 64);
 
 // Byte cap (approximate, on the decoded object) so a burst of large distinct models
 // cannot grow the resident set unbounded. Default ~256 MiB of decoded analyses.
-const MAX_SIZE_BYTES = Number(
-  process.env.TENSOR_METADATA_LRU_MAX_SIZE_BYTES ?? 256 * 1024 * 1024
-);
+const MAX_SIZE_BYTES = Number(process.env.TENSOR_METADATA_LRU_MAX_SIZE_BYTES ?? 256 * 1024 * 1024);
 
 // Optional TTL (ms). 0 = no time-based eviction (the data is immutable by file content,
 // so we rely on LRU + byte/count caps rather than time). Tunable via env.

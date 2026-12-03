@@ -1293,6 +1293,7 @@ export interface ModelFile {
   hashes?: ModelFileHash[];
   metadata: JsonValue | null;
   headerData: JsonValue | null;
+  tensorSummary: JsonValue | null;
   visibility: ModelFileVisibility;
   dataPurged: boolean;
   replacedAt: Date | null;

@@ -4615,6 +4615,7 @@ export type ModelFile = {
   rawScanResult: unknown | null;
   metadata: unknown | null;
   headerData: unknown | null;
+  tensorSummary: unknown | null;
   visibility: Generated<ModelFileVisibility>;
   dataPurged: Generated<boolean>;
   replacedAt: Timestamp | null;
