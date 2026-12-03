@@ -495,6 +495,18 @@ describe('the written row is private', () => {
     expect(row.metadata).not.toHaveProperty('blockUploadedAppId');
   });
 
+  it('a delegate save stamps the delegate client on the row', async () => {
+    const delegated = await persistAfterScan({ delegateClientId: 'oc_agent' });
+    expect((await imageRow(delegated.imageId)).metadata).toMatchObject({
+      blockDelegateClientId: 'oc_agent',
+    });
+  });
+
+  it('CONTROL: a page save of the same output carries no delegate key', async () => {
+    const page = await persistAfterScan();
+    expect((await imageRow(page.imageId)).metadata).not.toHaveProperty('blockDelegateClientId');
+  });
+
   it('🔴 the app’s shared grid read returns it to its owner only, never to anyone else', async () => {
     const out = await persistAfterScan();
     // Positive control: a scanned image this app PUBLISHED, by another viewer, IS returned.
