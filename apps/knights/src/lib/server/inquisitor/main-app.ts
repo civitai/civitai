@@ -56,7 +56,6 @@ export async function setImageLevelAsModerator({
   }
 
   const resource = `${mainAppPublicOrigin()}${RATING_PATH}`;
-  // A failed exchange never reached the main app, so nothing was written.
   const { accessToken, claims } = await exchangeSessionToken({
     clientId,
     clientSecret,

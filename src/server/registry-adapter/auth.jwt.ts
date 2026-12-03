@@ -44,7 +44,7 @@ import {
   isAccessTokenJwt,
 } from '@civitai/auth';
 import { isBrowsingLevelClaim } from '@civitai/auth/browsing-level-claim';
-import { USER_SUB_RE } from '@civitai/auth/token-claims';
+import { USER_ID_SUB_RE } from '@civitai/auth/token-claims';
 import { ALL_SCOPES, TokenScope } from '~/shared/constants/token-scope.constants';
 import type {
   TokenBlockBinding,
@@ -216,7 +216,7 @@ export function createHubJwtVerifier(config: HubJwtConfig, deps: HubJwtDeps): Ve
     const binding = blockBindingOf(payload as Record<string, unknown>);
     if (binding.kind === 'invalid') return null;
     // No user: the client as itself. Read only for a client the allowlist names, holding AppsRead.
-    if (sub === clientId && !USER_SUB_RE.test(sub)) {
+    if (sub === clientId && !USER_ID_SUB_RE.test(sub)) {
       if (!serviceClients.has(clientId)) return null;
       // A block binding belongs to a viewer's token: never to a service's.
       if (binding.kind !== 'none') return null;
@@ -232,7 +232,7 @@ export function createHubJwtVerifier(config: HubJwtConfig, deps: HubJwtDeps): Ve
         expiresAt: new Date(exp * 1000),
       };
     }
-    if (!USER_SUB_RE.test(sub)) return null;
+    if (!USER_ID_SUB_RE.test(sub)) return null;
     const userId = Number(sub);
     const user = await deps.loadUser(userId, scopeBitsAssumingUnknownIsAll(payload.scope));
     if (!user) return null;

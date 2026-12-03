@@ -133,7 +133,6 @@ export async function getSessionFromBearerToken(key: string, options: BearerToke
     return null;
   }
   if (!options.allowRunnerMint && (tokenScope & RUNNER_ONLY_SCOPES) !== 0n) return null;
-  // An opaque key may not carry a session-exchange scope.
   if ((tokenScope & SESSION_EXCHANGE_ONLY_SCOPES) !== 0n) return null;
 
   // Update lastUsedAt (debounced — at most once per hour per key, fire-and-forget)

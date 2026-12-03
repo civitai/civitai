@@ -1,5 +1,5 @@
 import { createAccessTokenJwtVerifier } from '@civitai/auth';
-import { isImageIdClaim, USER_SUB_RE } from '@civitai/auth/token-claims';
+import { isImageIdClaim, USER_ID_SUB_RE } from '@civitai/auth/token-claims';
 import { env } from '~/env/server';
 import { sysRedis, REDIS_SYS_KEYS } from '~/server/redis/client';
 import {
@@ -81,7 +81,7 @@ export async function checkModeratorExchangeToken(
     image_id: imageId,
   } = payload as { client_id?: unknown; act?: unknown; image_id?: unknown };
   // Also refuses a service token, whose `sub` is its client id.
-  if (typeof sub !== 'string' || !USER_SUB_RE.test(sub)) return refused;
+  if (typeof sub !== 'string' || !USER_ID_SUB_RE.test(sub)) return refused;
   if (clientId !== opts.clientId) return refused;
   if (act !== undefined) return refused;
   if (blockBindingOf(payload as Record<string, unknown>).kind !== 'none') return refused;

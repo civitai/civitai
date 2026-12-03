@@ -1,7 +1,7 @@
 // What the hub that mints a token and the services that verify it must agree on about its claims.
 
 /** A user's `sub`: a positive decimal id, no sign or leading zero. A service token's `sub` (its client id) never matches. */
-export const USER_SUB_RE = /^[1-9][0-9]{0,15}$/;
+export const USER_ID_SUB_RE = /^[1-9][0-9]{0,15}$/;
 
 /** The largest image id (`Image.id` is int4). */
 export const MAX_IMAGE_ID = 2147483647;

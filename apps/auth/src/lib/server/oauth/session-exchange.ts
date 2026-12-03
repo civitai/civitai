@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import { env } from '$env/dynamic/private';
 import { familyId } from '@civitai/auth';
 import { TokenScope } from '@civitai/auth/token-scope';
-import { parseImageIdParam, USER_SUB_RE } from '@civitai/auth/token-claims';
+import { parseImageIdParam, USER_ID_SUB_RE } from '@civitai/auth/token-claims';
 import { logToAxiom } from '$lib/server/axiom';
 import { checkRevocation, verifier } from '$lib/server/auth/verifier';
 import { authenticatedConfidentialClient, clientIdMismatch } from './client-auth';
@@ -188,7 +188,7 @@ export async function handleSessionTokenExchange(input: SessionExchangeInput): P
     if (typeof sessionJti !== 'string' || !sessionJti || !sid) {
       return await miss('session without jti');
     }
-    if (typeof claims.sub !== 'string' || !USER_SUB_RE.test(claims.sub)) {
+    if (typeof claims.sub !== 'string' || !USER_ID_SUB_RE.test(claims.sub)) {
       return await miss('session subject not a user');
     }
     if (typeof claims.exp !== 'number') return await miss('session without exp');
