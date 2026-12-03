@@ -93,7 +93,8 @@ Switch-on checklist, in order:
 
 The game-tuning variables Knights read from its environment can also be saved under the optional `game` object of the same
 `system:knights-v2-sources` key (no new key; the main app ignores it). Fields, each overriding the variable named:
-`hiddenCheckRate` (`KNIGHTS_HIDDEN_CHECK_RATE`, 0-1, 0 stops serving skill checks), `hiddenCheckFailureWindowHours` (`>0`),
+`hiddenCheckRate` (`KNIGHTS_HIDDEN_CHECK_RATE`, 0-1, 0 stops serving skill checks), `hiddenCheckProbationShare`
+(`KNIGHTS_HIDDEN_CHECK_PROBATION_SHARE`, 0-1, default 0: 0 serves no probation checks), `hiddenCheckFailureWindowHours` (`>0`),
 `hiddenCheckSevereDistance` (whole number `>0`), `hiddenCheckSettleDelayMinutes` (`>=0`), `hiddenCheckRetireMinAnswers` (whole number
 `>0`), `hiddenCheckRetireFailureRate` (`>0` to 1), `yesNoStretch` (whole number `>0`), `yesNoMaxAgeDays` (`>0`), `yesNoReportThreshold`
 (`KNIGHTS_YESNO_REPORT_THRESHOLD`, whole number `>0`, default 5: distinct reporters that pull a yes/no question, [reports](knights-yesno-questions.md#reports)), and the booleans
@@ -101,11 +102,11 @@ The game-tuning variables Knights read from its environment can also be saved un
 questions switch in Knights settings gets yes/no questions), `apprenticeSmites` (`KNIGHTS_APPRENTICE_SMITES`), `shopDisabled` (`KNIGHTS_SHOP_DISABLED`), `conversionDisabled`
 (`KNIGHTS_CONVERSION_DISABLED`) and `signalsDisabled` (`KNIGHTS_SIGNALS_DISABLED`, [live updates](knights-live-updates.md)).
 A stored field that is not on this list (such as the retired `harvest` and `harvestHiddenCheckShare`) is dropped on read and
-pruned by the next save. The [in-game inquisitor](knights-inquisitor.md) pool adds `skillCheckPoolCap`
+pruned by the next save that changes a setting. The [in-game inquisitor](knights-inquisitor.md) pool adds `skillCheckPoolCap`
 (`KNIGHTS_SKILL_CHECK_POOL_CAP`, whole number `>0`, default 500: mod-confirmed checks kept, oldest retired first) and the boolean
 `skillCheckServeJudged` (`KNIGHTS_SKILL_CHECK_SERVE_JUDGED`, default off: a player may be served a mod-confirmed check on an image
 they already judged or answered as an Acolyte). The switch for the whole feature is the boolean `inquisitorQueue` (`KNIGHTS_INQUISITOR_QUEUE`, default off). `inquisitorMaxOpen` (`KNIGHTS_INQUISITOR_MAX_OPEN`, whole number `>0`, default 5000) caps the open reviews. The list, its ranges (the same as the Knights environment readers) and the reader are
-`KNIGHTS_GAME_SETTINGS` / `readKnightsSourcesConfig` in `@civitai/shared/new-order`; a stored field that is out of range is dropped
+`KNIGHTS_GAME_SETTINGS` (each entry carries its `default`, `label` and `range`) / `readKnightsSourcesConfig` in `@civitai/shared/new-order`; a stored field that is out of range is dropped
 on read, so that setting falls back to the environment.
 
 Knights reads them, with `yesNoShare`, through one cached source (`apps/knights/src/lib/server/settings`), at most every 30 s:

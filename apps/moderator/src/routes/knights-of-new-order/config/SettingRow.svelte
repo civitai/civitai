@@ -25,7 +25,6 @@
     env?: string;
     /** The built-in default as the control shows it, e.g. "5%", read on the badge. */
     defaultValue?: string;
-    /** The badge tooltip for a default no environment variable overrides. */
     defaultHint?: string;
     error?: string | null;
     onreset?: () => void;

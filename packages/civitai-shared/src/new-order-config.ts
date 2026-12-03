@@ -1,5 +1,4 @@
 import * as z from 'zod';
-import { NsfwLevel } from './browsing-levels';
 
 /**
  * The `new-order:config` system-store value: vote limits shared by both Knights games, and the daily abuse scan's
@@ -7,10 +6,12 @@ import { NsfwLevel } from './browsing-levels';
  * through this module, and its readers fall back to these defaults, so the page's "Default" is the value that runs.
  */
 
-/** Used when the stored config has no usable limit. A stored config is always written with all three. */
+/**
+ * Used when `new-order:config` is absent or unreadable, and by Knights for any limit the stored config lacks (the old
+ * game instead denies every vote when a stored config lacks one). Both writers always store all three.
+ */
 export const NEW_ORDER_VOTE_LIMIT_DEFAULTS = { perMinute: 40, perHour: 600, perDay: 3000 } as const;
 
-/** What the abuse scan uses for a threshold the stored config leaves out. */
 export const NEW_ORDER_ABUSE_DETECTION_DEFAULTS = {
   minTotalRatings: 10,
   havingDominantPct: 10,
@@ -22,8 +23,11 @@ export const NEW_ORDER_ABUSE_DETECTION_DEFAULTS = {
 /** Auto-smite runs only when stored as `true`. */
 export const NEW_ORDER_AUTO_SMITE_DEFAULT = false;
 
-/** The old game rates one of these levels; a cap that reaches their count would match every player. */
-export const NEW_ORDER_SMITE_MAX_UNIQUE_RATINGS_LIMIT = Object.keys(NsfwLevel).length - 1;
+/**
+ * Both scans flag, and auto-smite picks, any player who used this many distinct levels or fewer. Most served images sit
+ * on one or two levels, so a higher cap would match players who rate honestly.
+ */
+export const NEW_ORDER_SMITE_MAX_UNIQUE_RATINGS_LIMIT = 2;
 
 export type NewOrderVoteLimits = { perMinute: number; perHour: number; perDay: number };
 export type NewOrderAbuseDetection = {

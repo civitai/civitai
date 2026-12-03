@@ -13,9 +13,9 @@ import { getSysRedis } from '../redis';
 import { configAuditActivity, getLastConfigChange, type ConfigChange } from './config-audit';
 
 /**
- * The vote limits and the old game's abuse scan, from the `new-order:config` system-store value. The page owns these
- * fields only; every other stored field (pool quotas and the like) is carried over on save. No compare-and-set: the
- * main-app endpoint writes the same key without one, so the last save wins and the audit row records it.
+ * The page owns the limits, the abuse thresholds and the smite switch; every other stored field is carried over on
+ * save. No compare-and-set: the main-app endpoint writes the same key without one, so the last save wins and the
+ * audit row records it.
  */
 export const VOTE_LIMITS_AUDIT_ENTITY = {
   type: 'NewOrderConfig',

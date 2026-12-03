@@ -49,9 +49,10 @@ The "Vote limits & abuse detection" card on `/knights-of-new-order/config` edits
   writes all three; each is a required whole number of at least 1, with no reset.
 - **Flag thresholds:** `minTotalRatings` (fewest ratings before a player can be flagged), `havingDominantPct` (share of a player's
   ratings on their most-used level that flags them) and `havingAvgPerMinute` (average ratings per minute that flags a player). These
-  feed the old game's abuse scan.
+  feed both abuse scans (the old game's and the report-only Knights scan).
 - **Auto-smite (old game only):** the `autoSmiteAbusers` switch, `smiteDominantPct` (share of a flagged player's ratings on one level
-  that gets them smitten) and `smiteMaxUniqueRatings` (most distinct rating levels a flagged player can use and still be smitten).
+  that gets them smitten) and `smiteMaxUniqueRatings` (most distinct rating levels a flagged player can use and still be smitten; it also flags players in both scans, whether or not
+  auto-smite is on).
 
 Each threshold shows a "Default (…)" or "Custom" badge with the shared default from `@civitai/shared/new-order-config`, and "Reset"
 removes the stored field so the scan uses that default. A blank box is an error, never saved as 0. Turning auto-smite on, or changing

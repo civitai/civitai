@@ -25,9 +25,10 @@ describe('newOrderConfigPatchSchema', () => {
     ['a rate of 0 per minute', { abuseDetection: { havingAvgPerMinute: 0 } }],
     ['no minimum ratings', { abuseDetection: { minTotalRatings: 0 } }],
     [
-      'a unique-ratings cap that covers every rating value',
+      'a unique-ratings cap above the limit',
       { abuseDetection: { smiteMaxUniqueRatings: NEW_ORDER_SMITE_MAX_UNIQUE_RATINGS_LIMIT + 1 } },
     ],
+    ['a unique-ratings cap of 3', { abuseDetection: { smiteMaxUniqueRatings: 3 } }],
     ['a pool weight list of the wrong length', { poolQuotas: { Knight: [1, 2] } }],
   ])('rejects %s', (_label, patch) => {
     expect(accepts(patch)).toBe(false);

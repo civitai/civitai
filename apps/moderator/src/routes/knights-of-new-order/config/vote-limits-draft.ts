@@ -165,7 +165,6 @@ export const needsSmiteConfirm = (settings: VoteLimitsSettings, draft: VoteLimit
   (!settings.autoSmiteAbusers ||
     THRESHOLD_KEYS.some((key) => thresholdChange(settings, draft, key) !== null));
 
-/** The whole form: every limit and the switch, plus the thresholds that changed. */
 export function voteLimitsFormData(
   settings: VoteLimitsSettings,
   draft: VoteLimitsDraft,

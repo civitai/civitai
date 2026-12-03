@@ -95,10 +95,9 @@ const isFiniteNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value);
 
 /**
- * Each Knights game setting the moderator Config page can store, with the environment variable it overrides and the
- * built-in `default` Knights falls back to when neither is set. Knights reads its defaults from here, so the page's
- * "Default (…)" labels show the value that runs. Number ranges match the Knights
- * environment readers (`hidden/config.ts`, `yesno/config.ts`, `skill-check/config.ts`), so a stored value is never one the environment would refuse.
+ * Each Knights game setting the moderator Config page can store: the env variable it overrides and the built-in
+ * `default` Knights uses when neither is set. `valid` must match the Knights env readers (`hidden/config.ts`,
+ * `yesno/config.ts`, `skill-check/config.ts`), so a stored value is never one the environment would refuse.
  */
 export const KNIGHTS_GAME_SETTINGS = {
   hiddenCheckRate: {

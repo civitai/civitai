@@ -144,8 +144,8 @@ votes, never player rows.
   never re-rolls. A due burst comes before the hidden-check roll; a hidden check rides only on a rating slot. When no question is
   left, the slot is a rating; with no rating to show, a question is shown whenever there is one. A share of 0 switches questions
   off; any other value leaves the cadence as it is. The share comes from `yesNoShare` on `system:knights-v2-sources`, set by the
-  "Yes/no questions" switch on the moderator app's Knights of New Order Config page (On stores 1, Off 0, Default clears it; read by
-  Knights at most every 30 s), else from `KNIGHTS_YESNO_SHARE`.
+  "Yes/no share" box on the moderator app's Knights of New Order Config page (typed as a percentage and stored as 0-1, 0% turns
+  questions off, Reset clears it; read by Knights at most every 30 s), else from `KNIGHTS_YESNO_SHARE`, else `KNIGHTS_YESNO_DEFAULT_SHARE` (`@civitai/shared/new-order`).
   The stretch and the max age below work the same way ([game settings](knights-sources.md#game-settings)).
 - Players can turn questions off on `/settings` ("Yes/no questions", labelled beta; `KnightsPlayer.yesNoQuestions`, migration
   `20271128120000_knights_player_question_settings`, by hand). The switch is read in `pickItem` (`playerPrefs`, on every pick, no

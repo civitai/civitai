@@ -90,7 +90,6 @@ export const defaultLabel = (value: string) => `Default (${value})`;
 
 const count = (value: number) => value.toLocaleString('en-US', { maximumFractionDigits: 20 });
 
-/** A number setting's value as the page shows it: percent rows as a %, the others with their unit. */
 export const showNumber = (key: NumberKey, value: number) =>
   NUMBER_ROWS[key].percent
     ? `${rateToPercent(value)}%`
@@ -289,7 +288,6 @@ function sourceChanges(settings: SourcesSettings, draft: Draft) {
 
 const SOURCE_LABELS = ['Sources on', 'SFW rate', 'NSFW rate', MAX_OPEN_LABEL, 'Yes/no share'];
 
-/** The labels of the settings the draft changes: what the unsaved bar lists. */
 export function changedSettingLabels(settings: SourcesSettings, draft: Draft): string[] {
   return [
     ...SOURCE_LABELS.filter((_, i) => sourceChanges(settings, draft)[i]),

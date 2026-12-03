@@ -279,7 +279,6 @@ describe('the harvest job', () => {
     });
     expect((await references()).map((r) => [r.imageId, r.status])).toEqual([[60, 'retired']]);
 
-    // A probation check 5 players answered exactly is promoted with no probation share.
     await pg.query(`INSERT INTO "Post" ("id","publishedAt") VALUES (50,'2020-01-01')`);
     await pg.query(
       `INSERT INTO "Image" ("id","url","nsfwLevel","nsfwLevelLocked","postId") VALUES (50,'k',4,true,50)`

@@ -12,7 +12,7 @@ const DAY_MS = 86_400_000;
 /**
  * The harvest job: retires references whose image no longer stands at their answer, reviews probation checks, and,
  * while probation checks are served (`probationShare` above 0), takes in agreement verdicts, each claiming its image
- * for good. It takes in no moderator rulings.
+ * for good.
  */
 export async function runHarvestJob(
   db: Kysely<DB>,

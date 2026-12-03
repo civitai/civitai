@@ -19,7 +19,8 @@ ordinary vote in every way a player can see.
   (`POST /api/jobs/harvest`, `trials/harvest.service.ts`) takes in no moderator rulings: each run retires references whose
   image no longer stands at their answer (and fresh ones past `freshMaxAgeDays`), reviews probation, and takes in agreement
   verdicts while the probation share is above 0. Existing `harvested` references (source of the retired rulings intake)
-  stay until they retire. A retired reference keeps its image, so that image never comes back as a reference.
+  stay until they retire. A retired reference keeps its image, so agreement intake never takes that image again; two moderators confirming it
+  in the inquisitor queue, or a moderator adding it to the core set, revives the same row.
 - `pnpm run rebuild:hidden-checks` (`trials/hidden-rebuild.service.ts`) retires every live harvested check that fewer than
   `KEEP_MIN_PLAYERS` players answered or that most of its players answered differently, plus any `--exclude` image ids.
   It changes only `status`, never deletes, and is a dry run without `--apply` (local database only). For a run
@@ -47,7 +48,7 @@ ordinary vote in every way a player can see.
   its size, so a mostly-PG pool does not mean mostly-PG checks. Inside the bucket it takes the first eligible check from a
   per-player point in the pool's id range. Whether a slot holds a check at all is the same rate roll as before
   (a rate saved on the moderator Config page, else `KNIGHTS_HIDDEN_CHECK_RATE`; every `KNIGHTS_HIDDEN_CHECK_*` setting
-  but the probation share works this way, see [game settings](knights-sources.md#game-settings)). The bucket order, start point and roll all come from one per-player digest (no random
+  works this way, see [game settings](knights-sources.md#game-settings)). The bucket order, start point and roll all come from one per-player digest (no random
   numbers), so the same player and slot always get the same offer. A second digest from the same seed picks whether
   probation or active checks are tried first ("Probation share" on the moderator Config page, else `KNIGHTS_HIDDEN_CHECK_PROBATION_SHARE`, default
   0: never probation), taking the other when the first has none for the player.
@@ -64,7 +65,7 @@ ordinary vote in every way a player can see.
   `settleHiddenChecks` (run by the tick) is now only the sweep for checks still pending after `settleDelayMinutes`, such as ones
   answered before inline grading shipped. Grading on the spot shows which images were checks; that is accepted because a player is
   never served a check on an image they already voted on (unless `skillCheckServeJudged` is on, for mod-confirmed checks
-  only; the same check is never served twice), and probation and the inquisitor queue keep renewing the pool. The draw reads
+  only; the same check is never served twice), and, while the probation share is above 0 or the inquisitor queue is on, those keep renewing the pool. The draw reads
   the `hiddenCheck` and `skillCheck` pools together.
 - An exact match is correct. A rating one level from the known answer, on either side (`isCloseAnswer`, `levelDistance` = 1;
   Blocked is not a level, so Blocked against the top level is a miss) is **close**: graded `inconclusive` for the player (no
@@ -75,7 +76,7 @@ ordinary vote in every way a player can see.
   borderline reference still retires. A harvested check failed by more than
   `KNIGHTS_HIDDEN_CHECK_RETIRE_FAILURE_RATE` (default 0.5) of at least `KNIGHTS_HIDDEN_CHECK_RETIRE_MIN_ANSWERS` (default 20)
   answers is retired in the same transaction: its known answer is more likely wrong or unclear than its players in bad faith.
-  A retired image is never taken in again (`imageId` is unique).
+  Agreement intake never takes a retired image again (`imageId` is unique).
   A mod-confirmed check skips that shared-counter rule, since Acolytes' exact-match misses land on the same counters; it
   retires when Knights' graded answers in the ledger (correct or failed; close answers are inconclusive) pass the same two
   thresholds, counting only answers since the check entered the pool (`knights_skill_checks_retired_total{reason="failures"}`).

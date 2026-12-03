@@ -15,7 +15,7 @@ export type HiddenCheckSettings = {
   probationShare: number;
 };
 
-/** Used when neither the moderator Config page nor the environment sets a value; the page shows the same ones. */
+/** Used when neither the moderator Config page nor the environment sets a value. */
 export const DEFAULT_HIDDEN_CHECKS: HiddenCheckSettings = {
   rate: GAME.hiddenCheckRate.default,
   failureWindowHours: GAME.hiddenCheckFailureWindowHours.default,
