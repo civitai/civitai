@@ -81,6 +81,7 @@ import {
   SHOWCASE_SETTING,
 } from '~/server/events/showcase-hat';
 import { bustUserCreator } from '~/server/services/user-creator.service';
+import { ornamentCosmeticSql } from '~/server/events/tree-farm/ornament-row';
 import { SHOWCASE_ORNAMENT_EVENT } from '~/shared/constants/showcase-hat.constants';
 import { isDefined } from '~/utils/type-guards';
 
@@ -1132,14 +1133,14 @@ export async function setShowcaseHat({
       throw throwBadRequestError('This event has no showcase hat');
     await eventEngine.assertPlayable(event, user);
     if (typeof cosmeticId === 'number') {
+      const kind = isOrnament
+        ? Prisma.sql`c.type = 'Sticker'::"CosmeticType" AND ${ornamentCosmeticSql()}`
+        : Prisma.sql`c.type = 'ContentDecoration'::"CosmeticType" AND c.data ->> 'event' = ${event}`;
       const owned = await dbWrite.$queryRaw<{ ok: number }[]>`
         SELECT 1 AS ok
         FROM "UserCosmetic" uc
         JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
-        WHERE uc."userId" = ${user.id} AND uc."cosmeticId" = ${cosmeticId}
-          AND c.type = ${isOrnament ? 'Sticker' : 'ContentDecoration'}::"CosmeticType"
-          AND c.data ->> 'event' = ${event}
-          AND (${isOrnament}::boolean IS FALSE OR (c.data ->> 'ornament')::boolean IS TRUE)
+        WHERE uc."userId" = ${user.id} AND uc."cosmeticId" = ${cosmeticId} AND ${kind}
         LIMIT 1
       `;
       if (!owned.length)
