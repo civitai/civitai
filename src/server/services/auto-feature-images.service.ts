@@ -238,6 +238,7 @@ export function buildCandidatesQuery({
       AND i.ingestion = 'Scanned'
       AND NOT i.poi
       AND NOT i.minor
+      AND NOT i."acceptableMinor"
       AND i."needsReview" IS NULL
       AND NOT ${hasBlockMarkerSql('i')}
       AND u."deletedAt" IS NULL

@@ -27,7 +27,7 @@ beforeAll(async () => {
       "nsfwLevel" int NOT NULL,
       ingestion text NOT NULL,
       poi boolean NOT NULL,
-      minor boolean NOT NULL,
+      minor boolean NOT NULL, "acceptableMinor" boolean NOT NULL DEFAULT false,
       "needsReview" text,
       "blockedFor" text,
       type text NOT NULL DEFAULT 'image'

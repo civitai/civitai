@@ -18,6 +18,7 @@ const BLOCKED_VIDEO = 14; // Scanned, but carries a block marker the query must 
 const PHASH_TWIN = 15; // servable, but a copy of a held image's bytes (same pHash)
 const HELD = 16; // the held original; not a candidate itself
 const AUDIO = 18; // passes the candidate query, but the gate marks every audio unservable
+const ACCEPTABLE_MINOR = 19; // only its owner can see it; the gate row here says servable
 
 let db: PGlite;
 
@@ -31,7 +32,7 @@ beforeAll(async () => {
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int NOT NULL, "nsfwLevel" int NOT NULL, ingestion text NOT NULL,
       poi boolean NOT NULL, minor boolean NOT NULL, "needsReview" text, type text NOT NULL,
-      "blockedFor" text, "pHash" bigint
+      "blockedFor" text, "pHash" bigint, "acceptableMinor" boolean NOT NULL DEFAULT false
     );
     -- The other tables heldPHashTwinSql reads; empty here.
     CREATE TABLE "BlockedImage" (hash bigint PRIMARY KEY, reason text NOT NULL);
@@ -57,11 +58,13 @@ beforeAll(async () => {
     INSERT INTO "Image" (id, "userId", "nsfwLevel", ingestion, poi, minor, type, "pHash", "needsReview") VALUES
       (${PHASH_TWIN}, 1, 1, 'Scanned', false, false, 'image', 77, NULL),
       (${HELD}, 1, 1, 'Scanned', false, false, 'image', 77, 'csam');
+    INSERT INTO "Image" (id, "userId", "nsfwLevel", ingestion, poi, minor, type, "acceptableMinor") VALUES
+      (${ACCEPTABLE_MINOR}, 1, 1, 'Scanned', false, false, 'image', true);
     INSERT INTO "KnightsImageGate" VALUES (${CONTROL}, true), (${CONTENT_FAILED}, false), (${VIDEO}, false),
-      (${AUDIO}, false), (${PHASH_TWIN}, true);
+      (${AUDIO}, false), (${PHASH_TWIN}, true), (${ACCEPTABLE_MINOR}, true);
     INSERT INTO "CollectionItem" ("collectionId", "imageId", status, "createdAt")
       SELECT ${SOURCE}, id, 'ACCEPTED', now() - interval '1 hour'
-      FROM unnest(ARRAY[${CONTROL}, ${CONTENT_FAILED}, ${NO_GATE_ROW}, ${VIDEO}, ${BLOCKED_VIDEO}, ${PHASH_TWIN}, ${AUDIO}]) AS id;
+      FROM unnest(ARRAY[${CONTROL}, ${CONTENT_FAILED}, ${NO_GATE_ROW}, ${VIDEO}, ${BLOCKED_VIDEO}, ${PHASH_TWIN}, ${AUDIO}, ${ACCEPTABLE_MINOR}]) AS id;
   `);
 });
 
@@ -110,5 +113,20 @@ describe('auto-feature candidates and the shared image gate', () => {
     );
     expect(ids).toContain(VIDEO);
     expect(ids).not.toContain(BLOCKED_VIDEO);
+  });
+
+  // The gate already drops these, so nothing featured changes; the query refuses what the gate
+  // refuses, as it does for \`minor\`. The gate row above says servable so this test sees the query alone.
+  it('refuses an image only its owner can see; an otherwise identical image stays (the control)', async () => {
+    const q = buildCandidatesQuery({
+      collectionIds: [SOURCE],
+      targetCollectionId: TARGET,
+      windowDays: 7,
+    }) as Prisma.Sql;
+    const ids = (await db.query<{ imageId: number }>(q.text, q.values as unknown[])).rows.map(
+      (r) => r.imageId
+    );
+    expect(ids).toContain(CONTROL);
+    expect(ids).not.toContain(ACCEPTABLE_MINOR);
   });
 });

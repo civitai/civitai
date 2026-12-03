@@ -48,7 +48,7 @@ beforeAll(async () => {
     CREATE TABLE "User" (id int PRIMARY KEY, "deletedAt" timestamp(3), "bannedAt" timestamp(3));
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int NOT NULL, "nsfwLevel" int NOT NULL, ingestion text NOT NULL,
-      poi boolean NOT NULL, minor boolean NOT NULL, "needsReview" text, "blockedFor" text,
+      poi boolean NOT NULL, minor boolean NOT NULL, "acceptableMinor" boolean NOT NULL DEFAULT false, "needsReview" text, "blockedFor" text,
       type text NOT NULL DEFAULT 'image'
     );
     CREATE TABLE "CollectionItem" (
