@@ -631,6 +631,8 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		Availability: in.Availability, SupportsGeneration: in.SupportsGeneration, FeaturedModelIDs: featuredIDs,
 		Pending: in.Pending, PoiOnly: in.PoiOnly, MinorOnly: in.MinorOnly,
 	}
+	// getModelsRaw's `ownerView` (modelFeedQueryOptions' heldViewer): false for a key user.
+	q.KeyUser = viewer != nil && viewer.KeyUser
 	if in.Period != "AllTime" && in.PeriodMode != "stats" {
 		q.PeriodCutoff = decreaseDate(now, in.Period)
 	}
@@ -1010,6 +1012,12 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 	if viewer != nil {
 		viewerID, isMod, canSeeSongs = viewer.ID, viewer.IsModerator, viewer.CanSeeSongs
 	}
+	// holdExempt (`heldViewer ? user : undefined`): the owner whose own showcase is not held; nobody for
+	// a key user.
+	holdExempt := viewerID
+	if viewer != nil && viewer.KeyUser {
+		holdExempt = 0
+	}
 	var versionIDs []int
 	for _, it := range items {
 		if !it.withheld() {
@@ -1036,7 +1044,7 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 			if levels, err = showcaseHeldLevels(ctx, d.holdGallery(), items); err != nil {
 				return nil, err
 			}
-			images = holdForViewer(images, items, levels, viewerID)
+			images = holdForViewer(images, items, levels, holdExempt)
 		}
 	}
 	// sameVersionOnly: `!!input.baseModels?.length || !!input.hidePaid`.
@@ -1050,7 +1058,7 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 				return nil, err
 			}
 		}
-		covers = holdCovers(covers, items, levels, viewerID)
+		covers = holdCovers(covers, items, levels, holdExempt)
 	}
 
 	// Metric privacy: the owners' defaults (read with the page), then the memberships of the owners

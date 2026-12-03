@@ -1060,10 +1060,13 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 		}
 		return modelfeed.Request{}, nil, err
 	}
-	user, err := s.Resolver.Resolve(ctx, r)
+	// getAllViewer: createContext's session and, with GetAllServeCredential, enforceTokenScope's
+	// decision of a key that is not a full-scope personal key, whose 403 comes ahead of the schema's
+	// 400 (keyScopeOr).
+	user, keyUser, err := s.getAllViewer(ctx, r)
 	if err != nil {
 		if pageAnswer != nil {
-			return modelfeed.Request{}, nil, plain
+			return modelfeed.Request{}, nil, keyScopeOr(err, plain)
 		}
 		return modelfeed.Request{}, nil, err
 	}
@@ -1082,8 +1085,10 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 		BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries),
 	}
 	if authorized {
+		// A key user (getAllViewer) is still the request's user, but read without the owner's view
+		// (credentialViews, modelFeedQueryOptions' heldViewer): modelfeed.Viewer.KeyUser.
 		req.Viewer = &modelfeed.Viewer{ID: user.ID, Username: user.Username, IsModerator: isModerator,
-			CanSeeSongs: s.canSeeSongs(ctx, user, isModerator)}
+			CanSeeSongs: s.canSeeSongs(ctx, user, isModerator), KeyUser: keyUser}
 		// resolveRequestBrowsingLevels: no `browsingLevel` is the viewer's getRequestBrowsingLevel, read
 		// off the session user (FEED_GO_GETALL_SERVE_LEVEL_ABSENT). A saved preference of another kind
 		// is not read (its JavaScript truthiness is not reproduced): left 0 and marked, it falls back
@@ -1720,19 +1725,21 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 // session: the key is resolved first (inside the serve slot and the budget), the answer kept on the
 // context for fn's own Resolve, and anything but an API-key viewer is the `origin` fallback. A key that
 // is not a full-scope personal key (`bearer-scoped-key`) still stands for a session, so the app admits
-// the Origin (isBearerAuth); on image.getInfinite with infiniteCredentialPaths, fn runs with that
-// answer kept and infiniteViewer decides it there, as on an allowed Origin; otherwise on
-// image.getInfinite it is handed back naming this path (`origin`), and on every other endpoint it is
-// handed back unchanged.
+// the Origin (isBearerAuth); on image.getInfinite with infiniteCredentialPaths and on model.getAll with
+// GetAllServeCredential (keyScopePaths), fn runs with that answer kept and keyScopeViewer decides it
+// there, as on an allowed Origin; otherwise on image.getInfinite it is handed back naming this path
+// (`origin`), and on every other endpoint it is handed back unchanged.
 func (s *Server) bearerOrigin(endpoint string, fn func(context.Context, *http.Request) (*computed, error)) func(context.Context, *http.Request) (*computed, error) {
 	return func(ctx context.Context, r *http.Request) (*computed, error) {
 		user, err := s.Resolver.Resolve(ctx, r)
 		if err != nil {
-			if _, scoped := auth.ScopedKeyOf(err); scoped && endpoint == EndpointInfinite {
-				if s.infiniteCredentialPaths() {
+			if _, scoped := auth.ScopedKeyOf(err); scoped {
+				switch {
+				case s.keyScopePaths(endpoint):
 					return fn(withRefusedOriginKey(auth.WithResolved(ctx, nil, err)), r)
+				case endpoint == EndpointInfinite:
+					return nil, fallback.Safef("bearer-scoped-key", "%s", "origin")
 				}
-				return nil, fallback.Safef("bearer-scoped-key", "%s", "origin")
 			}
 			return nil, err
 		}

@@ -65,7 +65,7 @@ func envelopeFallback(r *http.Request, err error) error {
 // input schema refuses `undefined` with a 400 whose message is infiniteNoInputError's. Only with
 // TRPCAnswerMalformed on (the viewer is not read for it otherwise) and the input read as the app reads
 // it; a verified crawler or a viewer not decided here keeps the plain fallback, and enforceTokenScope's
-// 403 (image.getInfinite, infiniteCredentialPaths) is the answer instead of the 400.
+// 403 (image.getInfinite and model.getAll with keyScopePaths) is the answer instead of the 400.
 func (s *Server) noInputAfterViewer(ctx context.Context, r *http.Request, endpoint string, fb error) error {
 	if !s.TRPCAnswerMalformed || s.Resolver == nil || !inputReadAsNode(r) {
 		return fb
@@ -79,27 +79,28 @@ func (s *Server) noInputAfterViewer(ctx context.Context, r *http.Request, endpoi
 	return malformedAnswer(fb, http.StatusBadRequest, "BAD_REQUEST", infiniteNoInputError.Message)
 }
 
-// keyScopeOr is err when it is infiniteViewer's 403 to a key without MediaRead (the app's answer ahead
-// of the input validator), fb for any other viewer error.
+// keyScopeOr is err when it is keyScopeViewer's 403 to a key without the procedure's requiredScope
+// (isKeyScope: the app's answer ahead of the input validator), fb for any other viewer error.
 func keyScopeOr(err, fb error) error {
-	if isKind(err, nodeanswer.InfiniteKeyScope) {
+	if isKeyScope(err) {
 		return err
 	}
 	return fb
 }
 
 // inputEnvelopeError is endpoint's answer to a ParseInput refusal err: an absent input
-// (noInputAfterViewer), a `json` that is not an object on image.getInfinite's refused-Origin path with
-// a scoped key (originKeyEnvelope), any other refusal envelopeFallback's.
+// (noInputAfterViewer), a `json` that is not an object on a refused-Origin path with a scoped key
+// (image.getInfinite's and model.getAll's, keyScopePaths: originKeyEnvelope), any other refusal
+// envelopeFallback's.
 func (s *Server) inputEnvelopeError(ctx context.Context, r *http.Request, endpoint string, err error) error {
 	fb := envelopeFallback(r, err)
 	branch, _ := trpc.EnvelopeBranch(err)
 	switch {
 	case branch == "no-input":
 		return s.noInputAfterViewer(ctx, r, endpoint, fb)
-	case branch == "json-not-object" && endpoint == EndpointInfinite && refusedOriginKey(ctx) &&
+	case branch == "json-not-object" && s.keyScopePaths(endpoint) && refusedOriginKey(ctx) &&
 		isKind(fb, nodeanswer.TRPCMalformed):
-		return s.originKeyEnvelope(ctx, r, fb)
+		return s.originKeyEnvelope(ctx, r, endpoint, fb)
 	}
 	return fb
 }
