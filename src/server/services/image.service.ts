@@ -2234,7 +2234,10 @@ export const getImageById = async ({ id }: GetByIdInput) => {
   });
 };
 
-export const ingestImageById = async ({ id }: GetByIdInput) => {
+export const ingestImageById = async ({
+  id,
+  operatorInitiated,
+}: GetByIdInput & { operatorInitiated?: boolean }) => {
   const images = await dbWrite.$queryRaw<IngestImageInput[]>`
     SELECT id, url, type, width, height, meta->>'prompt' as prompt
     FROM "Image"
@@ -2252,7 +2255,7 @@ export const ingestImageById = async ({ id }: GetByIdInput) => {
     results.map(({ imageId, tagId }) => ({ imageId, tagId, disabled: false }))
   );
 
-  return await ingestImage({ image: images[0] });
+  return await ingestImage({ image: images[0], operatorInitiated });
 };
 
 function extractSubmitErrorMessage(error: unknown): string | null {
@@ -2361,9 +2364,12 @@ export const ingestImage = async ({
   lowPriority,
   tx,
   userId,
+  operatorInitiated,
 }: {
   image: IngestImageInput;
   lowPriority?: boolean;
+  /** A moderator's rescan, set by server code only; see createImageIngestionRequest. */
+  operatorInitiated?: boolean;
   tx?: Prisma.TransactionClient;
   userId?: number;
 }): Promise<boolean> => {
@@ -2421,6 +2427,7 @@ export const ingestImage = async ({
     type,
     callbackUrl,
     priority: lowPriority ? 'low' : undefined,
+    operatorInitiated,
   }).catch((error: unknown) => {
     // A song's submit also reads and writes the database. A throw must still stamp the attempt, or the
     // cron sees a song that was never sent and re-sends it every run without limit.

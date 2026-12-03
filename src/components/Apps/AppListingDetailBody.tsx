@@ -1149,7 +1149,7 @@ export function AppListingDetailBody({
       : null;
   // One `detail_view` per mount (acquisition funnel). Never in the moderator preview.
   useAppStoreDetailView(detail.id, !preview);
-  const visibilityBadge = visibilityBadgeFor(detail.restrictedAudience);
+  const visibilityBadge = visibilityBadgeFor(detail.restrictedAudience, detail.kind);
   const categoryHref = appsStoreCategoryHref(detail.category);
 
   // REVIEW ENTRY POINTS: the `⋮` item, the Reviews-heading button and the empty-state

@@ -45,6 +45,7 @@ export function ListingVisibilityMenuModal({
       <ListingVisibilityModal
         target={listing}
         status={data.status}
+        kind={data.kind}
         currentVisibility={data.visibility}
         available={data.visibilityAvailable}
         onClose={onClose}

@@ -1,5 +1,7 @@
 import { GENERATE_APP_COVER } from './cover';
+import { CAPTURE_APP_SCREENSHOTS, SET_APP_ICON } from './listing-media';
 import { PUBLISH_APP_SOURCE } from './source-publish';
+import { UPDATE_LISTING_TEXT } from './listing-text';
 
 /**
  * What App Assistant can do about each store-listing problem civitai reports (`computeListingProblems`
@@ -48,16 +50,21 @@ export const LISTING_MEDIA_PLACE = 'the listing’s Media tab (via /apps/build)'
  * A manifest key reaches an on-site listing only when a moderator APPROVES a version carrying it
  * (civitai's approve re-syncs the copy), and a new submit is refused while one waits for review.
  */
-const manifest = (key: string, what: string): ListingFix => ({
-  by: 'manifest',
-  key,
-  how: `Set "${key}" (${what}) in block.manifest.json; the listing gets it when a version with it is approved.`,
+/**
+ * The listing's text and links are those manifest keys, set through `update_listing_text`'s card: the
+ * user's press writes block.manifest.json, and the listing gets them on the next approved version.
+ */
+const listingText = (what: string): ListingFix => ({
+  by: 'tool',
+  tool: UPDATE_LISTING_TEXT,
+  how: `Offer ${what} with ${UPDATE_LISTING_TEXT}; the listing gets it when a version with it is approved.`,
 });
 
 export const LISTING_FIXES: Readonly<Record<ListingProblemCode, ListingFix>> = {
   'missing-icon': {
-    by: 'needs_user',
-    how: `The user uploads a square icon on ${LISTING_MEDIA_PLACE}.`,
+    by: 'tool',
+    tool: SET_APP_ICON,
+    how: `Offer one with ${SET_APP_ICON} (a free crop of the cover, or generated).`,
   },
   'missing-cover': {
     by: 'tool',
@@ -65,12 +72,13 @@ export const LISTING_FIXES: Readonly<Record<ListingProblemCode, ListingFix>> = {
     how: `Offer one with ${GENERATE_APP_COVER} (price shown; the user’s press pays).`,
   },
   'no-screenshots': {
-    by: 'needs_user',
-    how: `The user adds screenshots on ${LISTING_MEDIA_PLACE}.`,
+    by: 'tool',
+    tool: CAPTURE_APP_SCREENSHOTS,
+    how: `Offer them with ${CAPTURE_APP_SCREENSHOTS} (free; the user picks).`,
   },
-  'empty-description': manifest('description', 'what the app does'),
-  'empty-tagline': manifest('tagline', 'one short line'),
-  'empty-category': manifest('category', 'the store category'),
+  'empty-description': listingText('a description'),
+  'empty-tagline': listingText('a tagline'),
+  'empty-category': listingText('a category'),
   'blocked-media': {
     by: 'needs_user',
     how: `The user replaces the blocked image on ${LISTING_MEDIA_PLACE} (a cover also with ${GENERATE_APP_COVER}).`,
@@ -93,7 +101,7 @@ export const LISTING_FIXES: Readonly<Record<ListingProblemCode, ListingFix>> = {
     tool: PUBLISH_APP_SOURCE,
     how: `Only once the listing is approved (check get_review_feedback): offer to publish its source; if picked, ${PUBLISH_APP_SOURCE} public: true.`,
   },
-  'no-issue-tracker': manifest('bugs', 'where people report problems'),
+  'no-issue-tracker': listingText('an issue tracker link'),
 };
 
 /** `code` as a known problem code, or null. */

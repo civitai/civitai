@@ -112,6 +112,7 @@ import {
   CRUCIBLE_ENTRY_DRAFT_METADATA_KEY,
   draftImageWhere,
   enteredImageWhere,
+  entryDraftImageWhere,
   publishedImageWhere,
 } from '~/server/selectors/image.selector';
 import {
@@ -2612,6 +2613,7 @@ export type CrucibleEntryIneligibleReason =
   | 'required-model-level'
   | 'restricted-model'
   | 'contest-banned'
+  | 'shares-draft-post'
   | 'not-found';
 
 const entryIneligibleMessages: Record<CrucibleEntryIneligibleReason, string> = {
@@ -2626,6 +2628,8 @@ const entryIneligibleMessages: Record<CrucibleEntryIneligibleReason, string> = {
     'A model this crucible requires can only be used for PG and PG-13 content, so this entry can only be PG or PG-13.',
   'restricted-model': `This image can't be entered: ${RESTRICTED_IMAGE_REASON}.`,
   'contest-banned': PARTICIPATION_BANNED_MESSAGE,
+  'shares-draft-post':
+    "This image's draft post holds other media, and entering it would publish them too. Upload this one again on its own to enter it.",
   'not-found': 'Image not found',
 };
 
@@ -2655,6 +2659,24 @@ type EntryEligibilityCrucible = {
 const getAllowedResources = (crucible: EntryEligibilityCrucible) =>
   Array.isArray(crucible.allowedResources) ? (crucible.allowedResources as number[]) : [];
 
+/** Counted from the image side: a relation `_count` over several posts aggregates the whole Image table. */
+const getSharedEntryDraftImageIds = async (imageIds: number[]) => {
+  if (!imageIds.length) return new Set<number>();
+  const drafts = await dbRead.image.findMany({
+    where: { id: { in: imageIds }, ...entryDraftImageWhere() },
+    select: { id: true, postId: true },
+  });
+  const postIds = [...new Set(drafts.flatMap((draft) => (draft.postId ? [draft.postId] : [])))];
+  if (!postIds.length) return new Set<number>();
+  const counts = await dbRead.image.groupBy({
+    by: ['postId'],
+    where: { postId: { in: postIds } },
+    _count: { _all: true },
+  });
+  const shared = new Set(counts.filter((c) => c._count._all > 1).map((c) => c.postId));
+  return new Set(drafts.filter((draft) => shared.has(draft.postId)).map((draft) => draft.id));
+};
+
 /**
  * Shared by `submitEntry` and `checkCrucibleEntryEligibility` so the submit modal cannot disagree
  * with submission — add server-checked entry rules here, not inline.
@@ -2679,6 +2701,8 @@ const getEntryIneligibleReasons = async (
   const requiredModelHeldToSfw =
     images.some(isMature) &&
     (await requiredModelRefusesLevel(allowedResources, matureBrowsingLevelsFlag));
+  // The picker offers every entry-draft image, but `submitEntry` schedules a whole post.
+  const sharedDraftImageIds = await getSharedEntryDraftImageIds(images.map((image) => image.id));
 
   return new Map(
     images.map((image) => {
@@ -2708,6 +2732,7 @@ const getEntryIneligibleReasons = async (
       }
       if (requiredModelHeldToSfw && isMature(image)) reasons.push('required-model-level');
       if (isRestrictedImage(image)) reasons.push('restricted-model');
+      if (sharedDraftImageIds.has(image.id)) reasons.push('shares-draft-post');
 
       return [image.id, reasons];
     })
@@ -3019,7 +3044,12 @@ export const submitEntry = async ({
         ? draft.postId
         : null;
     if (!isPublished && !draftPostId) {
-      return throwBadRequestError('Only published images can be entered');
+      return throwBadRequestError(
+        draftMetadata?.[CRUCIBLE_ENTRY_DRAFT_METADATA_KEY] === true &&
+          (draft?.post?._count.images ?? 0) > 1
+          ? entryIneligibleMessages['shares-draft-post']
+          : 'Only published images can be entered'
+      );
     }
 
     if (image.ingestion === ImageIngestionStatus.Error) {
@@ -5775,7 +5805,9 @@ export const withdrawCrucibleEntry = async ({
   });
   if (!withdrawn) throw throwNotFoundError('Entry not found');
 
-  await revealCrucibleEntryPosts({ imageId });
+  // Back to the entrant's drafts rather than public at the end: they took the entry back, and the
+  // image can be entered again at once.
+  await hideCrucibleEntryPosts({ imageId });
   await revokeCrucibleEntry({ entryId, crucibleId, userId });
 
   logToAxiom({
@@ -6157,7 +6189,7 @@ export const takeDownCrucible = async ({
     entityId: id,
   });
 
-  if (!completed) await hideCrucibleEntryPosts(id);
+  if (!completed) await hideCrucibleEntryPosts({ crucibleId: id });
   // A release whose refund failed sends nothing, so the retry that lands can still say so.
   if (!releaseCreatorFunds || creatorFunds === 'refunded')
     notifyOfTakedown(crucible, {
@@ -6188,15 +6220,24 @@ export const takeDownCrucible = async ({
  * Entry-modal posts `submitEntry` scheduled for the crucible's end go back to drafts instead of
  * publishing on their own when that end comes. Posts already public are left alone.
  */
-async function hideCrucibleEntryPosts(crucibleId: number) {
+async function hideCrucibleEntryPosts(entries: { crucibleId: number } | { imageId: number }) {
+  const imageFilter =
+    'crucibleId' in entries
+      ? Prisma.sql`i.id IN (
+          SELECT ce."imageId" FROM "CrucibleEntry" ce WHERE ce."crucibleId" = ${entries.crucibleId}
+        )`
+      : Prisma.sql`i.id = ${entries.imageId}`;
+  const source =
+    'crucibleId' in entries
+      ? `taken-down crucible ${entries.crucibleId}`
+      : `the entry withdrawn with image ${entries.imageId}`;
   let posts: { id: number; userId: number }[];
   try {
     posts = await dbWrite.$queryRaw<{ id: number; userId: number }[]>`
       UPDATE "Post" p SET "publishedAt" = NULL
       FROM "Image" i
-      JOIN "CrucibleEntry" ce ON ce."imageId" = i.id
       WHERE p.id = i."postId"
-        AND ce."crucibleId" = ${crucibleId}
+        AND ${imageFilter}
         AND p."publishedAt" > now()
         AND (p.metadata->>${CRUCIBLE_ENTRY_DRAFT_METADATA_KEY})::boolean IS TRUE
       RETURNING p.id, p."userId"
@@ -6205,10 +6246,10 @@ async function hideCrucibleEntryPosts(crucibleId: number) {
     logToAxiom({
       type: 'error',
       name: 'crucible-entry-posts-hide-failed',
-      message: `Entry posts of taken-down crucible ${crucibleId} will publish at its old end: ${
+      message: `Entry posts of ${source} will publish at the crucible's end: ${
         error instanceof Error ? error.message : String(error)
       }`,
-      crucibleId,
+      ...entries,
     });
     return;
   }
@@ -6223,10 +6264,10 @@ async function hideCrucibleEntryPosts(crucibleId: number) {
     logToAxiom({
       type: 'error',
       name: 'crucible-entry-posts-unindex-failed',
-      message: `Entry posts of taken-down crucible ${crucibleId} are drafts but their images may still be in search; reindex them: ${
+      message: `Entry posts of ${source} are drafts but their images may still be in search; reindex them: ${
         error instanceof Error ? error.message : String(error)
       }`,
-      crucibleId,
+      ...entries,
       postIds,
     });
   }

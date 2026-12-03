@@ -150,17 +150,20 @@ describe('App Assistant’s tools on the runner', () => {
     );
     expect(tools.hostTools?.sort()).toEqual([
       'app_activity',
+      'capture_app_screenshots',
       'create_app',
       'generate_app_cover',
       'get_review_feedback',
       'get_user_feedback',
       'publish_app_source',
       'report_ready',
+      'set_app_icon',
       'set_checklist',
       'set_feedback_status',
       'start_preview',
       'stop_preview',
       'submit_for_review',
+      'update_listing_text',
       'use_open_app',
     ]);
     // The page's prompt, shared: the same rules, and the remote mode's word on the preview.
@@ -862,6 +865,8 @@ describe('the runner’s prompt', () => {
     'start_preview',
     'stop_preview',
     'generate_app_cover',
+    'capture_app_screenshots',
+    'set_app_icon',
     'dispatch_agent',
     'fetch_page',
     'get_guide',

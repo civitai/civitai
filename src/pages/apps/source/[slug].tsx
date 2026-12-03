@@ -16,7 +16,7 @@ import { useRouter } from 'next/router';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { AppsPageLayout } from '~/components/Apps/AppsPageLayout';
 import { APPS_PAGE_MEASURES } from '~/components/Apps/appsPageWidths';
-import { resolveAppsPageAccess } from '~/components/Apps/resolveAppsPageAccess';
+import { resolveStorePageGate } from '~/components/Apps/resolveStorePageGate';
 import { Meta } from '~/components/Meta/Meta';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { trpc } from '~/utils/trpc';
@@ -24,15 +24,17 @@ import { trpc } from '~/utils/trpc';
 /**
  * The read-only source view of an app whose owner published it (`/apps/source/<slug>`): the file
  * list and one file of the published commit, and a zip download. Gated like the store detail: the
- * page by `resolveAppsPageAccess`, the data by `appListings.getPublishedSource`, which serves only
+ * page by `resolveStorePageGate`, the data by `appListings.getPublishedSource`, which serves only
  * where the app's store detail is visible and only a published source; anything else is NotFound.
  */
 export const getServerSideProps = createServerSideProps({
   useSession: true,
   resolver: async (args) => {
-    const access = resolveAppsPageAccess({ features: args.features });
-    if ('notFound' in access) return access;
-    return { props: {} };
+    return resolveStorePageGate({
+      features: args.features,
+      user: args.session?.user,
+      resolvedUrl: args.ctx.resolvedUrl,
+    });
   },
 });
 

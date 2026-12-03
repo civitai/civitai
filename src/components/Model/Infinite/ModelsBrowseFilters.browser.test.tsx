@@ -352,6 +352,66 @@ describe('/models filters and the address bar', () => {
 
     await expect.poll(() => lastRequest().onSale).toBe(true);
   });
+
+  test('a price range typed in the menu is written to the URL and sent with the feed request', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.fill(page.getByLabelText('Minimum price'), '100');
+    await userEvent.fill(page.getByLabelText('Maximum price'), '500');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect.poll(() => lastRequest().priceMin).toBe(100);
+    expect(lastRequest().priceMax).toBe(500);
+    expect(String(router.query.priceMin)).toBe('100');
+    expect(String(router.query.priceMax)).toBe('500');
+  });
+
+  // A minimum selects paid models and Hide Paid hides them: together the feed would be empty.
+  test('a price clears Hide Paid, and Hide Paid clears the price', async () => {
+    router.query = { hidePaid: 'true' };
+    await mount();
+    await expect.poll(() => lastRequest().hidePaid).toBe(true);
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.fill(page.getByLabelText('Minimum price'), '100');
+    await expect.element(page.getByRole('checkbox', { name: 'Hide Paid' })).not.toBeChecked();
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+    await expect.poll(() => lastRequest().priceMin).toBe(100);
+    expect(lastRequest().hidePaid).toBeUndefined();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters', exact: true }));
+    await userEvent.click(page.getByText('Hide Paid', { exact: true }));
+    await expect.element(page.getByLabelText('Minimum price')).toHaveValue('');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+    await expect.poll(() => lastRequest().hidePaid).toBe(true);
+    expect(lastRequest().priceMin).toBeUndefined();
+  });
+
+  test('a commercial use picked in the menu sends every license value it stands for', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.click(page.getByText('Run on generation services', { exact: true }));
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect
+      .poll(() => [...((lastRequest().allowCommercialUse as string[]) ?? [])].sort())
+      .toEqual(['Rent', 'RentCivit']);
+  });
+
+  // The URL's order is the visitor's, not the menu's.
+  test('a URL carrying a commercial use loads with its chip picked, whatever the order', async () => {
+    router.query = { allowCommercialUse: ['SellMerge', 'Sell'], allowNoCredit: 'true' };
+    await mount();
+
+    await expect.poll(() => lastRequest().allowNoCredit).toBe(true);
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await expect
+      .element(page.getByRole('radio', { name: 'Sell the model or merges' }))
+      .toBeChecked();
+    await expect.element(page.getByRole('checkbox', { name: 'No credit required' })).toBeChecked();
+  });
 });
 
 // The same menu on the pages that keep their filters in the URL (user models) or lock Early Access on

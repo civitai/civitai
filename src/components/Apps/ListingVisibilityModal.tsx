@@ -7,6 +7,7 @@ import {
   visibilityOptionsFor,
   visibilitySummaryLabel,
 } from '~/components/Apps/listingVisibilityCopy';
+import type { ListingKind } from '~/shared/constants/app-capabilities.constants';
 import type { AppListingVisibility } from '~/shared/utils/app-listing-visibility';
 import { isAppListingVisibility } from '~/shared/utils/app-listing-visibility';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
@@ -43,6 +44,7 @@ export type ListingVisibilityTarget = { id: string; slug: string } | null;
 export function ListingVisibilityModal({
   target,
   status,
+  kind,
   currentVisibility,
   available,
   onClose,
@@ -52,6 +54,11 @@ export function ListingVisibilityModal({
   target: ListingVisibilityTarget;
   /** The LIVE parent listing's status — drives the review ceiling. */
   status: string;
+  /**
+   * The listing's kind — decides what `private` means in the option copy: on-site, only the
+   * owner, collaborators and moderators can open the app; off-site, its link stays open.
+   */
+  kind: ListingKind;
   /** The stored level, or `null` for "no choice expressed". NOT the same as `private`. */
   currentVisibility: AppListingVisibility | null;
   /** False ⇒ the manual-apply migration is not applied here; no write may name the column. */
@@ -104,7 +111,7 @@ export function ListingVisibilityModal({
 
   if (!target) return null;
 
-  const options = visibilityOptionsFor(status);
+  const options = visibilityOptionsFor(status, kind);
   const ceilingReason = visibilityCeilingReason(status);
   const dirty = choice !== (currentVisibility ?? '');
   const chosenIsSettable =

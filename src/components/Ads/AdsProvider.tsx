@@ -1,6 +1,7 @@
 import { useRouter } from 'next/router';
 import { isAdFreeRoute, isRequestsRoute } from '~/components/Ads/ad-free-routes';
 import { resolveAdState } from '~/components/Ads/ad-state';
+import { overrideGoogleUsStatesLink } from '~/components/Ads/google-cmp';
 import Script from 'next/script';
 import React, { createContext, useContext, useEffect, useRef } from 'react';
 import { create } from 'zustand';
@@ -208,6 +209,8 @@ function useAdState(gated: boolean) {
 }
 
 function PrivacyUiDetector() {
+  // A layout effect runs before next/script's effect injects Google's tag, which reads the override.
+  useIsomorphicLayoutEffect(overrideGoogleUsStatesLink, []);
   useEffect(() => detectPrivacyUi(), []);
   return null;
 }

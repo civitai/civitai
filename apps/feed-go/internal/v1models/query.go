@@ -147,6 +147,7 @@ var unported = map[string]bool{
 	"fileFormats": true, "pending": true, "collectionTagId": true, "availability": true,
 	"disablePoi": true, "disableMinor": true, "isFeatured": true, "poiOnly": true, "minorOnly": true,
 	"allowNoCredit": true, "allowCommercialUse": true, "allowDerivatives": true, "allowDifferentLicense": true,
+	"priceMin": true, "priceMax": true,
 	"browsingLevel": true, "excludedModelIds": true, "excludedUserIds": true, "excludedTagIds": true,
 	"excludedImageIds": true,
 }
