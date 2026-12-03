@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -7,13 +9,18 @@ import {
   PERMANENT_SCAN_FAILURE,
   servablePictureParameters,
   servablePictureText,
+  servablePictureTextFor,
+  type PictureViewer,
 } from '@civitai/db-queries/profile-picture-clear';
 import { hasBlockMarkerSql } from '~/server/common/image-visibility';
 import { ImageScanFailureClass } from '~/server/services/image-scan-failure';
-import { servableProfilePictureSql } from '~/server/services/profile-picture.sql';
+import {
+  servableProfilePictureSql,
+  servableProfilePictureSqlFor,
+} from '~/server/services/profile-picture.sql';
 import { nsfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 
-// The moderator app runs the shared restore text, so it has to match the main app's predicates on
+// The other apps run the shared text, so each viewer kind has to match the main app's predicates on
 // every combination of the columns they read.
 let pg: PGlite;
 
@@ -22,7 +29,9 @@ const ids = async (sql: Prisma.Sql) =>
 const idsText = async (where: string, parameters: unknown[]) =>
   (
     await pg.query<{ id: number }>(
-      `SELECT i.id FROM "Image" i WHERE cardinality($1::int[]) >= 0 AND ${where} ORDER BY i.id`,
+      // $2 is read here too: the `other` form does not use it, and an unread parameter fails to bind.
+      `SELECT i.id FROM "Image" i WHERE cardinality($1::int[]) >= 0 AND cardinality($2::text[]) >= 0
+        AND ${where} ORDER BY i.id`,
       [[], ...parameters]
     )
   ).rows.map((row) => row.id);
@@ -53,14 +62,55 @@ beforeAll(async () => {
 afterAll(() => pg.close());
 
 describe('the shared profile-picture SQL text', () => {
-  it('admits exactly the pictures servableProfilePictureSql admits with no block marker', async () => {
-    const expected = await ids(
-      Prisma.sql`SELECT i.id FROM "Image" i WHERE ${servableProfilePictureSql} AND NOT ${hasBlockMarkerSql(
-        'i'
+  const mainIds = (viewer: PictureViewer) =>
+    ids(
+      Prisma.sql`SELECT i.id FROM "Image" i WHERE ${servableProfilePictureSqlFor(
+        viewer
+      )} AND NOT ${hasBlockMarkerSql('i')} ORDER BY i.id`
+    );
+
+  it.each(['owner', 'other'] as const)(
+    'admits, for the %s, exactly the pictures the main rule admits with no block marker',
+    async (viewer) => {
+      const expected = await mainIds(viewer);
+      expect(expected.length).toBeGreaterThan(0);
+      expect(await idsText(servablePictureTextFor(viewer), servablePictureParameters)).toEqual(
+        expected
+      );
+    }
+  );
+
+  it('🔴 shows anyone but the owner no held picture, and the owner only the owner-hidden holds withheld', async () => {
+    const heldIds = async (where: string) =>
+      (await pg.query<{ id: number }>(`SELECT id FROM "Image" WHERE ${where}`)).rows.map(
+        (row) => row.id
+      );
+    const owner = new Set(await mainIds('owner'));
+    const other = new Set(await mainIds('other'));
+    expect((await heldIds(`"needsReview" IS NOT NULL`)).filter((id) => other.has(id))).toEqual([]);
+    const poi = await heldIds(`"needsReview" = 'poi'`);
+    expect(poi.filter((id) => owner.has(id)).length).toBeGreaterThan(0);
+    expect(
+      (await heldIds(`"needsReview" IN ('csam', 'minor')`)).filter((id) => owner.has(id))
+    ).toEqual([]);
+  });
+
+  it('is the other form for a read with no viewer (servableProfilePictureSql)', async () => {
+    const plain = await ids(
+      Prisma.sql`SELECT i.id FROM "Image" i WHERE ${servableProfilePictureSql} ORDER BY i.id`
+    );
+    const other = await ids(
+      Prisma.sql`SELECT i.id FROM "Image" i WHERE ${servableProfilePictureSqlFor(
+        'other'
       )} ORDER BY i.id`
     );
-    expect(expected.length).toBeGreaterThan(0);
-    expect(await idsText(servablePictureText, servablePictureParameters)).toEqual(expected);
+    expect(plain).toEqual(other);
+  });
+
+  // Decision (Moderation Lead, 2026-12-03): the User.image key move keeps the owner form, so a
+  // temporary hold does not cost the avatar its link. See held-avatar-clear.behavior.test.ts.
+  it('keeps the owner form for the User.image key move', () => {
+    expect(servablePictureText).toBe(servablePictureTextFor('owner'));
   });
 
   it('finds a block marker exactly where hasBlockMarkerSql does', async () => {
@@ -68,11 +118,28 @@ describe('the shared profile-picture SQL text', () => {
       Prisma.sql`SELECT i.id FROM "Image" i WHERE ${hasBlockMarkerSql('i')} ORDER BY i.id`
     );
     expect(expected.length).toBeGreaterThan(0);
-    expect(await idsText(blockMarkerText('i'), [])).toEqual(expected);
+    expect(await idsText(blockMarkerText('i'), [[]])).toEqual(expected);
   });
 
   it("uses the main app's constants", () => {
     expect(NSFW_BROWSING_LEVELS_FLAG).toBe(nsfwBrowsingLevelsFlag);
     expect(PERMANENT_SCAN_FAILURE).toBe(ImageScanFailureClass.Permanent);
+  });
+});
+
+// Every caller of the shared rule outside this app, with the viewer kind it must pass: the Knights
+// leaderboard shows other players' avatars; the auth session shows the signed-in user their own.
+const CALLERS: { file: string; viewer: PictureViewer; calls: number }[] = [
+  { file: 'apps/knights/src/lib/server/leaderboard.ts', viewer: 'other', calls: 1 },
+  { file: 'apps/auth/src/lib/server/auth/session-producer.ts', viewer: 'owner', calls: 2 },
+];
+
+describe('the shared profile-picture rule callers', () => {
+  it.each(CALLERS)('🔴 $file asks for the $viewer form', ({ file, viewer, calls }) => {
+    const source = readFileSync(join(process.cwd(), file), 'utf8');
+    const kinds = [...source.matchAll(/servablePictureSql\(\s*'(\w+)'/g)].map((match) => match[1]);
+    expect(kinds).toEqual(Array(calls).fill(viewer));
+    // Every call names a kind: a call without one is not counted above and would slip through.
+    expect(source.match(/servablePictureSql\(/g)).toHaveLength(calls);
   });
 });

@@ -21,6 +21,7 @@ const blockedImage = (blockedFor: string | null) => ({
   nsfwLevel: NsfwLevel.Blocked,
   modelRestricted: false,
   blockedFor,
+  needsReview: null,
 });
 
 const imagesFor = async (
@@ -96,6 +97,41 @@ describe('getModel3DById images held by a rule', () => {
     expect(JSON.stringify(images)).not.toMatch(/csam|ruleId|ruleReason|blockPublishedAppId/i);
     expect(JSON.stringify(images)).toContain('"needsReview":"review"');
   };
+
+  const modelWith = (image: typeof heldImage) =>
+    dbMock.dbRead.model3D.findUnique.mockResolvedValue({
+      id: 9,
+      userId: UPLOADER,
+      status: Model3DStatus.Published,
+      deletedAt: null,
+      thumbnailImage: image,
+      sourceImage: image,
+      tags: [],
+    } as never);
+
+  it.each([
+    ['a stranger', { id: 6 }],
+    ['a signed-out viewer', undefined],
+  ])('🔴 are withheld from %s, on the page and on a feed card', async (_who, user) => {
+    modelWith(heldImage);
+    dbMock.dbRead.model3DReview.findUnique.mockResolvedValue(null as never);
+    const model = await getModel3DById({ id: 9, user: user as never });
+    expect([model.thumbnailImage, model.sourceImage]).toEqual([null, null]);
+
+    dbMock.dbRead.model3D.findMany.mockResolvedValue([
+      { id: 9, userId: UPLOADER, thumbnailImage: heldImage, tags: [] },
+    ] as never);
+    const [card] = await getModel3DFeedItemsByIds({ ids: [9], user: user as never });
+    expect(card.thumbnailImage).toBeNull();
+  });
+
+  it('are shown to a stranger once no review holds them (control)', async () => {
+    modelWith({ ...heldImage, needsReview: null as never });
+    dbMock.dbRead.model3DReview.findUnique.mockResolvedValue(null as never);
+    const model = await getModel3DById({ id: 9, user: { id: 6 } as never });
+    expect(model.thumbnailImage).toMatchObject({ id: 2 });
+    expect(model.sourceImage).toMatchObject({ id: 2 });
+  });
 
   it('reach a feed card with only that they are held', async () => {
     dbMock.dbRead.model3D.findMany.mockResolvedValue([

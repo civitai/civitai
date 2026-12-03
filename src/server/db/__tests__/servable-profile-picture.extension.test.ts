@@ -79,7 +79,7 @@ describe('the servable profile picture gate', () => {
     expect(select.profilePicture.select).toEqual({ id: true, url: true });
   });
 
-  it('nulls a Scanned picture held csam or minor, reading needsReview even when the select omits it', async () => {
+  it('nulls a Scanned picture under any review hold, reading needsReview even when the select omits it', async () => {
     const query = vi.fn(async (args: unknown) => {
       const sent = (args as { select: { profilePicture: { select: Record<string, boolean> } } })
         .select.profilePicture.select;
@@ -97,7 +97,8 @@ describe('the servable profile picture gate', () => {
     expect(result[0].profilePicture).toBeNull();
     expect(result[1].profilePicture).toEqual(picture('Scanned'));
     expect(result[2].profilePicture).toBeNull();
-    expect(result[3].profilePicture).toEqual(picture('Scanned'));
+    // Not only the owner-hidden holds: the extension's reads are shown to viewers other than the owner.
+    expect(result[3].profilePicture).toBeNull();
   });
 
   it('serves a picture with no server-owned metadata key, to every reader', async () => {

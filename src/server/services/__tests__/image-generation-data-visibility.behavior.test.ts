@@ -368,14 +368,32 @@ describe('getImageGenerationData visibility', () => {
     });
   });
 
-  it('serves an unreviewed image to a manager of the collection its post was submitted to', async () => {
-    await seed({ image: { '"needsReview"': `'poi'` }, post: { '"collectionId"': '7' } });
-    await db.exec(
-      `INSERT INTO "CollectionContributor" VALUES (7, ${MANAGER}, ARRAY['MANAGE']::"CollectionContributorPermission"[]),
-        (7, ${VIEWER}, ARRAY['ADD']::"CollectionContributorPermission"[])`
-    );
-    expect(await sees({ userId: MANAGER })).toBe(true);
-    expect(await sees(OTHER)).toBe(false);
+  // Decision (Moderation Lead, 2026-12-03): a manager of the collection gets no wider view than its
+  // grid, which hides an entry under review. To whoever restores the manager arm: bring the contest
+  // flow that needs it to the Moderation Lead first.
+  describe('an entry under review in a collection', () => {
+    beforeEach(async () => {
+      await seed({ image: { '"needsReview"': `'poi'` }, post: { '"collectionId"': '7' } });
+      await db.exec(
+        `INSERT INTO "CollectionContributor" VALUES (7, ${MANAGER}, ARRAY['MANAGE']::"CollectionContributorPermission"[]),
+          (7, ${VIEWER}, ARRAY['ADD']::"CollectionContributorPermission"[])`
+      );
+    });
+
+    it('🔴 is not served to a manager of the collection, nor a stranger', async () => {
+      expect(await sees({ userId: MANAGER })).toBe(false);
+      expect(await sees(OTHER)).toBe(false);
+    });
+
+    it('is served to its owner and a moderator', async () => {
+      expect(await sees(SELF)).toBe(true);
+      expect(await sees(MOD)).toBe(true);
+    });
+
+    it('is served to the same manager once the review clears (control)', async () => {
+      await db.exec(`UPDATE "Image" SET "needsReview" = NULL`);
+      expect(await sees({ userId: MANAGER })).toBe(true);
+    });
   });
 
   describe.each(['csam', 'minor'])('an image held for %s review', (hold) => {
@@ -400,9 +418,9 @@ describe('getImageGenerationData visibility', () => {
       expect(await sees(MOD)).toBe(true);
     });
 
-    // Control: the manager loses held rows only. The same image under another review still opens.
-    it('is served again to its owner and the manager once under another review', async () => {
-      await db.exec(`UPDATE "Image" SET "needsReview" = 'poi'`);
+    // Control: the manager loses the row to the hold, not to the collection.
+    it('is served to its owner and the manager once no review holds it', async () => {
+      await db.exec(`UPDATE "Image" SET "needsReview" = NULL`);
       expect(await sees(SELF)).toBe(true);
       expect(await sees({ userId: MANAGER })).toBe(true);
     });

@@ -72,7 +72,12 @@ import {
   model3DPostImages,
 } from '~/server/services/model3d-rating-v2.service';
 import { NsfwLevel } from '~/server/common/enums';
-import { imageNotRestrictedWhere, withServableImage } from '~/server/common/image-visibility';
+import {
+  imageNotRestrictedWhere,
+  isUploaderId,
+  type RestrictableImage,
+  withServableImage,
+} from '~/server/common/image-visibility';
 import { imageForViewer } from '~/shared/utils/image-blocked';
 import { handlePolyGenWorkflowResult } from '~/server/services/orchestrator/handlers/polyGen.handler';
 import { getPolyGenPrimaryModel } from '~/server/orchestrator/polygen/polygen-output';
@@ -116,6 +121,26 @@ const model3dImageSelect = { ...imageSelect, meta: false } satisfies Prisma.Imag
 
 const forDisplay = <T extends Parameters<typeof imageForViewer>[0]>(image: T | null) =>
   image && imageForViewer(image, false);
+
+type Model3dViewer = { id?: number; isModerator?: boolean | null } | null | undefined;
+
+/**
+ * `row` with its image at `key` set to null when `viewer` may not see it: `withServableImage`, and
+ * no image under any review hold for anyone but its uploader or a moderator.
+ */
+function withShownImage<
+  K extends PropertyKey,
+  T extends { [P in K]: (RestrictableImage & { needsReview: string | null }) | null }
+>(row: T, key: K, viewer: Model3dViewer) {
+  const servable = withServableImage(row, key, viewer?.id);
+  const image = servable[key];
+  const held =
+    !!image &&
+    image.needsReview !== null &&
+    !viewer?.isModerator &&
+    !(isUploaderId(viewer?.id) && image.userId === viewer?.id);
+  return held ? { ...servable, [key]: null } : servable;
+}
 
 /** A write's `model3dDetailSelect` row as its caller gets it back: both images stripped. */
 const detailForDisplay = <
@@ -266,10 +291,10 @@ export const getModel3DById = async ({
         })
       : null;
 
-    const servable = withServableImage(
-      withServableImage(model3d, 'thumbnailImage', user?.id),
+    const servable = withShownImage(
+      withShownImage(model3d, 'thumbnailImage', user),
       'sourceImage',
-      user?.id
+      user
     );
     return {
       ...servable,
@@ -478,7 +503,7 @@ async function withUserReviews(
   const reviewByModel = new Map(userReviews.map((r) => [r.model3dId, r]));
   return rows.map(({ tags, ...rest }) => {
     const review = reviewByModel.get(rest.id);
-    const servable = withServableImage(rest, 'thumbnailImage', user?.id);
+    const servable = withShownImage(rest, 'thumbnailImage', user);
     return {
       ...servable,
       thumbnailImage: forDisplay(servable.thumbnailImage),
@@ -1372,6 +1397,7 @@ export const getModel3DByPostId = async ({
               userId: true,
               nsfwLevel: true,
               modelRestricted: true,
+              needsReview: true,
             },
           },
         },
@@ -1392,7 +1418,10 @@ export const getModel3DByPostId = async ({
   )
     return null;
 
-  const { thumbnailImage: thumbnail } = withServableImage(model3d, 'thumbnailImage', userId);
+  const { thumbnailImage: thumbnail } = withShownImage(model3d, 'thumbnailImage', {
+    id: userId,
+    isModerator,
+  });
   return {
     id: model3d.id,
     name: model3d.name,

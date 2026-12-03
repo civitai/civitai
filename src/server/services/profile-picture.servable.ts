@@ -5,12 +5,10 @@ import { isRestrictedImage } from '~/shared/utils/restricted-image';
 
 /**
  * Whether a profile picture already fetched may be served to a viewer other than its owner: only
- * a Scanned, rated one, and never one under an owner-hidden review hold. Deliberately stricter than
- * `servableProfilePictureSql`, which also admits a moderator-locked rating (`imageReviewedSql`):
- * these reads do not carry the lock fields, so strict Scanned is the rule at TS sites.
- * Only the owner-hidden holds are checked, not any `needsReview`: a picture held for another review stays served,
- * as in `servableProfilePictureSql`; article images (`servableArticleImage`) hide any.
- * Never a mature picture made with a restricted base model (`isRestrictedImage`), nor one
+ * a Scanned, rated one, and never one under any review hold, as in `servableProfilePictureSql`.
+ * Deliberately stricter than that rule, which also admits a moderator-locked rating
+ * (`imageReviewedSql`): these reads do not carry the lock fields, so strict Scanned is the rule at
+ * TS sites. Never a mature picture made with a restricted base model (`isRestrictedImage`), nor one
  * carrying a block marker (`hasBlockMarker`).
  * `needsReview`, `modelRestricted` and `blockedFor` are separate, required arguments so a read
  * that does not select them fails to compile rather than skipping the check, and so none joins the
@@ -41,7 +39,7 @@ export function servableProfilePicture<
   blockedFor: string | null | undefined
 ) {
   if (!picture) return picture;
-  if (picture.ingestion !== 'Scanned' || picture.nsfwLevel === 0 || isHeldForReview(needsReview))
+  if (picture.ingestion !== 'Scanned' || picture.nsfwLevel === 0 || needsReview != null)
     return null;
   if (isRestrictedImage({ nsfwLevel: picture.nsfwLevel ?? 0, modelRestricted })) return null;
   if (isBlocked({ ...picture, blockedFor })) return null;
