@@ -421,6 +421,44 @@ func TestGetAllServeCredentialOtherRoutes(t *testing.T) {
 	}
 }
 
+// The seam keyScopeViewer opens: each route's switch decides its own route only. With only the getAll
+// switch on, image.getInfinite's viewer (and its paths, keyScopePaths) still hands a scoped key back;
+// with only the infinite switches on, model.getAll's does. The positive control: each route's own
+// switch decides the same key there.
+func TestKeyScopeViewerSwitchPerRoute(t *testing.T) {
+	for _, c := range []struct {
+		name                    string
+		infinite, paths, getAll bool
+		endpoint                string
+		key                     string
+		decided                 bool // keyScopeViewer decides the key (no bearer-scoped-key)
+	}{
+		{"getAll on, infinite route", false, false, true, EndpointInfinite, "k-media-read", false},
+		{"getAll on, infinite route, ModelsRead", false, false, true, EndpointInfinite, "k-models-read", false},
+		{"infinite on, getAll route", true, true, false, EndpointModelGetAll, "k-models-read", false},
+		{"infinite on, getAll route, MediaRead", true, true, false, EndpointModelGetAll, "k-media-read", false},
+		{"infinite on, infinite route", true, true, false, EndpointInfinite, "k-media-read", true},
+		{"getAll on, getAll route", false, false, true, EndpointModelGetAll, "k-models-read", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := &Server{Resolver: credentialResolver(t), InfiniteServeCredential: c.infinite,
+				InfiniteServeCredentialPaths: c.paths, GetAllServeCredential: c.getAll}
+			r := getAllKeyRequest("Bearer " + c.key)
+			_, keyUser, err := s.keyScopeViewer(context.Background(), r, c.endpoint)
+			if c.decided {
+				if err != nil || !keyUser {
+					t.Fatalf("err %v key user %v, want the key decided as its user", err, keyUser)
+				}
+			} else if fallback.Reason(err) != "bearer-scoped-key" || keyUser {
+				t.Fatalf("err %v (%q) key user %v, want the bearer-scoped-key hand-back", err, fallback.Reason(err), keyUser)
+			}
+			if got := s.keyScopePaths(c.endpoint); got != c.decided {
+				t.Fatalf("keyScopePaths(%s) = %v, want %v", c.endpoint, got, c.decided)
+			}
+		})
+	}
+}
+
 // getPersonalLeadIdsForFeed returns [] for a key that is not a full-scope personal key before it reads
 // the flag: a key user's Hot page is plain Hot, page 1 and later pages alike, and the flag is never
 // asked. A full-scope personal key is the session's, so the flagged page falls back as before.
