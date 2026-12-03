@@ -48,8 +48,9 @@ const RUN_SCAN = 1000;
 /** In-flight runs checked per pipe and status per tick, newest first. */
 const RECONCILE_SCAN = 50;
 /**
- * How long a `submitting` run may have no attempt before it is failed. Longer than the loop's lock
- * (20 min), so the tick that claimed it is over, and a submit it had in flight has reached the ledger.
+ * How long a `submitting` run may have no attempt before it is failed. Must stay longer than the
+ * loop's job lock (`lockExpiration` in src/server/jobs/recipe-runner-ledger.ts), so the tick that
+ * claimed it is over and a submit it had in flight has reached the ledger.
  */
 export const STUCK_SUBMITTING_MS = 30 * 60_000;
 const HTTP_TIMEOUT_MS = 30_000;
@@ -100,7 +101,6 @@ export interface RecipeRunnerLoopDeps {
   latestAttempt(
     runId: string
   ): Promise<{ attemptId: string; state: RunnerAttemptState; workflowId: string | null } | null>;
-  /** Now, for the stuck-claim timeout. */
   now?: () => number;
   mirrorFinal(
     attemptId: string,
@@ -411,7 +411,7 @@ async function reconcileInFlight(
     }
 }
 
-const ATTEMPT_UNREAD = Symbol('unread');
+const ATTEMPT_UNREAD: unique symbol = Symbol('unread');
 
 async function reconcileRun(
   deps: RecipeRunnerLoopDeps,
@@ -421,7 +421,7 @@ async function reconcileRun(
 ) {
   const runId = standingRunId(pipe.authorizationId, runKeyFor(runUrn));
   await link(deps, runId, runUrn);
-  const attempt = await deps.latestAttempt(runId).catch((error) => {
+  const attempt = await deps.latestAttempt(runId).catch((error): typeof ATTEMPT_UNREAD => {
     logToAxiom({
       name: 'recipe-runner-loop',
       type: 'error',
