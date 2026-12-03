@@ -16,9 +16,12 @@ const ANCHOR_TAG_CHIPS = 8;
 export function MoreLikeThisPrefer({
   imageId,
   preferTagId,
+  disabled,
 }: {
   imageId: number;
   preferTagId?: number;
+  /** Off while More of / Less of steers the search: the two are not combined. */
+  disabled?: boolean;
 }) {
   const router = useRouter();
   const [picked, setPicked] = useState<PickedTag>();
@@ -38,6 +41,7 @@ export function MoreLikeThisPrefer({
       preferTagId={preferTagId}
       searchedTagId={searched?.id}
       onPrefer={setPrefer}
+      disabled={disabled}
     >
       <div className="w-48">
         <TagMultiPicker
@@ -60,6 +64,7 @@ export function PreferTagChips({
   preferTagId,
   searchedTagId,
   onPrefer,
+  disabled,
   children,
 }: {
   anchorTags: { id: number; name: string }[];
@@ -67,6 +72,7 @@ export function PreferTagChips({
   /** The preferred tag when it was picked by search, so the picker shows it. */
   searchedTagId?: number;
   onPrefer: (tagId: number | undefined) => void;
+  disabled?: boolean;
   children?: ReactNode;
 }) {
   // A preferred tag from a shared link that is neither the anchor's nor searched here.
@@ -83,21 +89,24 @@ export function PreferTagChips({
           <Chip
             key={tag.id}
             size="xs"
-            checked={tag.id === preferTagId}
+            checked={!disabled && tag.id === preferTagId}
+            disabled={disabled}
             onChange={(checked) => onPrefer(checked ? tag.id : undefined)}
           >
             {tag.name}
           </Chip>
         ))}
-        {fromLink && (
+        {fromLink && !disabled && (
           <Pill withRemoveButton onRemove={() => onPrefer(undefined)}>
             A preferred tag
           </Pill>
         )}
-        {children}
+        {!disabled && children}
       </div>
       <Text size="xs" c="dimmed">
-        Matches the subject first; use Prefer to favour a style or trait.
+        {disabled
+          ? 'Prefer is off while More of / Less of is set.'
+          : 'Matches the subject first; use Prefer to favour a style or trait.'}
       </Text>
     </div>
   );

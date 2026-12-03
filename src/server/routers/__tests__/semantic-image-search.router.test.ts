@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   resourcesOn: false,
   mltOn: false,
   steerOn: false,
+  textOn: false,
   search: vi.fn(),
   createFeedback: vi.fn(),
   trackSearch: vi.fn(),
@@ -28,6 +29,7 @@ vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
     imageSearchResources: h.resourcesOn,
     moreLikeThis: h.mltOn,
     moreLikeThisSteer: h.steerOn,
+    moreLikeThisText: h.textOn,
   }),
 }));
 vi.mock('~/server/services/semantic-image-search.service', async (importOriginal) => ({
@@ -70,6 +72,8 @@ beforeEach(() => {
   h.resourcesOn = false;
   h.mltOn = false;
   h.steerOn = false;
+  h.textOn = false;
+  h.videoOn = false;
   h.search.mockResolvedValue({ items: [], nextCursor: undefined });
   h.createFeedback.mockResolvedValue({ id: 1 });
   h.trackSearch.mockResolvedValue(undefined);
@@ -164,6 +168,24 @@ describe('semanticImageSearch router', () => {
       await caller().search({ imageId: 3, preferTagIds: [55] });
       expect(h.search).toHaveBeenCalledTimes(1);
       expect(h.search.mock.calls[0][0].input.preferTagIds).toEqual(passed);
+    }
+  );
+
+  // Dropped, not refused: a shared ?steer= link still gets plain "more like this".
+  it.each([
+    ['search', true, { steerText: 'monochrome', steerNotText: 'people' }],
+    ['search', false, { steerText: undefined, steerNotText: undefined }],
+    ['searchVideos', false, { steerText: undefined, steerNotText: undefined }],
+  ] as const)(
+    '%s with moreLikeThisText %s passes the steer texts as %o',
+    async (procedure, textOn, passed) => {
+      h.flagOn = true;
+      h.videoOn = true;
+      h.mltOn = true;
+      h.textOn = textOn;
+      await caller()[procedure]({ imageId: 3, steerText: 'monochrome', steerNotText: 'people' });
+      expect(h.search).toHaveBeenCalledTimes(1);
+      expect(h.search.mock.calls[0][0].input).toMatchObject(passed);
     }
   );
 

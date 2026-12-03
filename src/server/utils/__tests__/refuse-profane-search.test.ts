@@ -108,6 +108,23 @@ describe('semantic search, flag on, civitai.com', () => {
   );
 });
 
+// "More like this" steer texts are searched text too (docs/features/semantic-image-search-page.md, More like this steered by text).
+describe('semantic image search, steer texts', () => {
+  it.each([
+    ['steerText', 'search'],
+    ['steerNotText', 'search'],
+    ['steerNotText', 'searchVideos'],
+  ] as const)('refuses a profane %s on %s, naming no word', async (field, procedure) => {
+    const call = semanticImageSearchRouter.createCaller(ctx())[procedure];
+    const error = await call({ imageId: 1, [field]: `a ${PROFANE} b` }).then(
+      () => undefined,
+      (e: unknown) => e
+    );
+    expect(error).toMatchObject({ code: 'UNPROCESSABLE_CONTENT', message: 'search_refused' });
+    expect(JSON.stringify(error)).not.toContain(PROFANE);
+  });
+});
+
 // The browser leaves these searches to the server whatever the flag says, so the server must check
 // them whatever the flag says.
 describe('semantic search with the flag off, or the list unreadable', () => {
