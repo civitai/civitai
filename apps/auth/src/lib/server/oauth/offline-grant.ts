@@ -28,7 +28,7 @@ import {
 import { offlineAllowedForClient } from './listing-offline';
 import { offlineDb, type ChainOrigin, type MintOrigin } from './offline-columns';
 import { scopeToColumn } from './scope';
-import { readRunnerAdmission } from './runner-client';
+import { readDelegateAdmission, readRunnerAdmission } from './runner-client';
 
 // Offline access as a separate grant, behind the `oauth-offline-grant` Flipt flag. With the flag OFF
 // none of this runs and the hub issues exactly what it did before: a refresh token on every
@@ -154,8 +154,13 @@ export function offlineCapAfterApproval(opts: {
   return { change: true, budgets };
 }
 
-/** A bound runner, suspended or not, keeps its cap in the offline cap columns. */
-const isRunnerForCap = async (clientId: string) => (await readRunnerAdmission(clientId)) !== null;
+/**
+ * A bound runner or delegate agent, suspended or not, keeps its cap in the offline cap columns (the
+ * delegate ledger reads them, as the runner ledger does).
+ */
+const isRunnerForCap = async (clientId: string) =>
+  (await readRunnerAdmission(clientId)) !== null ||
+  (await readDelegateAdmission(clientId)) !== null;
 
 /**
  * A consent's columns the authorize flow reads with the flag on. `offlineCap` is the cap the offline

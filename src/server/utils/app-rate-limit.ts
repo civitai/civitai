@@ -41,6 +41,8 @@ export const APP_RATE_LIMITS = {
   'apps.block-token-mint-ip': { kind: 'abuse' },
   'apps.block-token-runner-mint': { kind: 'abuse' },
   'apps.block-token-runner-mint-ip': { kind: 'abuse' },
+  'apps.block-token-delegate-mint': { kind: 'abuse' },
+  'apps.block-token-delegate-mint-ip': { kind: 'abuse' },
   'apps.review-token-run-for-real': { kind: 'abuse' },
   // ── The bridge and the block REST routes (per app instance, app or viewer)
   'apps.catalog': { kind: 'abuse' },

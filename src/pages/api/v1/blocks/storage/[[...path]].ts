@@ -27,6 +27,8 @@ export const config = { api: { bodyParser: false } };
 // WithBlockScopeOpts.allowOpaqueOrigin. extraCorsMethods: documents are written with PUT and
 // deleted with DELETE, which the preflight must allow.
 export default withBlockScope(withAxiom(createStorageHandler()), {
+  // An agent driving this one app under a user's delegated grant (delegate-grant.service).
+  admitDelegate: true,
   endpoint: storageEndpointLabel,
   requiredScope: 'apps:storage',
   allowOpaqueOrigin: true,

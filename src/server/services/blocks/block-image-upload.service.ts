@@ -11,6 +11,7 @@ import {
 import type { OffsiteRatingValue } from '~/shared/constants/browsingLevel.constants';
 import {
   BLOCK_GENERATION_SOURCE_APP_ID_META_KEY,
+  BLOCK_GENERATION_SOURCE_DELEGATE_META_KEY,
   BLOCK_GENERATION_SOURCE_REF_META_KEY,
   BLOCK_PUBLISHED_APP_ID_META_KEY,
   BLOCK_SHARED_UPLOAD_APP_ID_META_KEY,
@@ -451,6 +452,8 @@ export async function persistBlockGenerationSourceImage(opts: {
   ref: string;
   /** The request's deadline: bounds the fetch and the store; past it no row is written. */
   signal?: AbortSignal;
+  /** {@link BLOCK_GENERATION_SOURCE_DELEGATE_META_KEY}: set only on the delegate route. */
+  delegateClientId?: string;
 }): Promise<{ imageId: number; url: string; width: number; height: number }> {
   const { imageUrl, width, height, userId, appId, ref, signal } = opts;
   let measured: { width: number; height: number } | undefined;
@@ -473,7 +476,13 @@ export async function persistBlockGenerationSourceImage(opts: {
   // The last point the deadline can stop the write: past it the stored object is left
   // unreferenced (as for any refused upload) and no row is created.
   throwIfGenerationOutputDeadlinePassed(signal);
-  const metadata = { ...staged.metadata, [BLOCK_GENERATION_SOURCE_REF_META_KEY]: ref };
+  const metadata = {
+    ...staged.metadata,
+    [BLOCK_GENERATION_SOURCE_REF_META_KEY]: ref,
+    ...(opts.delegateClientId
+      ? { [BLOCK_GENERATION_SOURCE_DELEGATE_META_KEY]: opts.delegateClientId }
+      : {}),
+  };
   const { createImage } = await import('~/server/services/image.service');
   const image = await createImage({
     url: staged.url,

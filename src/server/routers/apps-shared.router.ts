@@ -268,6 +268,8 @@ const TOKEN_REFUSAL_OUTCOME: Record<BlockTokenRefusal, SharedStorageOutcome> = {
   not_approved: 'unauthorized',
   invalid_slug: 'error',
   consent_unavailable: 'error',
+  // Cannot happen: this seam does not admit delegate tokens.
+  delegate_refused: 'unauthorized',
 };
 
 const SHARED_READ_SCOPE = 'apps:storage:shared:read';
@@ -298,6 +300,7 @@ export async function resolveSharedContext(
 ): Promise<SharedContext> {
   const resolved = await resolveBlockToken(blockToken, {
     admitRunner: false,
+    admitDelegate: false,
     // 🔴 APPROVAL FIRST, then revocation — the reverse of the bridge and per-user storage.
     // For an instance that is both revoked and not approved this path answers
     // `app block is not approved` where those two answer `block instance revoked`, and it

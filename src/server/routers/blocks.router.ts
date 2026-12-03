@@ -523,6 +523,10 @@ import {
   type RunnerSubmit,
 } from '~/server/services/blocks/runner-submit.service';
 import {
+  reserveDelegateAttempt,
+  transitionDelegateAttempt,
+} from '~/server/services/blocks/delegate-ledger.service';
+import {
   MEDIA_UPLOAD_BATCH_DISABLED_ERROR,
   MEDIA_UPLOAD_BATCH_MAX_BYTES,
   MEDIA_UPLOAD_BATCH_MAX_ITEMS,
@@ -1749,6 +1753,8 @@ type BlockBuzzReservation = {
   consent: { total: number; key: string; cap: number; userId: number; appBlockId: string } | null;
   /** A recipe runner's attempt in the ledger; `state` is where this submit last moved it. */
   runner?: RunnerLeg;
+  /** A delegate agent's attempt in its ledger, still `reserved` until the submit resolves. */
+  delegate?: { attemptId: string };
 };
 type RunnerLeg = {
   attemptId: string;
@@ -1809,6 +1815,15 @@ async function reserveBlockBuzzSpendForClaims(
   cost: number,
   runner?: RunnerSubmit
 ): Promise<BlockBuzzReservation> {
+  if (claims.mintOrigin === 'delegate') {
+    const leg = await reserveDelegateLeg(claims, userId, cost);
+    try {
+      return { ...(await reservePlatformAndConsentLegs(claims, userId, cost)), delegate: leg };
+    } catch (e) {
+      await moveDelegateLeg(leg, 'refunded');
+      throw e;
+    }
+  }
   if (claims.mintOrigin !== 'runner') return reservePlatformAndConsentLegs(claims, userId, cost);
   if (!runner) refuseRunnerSubmit(claims.runId, 'kind');
   const leg = await reserveRunnerLeg(claims, userId, cost, runner);
@@ -1883,6 +1898,131 @@ async function refundRunnerLeg(leg: RunnerLeg): Promise<boolean> {
     logRunnerLedgerError('refund', leg.attemptId, error);
     return false;
   }
+}
+
+/**
+ * Reserve the delegate agent's spend in its ledger, the authority for the user's offline cap on
+ * that client, under the consent row lock so parallel submits sum. Refuses FORBIDDEN with a reason
+ * code; a database error throws SERVICE_UNAVAILABLE.
+ */
+async function reserveDelegateLeg(
+  claims: BlockTokenClaims,
+  userId: number,
+  cost: number
+): Promise<{ attemptId: string }> {
+  const clientId = claims.delegateClientId;
+  if (!clientId) throw new TRPCError({ code: 'FORBIDDEN', message: 'delegate submit refused' });
+  let result: Awaited<ReturnType<typeof reserveDelegateAttempt>>;
+  try {
+    result = await reserveDelegateAttempt(await ledgerDb(), {
+      userId,
+      clientId,
+      appBlockId: claims.appBlockId,
+      amount: Math.ceil(cost),
+      now: new Date(),
+    });
+  } catch (error) {
+    logToAxiom({
+      name: 'block-delegate-ledger',
+      type: 'error',
+      payload: { step: 'reserve', clientId },
+      error: safeError(error),
+    });
+    throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'delegate ledger unavailable' });
+  }
+  if (!result.ok) {
+    logToAxiom({
+      name: 'block-delegate-request',
+      type: 'info',
+      payload: {
+        outcome: 'refused',
+        reason: result.refusal,
+        clientId,
+        appBlockId: claims.appBlockId,
+        jti: claims.jti,
+      },
+    });
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: `delegate submit refused: ${result.refusal}`,
+    });
+  }
+  return { attemptId: result.attemptId };
+}
+
+/**
+ * Move a still-`reserved` delegate attempt. True only when this call moved it; never throws (a
+ * failed move leaves the attempt counting against the cap, the safe side, and the reconciler
+ * alarms on it).
+ */
+async function moveDelegateLeg(
+  leg: { attemptId: string },
+  to: 'refunded' | 'unknown' | 'submitted',
+  patch: { workflowId?: string; externalId?: string } = {}
+): Promise<boolean> {
+  try {
+    return await transitionDelegateAttempt(await ledgerDb(), leg.attemptId, 'reserved', to, patch);
+  } catch (error) {
+    logToAxiom({
+      name: 'block-delegate-ledger',
+      type: 'error',
+      payload: { step: to, attemptId: leg.attemptId },
+      error: safeError(error),
+    });
+    return false;
+  }
+}
+
+/** After a resolved submit: the delegate attempt names its workflow, for the reconciler. */
+async function markDelegateSubmitted(
+  reservation: BlockBuzzReservation,
+  workflowId: string | null | undefined,
+  externalId: string
+): Promise<void> {
+  // No id: the attempt stays `reserved`, still counted, and the reconciler alarms on it.
+  if (reservation.delegate && workflowId) {
+    await moveDelegateLeg(reservation.delegate, 'submitted', { workflowId, externalId });
+  }
+}
+
+type DelegateRefundOutcome = { outcome: 'ambiguous'; externalId: string };
+
+/**
+ * A delegate agent submits only what an app's own page flow submits without a viewer's click:
+ * text-to-image and an unconfirmed step. A confirmed quote, a training run, a custom Comfy graph or
+ * a multi-step workflow is refused before anything is priced or reserved. The idempotency key is
+ * required, so a retried submit collapses onto its workflow instead of charging again.
+ */
+function assertDelegateSubmitAllowed(body: BlockWorkflowBody, idempotencyKey: string | undefined) {
+  const allowed =
+    body.kind === 'textToImage' ||
+    (body.kind === 'step' && !(isPassThroughStepBody(body) && body.quoteId !== undefined));
+  if (!allowed) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: `delegate submit refused: kind ${body.kind} is not available to an agent`,
+    });
+  }
+  if (!idempotencyKey) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'delegate submit refused: idempotencyKey is required',
+    });
+  }
+}
+
+/**
+ * How a failed submit leaves the delegate attempt: a throw after the orchestrator call started that
+ * is not a definite refusal may have created a workflow, so the attempt stays counted (`unknown`).
+ */
+function delegateSubmitOutcome(
+  e: unknown,
+  sent: boolean,
+  externalId: string
+): DelegateRefundOutcome | undefined {
+  return sent && !isDefiniteOrchestratorSubmitRefusal(e)
+    ? { outcome: 'ambiguous', externalId }
+    : undefined;
 }
 
 /**
@@ -2054,12 +2194,24 @@ async function reservePlatformAndConsentLegs(
  */
 async function refundBlockBuzzReservation(
   reservation: BlockBuzzReservation,
-  cost: number
+  cost: number,
+  delegateOutcome?: DelegateRefundOutcome
 ): Promise<boolean> {
   if (reservation.runner) {
     // Only the writer that moves the attempt to refunded refunds the Redis legs; a failed move
     // leaves both counting (the safe side).
     if (!(await refundRunnerLeg(reservation.runner))) return false;
+  }
+  if (reservation.delegate) {
+    if (delegateOutcome) {
+      // Possibly charged: keeps counting against the offline cap until the reconciler settles it.
+      // The Redis legs refund as for any page token.
+      await moveDelegateLeg(reservation.delegate, 'unknown', {
+        externalId: delegateOutcome.externalId,
+      });
+    } else if (!(await moveDelegateLeg(reservation.delegate, 'refunded'))) {
+      return false;
+    }
   }
   await refundBlockBuzzSpend(reservation.key, cost);
   if (reservation.consent) await refundBlockBuzzSpend(reservation.consent.key, cost);
@@ -2577,6 +2729,37 @@ async function withGenerationSourceBounds<T>(
     },
     run
   );
+}
+
+/**
+ * The body of `persistGenerationSource`, shared with the delegate REST route
+ * (`/api/v1/blocks/generation-sources/persist`), which has no session: the caller has verified the
+ * token and bound `userId` to its subject. A delegate token's client is recorded on the row.
+ */
+export async function persistGenerationSourceForToken(
+  claims: BlockTokenClaims,
+  userId: number,
+  input: { workflowId: string; imageIndex: number },
+  ctx?: Context
+) {
+  await assertAppBlocksEnabledForTokenUser(userId);
+  return withGenerationSourceBounds(claims, userId, async () => {
+    const { persistBlockGenerationSource } = await import(
+      '~/server/services/blocks/block-generation-source.service'
+    );
+    return persistBlockGenerationSource({
+      userId,
+      appId: claims.appId,
+      appBlockId: claims.appBlockId,
+      workflowId: input.workflowId,
+      imageIndex: input.imageIndex,
+      ceiling: await resolveBlockOutputRules(claims),
+      // Lazily, so the durable ownership row is checked before an orchestrator token is minted.
+      getWorkflow: async (workflowId) =>
+        getWorkflow({ token: await getOrchestratorToken(userId, ctx), path: { workflowId } }),
+      delegateClientId: claims.mintOrigin === 'delegate' ? claims.delegateClientId : undefined,
+    });
+  });
 }
 
 /**
@@ -5821,7 +6004,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const claims = await authorizeBlockBridgeToken(input.blockToken);
+      const claims = await authorizeBlockBridgeToken(input.blockToken, { admitDelegate: true });
       if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
       }
@@ -6947,23 +7130,7 @@ export const blocksRouter = router({
         });
       }
       assertBlockSubjectIsSessionUser(userId, ctx.user.id);
-      await assertAppBlocksEnabledForTokenUser(userId);
-      return withGenerationSourceBounds(claims, userId, async () => {
-        const { persistBlockGenerationSource } = await import(
-          '~/server/services/blocks/block-generation-source.service'
-        );
-        return persistBlockGenerationSource({
-          userId,
-          appId: claims.appId,
-          appBlockId: claims.appBlockId,
-          workflowId: input.workflowId,
-          imageIndex: input.imageIndex,
-          ceiling: await resolveBlockOutputRules(claims),
-          // Lazily, so the durable ownership row is checked before an orchestrator token is minted.
-          getWorkflow: async (workflowId) =>
-            getWorkflow({ token: await getOrchestratorToken(userId, ctx), path: { workflowId } }),
-        });
-      });
+      return persistGenerationSourceForToken(claims, userId, input, ctx);
     }),
 
   /**
@@ -8018,7 +8185,7 @@ export const blocksRouter = router({
     // TOKEN subject below, not the `enforceAppBlocksFlag` middleware's ctx.user.
     .input(z.object({ blockToken: z.string().min(1), body: blockWorkflowBodySchema }))
     .mutation(async ({ ctx, input }) => {
-      const claims = await authorizeBlockBridgeToken(input.blockToken);
+      const claims = await authorizeBlockBridgeToken(input.blockToken, { admitDelegate: true });
       if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
       }
@@ -8270,7 +8437,10 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const claims = await authorizeBlockBridgeToken(input.blockToken, { admitRunner: true });
+      const claims = await authorizeBlockBridgeToken(input.blockToken, {
+        admitRunner: true,
+        admitDelegate: true,
+      });
       let runner: RunnerSubmit | undefined;
       if (claims.mintOrigin === 'runner') {
         runner = await prepareRunnerSubmit({
@@ -8281,6 +8451,9 @@ export const blocksRouter = router({
         });
       } else if (input.runnerSlots !== undefined) {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'runnerSlots needs a runner token' });
+      }
+      if (claims.mintOrigin === 'delegate') {
+        assertDelegateSubmitAllowed(input.body, input.idempotencyKey);
       }
       ctx.blockSubmitTelemetry.appBlockIdLabel = submitFailureAppBlockLabel(claims);
       // Above every `kind` branch: each returns early, and nothing is resolved or reserved yet.
@@ -9051,6 +9224,8 @@ export const blocksRouter = router({
       // rare the case is — cap-priced generations were measured at 0.94% of App
       // Blocks traffic (5 of 532, all one app). It belongs in slice 3's sizing.
       let realizedPriceIsCap: boolean | null = null;
+      // Set just before the orchestrator call: a throw after it may have created the workflow.
+      let delegateSent = false;
       try {
         // Daily-boost autoclaim. Cost cleared the install's budget cap; check
         // whether the user's actual spendable Buzz can pay for it. If they're
@@ -9082,6 +9257,7 @@ export const blocksRouter = router({
             appBlockId: claims.appBlockId,
             isGreen,
           });
+        delegateSent = true;
         const submitted = await submitWorkflow({
           token,
           body: {
@@ -9102,6 +9278,7 @@ export const blocksRouter = router({
             externalId: blockExternalId,
           },
         });
+        await markDelegateSubmitted(reservation, submitted.id, blockExternalId);
         // #3520: fold in any checkpoint the graph silently swapped during the
         // validation inside `createBlockTextToImageStep` above.
         snapshot = snapshotFromWorkflow(submitted, await resolveBlockOutputView(claims), {
@@ -9114,7 +9291,11 @@ export const blocksRouter = router({
         // No resolved submit → undo the reservation (net-equivalent to the old
         // "only record after a resolved submit" behavior) and propagate. Refund
         // against the pinned key, not a re-derived one (midnight-UTC race).
-        await refundBlockBuzzReservation(reservation, cost);
+        await refundBlockBuzzReservation(
+          reservation,
+          cost,
+          delegateSubmitOutcome(e, delegateSent, blockExternalId)
+        );
         // G8 — mirror the daily refund for the per-app aggregate reservation so a
         // failed submit doesn't permanently burn the app's daily ceiling.
         // Best-effort; present only for non-dev tokens.
@@ -13693,12 +13874,17 @@ async function submitStepWorkflow(opts: {
         externalId: blockExternalId,
       },
     });
+    await markDelegateSubmitted(reservation, submitted.id, blockExternalId);
     snapshot = snapshotFromWorkflow(submitted, await resolveBlockOutputView(claims));
     realizedTransactions = submitted.transactions;
     realizedBaseCost = typeof submitted.cost?.base === 'number' ? submitted.cost.base : null;
     realizedPriceIsCap = submitted.cost?.variable === true;
   } catch (e) {
-    await refundBlockBuzzReservation(reservation, reserveBuzz);
+    await refundBlockBuzzReservation(
+      reservation,
+      reserveBuzz,
+      delegateSubmitOutcome(e, true, blockExternalId)
+    );
     if (appSpendReserve) {
       const { refundAppSpend } = await import('~/server/services/blocks/app-spend-cap.service');
       await refundAppSpend(appSpendReserve.key, appSpendReserve.cost);
@@ -13821,7 +14007,9 @@ async function submitStepWorkflow(opts: {
           // deliberately has no deny path, so a consent budget that this pushes over
           // its cap simply binds on the NEXT submit rather than retroactively refusing
           // one that already billed.
-          await reserveBlockBuzzSpendForClaims(claims, userId, capOverage);
+          // The platform and consent legs only: a delegate attempt is settled to the actual charge
+          // by its reconciler, and a runner token never reaches this arm.
+          await reservePlatformAndConsentLegs(claims, userId, capOverage);
         } catch {
           /* best-effort correction — a lost one under-counts by the overage only */
         }
@@ -14647,12 +14835,17 @@ async function submitPassThroughStepWorkflow(opts: {
         externalId: blockExternalId,
       },
     });
+    await markDelegateSubmitted(reservation, submitted.id, blockExternalId);
     snapshot = snapshotFromWorkflow(submitted, await resolveBlockOutputView(claims));
     realizedTransactions = submitted.transactions;
     realizedBaseCost = typeof submitted.cost?.base === 'number' ? submitted.cost.base : null;
     realizedPriceIsCap = submitted.cost?.variable === true;
   } catch (e) {
-    await refundBlockBuzzReservation(reservation, ceiling);
+    await refundBlockBuzzReservation(
+      reservation,
+      ceiling,
+      delegateSubmitOutcome(e, true, blockExternalId)
+    );
     if (appSpendReserve) {
       const { refundAppSpend } = await import('~/server/services/blocks/app-spend-cap.service');
       await refundAppSpend(appSpendReserve.key, appSpendReserve.cost);

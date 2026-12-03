@@ -301,6 +301,10 @@ export enum FLIPT_FEATURE_FLAGS {
   // Buzz cap, whichever grant minted the token (orchestrator/offline-spend-cap.ts). Global boolean,
   // DEFAULT-OFF: a missing key or an unreachable Flipt reads false, today's behaviour.
   OAUTH_OFFLINE_GRANT = 'oauth-offline-grant',
+  // Delegated agent access to one App Block: the delegate mint in `/api/v1/block-tokens` and every
+  // request a delegate token makes, evaluated per request with the token's user as the entity.
+  // DEFAULT-OFF: a missing key or an unreachable Flipt refuses (read with `readFliptBoolean`).
+  BLOCK_DELEGATE_MINT = 'block-delegate-mint',
   // A personal API key with a Buzz limit, used by its own user, is sent to the orchestrator as itself
   // instead of the user's System token, so its limit also applies to generation through civitai.com
   // (orchestrator/offline-spend-cap.ts). Global boolean, DEFAULT-OFF: a missing key or an unreachable
