@@ -4806,7 +4806,7 @@ export function getEcosystemTurboSettings(ecosystemId: number): TurboSettings | 
  * Moderators see all base models; regular users see only non-hidden ones.
  */
 export function getActiveBaseModels(isModerator?: boolean): BaseModelRecord[] {
-  return isModerator ? baseModelRecords : baseModelRecords.filter((m) => !m.hidden);
+  return baseModelRecords.filter((m) => canUseBaseModel(m.name, isModerator));
 }
 
 /**
