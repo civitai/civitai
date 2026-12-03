@@ -33,12 +33,15 @@ export function ImageStickerOverlay({
   imageId,
   wearsHat = false,
   isVideo = false,
+  alwaysShow = false,
 }: {
   imageId: number;
   /** The image wears an event hat, which the owner's peek toggle must not sit under. */
   wearsHat?: boolean;
   /** A video draws its own controls along the bottom edge. */
   isVideo?: boolean;
+  /** Draw the placements whatever the viewer's reveal toggle says: the stickers are the subject. */
+  alwaysShow?: boolean;
 }) {
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
@@ -112,7 +115,10 @@ export function ImageStickerOverlay({
   // meant arriving at an image that looked untouched, with no control on the
   // page that would have shown them the thing they came for — the count chip
   // needs the total before it can offer to reveal anything.
-  const { byImage } = useStickerPlacements(imageIds, revealed || isPlacing || !!currentUser);
+  const { byImage } = useStickerPlacements(
+    imageIds,
+    revealed || isPlacing || alwaysShow || !!currentUser
+  );
 
   const all = byImage.get(imageId) ?? [];
   // Off means off, pending included. The owner still finds a pending placement
@@ -122,7 +128,7 @@ export function ImageStickerOverlay({
   // A replay in progress shows them regardless: stepping through the history
   // with the reveal off would drive a panel against a blank image, and the
   // person stepping has already asked for exactly this.
-  const placements = revealed || isPlacing || historyStep != null ? all : [];
+  const placements = revealed || isPlacing || alwaysShow || historyStep != null ? all : [];
 
   const active = placements.length > 0 || isPlacing;
 

@@ -369,6 +369,10 @@ export function useCreateStickerPlacement(
         // You could then lay out and pay for a sticker you have no use left
         // for, and only be refused by the server after the Buzz confirmation.
         utils.cosmetic.getStickerBalances.invalidate(),
+        // An ornament hung on a Tree Farm tree moves the tree's count and spends the
+        // ornament for the day; a no-op on any other image (no active queries).
+        utils.treeFarm.getLine.invalidate(),
+        utils.treeFarm.getMine.invalidate(),
       ]);
       // Only the one that was bought. The others are still being arranged, and
       // ending the session would take them with it — which is the bug this
