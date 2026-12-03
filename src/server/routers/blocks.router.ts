@@ -203,7 +203,7 @@ import type {
 } from '~/server/schema/blocks/workflow.schema';
 import { getClientSafeError } from '~/server/trpc/client-safe-error';
 import type { Context } from '~/server/createContext';
-import { appBlocksAuthorAccount } from '~/server/auth/full-user-credential';
+import { appBlocksAuthorAccount, isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
 import type { OutputUnlockDeps } from '~/server/services/blocks/block-output-unlock.service';
 import {
   allowMatureContentForCeiling,
@@ -585,17 +585,15 @@ const APP_BLOCKS_OPT_IN_SCOPES = TokenScope.AppBlocksSubmit | TokenScope.AppBloc
 
 /**
  * The account the blocks router's App Blocks flags are evaluated for. A scoped token withholds
- * moderator status from `ctx.user`; for a first-party credential (a browser session, a personal
- * API key, or a token carrying an App Blocks opt-in bit) the flags read the account instead, as
- * the author gate does.
+ * moderator status from `ctx.user`; for a first-party credential (a browser session, a full-scope
+ * personal key, or a token carrying an App Blocks opt-in bit) the flags read the account instead,
+ * as the author gate does.
  */
 function flagAccount(ctx: Context & { user: SessionUser }): SessionUser;
 function flagAccount(ctx: Context): SessionUser | undefined;
 function flagAccount(ctx: Context) {
   const firstParty =
-    ctx.subject == null ||
-    ctx.subject.type === 'apiKey' ||
-    (ctx.tokenScope & APP_BLOCKS_OPT_IN_SCOPES) !== 0n;
+    isSessionOrFullUserKey(ctx) || (ctx.tokenScope & APP_BLOCKS_OPT_IN_SCOPES) !== 0n;
   return firstParty ? appBlocksAuthorAccount(ctx) : ctx.user;
 }
 

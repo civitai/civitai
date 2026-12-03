@@ -262,12 +262,17 @@ describe('blocks router App Blocks flag gates', () => {
     await expect(blocks.startDevTunnel(START)).rejects.toMatchObject(APPS_OFF);
   });
 
-  // An `Access` key is a personal key that is not a full user credential, so it withholds moderator
-  // status, and at `Full` it carries no App Blocks bit: only the personal-key rule reads the account.
-  it('reads the account for a moderator on a personal key without an App Blocks bit', async () => {
-    const personalKey = { ...fullKey, apiKeyType: 'Access' };
-    const { ctx, blocks } = await blocksAs(MOD, personalKey);
+  // An `Access` key at `Full` withholds moderator status and carries no App Blocks bit, so the flags
+  // read it as `ctx.user`; a full-scope personal key keeps moderator status and reads as the account.
+  it('reads a moderator on an Access key without an App Blocks bit as `ctx.user`', async () => {
+    const { ctx, blocks } = await blocksAs(MOD, { ...fullKey, apiKeyType: 'Access' });
     expect(ctx.user?.isModerator).toBe(false);
+    await expect(blocks.startDevTunnel(START)).rejects.toMatchObject(APPS_OFF);
+  });
+
+  it('reads a moderator on a full-scope personal key as the account', async () => {
+    const { ctx, blocks } = await blocksAs(MOD, fullKey);
+    expect(ctx.user?.isModerator).toBe(true);
     await expect(pastTheFlags(blocks.startDevTunnel(START))).resolves.toBe('passed');
   });
 
