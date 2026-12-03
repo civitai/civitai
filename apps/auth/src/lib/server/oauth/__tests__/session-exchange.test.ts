@@ -33,6 +33,7 @@ const h = await vi.hoisted(async () => {
     rate: new Map<string, number>(),
     clientIp: '203.0.113.7' as string | null,
     logs: [] as Record<string, unknown>[],
+    audit: [] as unknown[],
   };
 });
 
@@ -122,7 +123,11 @@ vi.mock('$lib/server/axiom', () => ({
   },
   logAxiomError: async () => undefined,
 }));
-vi.mock('$lib/server/oauth/audit-log', () => ({ logOAuthEvent: () => undefined }));
+vi.mock('$lib/server/oauth/audit-log', () => ({
+  logOAuthEvent: (...args: unknown[]) => {
+    h.audit.push(args);
+  },
+}));
 vi.mock('$lib/server/auth/request', async (orig) => ({
   ...(await orig<typeof RequestModule>()),
   getClientIp: () => h.clientIp,
@@ -199,6 +204,7 @@ beforeEach(() => {
   h.rate.clear();
   h.clientIp = '203.0.113.7';
   h.logs = [];
+  h.audit = [];
   invalidateRoleCache();
   process.env.AUTH_JWT_ISSUER = ISSUER;
   process.env.OAUTH_SESSION_EXCHANGE_RESOURCES = sessionRegistry();
@@ -438,6 +444,13 @@ describe('session token exchange — the caller and the resource', () => {
     expect(lastReason()).toBe('caller not listed for resource');
   });
 
+  it('refuses a client id with no client row', async () => {
+    const res = await exchange(await sessionToken(), { caller: 'no-such-client' });
+    expect(res.status).toBe(401);
+    expect(res.body.error).toBe('invalid_client');
+    expect(res.body.access_token).toBeUndefined();
+  });
+
   it('refuses a disabled Knights client', async () => {
     h.tables.OauthClient[0].accessMode = 'disabled';
     const res = await exchange(await sessionToken());
@@ -510,6 +523,43 @@ describe('session token exchange — the caller and the resource', () => {
     const res = await exchange(await sessionToken());
     expect(res.status).toBe(400);
     expect(res.body.error).toBe('invalid_target');
+  });
+});
+
+describe('session token exchange — what it logs', () => {
+  const JWT_SHAPE = /eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/;
+
+  it('logs no session, token or client secret value, on an issue or on a refusal', async () => {
+    const consoleCalls: unknown[] = [];
+    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((level) =>
+      vi.spyOn(console, level).mockImplementation((...args: unknown[]) => {
+        consoleCalls.push(args);
+      })
+    );
+    try {
+      const subject = await sessionToken();
+      const issued = await exchange(subject);
+      expect(issued.status).toBe(200);
+      const minted = String(issued.body.access_token);
+      await exchange(subject, { caller: OTHER });
+      await exchange(subject, { caller: KNIGHTS, params: { scope: 'AIServicesRead' } });
+      await exchange(`${subject}x`);
+      h.tables.User[0].isModerator = false;
+      await exchange(await sessionToken());
+
+      // The scan can see what it looks for, and there is something to scan.
+      expect(subject).toMatch(JWT_SHAPE);
+      expect(minted).toMatch(JWT_SHAPE);
+      expect(sessionLogs().length).toBeGreaterThanOrEqual(5);
+
+      const logged = JSON.stringify([h.logs, h.audit, consoleCalls]);
+      expect(logged).not.toContain(subject);
+      expect(logged).not.toContain(minted);
+      expect(logged).not.toContain(SECRET);
+      expect(logged).not.toMatch(JWT_SHAPE);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
   });
 });
 
