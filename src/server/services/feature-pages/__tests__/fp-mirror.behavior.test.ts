@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CompiledQuery, Kysely } from 'kysely';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import '~/__tests__/mocks/logging.mock';
@@ -2302,6 +2303,29 @@ describe('the dirty pass on an old row', () => {
     await mirror.markChangedFpRows({ budget: 1 });
     expect(await isMarked(old)).toBe(true);
     expect(await isMarked(newer)).toBe(false);
+  });
+
+  it('a failed touched read keeps its window for the next run, and the cursor still moves', async () => {
+    const { old, newer } = await seedOld();
+    const window = (kv.get('feature-pages-dirty-pass') as { since: string }).since;
+    await q(`UPDATE "User" SET "deletedAt" = now() WHERE id = $1`, [AUTHOR]);
+    const db = holder.kysely as Kysely<never>;
+    const execute = db.executeQuery.bind(db);
+    const failing = vi
+      .spyOn(db, 'executeQuery')
+      .mockImplementation(((query: CompiledQuery) =>
+        query.sql.includes('"TextScanHold" th')
+          ? Promise.reject(new Error('statement timeout'))
+          : execute(query)) as typeof db.executeQuery);
+    try {
+      await mirror.markChangedFpRows({ budget: 1 });
+    } finally {
+      failing.mockRestore();
+    }
+    expect(await isMarked(old)).toBe(false);
+    expect(kv.get('feature-pages-dirty-pass')).toEqual({ after: newer, since: window });
+    await mirror.markChangedFpRows({ budget: 1 });
+    expect(await isMarked(old)).toBe(true);
   });
 
   it('a delete written outside the comment services is marked once the cursor comes round', async () => {
