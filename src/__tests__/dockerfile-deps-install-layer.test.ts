@@ -17,6 +17,13 @@ import { describe, expect, it } from 'vitest';
  * missing from the install (its dependencies never installed), and a new script that
  * `postinstall` runs would be missing when the install runs it.
  *
+ * The postinstall check covers only the files named directly: `node <file>` (.js, .mjs,
+ * .cjs) in the ROOT package.json's install lifecycle scripts (following `pnpm run`
+ * indirection), and `provider = "node ..."` generators in the Prisma schema. It does NOT follow what those files import, does not see .ts scripts, and does not read
+ * lifecycle scripts in packages/*. A relative import added to one of the copied scripts (or a
+ * package that gains a postinstall) passes here and fails the image build's `pnpm install` with
+ * a missing module; copy the new file into the deps stage alongside the script that imports it.
+ *
  * What is deliberately NOT checked: apps/*. They are workspace projects too, but the deps
  * stage has never copied them before the main install (only Training Studio is installed,
  * by a separate filtered install after it); that is unchanged.
