@@ -6,6 +6,7 @@ import {
   type Browse,
   type BrowseOptions,
   type DailyRow,
+  type DisagreementPage,
   type DisagreementRow,
 } from '$lib/v3-lab';
 import { v3AllowedIds } from './allowed';
@@ -89,17 +90,17 @@ const MAX_SCAN = 5_000;
 
 /**
  * One page of predictions that disagree with V1, newest first, counting only rows whose image
- * `v3_allowed` passes now. It reads ahead until the page is full, so a page's size and `more` depend
+ * `v3_route` routes to general now. It reads ahead until the page is full, so a page's size and `more` depend
  * only on the rows it shows.
  */
 export async function getDisagreements(
   filters: Scoped & Pick<Browse, 'page'>
-): Promise<{ rows: DisagreementRow[]; more: boolean }> {
+): Promise<DisagreementPage> {
   const { from, params } = scoped(filters);
   const skip = (filters.page - 1) * PAGE_SIZE;
   const shown: DisagreementRow[] = [];
   // Offset paging across chunks: a row written between two reads shifts the rest, so the same row
-  // can come back twice.
+  // can come back twice. `question` is `v3.<surface>.<head>`, so this key is one row per surface.
   const seen = new Set<string>();
   for (let offset = 0; offset < MAX_SCAN; offset += CHUNK) {
     const rows = await run({
@@ -128,11 +129,10 @@ export async function getDisagreements(
     }
     // One row past the page answers `more`.
     if (shown.length > skip + PAGE_SIZE)
-      return { rows: shown.slice(skip, skip + PAGE_SIZE), more: true };
-    if (rows.length < CHUNK) return { rows: shown.slice(skip, skip + PAGE_SIZE), more: false };
+      return { rows: shown.slice(skip, skip + PAGE_SIZE), more: true, capped: false };
+    if (rows.length < CHUNK)
+      return { rows: shown.slice(skip, skip + PAGE_SIZE), more: false, capped: false };
   }
-  // Read to the cap: past it nothing is reachable. Only full pages are served, so no page's size
-  // depends on the rows left out.
-  const full = shown.length >= skip + PAGE_SIZE;
-  return { rows: full ? shown.slice(skip, skip + PAGE_SIZE) : [], more: full };
+  // Past the cap nothing is reachable: say so rather than let an end of reading pass for an end of list.
+  return { rows: shown.slice(skip, skip + PAGE_SIZE), more: false, capped: true };
 }

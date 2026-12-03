@@ -84,7 +84,6 @@ const REFUSAL: Record<LabRefusal, string> = {
   'no-producer': 'No V3 producer has written yet, so there is no shadow head to match.',
   'producers-split': 'The V3 producers run different heads. Nothing was scored.',
   'head-drift': "This app's head is not the producers' head. Nothing was scored.",
-  'nothing-eligible': 'None of these images can be scored.',
   breaker: 'The Lab is stopped after a submit with an unknown outcome. An admin must reset it.',
   'moderator-hourly': `You can score at most ${V3_LAB_LIMITS.perModeratorPerHour} images an hour. Nothing was submitted.`,
   'global-daily': `The Lab's daily limit of ${V3_LAB_LIMITS.globalPerDay} images is reached. Nothing was submitted.`,
@@ -106,7 +105,7 @@ export const actions: Actions = {
         error: 'The Lab hit an error. Every image it sent is counted in its limits.',
       });
     if (!result.ok)
-      return fail(result.reason === 'nothing-eligible' ? 400 : 409, {
+      return fail(409, {
         error: REFUSAL[result.reason],
         refused: result.refused,
       });

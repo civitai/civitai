@@ -114,8 +114,11 @@ const LAB_DDL = executableSchemaSql(
   readFileSync(join(HERE, '../../../../v3-lab/schema.sql'), 'utf8')
 );
 
+// The stand-in `v3_route` reads a stand-in `v3_allowed`, which tests replace to place a hold.
 const ALLOW_FN = `CREATE OR REPLACE FUNCTION label_store.v3_allowed(p_image_id integer) RETURNS boolean
-  LANGUAGE sql STABLE AS $$ SELECT p_image_id <> ${MINOR} AND EXISTS (SELECT 1 FROM "Image" WHERE id = p_image_id) $$;`;
+  LANGUAGE sql STABLE AS $$ SELECT p_image_id <> ${MINOR} AND EXISTS (SELECT 1 FROM "Image" WHERE id = p_image_id) $$;
+CREATE OR REPLACE FUNCTION label_store.v3_route(p_type text, p_id text) RETURNS text
+  LANGUAGE sql STABLE AS $$ SELECT CASE WHEN label_store.v3_allowed(p_id::integer) THEN 'general' ELSE 'restricted' END $$;`;
 const MAIN_DDL = `
 CREATE TABLE "Image" (
   id INTEGER PRIMARY KEY, url TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'image',
@@ -216,13 +219,33 @@ describe('runLab', () => {
     expect(sentUrls()).toEqual([expect.stringContaining('/key-1.png/')]);
   });
 
+  // 🔴 Only 'general' passes: a routing class added later must refuse until the Lab is taught it.
+  it('refuses a route other than general, and never sends it', async () => {
+    await mainPg.exec(`CREATE OR REPLACE FUNCTION label_store.v3_route(p_type text, p_id text) RETURNS text
+      LANGUAGE sql STABLE AS $$ SELECT CASE WHEN p_id = '2' THEN 'review' ELSE 'general' END $$;`);
+    expect(await runLab(MODERATOR, [1, 2])).toMatchObject({ ok: true, refused: [2] });
+    expect(sentUrls()).toEqual([expect.stringContaining('/key-1.png/')]);
+  });
+
   it('submits nothing when every id is refused', async () => {
-    expect(await runLab(MODERATOR, [MINOR])).toEqual({
-      ok: false,
-      reason: 'nothing-eligible',
+    expect(await runLab(MODERATOR, [MINOR])).toMatchObject({
+      ok: true,
+      scores: [],
       refused: [MINOR],
     });
     expect(h.submits).toHaveLength(0);
+  });
+
+  // A hold that lands during the run must answer exactly like one already in place: any other
+  // banner or status would say when it landed.
+  it('answers a hold placed before the run and one placed during it the same way', async () => {
+    const before = await runLab(MODERATOR, [MINOR]);
+    h.onSubmit = async () => {
+      await mainPg.exec(`CREATE OR REPLACE FUNCTION label_store.v3_allowed(p_image_id integer)
+        RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT p_image_id NOT IN (1, ${MINOR}) $$;`);
+    };
+    const during = await runLab(MODERATOR, [1]);
+    expect({ ...during, refused: [] }).toEqual({ ...before, refused: [] });
   });
 
   // Decision (civitai/civitai#11520): every requested id is audited and counts toward the limits,
@@ -244,10 +267,11 @@ describe('runLab', () => {
   });
 
   it('refuses everything, with no submit, while the allow-list routine does not exist', async () => {
-    await mainPg.exec('DROP FUNCTION label_store.v3_allowed(integer)');
+    await mainPg.exec('DROP FUNCTION label_store.v3_route(text, text)');
     expect(await runLab(MODERATOR, [1, 2])).toMatchObject({
-      ok: false,
-      reason: 'nothing-eligible',
+      ok: true,
+      scores: [],
+      refused: [1, 2],
     });
     expect(h.submits).toHaveLength(0);
   });
@@ -443,22 +467,26 @@ describe('getDisagreements', () => {
     expect(keys).toHaveLength(100);
   });
 
-  it('serves only full pages past the read cap', async () => {
+  it('says the list is capped, rather than ended, once reading stops at its limit', async () => {
     h.listRows = Array.from({ length: 6000 }, (_, i) => ({
       ...row(i < 25 ? String(MINOR) : '1'),
       question: `v3.s${i}.rating`,
     }));
-    // 5000 read, 4975 shown: page 99 is the last full page. Page 100 would hold 25, a size set by
-    // the rows left out, so it comes back empty.
+    // 5000 read, 4975 shown: page 100 holds the last 25 read, and older rows exist unread.
     expect(await getDisagreements({ ...filters, page: 99 })).toMatchObject({
       rows: { length: 50 },
       more: true,
+      capped: false,
     });
-    expect(await getDisagreements({ ...filters, page: 100 })).toEqual({ rows: [], more: false });
+    expect(await getDisagreements({ ...filters, page: 100 })).toMatchObject({
+      rows: { length: 25 },
+      more: false,
+      capped: true,
+    });
   });
 
   it('shows nothing while the allow-list routine does not exist', async () => {
-    await mainPg.exec('DROP FUNCTION label_store.v3_allowed(integer)');
+    await mainPg.exec('DROP FUNCTION label_store.v3_route(text, text)');
     h.listRows = [row('1')];
     expect((await getDisagreements(filters)).rows).toEqual([]);
   });

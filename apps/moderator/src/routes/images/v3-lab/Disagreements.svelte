@@ -12,7 +12,7 @@
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
   import { LINK_CLASS, dateTime } from '$lib/format';
   import { keepLast } from '$lib/keep-last.svelte';
-  import { V3_LAB_PATH, type DisagreementRow } from '$lib/v3-lab';
+  import { V3_LAB_PATH, type DisagreementPage } from '$lib/v3-lab';
   import { urlWith } from '$lib/url';
 
   let {
@@ -28,7 +28,7 @@
     params.set('ref', headRef);
     params.set('surface', surface);
     return fetch(`${V3_LAB_PATH}/list?${params}`).then(
-      (r): Promise<{ rows: DisagreementRow[]; more: boolean }> => {
+      (r): Promise<DisagreementPage> => {
         if (!r.ok) throw new Error(String(r.status));
         return r.json();
       }
@@ -44,11 +44,11 @@
 {/if}
 
 {#if list.value}
-  {@const { rows, more } = list.value}
+  {@const { rows, more, capped } = list.value}
   <div class={list.loading ? 'opacity-60' : ''}>
     {#if rows.length === 0}
       <p class="text-sm text-dark-2">
-        {currentPage > 1 || more ? 'No rows to show on this page.' : 'No disagreements in this window.'}
+        {currentPage > 1 || more || capped ? 'No rows to show on this page.' : 'No disagreements in this window.'}
       </p>
     {:else}
       <Table>
@@ -82,7 +82,7 @@
         <a href={urlWith(page.url, { page: currentPage - 1 })} class={LINK_CLASS} data-sveltekit-noscroll>← Previous</a>
       {/if}
       <span class="text-dark-2">
-        Page {currentPage}{more ? '; more may exist' : ''}
+        Page {currentPage}{more ? '; more may exist' : ''}{capped ? '; older rows are not read' : ''}
       </span>
       {#if more}
         <a href={urlWith(page.url, { page: currentPage + 1 })} class={LINK_CLASS} data-sveltekit-noscroll>Next →</a>

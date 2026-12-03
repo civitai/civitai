@@ -98,7 +98,7 @@ export type RunOutcome =
   | { rejected: number }
   /** Sent, and no id came back: it may have run, so it trips the breaker. */
   | { unknown: true }
-  /** Never sent: `v3_allowed` stopped passing it, or the batch stopped first. */
+  /** Never sent: `v3_route` stopped routing it to general, or the batch stopped first. */
   | { notSent: 'held' | 'stopped' };
 
 /** Settles a `pending` row. False when it was no longer pending (swept as abandoned meanwhile). */

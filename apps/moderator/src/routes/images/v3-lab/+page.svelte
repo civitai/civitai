@@ -118,8 +118,8 @@
       {:else}could not read{/if}
     </dd>
   </dl>
-  {#if data.headSha && data.producerSha && !matched}
-    <ErrorAlert message="The Lab's head is not the producers' head. Scoring is refused until they match." />
+  {#if !matched}
+    <ErrorAlert message="Scoring is refused until the Lab's head and the producers' head match." />
   {/if}
 
   {#if !data.enabled}

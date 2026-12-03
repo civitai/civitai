@@ -36,7 +36,6 @@ export type LabRefusal =
   | 'no-producer'
   | 'producers-split'
   | 'head-drift'
-  | 'nothing-eligible'
   | ReserveRefusal;
 
 export type RunLabResult =
@@ -56,9 +55,9 @@ export type RunLabResult =
 
 /**
  * Embeds and scores `imageIds` with the Lab's head, one submit at a time. A refusal of the request
- * is decided before anything is submitted. Inside the batch each id is checked against `v3_allowed`
+ * is decided before anything is submitted. Inside the batch each id is checked against `v3_route`
  * again right before its own submit, and a stop (breaker, time budget, a failed submit) leaves the
- * rest unsent. An id `v3_allowed` does not pass is never sent.
+ * rest unsent. An id `v3_route` does not route to general is never sent.
  */
 export async function runLab(moderatorId: number, imageIds: number[]): Promise<RunLabResult> {
   if (!labEnabled()) return { ok: false, reason: 'disabled', refused: [] };
@@ -99,7 +98,6 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
   );
   // Refused ids are reported only with a request that was recorded.
   if (!reserved.ok) return { ok: false, reason: reserved.reason, refused: [] };
-  if (!eligible.length) return { ok: false, reason: 'nothing-eligible', refused: inOrder() };
 
   const started = Date.now();
   const vectors = new Map<number, number[]>();
@@ -144,7 +142,7 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
   const scores: LabScore[] = [];
   for (const id of eligible) {
     const vector = vectors.get(id);
-    if (!stillAllowed.has(id)) {
+    if (heldMidBatch.has(id) || !stillAllowed.has(id)) {
       refused.add(id);
       continue;
     }

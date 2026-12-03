@@ -62,6 +62,8 @@ export type BrowseOptions = {
 export type DailyRow = { day: string; predicted: number; compared: number; agreed: number };
 /** One cell of V1 × V3: how many predictions had this pair. */
 export type AgreementCell = { v1: string; v3: string; count: number };
+/** One page of the list. `capped`: reading stopped at its limit, so older rows exist unread. */
+export type DisagreementPage = { rows: DisagreementRow[]; more: boolean; capped: boolean };
 export type DisagreementRow = {
   imageId: number;
   question: string;
