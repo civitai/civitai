@@ -4,7 +4,9 @@
  * For each UTC day it takes the images curated into the auto-feature source pool that day (the
  * job's own candidate query, one-day window ending at that day's close), runs them through the
  * same gate and twin check the job applies, then through `runSelector` with the exclusion flag on
- * and dry run forced, and prints how many landed in each leg. Counts only; no image id is printed.
+ * and dry run forced, and prints how many landed in each leg. `childTag` counts the judged images
+ * with an enabled child-browsing tag (what the gate's former child-tag clause dropped). Counts only;
+ * no image id is printed.
  *
  * It approximates, and says so in its output: the gate, block markers and vectors are read as they
  * are NOW, not as they were that day, and it does not dedupe against the target collection (an
@@ -32,6 +34,7 @@
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { parseArgs } from 'node:util';
+import { childBrowsingTagIds } from '@civitai/shared';
 import { env } from '~/env/server';
 import { dbRead } from '~/server/db/client';
 import { getAutoFeatureBlockConfig } from '~/server/common/auto-feature';
@@ -123,6 +126,19 @@ async function runControl(leg: Leg, imageId: number, collectionId: number, confi
   return landed === leg ? 'PASS' : `FAIL (landed in ${landed ?? 'nothing'})`;
 }
 
+/**
+ * How many of `ids` carry an enabled child-browsing tag: what the gate's former child-tag clause
+ * dropped. Counted for the moderation lead's ruling that removed it; counts only.
+ */
+async function childTagged(ids: number[]) {
+  if (!ids.length) return 0;
+  const [{ n }] = await dbRead.$queryRaw<{ n: number }[]>`
+    SELECT count(DISTINCT t."imageId")::int AS n FROM "TagsOnImageDetails" t
+    WHERE t."imageId" = ANY(${ids}::int[]) AND NOT t."disabled"
+      AND t."tagId" = ANY(${childBrowsingTagIds}::int[])`;
+  return n;
+}
+
 async function main() {
   const { values } = parseArgs({
     options: {
@@ -144,7 +160,7 @@ async function main() {
     throw new Error('--head-file, --tags-file and at least one --policy-file are required');
   if (!env.QDRANT_URL) throw new Error('Unset: QDRANT_URL');
   const head = readFileSync(headFile, 'utf8');
-  const excludedTagIds = readFileSync(tagsFile, 'utf8').replace(/\s+/g, ',');
+  const excludedTagIds = readFileSync(tagsFile, 'utf8').trim().replace(/\s+/g, ',');
 
   const resolved = await getAutoFeatureBlockConfig();
   if (!resolved) throw new Error('No auto-feature config on the FeaturedCollections block');
@@ -177,18 +193,26 @@ async function main() {
   for (const policyFile of policyFiles) {
     const config: Config = { head, policy: readFileSync(policyFile, 'utf8'), excludedTagIds };
     console.log(`\npolicy ${basename(policyFile)}`);
-    console.log(['day (UTC)', 'in', ...LEGS, 'status'].join('\t'));
+    console.log(['day (UTC)', 'in', ...LEGS, 'childTag', 'status'].join('\t'));
     for (const { day, kept, gate } of daily) {
       const { result, legOf } = await select(kept, collectionId, config);
       const count = (leg: SelectorLeg) => [...legOf.values()].filter((l) => l === leg).length;
+      const judged = [...legOf].filter(([, l]) => l !== 'videoExcluded').map(([id]) => id);
+      const child = await childTagged(judged);
       const status =
         result.status === 'skip'
           ? `skip: ${result.reason}${result.error ? ` (${result.error})` : ''}`
           : result.status;
       console.log(
-        [day, gate.rowsIn, gate.unservable, gate.twins, ...SELECTOR_LEGS.map(count), status].join(
-          '\t'
-        )
+        [
+          day,
+          gate.rowsIn,
+          gate.unservable,
+          gate.twins,
+          ...SELECTOR_LEGS.map(count),
+          child,
+          status,
+        ].join('\t')
       );
     }
     for (const leg of LEGS) {
