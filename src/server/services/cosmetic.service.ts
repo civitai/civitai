@@ -1066,7 +1066,6 @@ export const isCreatorShopCosmeticSql = Prisma.sql`(c."createdById" IS NOT NULL
  * writes the item's history. The catalog routes (the cosmetic editor, the REST `cosmetic.update` and
  * `upsertCosmetic`) may change only its availability window.
  */
-
 export async function assertCatalogMayEdit(
   id: number,
   fields: string[],

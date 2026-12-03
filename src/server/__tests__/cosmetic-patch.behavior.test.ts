@@ -82,6 +82,13 @@ async function seed({ id, type, data, name = `cosmetic ${id}`, createdById }: Se
     [id, name, type, JSON.stringify(data), createdById ?? null]
   );
 }
+// Runs `sql` as the save's transaction opens: after the checks that read the row, before the write.
+function beforeTheWrite(sql: string) {
+  db.$transaction.mockImplementation((async (run: (tx: typeof db) => unknown) => {
+    await holder.db.exec(sql);
+    return run(db);
+  }) as never);
+}
 async function row(id: number) {
   const { rows } = await holder.db.query<{
     name: string;
@@ -120,10 +127,19 @@ describe('merging an edit into stored data', () => {
 
   it('a row of another type is not written', async () => {
     await seed({ id: 1, type: 'ProfileBackground', data: { url: 'k', animated: false } });
-    await expect(
-      save({ id: 1, type: 'Badge', data: { set: { animated: true } } })
-    ).rejects.toThrow();
+    await expect(save({ id: 1, type: 'Badge', data: { set: { animated: true } } })).rejects.toThrow(
+      /not a Badge/
+    );
     expect((await row(1)).data).toEqual({ url: 'k', animated: false });
+  });
+
+  it('a row whose type changes before the write is not written', async () => {
+    await seed({ id: 1, type: 'Badge', data: BADGE });
+    beforeTheWrite(`UPDATE "Cosmetic" SET type = 'ProfileBackground' WHERE id = 1`);
+    await expect(
+      save({ id: 1, type: 'Badge', data: { set: { animated: false } } })
+    ).rejects.toThrow(/cannot take this edit/);
+    expect((await row(1)).data).toEqual(BADGE);
   });
 
   // The schema refuses `fit`, which no type edits here; this is the statement's own check.
@@ -304,6 +320,15 @@ describe("a creator's shop cosmetic", () => {
     expect((await row(1)).name).toBe('Original');
   });
 
+  it('the editor refuses its name when the shop item lands after the check', async () => {
+    await seed({ id: 2, type: 'Badge', data: BADGE, name: 'Original', createdById: CREATOR });
+    beforeTheWrite(`INSERT INTO "CosmeticShopItem" ("cosmeticId", status) VALUES (2, 'Pending')`);
+    await expect(save({ id: 2, type: 'Badge', name: 'Renamed' })).rejects.toThrow(
+      /cannot take this edit/
+    );
+    expect((await row(2)).name).toBe('Original');
+  });
+
   it('the editor still changes its window', async () => {
     await save({ id: 1, type: 'Badge', availableStart: '2026-12-24T23:30:00Z' });
     expect((await row(1)).start).toBe('2026-12-24T23:30');
@@ -356,26 +381,38 @@ describe("a creator's shop cosmetic", () => {
   });
 });
 
+// A lock is held only inside its transaction, so the lock and the write must run on the same tx.
 describe('the row lock', () => {
-  const sql = () =>
-    db.$queryRaw.mock.calls.map(([strings]) => (strings as unknown as string[]).join('?'));
-  const lockedBeforeWrite = (write: RegExp) => {
-    const calls = sql();
-    const lock = calls.findIndex((q) => /FROM "Cosmetic" WHERE id = \? FOR UPDATE/.test(q));
-    return lock !== -1 && lock < calls.findIndex((q) => write.test(q));
+  const LOCK = /FROM "Cosmetic" WHERE id = \? FOR UPDATE/;
+  const queries = (fn: { mock: { calls: unknown[][] } }) =>
+    fn.mock.calls.map(([strings]) => (strings as string[]).join('?'));
+  let tx: { $queryRaw: ReturnType<typeof vi.fn>; cosmetic: { update: ReturnType<typeof vi.fn> } };
+  beforeEach(async () => {
+    await seed({ id: 1, type: 'Badge', data: BADGE });
+    tx = {
+      $queryRaw: vi.fn(runRaw),
+      cosmetic: { update: vi.fn().mockResolvedValue({ id: 1, type: 'Badge', data: BADGE }) },
+    };
+    db.$transaction.mockImplementation(((run: (t: typeof tx) => unknown) => run(tx)) as never);
+  });
+  const lockedThenWrote = (write: RegExp) => {
+    const inTx = queries(tx.$queryRaw);
+    const lock = inTx.findIndex((q) => LOCK.test(q));
+    return lock !== -1 && lock < inTx.findIndex((q) => write.test(q));
   };
 
-  it('the editor locks the cosmetic row before it writes', async () => {
-    await seed({ id: 1, type: 'Badge', data: BADGE });
+  it('the editor locks the row and writes in one transaction', async () => {
     await save({ id: 1, type: 'Badge', name: 'Renamed' });
-    expect(lockedBeforeWrite(/UPDATE "Cosmetic" c/)).toBe(true);
+    expect(lockedThenWrote(/UPDATE "Cosmetic" c/)).toBe(true);
+    expect(queries(db.$queryRaw).some((q) => LOCK.test(q))).toBe(false);
   });
 
-  it('the REST update locks the cosmetic row before it writes', async () => {
-    await seed({ id: 1, type: 'Badge', data: BADGE });
-    db.cosmetic.update.mockResolvedValue({ id: 1, data: BADGE } as never);
+  it('the REST update locks the row, checks and writes in one transaction', async () => {
     await updateCosmetic({ id: 1, data: { data: { animated: false } } });
-    expect(lockedBeforeWrite(/UPDATE "Cosmetic"\s+SET data/)).toBe(true);
+    expect(lockedThenWrote(/UPDATE "Cosmetic"\s+SET data/)).toBe(true);
+    expect(queries(tx.$queryRaw).some((q) => /SELECT c.id FROM "Cosmetic" c/.test(q))).toBe(true);
+    expect(tx.cosmetic.update).toHaveBeenCalled();
+    expect(queries(db.$queryRaw).some((q) => LOCK.test(q))).toBe(false);
   });
 });
 
