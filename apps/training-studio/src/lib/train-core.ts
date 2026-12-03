@@ -82,7 +82,7 @@ import {
 import { FILES_PROCESSING_PARTIAL_REASON, FilesProcessingError } from '$lib/files-processing';
 import type { DatasetRating, StoredRating } from '$lib/dataset-rating';
 import { slugify } from '$lib/slug';
-import { MAX_RUNS } from '$lib/submit-limits';
+import { datasetSizeProblem, MAX_RUNS, untrainableTypesProblem } from '$lib/submit-limits';
 import { datasetCharge, DatasetUnreadableError, MatureRepriceError } from '$lib/mature-charge';
 import { isMatureNsfwLevel } from '$lib/nsfw-rating';
 import type { TrainingTextCheck } from '$lib/training-text';
@@ -226,23 +226,25 @@ function pick(obj: object, keys: readonly ExtraParamField[]): Record<string, unk
   return out;
 }
 
+/** Backstop for the Data step's dedupe: the orchestrator rejects a dataset naming one blob twice. An
+ *  edit dataset places items by path instead, where one starting image may serve several pairs.
+ *  Repeat copies are expanded after it, so they are never collapsed. */
+function distinctItems(items: TrainingItem[]): TrainingItem[] {
+  const seen = new Set<string>();
+  return items.filter((item) => {
+    const key = item.path ?? trainingBlobKey(item.air);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 /** Build one run's training step. The `imageResourceTraining` branch is unreachable while Flux.2 is
  *  refused (`FLUX2_UNAVAILABLE`): the orchestrator takes its `trainingData` only as one zip URL, not
  *  the blob list built here. Ai-toolkit hyperparameters are extra input fields the minimal SDK type
  *  doesn't declare, hence the cast. */
 function buildStep(run: TrainingRunInput, traceMode: string): WorkflowStepTemplate {
-  // Backstop for the Data step's dedupe: the orchestrator rejects a dataset naming one blob twice. An
-  // edit dataset places items by path instead, where one starting image may serve several pairs.
-  // Repeat copies are expanded after it, so they are never collapsed.
-  const seen = new Set<string>();
-  const items = expandRepeats(
-    run.items.filter((item) => {
-      const key = item.path ?? trainingBlobKey(item.air);
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    })
-  );
+  const items = expandRepeats(distinctItems(run.items));
   const trainingData = { type: 'blobs' as const, items };
   if (run.engine === 'kohya')
     return {
@@ -579,6 +581,15 @@ function validateRun(run: TrainingRunInput | undefined, field: string): void {
     } else if (item.ext !== undefined)
       fail(`${field}.items[${i}].ext`, 'is only sent with repeats.');
   });
+  const tooLarge = run.editTraining
+    ? datasetSizeProblem(run.items.length / 2, { pairs: true })
+    : datasetSizeProblem(
+        distinctItems(run.items).reduce((sum, item) => sum + (item.repeats ?? 1), 0),
+        { repeats: run.items.some((item) => item.repeats !== undefined) }
+      );
+  if (tooLarge) throw new TrainingBatchValidationError(tooLarge);
+  const badTypes = untrainableTypesProblem(run.items.map((item) => item.air));
+  if (badTypes) throw new TrainingBatchValidationError(badTypes);
   if (!Array.isArray(run.prompts) || run.prompts.some((p) => !isString(p)))
     fail(`${field}.prompts`, 'must be an array of strings.');
   if (run.sourceImages !== undefined) {
