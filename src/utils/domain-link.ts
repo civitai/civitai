@@ -27,8 +27,9 @@ export const domainLinks = {
 const sortArray = (Object.keys(domainLinks) as (string | undefined)[]).concat(undefined);
 
 export function getDomainLinkType(url: string) {
-  let { hostname } = new URL(url);
-  hostname = hostname.split('.').slice(-2).join('.');
+  const host = getDomainLinkHost(url);
+  if (!host) return undefined;
+  const hostname = host.split('.').slice(-2).join('.');
   const key = Object.entries(domainLinks).find(([key, value]) => value.includes(hostname))?.[0] as  //eslint-disable-line
     | DomainLink
     | undefined;
