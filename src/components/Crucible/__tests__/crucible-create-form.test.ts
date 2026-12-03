@@ -463,7 +463,7 @@ describe('crucible edit', () => {
 });
 
 describe('the base models a crucible may require', () => {
-  const offered = (contentType: MediaType) =>
+  const offered = (contentType: Parameters<typeof getCrucibleBaseModelSelectData>[0]) =>
     getCrucibleBaseModelSelectData(contentType).map(({ value }) => value);
 
   it('offers YuE2 to a video crucible, beside the shown music bases', () => {
