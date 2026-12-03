@@ -1082,8 +1082,6 @@ export async function setRosterOptIn({
   }
 }
 
-// Whether the caller holds this cosmetic as a pick of this event's showcase: an ornament of Tree Farm,
-// otherwise a content decoration of the event.
 async function ownsShowcaseCosmetic(userId: number, event: string, cosmeticId: number) {
   const kind =
     event === SHOWCASE_ORNAMENT_EVENT

@@ -15,7 +15,6 @@ const { engine, settings, store, sync, showcase, creator } = vi.hoisted(() => ({
   engine: { getReadableScoredEvent: vi.fn(), assertPlayable: vi.fn(), assertReadable: vi.fn() },
   store: { settings: {} as Record<string, unknown> },
   settings: {
-    // The merge a real settings write does, kept in the test's store.
     patchUserSettings: vi.fn(
       async (_id: number, p: { mergeInto: Record<string, Record<string, unknown>> }) => {
         for (const [k, v] of Object.entries(p.mergeInto))
@@ -83,8 +82,12 @@ const COSMETICS: Record<number, [string, string, boolean | null]> = {
   14: ['ContentDecoration', ORNAMENT_EVENT, true], // held hat of the ornament event
   15: ['Sticker', ORNAMENT_EVENT, true], // an ornament nobody holds
   16: ['ContentDecoration', 'other2026', false], // held hat of another event
+  17: ['Sticker', ORNAMENT_EVENT, true], // an ornament only user 6 holds
+  18: ['ContentDecoration', 'birthday2026', false], // a hat only user 6 holds
 };
 const HELD = [3, 10, 11, 12, 13, 14, 16];
+const OTHER_USER = 6;
+const OTHER_USER_HELD = [17, 18];
 let db: PGlite;
 
 beforeAll(async () => {
@@ -100,6 +103,8 @@ beforeAll(async () => {
   }
   for (const id of HELD)
     await db.query(`INSERT INTO "UserCosmetic" VALUES ($1, $2)`, [user.id, id]);
+  for (const id of OTHER_USER_HELD)
+    await db.query(`INSERT INTO "UserCosmetic" VALUES ($1, $2)`, [OTHER_USER, id]);
   const INT4_OID = 23;
   dbMock.dbWrite.$queryRaw.mockImplementation((async (
     strings: TemplateStringsArray | Prisma.Sql,
@@ -131,7 +136,7 @@ it('still refuses an event with no showcase at all', async () => {
 
 describe('setShowcaseHat', () => {
   it("refuses a hat the caller doesn't hold, and writes nothing", async () => {
-    for (const cosmeticId of [10, 14, 15, 16]) {
+    for (const cosmeticId of [10, 14, 15, 16, 18]) {
       await expect(setShowcaseHat({ event, cosmeticId, user })).rejects.toThrow(
         "You don't have that hat"
       );
@@ -221,6 +226,7 @@ describe('getMyShowcaseHat', () => {
   });
 });
 
+// Only a Tree Farm ornament (a Sticker flagged `ornament`, ornamentCosmeticSql) can be the showcase pick.
 describe('the ornament event', () => {
   it('saves a held ornament and reads it back', async () => {
     const res = await setShowcaseHat({ event: ORNAMENT_EVENT, cosmeticId: 10, user });
@@ -233,7 +239,8 @@ describe('the ornament event', () => {
     [12, 'a held sticker with no ornament flag'],
     [13, 'a held ornament of another event'],
     [14, 'a held decoration of this event'],
-    [15, 'an ornament the caller does not hold'],
+    [15, 'an ornament nobody holds'],
+    [17, 'an ornament only another user holds'],
     [3, 'a held hat of another event'],
   ])('refuses %i (%s) and writes nothing', async (cosmeticId) => {
     await expect(setShowcaseHat({ event: ORNAMENT_EVENT, cosmeticId, user })).rejects.toThrow(
