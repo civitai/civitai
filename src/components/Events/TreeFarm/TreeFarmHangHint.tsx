@@ -1,23 +1,22 @@
 import { Button } from '@mantine/core';
+import { useLocalStorage } from '@mantine/hooks';
 import { IconGift } from '@tabler/icons-react';
-import { useEffect, useState } from 'react';
+import { useTreeFarmMine } from './tree-farm.data';
 
-const DISMISSED_KEY = 'tree-farm-2026-hang-hint-dismissed';
-
-const read = () => {
-  try {
-    return localStorage.getItem(DISMISSED_KEY) === '1';
-  } catch {
-    return false;
-  }
-};
-
-/** Shown above the line once a player owns an ornament, until they dismiss it. */
+/**
+ * Prompts a player who owns ornaments but has not hung one yet. Hanging one, or pressing Got it,
+ * ends it for good on this browser.
+ */
 export function TreeFarmHangHint() {
-  // Hidden until mounted so the server and first client render agree.
-  const [dismissed, setDismissed] = useState(true);
-  useEffect(() => setDismissed(read()), []);
-  if (dismissed) return null;
+  const { data: mine } = useTreeFarmMine();
+  const [dismissed, setDismissed] = useLocalStorage({
+    key: 'tree-farm-2026-hang-hint-dismissed',
+    defaultValue: false,
+    getInitialValueInEffect: true,
+  });
+  const hasHung = mine.ornaments.some((o) => o.hungToday);
+  const hasHangable = mine.ornaments.some((o) => !o.hungToday);
+  if (dismissed || hasHung || !hasHangable) return null;
   return (
     <div className="flex items-center gap-3 rounded-2xl border border-yellow-400/50 bg-yellow-400/10 px-4 py-3">
       <IconGift size={22} aria-hidden className="shrink-0 text-yellow-300" />
@@ -27,19 +26,7 @@ export function TreeFarmHangHint() {
           Pick one under a tree, drag it where you like, then press Place.
         </div>
       </div>
-      <Button
-        variant="default"
-        radius="xl"
-        size="compact-md"
-        onClick={() => {
-          setDismissed(true);
-          try {
-            localStorage.setItem(DISMISSED_KEY, '1');
-          } catch {
-            // Dismissal then lasts until the page reloads, which is fine for a hint.
-          }
-        }}
-      >
+      <Button variant="default" radius="xl" size="compact-md" onClick={() => setDismissed(true)}>
         Got it
       </Button>
     </div>

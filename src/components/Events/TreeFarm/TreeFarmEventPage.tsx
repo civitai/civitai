@@ -29,7 +29,6 @@ export function TreeFarmEventPage() {
   const { data: goal } = useTreeFarmGoal();
   const { data: mine } = useTreeFarmMyMilestones();
   const { data: ornaments } = useTreeFarmMine();
-  // The line is for players: it stays hidden until they own an ornament (until they have joined).
   const ownsOrnament = signedIn && ornaments.ornaments.length > 0;
   const sky = useSkyBlend();
   const utils = trpc.useUtils();

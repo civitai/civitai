@@ -6,7 +6,6 @@ import { InViewLoader } from '~/components/InView/InViewLoader';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { useTreeFarmShipped } from './tree-farm.data';
 
-/** Every tree that has shipped, newest first, loading more as you scroll. */
 export function TreeFarmShippedSection() {
   const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useTreeFarmShipped();
   return (
