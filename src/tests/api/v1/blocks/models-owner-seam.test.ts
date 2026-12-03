@@ -111,9 +111,10 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   isFlipt: vi.fn().mockResolvedValue(false),
 }));
-vi.mock('~/server/services/blocked-browsing-tags.service', () => ({
+vi.mock('~/server/services/blocked-browsing-tags.service', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   enforceBlockedBrowsingTagsForModels: vi.fn().mockResolvedValue({ emptyResult: false }),
-  getShowcaseImageFilter: vi.fn(async () => () => true),
+  getShowcaseImageFilterByImageLevel: vi.fn(async () => () => true),
 }));
 vi.mock('~/server/services/paid-access.service', () => ({
   getPaidAccess: vi.fn(),

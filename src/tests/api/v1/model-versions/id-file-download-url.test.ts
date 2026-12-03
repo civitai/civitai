@@ -34,7 +34,7 @@ const { mockGetVaeFiles, mockGetImages, mockGetPaidAccess, mockFindUnique, mockF
 // The showcase exclusions are covered in showcase-exclusions.test.ts; here every image passes them.
 vi.mock('~/server/services/blocked-browsing-tags.service', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  getShowcaseImageFilter: async () => () => true,
+  getShowcaseImageFilterByImageLevel: async () => () => true,
   resolveShowcaseExclusions: async () => ({
     excludedTagIds: [],
     disablePoi: false,

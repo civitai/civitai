@@ -430,6 +430,9 @@ export function isPublicOnlyBrowsingLevel(level: number) {
   return level !== 0 && Flags.hasFlag(publicBrowsingLevelsFlag, level);
 }
 
+/** carries a bit outside the SFW levels; an unrated 0 does not */
+export const isAboveSfwLevel = (level: number) => (level & ~sfwBrowsingLevelsFlag) !== 0;
+
 export function hasSafeBrowsingLevel(level: number) {
   return Flags.intersects(level, sfwBrowsingLevelsFlag);
 }

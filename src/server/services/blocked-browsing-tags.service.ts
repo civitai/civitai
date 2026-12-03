@@ -1,9 +1,14 @@
+import { isMinorRestrictedLevel } from '@civitai/shared/minor-content-gate';
 import {
   onlySelectableLevels,
   publicBrowsingLevelsFlag,
+  sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
 import type { ResolvedBrowsingSettingsAddons } from '~/shared/constants/browsing-settings-addons';
-import { resolveBrowsingSettingsAddons } from '~/shared/constants/browsing-settings-addons';
+import {
+  resolveBrowsingSettingsAddons,
+  resolveStrictestAddons,
+} from '~/shared/constants/browsing-settings-addons';
 import { getBlockedBrowsingTags, getBrowsingSettingAddons } from '~/server/services/system-cache';
 import { isBlockedTagName, stripBlockedTagIds } from '~/server/utils/blocked-browsing-tags';
 import { isViewerUsername } from '~/utils/is-viewer';
@@ -203,6 +208,29 @@ export async function getShowcaseImageFilter({
     (!(rules.disablePoi && image.poi) &&
       !(rules.disableMinor && image.minor) &&
       (!excluded.size || (image.tags != null && !image.tags.some((tagId) => excluded.has(tagId)))));
+}
+
+/**
+ * `getShowcaseImageFilter`, except that the minor exclusion applies to a rated SFW image only if it is
+ * set for some SFW level: it is for mature images. An unrated image is held to it like a mature one. Tag and poi rules still apply at `browsingLevel`.
+ */
+export async function getShowcaseImageFilterByImageLevel(
+  args: Parameters<typeof getShowcaseImageFilter>[0]
+) {
+  const [shows, addonData] = await Promise.all([
+    getShowcaseImageFilter(args),
+    getBrowsingSettingAddons(),
+  ]);
+  const { disableMinor: minorExcludedWithinSfw } = resolveStrictestAddons(
+    addonData,
+    sfwBrowsingLevelsFlag
+  );
+  return (image: ShowcaseImage & { nsfwLevel: number }) =>
+    shows(
+      isMinorRestrictedLevel(image.nsfwLevel) || minorExcludedWithinSfw
+        ? image
+        : { ...image, minor: false }
+    );
 }
 
 /**
