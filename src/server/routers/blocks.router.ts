@@ -587,7 +587,7 @@ const APP_BLOCKS_OPT_IN_SCOPES = TokenScope.AppBlocksSubmit | TokenScope.AppBloc
  * The account the blocks router's App Blocks flags are evaluated for. A scoped token withholds
  * moderator status from `ctx.user`; for a first-party credential (a browser session, a personal
  * API key, or a token carrying an App Blocks opt-in bit) the flags read the account instead, as
- * the author gate does. Any other credential reads as `ctx.user`.
+ * the author gate does.
  */
 function flagAccount(ctx: Context & { user: SessionUser }): SessionUser;
 function flagAccount(ctx: Context): SessionUser | undefined;
@@ -608,9 +608,6 @@ function flagAccount(ctx: Context) {
  *
  * The check runs first thing so a flag flip can shut the substrate down
  * without redeploying.
- *
- * H2: evaluated for the server-side session account (`flagAccount`), so `isModerator` can't be
- * spoofed by the client.
  */
 const enforceAppBlocksFlag = middleware(async ({ ctx, next, type }) => {
   if (await isAppBlocksEnabled({ user: flagAccount(ctx) })) return next();
