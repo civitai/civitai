@@ -14,8 +14,8 @@ export type AuthGuardResult =
  * restricted-access page, the two auth API routes that read the session while signing in or out
  * (`/api/auth/session`, polled by every page including these, and `/api/auth/post-login`, the sign-in
  * landing), and the two same-origin beacons every page sends while signed out (the client error
- * reporter and the page-view ping). Both beacons are write-only and return no user data, so exempting
- * them serves nothing. Auth routes that read no session (callback, authorize, logout, …) need no exemption.
+ * reporter and the page-view ping). Both are write-only and return no user data; do not add a route
+ * that returns data. Auth routes that read no session (callback, authorize, logout, …) need no exemption.
  */
 const PREVIEW_GATE_EXEMPT_API = new Set([
   '/api/auth/session',

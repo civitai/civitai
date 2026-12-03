@@ -199,7 +199,15 @@ async function callRoute(
     once: () => res,
     on: () => res,
   };
-  const req = { method, headers, query, url, cookies, body: undefined };
+  // Every real request carries a Host; page-data builds its session request from it.
+  const req = {
+    method,
+    headers: { host: 'localhost', ...headers },
+    query,
+    url,
+    cookies,
+    body: undefined,
+  };
   await (handler as (req: never, res: never) => Promise<void>)(req as never, res as never);
   return result;
 }
@@ -269,6 +277,28 @@ describe('on a dev-database preview', () => {
         status: 403,
         body: REFUSED,
       });
+    });
+  });
+
+  describe('page-data decides on the cookie viewer, never on a ?token= in its URL', () => {
+    const get = (cookieUser: User, tokenUser: User) => {
+      const token = apiKeyFor(tokenUser);
+      return callRoute(
+        pageDataImageRoute,
+        `/api/page-data/images/1?token=${token}`,
+        {
+          cookie: cookieUser,
+        },
+        { query: { imageId: '1', token } }
+      );
+    };
+
+    it("a refused user's cookie is refused, whoever the token names", async () => {
+      expect(await get(OUTSIDER, TESTER)).toEqual({ status: 403, body: REFUSED });
+    });
+
+    it("an enabled user's cookie is not refused by a refused user's token", async () => {
+      expect((await get(TESTER, OUTSIDER)).status).not.toBe(403);
     });
   });
 

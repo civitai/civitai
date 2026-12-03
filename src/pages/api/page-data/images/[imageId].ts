@@ -31,7 +31,7 @@ import {
   getServerProxySSGHelpers,
   resolveAdsGated,
 } from '~/server/utils/server-side-helpers';
-import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
+import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
 
 /**
  * `GET /api/page-data/images/[imageId]` — everything a server render of `/images/[imageId]`
@@ -74,7 +74,7 @@ const JSON_CONTENT_TYPE = 'application/json; charset=utf-8';
 
 const jsonRoundTrip = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
-async function handler(req: NextApiRequest, res: NextApiResponse) {
+export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   res.setHeader('Cache-Control', CACHE_CONTROL);
   const send = (status: number, body: unknown) => {
     res.setHeader('Cache-Control', CACHE_CONTROL);
@@ -97,6 +97,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       host: req.headers.host,
       context: sessionContext,
     });
+    // Dev-database previews: the gate decides on this same fixed-path request, so a `?token=` on
+    // the real URL is not what it resolves either.
+    if (await refusePreviewApiRequest(sessionRequest as unknown as NextApiRequest, res)) return;
     // JSON round-tripped exactly as a server render's bootstrap is
     // (`resolveSettingsBootstrapForRender`), so the session the procedures below see is the one
     // `_app` seeds a render's `req.session` with — dates as ISO strings, not `Date`s.
@@ -211,5 +214,3 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     else if (!res.writableEnded) res.end();
   }
 }
-
-export default withPreviewApiGate(handler);
