@@ -264,21 +264,35 @@ export const imageReviewedSql = (alias = 'i') => {
 
 /**
  * Not under an owner-hidden review hold, or uploaded by `ownerId` (the session user: never an id
- * from input). `needsReview` is nullable: `notIn` alone would drop every unflagged image.
+ * from input), or held only for a 'minor' review when `minorHoldVisible`. `needsReview` is
+ * nullable: `notIn` alone would drop every unflagged image.
  */
-export const notHeldForReviewWhere = (ownerId?: number | null): Prisma.ImageWhereInput => ({
+export const notHeldForReviewWhere = (
+  ownerId?: number | null,
+  { minorHoldVisible = false }: { minorHoldVisible?: boolean } = {}
+): Prisma.ImageWhereInput => ({
   OR: [
     { needsReview: null },
     { needsReview: { notIn: OWNER_HIDDEN_REVIEWS } },
+    ...(minorHoldVisible ? [{ needsReview: 'minor' }] : []),
     ...(isUploaderId(ownerId) ? [{ userId: ownerId }] : []),
   ],
 });
 
-/** `notHeldForReviewWhere` as SQL over `Image` aliased `i`. */
-export const notHeldForReviewSql = (ownerId?: number | null) =>
+/**
+ * `notHeldForReviewWhere` as SQL over `Image` aliased `i`. With `minorHoldVisible` (the viewer acts
+ * as a moderator: `actsAsModerator`), a row held only for a 'minor' review also passes; a 'csam'
+ * hold never does.
+ */
+export const notHeldForReviewSql = (
+  ownerId?: number | null,
+  { minorHoldVisible = false }: { minorHoldVisible?: boolean } = {}
+) =>
   Prisma.sql`(i."needsReview" IS NULL OR i."needsReview" NOT IN (${Prisma.join(
     OWNER_HIDDEN_REVIEWS
-  )})${isUploaderId(ownerId) ? Prisma.sql` OR i."userId" = ${ownerId}` : Prisma.empty})`;
+  )})${minorHoldVisible ? Prisma.sql` OR i."needsReview" = 'minor'` : Prisma.empty}${
+    isUploaderId(ownerId) ? Prisma.sql` OR i."userId" = ${ownerId}` : Prisma.empty
+  })`;
 
 /** `servableLevelWhere` as SQL over `Image` aliased `i`. */
 export const servableLevelSql = (levels: number) =>

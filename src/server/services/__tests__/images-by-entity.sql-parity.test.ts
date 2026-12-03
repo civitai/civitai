@@ -53,11 +53,11 @@ describe('getImagesByEntity SQL', () => {
     expect(await sqlFor({ userId: 20 })).toMatchSnapshot();
   });
   it('for a moderator', async () => {
-    expect(await sqlFor({ userId: 30, isModerator: true })).toMatchSnapshot();
+    expect(await sqlFor({ userId: 30, isModerator: true, asModerator: true })).toMatchSnapshot();
   });
   it('for a moderator who sees report-listed images', async () => {
     expect(
-      await sqlFor({ userId: 30, isModerator: true, seesReportListed: true })
+      await sqlFor({ userId: 30, isModerator: true, asModerator: true, seesReportListed: true })
     ).toMatchSnapshot();
   });
 });

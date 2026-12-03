@@ -5136,6 +5136,8 @@ export const getImagesForModelVersion = async ({
   include = [],
   user,
   pending,
+  ownerSeesHeld = false,
+  asModerator = false,
   browsingLevel,
   db,
 }: {
@@ -5149,6 +5151,10 @@ export const getImagesForModelVersion = async ({
   include?: Array<'meta' | 'tags'>;
   user?: SessionUser;
   pending?: boolean;
+  /** `isSessionOrFullUserKey(ctx)`: a `pending` read shows the viewer their own held images. */
+  ownerSeesHeld?: boolean;
+  /** `actsAsModerator(ctx)`: a moderator's `pending` read keeps a minor hold, never a csam one. */
+  asModerator?: boolean;
   browsingLevel?: number;
   // Optional db override. Cache lookupFn passes dbWrite during refresh() so the
   // cache always repopulates from primary; default reads still use the lagged
@@ -5195,10 +5201,13 @@ export const getImagesForModelVersion = async ({
   if (browsingLevel) browsingLevel = onlySelectableLevels(browsingLevel);
   if (pending && (isModerator || userId) && browsingLevel) {
     if (isModerator) {
-      imageWhere.push(Prisma.sql`((i."nsfwLevel" & ${browsingLevel}) != 0 OR i."nsfwLevel" = 0)`);
+      imageWhere.push(
+        Prisma.sql`((i."nsfwLevel" & ${browsingLevel}) != 0 OR i."nsfwLevel" = 0)`,
+        notHeldForReviewSql(ownerSeesHeld ? userId : undefined, { minorHoldVisible: asModerator })
+      );
     } else if (userId) {
       imageWhere.push(
-        ...pendingOthersImageConditions(userId),
+        ...pendingOthersImageConditions(userId, { ownerSeesHeld }),
         pendingLevelImageSql(userId, browsingLevel)
       );
     }
@@ -5768,7 +5777,10 @@ export const getImagesByEntity = async ({
     seesReportListed,
     ownerSeesReportListed: ownerSeesHeld,
   });
-  if (!isModerator) AND.push(notHeldForReviewSql(ownerSeesHeld ? userId : undefined));
+  // A moderator keeps a minor hold, never a csam one.
+  AND.push(
+    notHeldForReviewSql(ownerSeesHeld ? userId : undefined, { minorHoldVisible: asModerator })
+  );
 
   const images = await dbRead.$queryRaw<GetImageConnectionRaw[]>`
     WITH targets AS (
