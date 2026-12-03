@@ -1709,7 +1709,7 @@ func (s *Server) bearerOrigin(endpoint string, fn func(context.Context, *http.Re
 		if err != nil {
 			if _, scoped := auth.ScopedKeyOf(err); scoped && endpoint == EndpointInfinite {
 				if s.infiniteCredentialPaths() {
-					return fn(auth.WithResolved(ctx, nil, err), r)
+					return fn(withRefusedOriginKey(auth.WithResolved(ctx, nil, err)), r)
 				}
 				return nil, fallback.Safef("bearer-scoped-key", "%s", "origin")
 			}

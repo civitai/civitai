@@ -36,6 +36,27 @@ import (
 // InfiniteKeyScopeMessage is enforceTokenScope's FORBIDDEN message.
 const InfiniteKeyScopeMessage = "Your API key does not have the required scope for this action"
 
+// refusedOriginKeyCtx marks a context bearerOrigin runs image.getInfinite's compute under for a scoped
+// key (infiniteCredentialPaths): the request's Origin is one the app admits only because the key
+// stands for a session.
+type refusedOriginKeyCtx struct{}
+
+func withRefusedOriginKey(ctx context.Context) context.Context {
+	return context.WithValue(ctx, refusedOriginKeyCtx{}, true)
+}
+
+// refusedOriginKey reports whether ctx is bearerOrigin's for a scoped key (withRefusedOriginKey).
+func refusedOriginKey(ctx context.Context) bool {
+	on, _ := ctx.Value(refusedOriginKeyCtx{}).(bool)
+	return on
+}
+
+// originKeyEnvelope is the answer to a `json` that is not an object (fb, envelopeFallback's 400) on
+// image.getInfinite's refused-Origin path with a scoped key. STUB: fb unchanged.
+func (s *Server) originKeyEnvelope(_ context.Context, _ *http.Request, fb error) error {
+	return fb
+}
+
 // infiniteCredentialPaths reports whether image.getInfinite's other paths decide a key with
 // infiniteViewer too: FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS, which needs
 // FEED_GO_INFINITE_SERVE_CREDENTIAL (without it infiniteViewer decides nothing).
