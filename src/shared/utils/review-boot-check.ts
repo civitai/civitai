@@ -243,7 +243,10 @@ function authorBootCheckErrorFor(error: string): string | null {
  * detail:
  *   - a `bootCheck` record is replaced by its author view (dropped when malformed);
  *   - an `error` produced by `bootCheckFailureError` is replaced by fixed text, whatever record (if
- *     any) sits beside it.
+ *     any) sits beside it;
+ *   - a review build's `buildFailure` keeps its build-log excerpt ONLY when the failure was the
+ *     app's own (`cause: 'app'`, the build gate): a platform build's log is not the author's to
+ *     read, and is not shown as if it were their problem.
  * Anything else (a plain-text build failure, a build or deploy `error`, the other preview fields)
  * is returned unchanged. Moderator reads never call this.
  */
@@ -263,6 +266,16 @@ export function redactDeployDetailForAuthor(deployDetail: string | null): string
     if (view) out.bootCheck = view;
     else delete out.bootCheck;
     changed = true;
+  }
+  const failure = out.buildFailure;
+  if (failure && typeof failure === 'object' && !Array.isArray(failure)) {
+    const f = failure as Record<string, unknown>;
+    if (f.cause !== 'app' && 'excerpt' in f) {
+      const rest = { ...f };
+      delete rest.excerpt;
+      out.buildFailure = rest;
+      changed = true;
+    }
   }
   if (typeof out.error === 'string') {
     const authorError = authorBootCheckErrorFor(out.error);

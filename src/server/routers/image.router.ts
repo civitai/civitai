@@ -5,6 +5,7 @@ import {
   ownerOrModeratorViewer,
 } from '~/server/auth/full-user-credential';
 import { canSeeSongs } from '~/server/services/image-visibility.service';
+import { getSongPeaks } from '~/server/services/song-peaks.service';
 import * as z from 'zod';
 import { CacheTTL } from '~/server/common/constants';
 import {
@@ -330,6 +331,17 @@ export const imageRouter = router({
         features: ctx.features,
         user: ctx.user,
         ownerView: credentialViews(ctx).asOwner,
+      })
+    ),
+  // Per viewer (visibility and the music flag), so no edgeCacheIt.
+  getSongPeaks: publicProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(getByIdSchema)
+    .use(rateLimit({ limit: 120, period: CacheTTL.xs }))
+    .query(({ input, ctx }) =>
+      getSongPeaks({
+        id: input.id,
+        viewer: { features: ctx.features, user: ctx.user, ownerView: credentialViews(ctx).asOwner },
       })
     ),
   // Per viewer (visibility and the music flag), so no edgeCacheIt.

@@ -274,6 +274,12 @@ type Config struct {
 	// transform; a non-boolean the schema's 400, handed back as `input-invalid`)
 	// (feed.InfinitePorts.WithTags). Off, a truthy one is the `input-withTags` fallback, as before the port.
 	InfiniteServeInputWithTags bool
+	// InfiniteServeInputClientKeys is FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS (default off): compute an
+	// `image.getInfinite` request carrying `accept_types` or `deletedUser` (outside
+	// getInfiniteImagesSchema, sent by a client outside this repo), each read as absent as zod strips it,
+	// whatever its value (feed.InfinitePorts.ClientKeys). Off, such a request is the
+	// `input-unknown-key` fallback, as before the port.
+	InfiniteServeInputClientKeys bool
 	// InfiniteServeSortRandom is FEED_GO_INFINITE_SERVE_SORT_RANDOM (default off): compute an
 	// image.getInfinite request for a collection's `sort: 'Random'` (feed.InfinitePorts.SortRandom). Off,
 	// it is the `input-sort` fallback, as before the port. It changes nothing while ServeInfinite is
@@ -481,6 +487,12 @@ type Config struct {
 	// key holding MediaRead is answered as its user with neither the owner's nor the moderator's view,
 	// a key without it gets the app's 403 FORBIDDEN. Inert without FEED_GO_BEARER_AUTH (no key is read).
 	InfiniteServeCredential bool
+	// InfiniteServeCredentialPaths is FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS (default off): the same
+	// decision on image.getInfinite's paths that read the key outside it (server.Server.InfiniteServeCredentialPaths):
+	// a key from an Origin the app admits only for a key standing for a session, and the no-input and
+	// sort answers. Inert without FEED_GO_INFINITE_SERVE_CREDENTIAL. Off, the refused-Origin path's
+	// `bearer-scoped-key` hand-back carries the safe detail `origin`.
+	InfiniteServeCredentialPaths bool
 	// InfiniteServeIncludeMetaSelect is FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT (default off): an
 	// image.getInfinite `include` holding 'metaSelect' is answered with each image's imageMetaCache
 	// value as its `meta` (feed.InfinitePorts.MetaSelect). Off, it is the `input-include` fallback.
@@ -850,6 +862,7 @@ func Load() (*Config, error) {
 		InfiniteServeInputUnknownKey:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY", false),
 		InfiniteServeInputNextCursor:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR", false),
 		InfiniteServeInputWithTags:         boolEnv("FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS", false),
+		InfiniteServeInputClientKeys:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS", false),
 
 		InfiniteServeJudgeScore:     boolEnv("FEED_GO_INFINITE_SERVE_JUDGE_SCORE", false),
 		InfiniteServeHatTurfIgnored: boolEnv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", false),
@@ -892,6 +905,7 @@ func Load() (*Config, error) {
 		InfiniteServeUsernameMiss:           boolEnv("FEED_GO_INFINITE_SERVE_USERNAME_MISS", false),
 		InfiniteAnswerInputSort:             boolEnv("FEED_GO_INFINITE_ANSWER_INPUT_SORT", false),
 		InfiniteServeCredential:             boolEnv("FEED_GO_INFINITE_SERVE_CREDENTIAL", false),
+		InfiniteServeCredentialPaths:        boolEnv("FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS", false),
 		InfiniteServeIncludeMetaSelect:      boolEnv("FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", false),
 		V1ImagesIgnoreUnknownKeys:           boolEnv("FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", false),
 

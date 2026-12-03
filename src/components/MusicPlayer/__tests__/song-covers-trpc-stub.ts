@@ -165,7 +165,8 @@ const utils = {
     },
   },
   collection: { getUserCollectionItemsByItem: { invalidate: noop } },
-  image: { getInfinite: { invalidate: noop } },
+  // No song has stored peaks, so waveforms decode the audio as without them.
+  image: { getInfinite: { invalidate: noop }, getSongPeaks: { fetch: async () => [] } },
 };
 
 /**
