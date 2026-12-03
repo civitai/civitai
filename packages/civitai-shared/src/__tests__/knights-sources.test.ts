@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   isValidKnightsGameSetting,
+  KNIGHTS_RESTRICTED_REVIEW_DRIP_LIMIT,
   KNIGHTS_SOURCES_DEFAULT_MAX_OPEN,
   knightsSourcesMaxOpen,
   parseKnightsSourcesConfig,
@@ -51,6 +52,23 @@ describe('readKnightsSourcesConfig', () => {
         nsfwRate: 0.3,
       });
     }
+  });
+});
+
+describe('readKnightsSourcesConfig restrictedReviewDrip', () => {
+  it('reads a whole number of images an hour, 0 to the limit', () => {
+    for (const drip of [0, 150, KNIGHTS_RESTRICTED_REVIEW_DRIP_LIMIT])
+      expect(
+        readKnightsSourcesConfig(JSON.stringify({ enabled: true, restrictedReviewDrip: drip })).config
+          .restrictedReviewDrip
+      ).toBe(drip);
+  });
+
+  it('leaves out a drip that is missing or unusable, which reads as off', () => {
+    for (const drip of [undefined, -1, 1.5, '100', null, true, KNIGHTS_RESTRICTED_REVIEW_DRIP_LIMIT + 1])
+      expect(
+        readKnightsSourcesConfig(JSON.stringify({ enabled: true, restrictedReviewDrip: drip })).config
+      ).toEqual({ enabled: true, sfwRate: 1, nsfwRate: 0.3 });
   });
 });
 
