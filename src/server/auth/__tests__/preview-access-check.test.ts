@@ -1,15 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as FliptClient from '~/server/flipt/client';
 import type { SessionUser } from '~/types/session';
 
 /**
  * `checkPreviewAccess` reads the `preview-site-access` flag through the shared Flipt client
  * (`isFliptOnForTesters`). Its rollout is the `testers` segment, which matches on `userId` and
- * `isModerator` only. `isFlipt` answers false when the client is not initialised or the
- * evaluation fails, so the check fails closed.
+ * `isModerator` only. The client's own fail-closed behaviour (false before init, on an init failure
+ * and on an evaluation error) is tested in packages/civitai-flipt (client.test.ts).
  */
 
 const isFlipt = vi.hoisted(() => vi.fn());
-vi.mock('~/server/flipt/client', () => ({ isFlipt }));
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  isFlipt,
+}));
 
 const { checkPreviewAccess } = await import('../preview-access');
 const user = (id: number, isModerator = false) => ({ id, isModerator } as SessionUser);
@@ -31,7 +35,7 @@ describe('checkPreviewAccess', () => {
     });
   });
 
-  it("denies when Flipt does not enable the user, or cannot answer (isFlipt's false)", async () => {
+  it('denies a non-moderator when isFlipt answers false', async () => {
     isFlipt.mockResolvedValue(false);
     expect(await checkPreviewAccess(user(8))).toBe(false);
   });

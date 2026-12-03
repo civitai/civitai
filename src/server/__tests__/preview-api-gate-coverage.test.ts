@@ -264,6 +264,15 @@ describe('preview API gate coverage', () => {
          export default function route(req, res) { return endpoint(req, res); }`
       )
     ).toBe('refusing');
+    // A service token checked first, the refusal on the session path only.
+    expect(
+      classifyRoute(
+        'g.ts',
+        `export default async function handler(req, res) {
+           if (!tokenOk(req)) { if (await refusePreviewApiRequest(req, res)) return; }
+         }`
+      )
+    ).toBe('refusing');
   });
 
   it('every API route is gated or recorded with a reason (fails when the ungated set grows or shrinks)', () => {

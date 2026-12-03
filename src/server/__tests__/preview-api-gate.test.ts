@@ -56,6 +56,7 @@ const { sessionClient } = await import('~/server/auth/session-client');
 const { PublicEndpoint, MixedAuthEndpoint } = await import('~/server/utils/endpoint-helpers');
 const { default: meRoute } = await import('~/pages/api/v1/me');
 const { default: pageDataImageRoute } = await import('~/pages/api/page-data/images/[imageId]');
+const { default: model3dSeedRoute } = await import('~/pages/api/testing/model3d-seed');
 const trpcRoute = (await import('~/pages/api/trpc/[trpc]')).default as NextApiHandler;
 
 const getSessionUserById = vi.spyOn(sessionClient, 'getSessionUserById');
@@ -166,7 +167,12 @@ async function callTrpc(cred: Credential) {
 }
 
 /** A pages API route called with a plain request/response pair. */
-async function callRoute(handler: unknown, url: string, cred: Credential) {
+async function callRoute(
+  handler: unknown,
+  url: string,
+  cred: Credential,
+  { method = 'GET', query = {} }: { method?: string; query?: Record<string, string> } = {}
+) {
   const { headers, cookies } = await credentialHeaders(cred);
   const result = { status: 200, body: undefined as unknown };
   const res = {
@@ -193,7 +199,7 @@ async function callRoute(handler: unknown, url: string, cred: Credential) {
     once: () => res,
     on: () => res,
   };
-  const req = { method: 'GET', headers, query: {}, url, cookies };
+  const req = { method, headers, query, url, cookies, body: undefined };
   await (handler as (req: never, res: never) => Promise<void>)(req as never, res as never);
   return result;
 }
@@ -263,6 +269,24 @@ describe('on a dev-database preview', () => {
         status: 403,
         body: REFUSED,
       });
+    });
+  });
+
+  describe('a route taking a service token or a moderator session (testing/model3d-seed)', () => {
+    const post = (cred: Credential, query: Record<string, string> = {}) =>
+      callRoute(model3dSeedRoute, '/api/testing/model3d-seed', cred, { method: 'POST', query });
+
+    it('lets the service token through: it carries no user, so the gate does not apply', async () => {
+      // Past authentication: the empty body fails the route's own validation.
+      expect(await post(null, { token: 'test-webhook-token' })).toMatchObject({
+        status: 400,
+        body: { error: 'Invalid body' },
+      });
+    });
+
+    it('refuses the session path: signed out, or a wrong token', async () => {
+      expect(await post(null)).toEqual({ status: 403, body: REFUSED });
+      expect(await post(null, { token: 'not-the-token' })).toEqual({ status: 403, body: REFUSED });
     });
   });
 

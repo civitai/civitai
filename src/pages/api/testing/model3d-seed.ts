@@ -43,7 +43,7 @@ import { createImage } from '~/server/services/image.service';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import { publishModel3D, upsertModel3DFromWorkflow } from '~/server/services/model3d.service';
 import { normalizeModel3DFormat } from '~/shared/orchestrator/model3d-output';
-import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
+import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
 
 const fileSchema = z.object({
   format: z.string().min(1).max(16).transform(normalizeModel3DFormat),
@@ -88,7 +88,7 @@ const bodySchema = z
 
 type SeedBody = z.infer<typeof bodySchema>;
 
-async function handler(req: NextApiRequest, res: NextApiResponse) {
+export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     return res.status(405).json({ error: 'POST only' });
@@ -99,6 +99,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   let sessionUserId: number | null = null;
 
   if (!tokenOk) {
+    // The preview gate applies to the session path only: a service token carries no user.
+    if (await refusePreviewApiRequest(req, res)) return;
     const session = await getApiAuthSession({ req, res }, { whenBanned: 'refuse' });
     if (session === false) return;
     if (!session?.user?.isModerator) {
@@ -226,5 +228,3 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     viewUrl: `/3d-models/${id}`,
   });
 }
-
-export default withPreviewApiGate(handler);
