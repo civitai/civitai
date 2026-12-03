@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Kysely } from 'kysely';
 import { sql } from 'kysely';
+import { TRPCError } from '@trpc/server';
 import superjson from 'superjson';
 import * as z from 'zod';
 import type { DB } from '@civitai/db-schema/kysely';
@@ -773,9 +774,16 @@ export async function latestAttempt(db: Kysely<DB>, runId: string) {
   return rows[0] ?? null;
 }
 
-async function fetchWorkflow(workflowId: string): Promise<Workflow | null> {
-  const { readWorkflowOrNull } = await import('~/server/services/blocks/runner-reconcile.service');
-  return readWorkflowOrNull(workflowId);
+/** Reads a workflow from the orchestrator: null when it no longer exists, throws on any other error. */
+export async function readWorkflowOrNull(workflowId: string): Promise<Workflow | null> {
+  const { getWorkflow } = await import('~/server/services/orchestrator/workflows');
+  const { internalOrchestratorClient } = await import('~/server/services/orchestrator/client');
+  try {
+    return await getWorkflow({ client: internalOrchestratorClient, path: { workflowId } });
+  } catch (error) {
+    if (error instanceof TRPCError && error.code === 'NOT_FOUND') return null;
+    throw error;
+  }
 }
 
 const WORKFLOW_UNREAD: unique symbol = Symbol('workflow unread');
@@ -798,7 +806,7 @@ export async function mirrorFinalFromLedger(
 ) {
   let workflow: Workflow | null = null;
   if (workflowId) {
-    const read = await (deps.fetchWorkflow ?? fetchWorkflow)(workflowId).catch(
+    const read = await (deps.fetchWorkflow ?? readWorkflowOrNull)(workflowId).catch(
       (error): typeof WORKFLOW_UNREAD => {
         logToAxiom({
           name: 'recipe-runner-loop',

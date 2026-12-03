@@ -1,5 +1,4 @@
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
-import { TRPCError } from '@trpc/server';
 import type { CustomComfyStep, Workflow } from '@civitai/orchestration-client';
 import type { Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
@@ -21,7 +20,7 @@ import {
   TERMINAL_SNAPSHOT_STATUSES,
 } from '~/server/services/blocks/workflow.service';
 import { isWorkflowOwnedBy } from '~/server/services/orchestrator/assert-workflow-owner';
-import { cancelWorkflow, getWorkflow } from '~/server/services/orchestrator/workflows';
+import { cancelWorkflow } from '~/server/services/orchestrator/workflows';
 
 // The recipe runner's ledger jobs. Runner tokens cannot poll, and a runner submit writes no settle
 // record, so these are the only paths that settle or release a runner attempt.
@@ -52,18 +51,13 @@ export interface RunnerReconcileDeps {
   mirrorFinal?(attemptId: string, state: RunnerAttemptState, workflow: Workflow): Promise<void>;
 }
 
-/** Reads a workflow from the orchestrator; null when it no longer exists, throws on any other error. */
-export async function readWorkflowOrNull(workflowId: string): Promise<Workflow | null> {
-  try {
-    return await getWorkflow({ client: internalOrchestratorClient, path: { workflowId } });
-  } catch (error) {
-    if (error instanceof TRPCError && error.code === 'NOT_FOUND') return null;
-    throw error;
-  }
-}
-
 const liveDeps: RunnerReconcileDeps = {
-  getWorkflow: readWorkflowOrNull,
+  getWorkflow: async (workflowId) => {
+    const { readWorkflowOrNull } = await import(
+      '~/server/services/blocks/recipe-runner-loop.service'
+    );
+    return readWorkflowOrNull(workflowId);
+  },
   cancelWorkflow: async (workflowId) =>
     cancelWorkflow({ workflowId, client: internalOrchestratorClient, throwOnError: true }),
   markWorkflowStatus: async (workflowId, status) => {
