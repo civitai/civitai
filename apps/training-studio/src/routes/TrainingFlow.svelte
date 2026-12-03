@@ -2,7 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import { IconCheck, IconArrowLeft, IconHistory } from '@tabler/icons-svelte';
   import { backend, hostConfig, navigate } from '$lib/host';
-  import { higherNsfwRating, isMatureNsfwLevel, ratingBreakdown } from '$lib/nsfw-rating';
+  import { higherNsfwRating, ratingBreakdown } from '$lib/nsfw-rating';
   import { submitNotice } from '$lib/submit-notice.svelte';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import SelectStep from './SelectStep.svelte';
@@ -52,7 +52,8 @@
   import { isPairDataset, type ReuseItem } from '$lib/reuse';
   import { isPairReady, pairImgs, pairItems, seedEditPrompts, type EditPair } from './editPairs';
   import { JUNK_TAGS } from '$lib/autolabel-exclude';
-  import type { TrainingRunPayload } from '$lib/backend';
+  import type { SubmittedBatch, TrainingRunPayload } from '$lib/backend';
+  import { MatureRepriceError } from '$lib/mature-charge';
   import { newSubmitKey } from '$lib/submit-key';
   import { watchReadiness, type ReadinessView } from './uploadReadiness';
   import {
@@ -279,9 +280,7 @@
   });
   const matureCount = $derived(
     trainsPairs
-      ? readyPairs.filter((p) =>
-          isMatureNsfwLevel(higherNsfwRating(p.before.nsfwLevel, p.after?.nsfwLevel))
-        ).length
+      ? readyPairs.filter((p) => pairImgs(p).some(isImgMature)).length
       : images.filter(isImgMature).length
   );
 
@@ -535,7 +534,25 @@
       ...run,
       submitKey: `${submitKey}${i.toString(16).padStart(4, '0')}`,
     }));
-    const { workflowIds: ids, failure } = await backend().submitTraining(keyed);
+    let batch: SubmittedBatch;
+    try {
+      batch = await backend().submitTraining(keyed);
+    } catch (e) {
+      // The server counted mature images Review didn't: mark them so the dataset's tiles count them too.
+      if (e instanceof MatureRepriceError) {
+        applyRatingAnswer(trainsPairs ? pairs.flatMap(pairImgs) : images, {
+          matureCount: null,
+          ...e.ratings,
+        });
+        if (Object.keys(e.ratings.verdicts).length > 0) {
+          ratingV2 = true;
+          if (dataFilter.startsWith('rating:')) dataFilter = 'all';
+        }
+        if (ratedMature?.key === datasetKey) ratedMature = { key: datasetKey, count: e.matureCount };
+      }
+      throw e;
+    }
+    const { workflowIds: ids, failure } = batch;
     submitKey = newSubmitKey();
     // Any run that landed ends the draft: resuming it would resubmit (and charge) that run again.
     if (ids.length > 0 && draftStore) {
