@@ -12,7 +12,6 @@ import {
 import type { SiteSearchBackend } from '~/server/prom/site-search.metrics';
 import { searchBackendOutcome } from '~/server/prom/site-search.metrics';
 import type { SearchKeyPair } from '~/server/meilisearch/search-key-pair';
-import { isInvalidApiKey } from '~/server/meilisearch/search-key-pair';
 
 export const INTERNAL_PROBE_TIMEOUT_MS = 1_000;
 export const INTERNAL_PROBE_INTERVAL_MS = 10_000;
@@ -196,11 +195,11 @@ export function withSearchKeyPair(httpClient: SearchHttpClient, keys: SearchKeyP
       if (retry === undefined) throw error;
       try {
         const answer = await send(url, init, retry);
-        keys.resent(retry, false);
+        keys.resent(retry, 200, undefined);
         return answer;
       } catch (retryError) {
         const again = refusal(retryError);
-        if (again) keys.resent(retry, isInvalidApiKey(again.status, again.code));
+        keys.resent(retry, again?.status, again?.code);
         throw retryError;
       }
     }

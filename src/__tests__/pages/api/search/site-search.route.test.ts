@@ -337,6 +337,23 @@ describe('search keys mid-rotation (SEARCH_TOKEN_API_KEY_NEXT)', () => {
     expect(sentKeys()).toEqual(['route-only']);
   });
 
+  it('a resend answered with a 5xx does not switch the pair', async () => {
+    setEnv({ SEARCH_TOKEN_API_KEY: 'route-old-5xx', SEARCH_TOKEN_API_KEY_NEXT: 'route-new-5xx' });
+    fetchMock.mockImplementation(async (_url: string, init: { headers: Record<string, string> }) =>
+      init.headers.Authorization === 'Bearer route-new-5xx'
+        ? new Response(JSON.stringify({ code: 'internal' }), { status: 500 })
+        : new Response(JSON.stringify({ code: 'invalid_api_key' }), { status: 403 })
+    );
+    expect((await post(['multi-search'], query)).status).toBe(503);
+    expect((await post(['multi-search'], query)).status).toBe(503);
+    expect(sentKeys()).toEqual([
+      'route-old-5xx',
+      'route-new-5xx',
+      'route-old-5xx',
+      'route-new-5xx',
+    ]);
+  });
+
   it('a backend that refuses both keys leaves the pair on the current key', async () => {
     setEnv({ SEARCH_TOKEN_API_KEY: 'route-old-both', SEARCH_TOKEN_API_KEY_NEXT: 'route-new-both' });
     backendKnows([]);

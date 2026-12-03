@@ -46,6 +46,10 @@ func TestResentSwitches(t *testing.T) {
 	if p.Key() != "old" {
 		t.Fatalf("both keys refused: the pair must stay on current, got %q", p.Key())
 	}
+	p.Resent("new", 500, []byte(`{"code":"internal"}`))
+	if p.Key() != "old" {
+		t.Fatalf("a 5xx on the resend says nothing about the key: the pair must stay on current, got %q", p.Key())
+	}
 	p.Resent("new", 200, []byte(`{"hits":[]}`))
 	if p.Key() != "new" || p.Active() != "next" {
 		t.Fatalf("accepted next key: want next, got %q (%s)", p.Key(), p.Active())

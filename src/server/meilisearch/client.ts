@@ -17,18 +17,20 @@ import {
 
 const log = createLogger('search', 'green');
 
-const shouldConnectToSearch = !env.IS_BUILD && !!env.SEARCH_HOST && !!env.SEARCH_API_KEY;
-export const searchClient = shouldConnectToSearch
-  ? new MeiliSearch(
-      searchClientConfig({
-        host: env.SEARCH_HOST as string,
-        internalHost: env.SEARCH_CLIENT_INTERNAL_HOST,
-        apiKey: env.SEARCH_API_KEY,
-        keys: searchApiKeys(),
-        timeoutsDisabled: fetchTimeoutsDisabled,
-      })
-    )
-  : null;
+/** The server's search client from the environment: `null` while building or unconfigured. */
+export function createSearchClient() {
+  if (env.IS_BUILD || !env.SEARCH_HOST || !env.SEARCH_API_KEY) return null;
+  return new MeiliSearch(
+    searchClientConfig({
+      host: env.SEARCH_HOST,
+      internalHost: env.SEARCH_CLIENT_INTERNAL_HOST,
+      apiKey: env.SEARCH_API_KEY,
+      keys: searchApiKeys(),
+      timeoutsDisabled: fetchTimeoutsDisabled,
+    })
+  );
+}
+export const searchClient = createSearchClient();
 
 export function buildSearchActor({
   userId,

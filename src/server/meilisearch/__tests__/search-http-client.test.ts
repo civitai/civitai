@@ -460,6 +460,26 @@ describe('searchClient while the search keys are rotated (SEARCH_API_KEY_NEXT)',
       expect(keys.activeSlot).toBe('current');
     });
 
+    it.each([
+      [
+        'a 5xx',
+        () => json({ message: 'internal', code: 'internal', type: 'internal', link: '' }, 500),
+      ],
+      ['no response', () => Promise.reject(refused())],
+    ])('a resend answered with %s does not switch the pair', async (_label, answer) => {
+      const keys = new SearchKeyPair('test', OLD, NEW);
+      serve(async (_url, init) =>
+        new Headers(init.headers).get('Authorization') === `Bearer ${NEW}`
+          ? answer()
+          : json({ message: 'refused', code: 'invalid_api_key', type: 'auth', link: '' }, 403)
+      );
+      await expect(
+        rotatingClient(keys, internalHost).index('models').search('cat')
+      ).rejects.toThrow();
+      expect(sentKeys().slice(0, 2)).toEqual([OLD, NEW]);
+      expect(keys.activeSlot).toBe('current');
+    });
+
     it('a backend that refuses both keys leaves the pair on the current key', async () => {
       const keys = new SearchKeyPair('test', OLD, NEW);
       backendKnows([]);

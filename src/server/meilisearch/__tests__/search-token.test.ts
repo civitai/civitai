@@ -226,12 +226,16 @@ describe('mintSearchToken while the search keys are rotated', () => {
     );
   };
 
-  /** The backend: accepts `accepted` keys, refuses any other as unknown. Records each key probed. */
-  function stubBackend(accepted: string[]) {
+  /**
+   * The backend: accepts `accepted` keys (read at each call), refuses any other as unknown, and
+   * answers only once `gate` settles. Records each key probed.
+   */
+  function stubBackend(accepted: string[], gate?: Promise<void>) {
     const probed: string[] = [];
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       const key = new Headers(init?.headers).get('Authorization')?.replace('Bearer ', '') ?? '';
       probed.push(key);
+      await gate;
       expect(url).toBe(`${HOST}/indexes/${BROWSER_SEARCH_INDEXES[0]}/search`);
       expect(JSON.parse(String(init?.body))).toEqual({ limit: 0 });
       return accepted.includes(key)
@@ -292,6 +296,65 @@ describe('mintSearchToken while the search keys are rotated', () => {
     const minted = await mintSearchToken({ id: 42 });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(signedWith(minted!.token, 'mint-only-4')).toBe(true);
+  });
+
+  it('mints that arrive during a check wait for it and share its one probe', async () => {
+    keysEnv('mint-old-5', 'mint-new-5');
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const { probed } = stubBackend(['mint-new-5'], gate);
+
+    const first = mintSearchToken({ id: 42 });
+    const second = mintSearchToken({ id: 7 });
+    await vi.waitFor(() => expect(probed).toEqual(['mint-old-5']));
+    open();
+    const minted = await Promise.all([first, second]);
+
+    expect(probed).toEqual(['mint-old-5', 'mint-new-5']);
+    for (const m of minted) expect(signedWith(m!.token, 'mint-new-5')).toBe(true);
+  });
+
+  describe('after a flip, within the check interval', () => {
+    afterEach(() => vi.useRealTimers());
+
+    it('re-checks after 5 s, and after 1 s when the browser asks for a re-check', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const start = Date.now();
+      keysEnv('mint-old-6', 'mint-new-6');
+      const accepted = ['mint-old-6', 'mint-new-6'];
+      const { probed } = stubBackend(accepted);
+
+      await mintSearchToken({ id: 42 });
+      expect(probed).toEqual(['mint-old-6']);
+
+      // The master is rotated: only the next key works now.
+      accepted.splice(0, 1);
+      vi.setSystemTime(start + 999);
+      const early = await mintSearchToken({ id: 42 }, Date.now(), { recheck: true });
+      expect(probed).toHaveLength(1);
+      expect(signedWith(early!.token, 'mint-old-6')).toBe(true);
+
+      vi.setSystemTime(start + 1_000);
+      const rechecked = await mintSearchToken({ id: 42 }, Date.now(), { recheck: true });
+      expect(probed).toEqual(['mint-old-6', 'mint-old-6', 'mint-new-6']);
+      expect(signedWith(rechecked!.token, 'mint-new-6')).toBe(true);
+    });
+
+    it('re-checks on its own after 5 s', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const start = Date.now();
+      keysEnv('mint-old-7', 'mint-new-7');
+      const accepted = ['mint-old-7', 'mint-new-7'];
+      const { probed } = stubBackend(accepted);
+      await mintSearchToken({ id: 42 });
+
+      accepted.splice(0, 1);
+      vi.setSystemTime(start + 4_999);
+      expect(signedWith((await mintSearchToken({ id: 42 }))!.token, 'mint-old-7')).toBe(true);
+      vi.setSystemTime(start + 5_000);
+      expect(signedWith((await mintSearchToken({ id: 42 }))!.token, 'mint-new-7')).toBe(true);
+      expect(probed).toEqual(['mint-old-7', 'mint-old-7', 'mint-new-7']);
+    });
   });
 });
 

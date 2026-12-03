@@ -23,8 +23,17 @@ export function isInvalidApiKey(status: number, code: unknown) {
   return (status === 401 || status === 403) && code === INVALID_API_KEY_CODE;
 }
 
-/** The longest a process goes between checks of a pair's active key (`verify`). */
-export const SEARCH_KEY_VERIFY_INTERVAL_MS = 30_000;
+/** Whether a resend's answer says the backend knows the key it carried. */
+function keyAccepted(status: number | undefined, code: unknown) {
+  return status !== undefined && status < 500 && !isInvalidApiKey(status, code);
+}
+
+/**
+ * The longest a process goes between checks of a pair's active key (`verify`), and the shortest
+ * between two forced ones (`verify(…, { force: true })`).
+ */
+export const SEARCH_KEY_VERIFY_INTERVAL_MS = 5_000;
+export const SEARCH_KEY_FORCED_VERIFY_INTERVAL_MS = 1_000;
 
 /** A probe's answer for one key: accepted, refused as unknown, or anything else (no verdict). */
 export type SearchKeyProbeResult = 'ok' | 'invalid' | 'error';
@@ -84,27 +93,33 @@ export class SearchKeyPair {
   }
 
   /**
-   * The answer to a request resent with `key` (from `retryKey`). Unless the backend refused that key
-   * as unknown too, it is the one the backend knows, and the pair switches to it. Both refused
-   * means the refusal was not about which key (a key that lacks the permission is refused with the
-   * same code), so the pair stays as it is.
+   * The answer to a request resent with `key` (from `retryKey`): its `status` and error `code`, or
+   * no status when no response came. A 2xx, or a 4xx other than `invalid_api_key`, says the backend
+   * knows the key, and the pair switches to it. A 5xx or no response says nothing about the key. Both
+   * refused means the refusal was not about which key (a key that lacks the permission is refused
+   * with the same code), so the pair stays as it is.
    */
-  resent(key: string, refusedAsUnknown: boolean) {
-    if (refusedAsUnknown) return;
+  resent(key: string, status: number | undefined, code: unknown) {
+    if (!keyAccepted(status, code)) return;
     if (key === this.next) this.switchTo('next', 'request');
     else if (key === this.current) this.switchTo('current', 'request');
   }
 
   /**
-   * Checks the active key with `probe`, at most once per SEARCH_KEY_VERIFY_INTERVAL_MS, so a key
-   * the backend no longer knows is noticed before it signs anything. Refused as unknown, the other
-   * key is probed and the pair switches to it if it is accepted. Both refused, the pair stays as it
-   * is and says so once. Callers that arrive while a check runs wait for it.
+   * Checks the active key with `probe`, at most once per SEARCH_KEY_VERIFY_INTERVAL_MS (with
+   * `force`, SEARCH_KEY_FORCED_VERIFY_INTERVAL_MS), so a key the backend no longer knows is noticed
+   * before it signs anything. Refused as unknown, the other key is probed and the pair switches to
+   * it if it is accepted. Both refused, the pair stays as it is and says so once. Callers that
+   * arrive while a check runs wait for it.
    */
-  verify(probe: (key: string) => Promise<SearchKeyProbeResult>, now = Date.now()): Promise<void> {
+  verify(
+    probe: (key: string) => Promise<SearchKeyProbeResult>,
+    { now = Date.now(), force = false }: { now?: number; force?: boolean } = {}
+  ): Promise<void> {
     if (!this.rotating) return Promise.resolve();
     if (this.verifying) return this.verifying;
-    if (now - this.verifiedAt < SEARCH_KEY_VERIFY_INTERVAL_MS) return Promise.resolve();
+    const interval = force ? SEARCH_KEY_FORCED_VERIFY_INTERVAL_MS : SEARCH_KEY_VERIFY_INTERVAL_MS;
+    if (now - this.verifiedAt < interval) return Promise.resolve();
     this.verifiedAt = now;
     this.verifying = this.runVerify(probe).finally(() => {
       this.verifying = undefined;
@@ -124,7 +139,7 @@ export class SearchKeyPair {
     const second = await run(other);
     if (second === 'ok') {
       this.bothRefusedLogged = false;
-      if (this.slot === active) this.switchTo(other, 'probe');
+      this.switchTo(other, 'probe');
     } else if (second === 'invalid' && !this.bothRefusedLogged) {
       this.bothRefusedLogged = true;
       logToAxiom({

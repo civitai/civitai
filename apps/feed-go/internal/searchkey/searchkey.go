@@ -86,12 +86,13 @@ func (p *Pair) RetryKey(used string, status int, body []byte) (string, bool) {
 	return "", false
 }
 
-// Resent is the answer (status, body) to a request resent with key (from RetryKey). Unless the
-// backend refused that key as unknown too, it is the one the backend knows, and the pair switches to
-// it. Both refused means the refusal was not about which key (a key that lacks the permission is
-// refused with the same code), so the pair stays as it is.
+// Resent is the answer (status, body) to a request resent with key (from RetryKey); a resend that
+// got no response is not reported. A 2xx, or a 4xx other than `invalid_api_key`, says the backend
+// knows the key, and the pair switches to it. A 5xx says nothing about the key. Both refused means
+// the refusal was not about which key (a key that lacks the permission is refused with the same
+// code), so the pair stays as it is.
 func (p *Pair) Resent(key string, status int, body []byte) {
-	if !p.Rotating() || IsInvalidAPIKey(status, body) {
+	if !p.Rotating() || status >= http.StatusInternalServerError || IsInvalidAPIKey(status, body) {
 		return
 	}
 	switch key {

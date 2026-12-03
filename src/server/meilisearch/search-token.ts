@@ -112,17 +112,19 @@ export async function probeSearchTokenKey(key: string): Promise<SearchKeyProbeRe
 /**
  * `null` when no signing key is configured: the browser then searches through `/api/search`.
  * While the keys are rotated (SEARCH_TOKEN_API_KEY_NEXT), the token is signed with the key the
- * backend accepts, checked at most every 30 s before signing (`SearchKeyPair.verify`).
+ * backend accepts, checked at most every 5 s before signing (`SearchKeyPair.verify`). `recheck`
+ * (the browser asking again after the backend refused its token) shortens that to 1 s.
  */
 export async function mintSearchToken(
   viewer?: SearchTokenViewer,
-  now = Date.now()
+  now = Date.now(),
+  { recheck = false }: { recheck?: boolean } = {}
 ): Promise<{ token: string; expiresAt: number } | null> {
   const keys = searchTokenKeys();
   const apiKeyUid = env.SEARCH_TOKEN_API_KEY_UID;
   if (!keys.current || !apiKeyUid || !env.NEXT_PUBLIC_SEARCH_HOST) return null;
 
-  await keys.verify(probeSearchTokenKey);
+  await keys.verify(probeSearchTokenKey, { force: recheck });
   const apiKey = keys.key as string;
   const expiresAt = now + SEARCH_TOKEN_TTL_MS;
   const client = new MeiliSearch({ host: env.NEXT_PUBLIC_SEARCH_HOST, apiKey });

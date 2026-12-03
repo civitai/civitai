@@ -11,7 +11,7 @@ import {
   USERS_SEARCH_INDEX,
 } from '~/server/common/constants';
 import { logToAxiom } from '~/server/logging/client';
-import { isInvalidApiKey, siteSearchKeys } from '~/server/meilisearch/search-key-pair';
+import { siteSearchKeys } from '~/server/meilisearch/search-key-pair';
 import { fetchTimeoutsDisabled } from '~/server/utils/fetch-timeout';
 import type { SiteSearchBackend } from '~/server/prom/site-search.metrics';
 import { searchBackendOutcome, siteSearchBackendCalls } from '~/server/prom/site-search.metrics';
@@ -580,10 +580,9 @@ async function postToSearch(
     const retry = keys.retryKey(apiKey, res.status, await refusalCode(res));
     if (retry !== undefined) {
       res = await send(retry);
-      const refusedAgain =
-        (res.status === 401 || res.status === 403) &&
-        isInvalidApiKey(res.status, await refusalCode(res));
-      keys.resent(retry, refusedAgain);
+      // Only a refusal's code matters, so a 2xx body is not parsed twice.
+      const code = res.status === 401 || res.status === 403 ? await refusalCode(res) : undefined;
+      keys.resent(retry, res.status, code);
     }
   }
 
