@@ -1057,14 +1057,15 @@ export async function createCosmetic(data: Prisma.CosmeticUncheckedCreateInput) 
 /** All a catalog edit may change on a creator's shop cosmetic. */
 const CREATOR_SHOP_COSMETIC_CATALOG_FIELDS = ['availableStart', 'availableEnd'];
 
+/** True for a creator's cosmetic that has a shop item; `c` is the "Cosmetic" row. */
+export const isCreatorShopCosmeticSql = Prisma.sql`(c."createdById" IS NOT NULL
+  AND EXISTS (SELECT 1 FROM "CosmeticShopItem" s WHERE s."cosmeticId" = c.id))`;
+
 /**
  * A creator's cosmetic with a shop item, in any status, changes through `updateCreatorShopItem`, which
  * writes the item's history. The catalog routes (the cosmetic editor, the REST `cosmetic.update` and
  * `upsertCosmetic`) may change only its availability window.
  */
-/** True for a creator's cosmetic that has a shop item; `c` is the "Cosmetic" row. */
-export const isCreatorShopCosmeticSql = Prisma.sql`(c."createdById" IS NOT NULL
-  AND EXISTS (SELECT 1 FROM "CosmeticShopItem" s WHERE s."cosmeticId" = c.id))`;
 
 export async function assertCatalogMayEdit(
   id: number,
@@ -1145,7 +1146,8 @@ export async function updateCosmetic(
     return tx.cosmetic.update({ where: { id }, data: columns });
   });
   await cosmeticCache.refresh([id]);
-  if (isEventCosmeticData(cosmetic.data)) await refreshEventDecorationWearers(id);
+  if (isWornOnContent(cosmetic.type, cosmetic.data))
+    await refreshCosmeticWearers(id, cosmetic.data);
 
   const url = getCosmeticArtworkUrl(cosmetic.data);
   if (touchesData && url && url !== getCosmeticArtworkUrl(existing?.data)) {
@@ -1193,29 +1195,39 @@ export async function updateEventHatFit({ id, fit }: UpdateEventHatFitInput) {
   // First: the event decoration caches copy the hat's data out of this one. The frame caches
   // (cosmeticEntityCaches) never hold an event hat, so they need nothing.
   await cosmeticCache.refresh([id]);
-  await refreshEventDecorationWearers(id);
+  await refreshCosmeticWearers(id, updated.data);
   return { id, data: updated.data };
 }
 
 /**
- * The event decoration caches copy a cosmetic's name and data onto each entity wearing it, for a
- * day; after an event cosmetic changes, every wearer is refreshed so none keeps the old copy.
+ * The frame and event decoration caches copy a cosmetic's name and data onto each entity wearing it,
+ * for a day; after such a cosmetic changes, every wearer is refreshed so none keeps the old copy.
  */
-export async function refreshEventDecorationWearers(id: number) {
+export async function refreshCosmeticWearers(id: number, data: unknown) {
   const worn = await dbWrite.userCosmetic.findMany({
     where: { cosmeticId: id, equippedToId: { not: null } },
     select: { equippedToId: true, equippedToType: true },
   });
-  await refreshEventDecorations(
-    worn.flatMap(({ equippedToId, equippedToType }) =>
-      equippedToId !== null && equippedToType !== null
-        ? [{ entityType: equippedToType, entityId: equippedToId }]
-        : []
-    )
+  const entities = worn.flatMap(({ equippedToId, equippedToType }) =>
+    equippedToId !== null && equippedToType !== null
+      ? [{ entityType: equippedToType, entityId: equippedToId }]
+      : []
   );
+  // The frame cache skips event cosmetics and the event cache holds only them.
+  if (isEventCosmeticData(data)) return refreshEventDecorations(entities);
+  const byType = new Map<CosmeticEntity, number[]>();
+  for (const { entityType, entityId } of entities)
+    byType.set(entityType, [...(byType.get(entityType) ?? []), entityId]);
+  for (const [entityType, ids] of byType)
+    for (let i = 0; i < ids.length; i += 1000)
+      await cosmeticEntityCaches[entityType].refresh(ids.slice(i, i + 1000));
 }
 
-export const isEventCosmeticData = (data: unknown) => typeof asObject(data).event === 'string';
+const isEventCosmeticData = (data: unknown) => typeof asObject(data).event === 'string';
+
+/** A frame or an event cosmetic: the kinds copied onto the content wearing them. */
+export const isWornOnContent = (type: CosmeticType | string, data: unknown) =>
+  type === CosmeticType.ContentDecoration || isEventCosmeticData(data);
 
 export async function deleteCosmetic({ id }: { id: number }) {
   await dbWrite.cosmetic.delete({ where: { id } });

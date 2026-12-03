@@ -12,9 +12,9 @@ import {
   asObject,
   assertCatalogMayEdit,
   isCreatorShopCosmeticSql,
-  isEventCosmeticData,
   mergedCosmeticDataSql,
-  refreshEventDecorationWearers,
+  isWornOnContent,
+  refreshCosmeticWearers,
   validateStickerCosmetic,
 } from '~/server/services/cosmetic.service';
 import { assertCosmeticArtworkUpload } from '~/server/services/creator-shop.service';
@@ -126,7 +126,7 @@ export async function patchCosmetic(
   if (!updated) throw throwBadRequestError(`Cosmetic ${id} cannot take this edit`);
 
   await cosmeticCache.refresh([id]);
-  if (isEventCosmeticData(updated.data)) await refreshEventDecorationWearers(id);
+  if (isWornOnContent(type, updated.data)) await refreshCosmeticWearers(id, updated.data);
   const url = getCosmeticArtworkUrl(updated.data);
   if (url && url !== oldUrl) queueHash({ id, url });
 

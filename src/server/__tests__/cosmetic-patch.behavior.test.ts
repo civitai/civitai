@@ -150,6 +150,26 @@ describe('merging an edit into stored data', () => {
     expect(caches.eventDecorationEntityCaches.Model.refresh).toHaveBeenCalledExactlyOnceWith([21]);
   });
 
+  it("a frame's new look refreshes the frame copies on every entity wearing it", async () => {
+    await seed({
+      id: 6,
+      type: 'ContentDecoration',
+      data: { cssFrame: 'linear-gradient(#ff0000, #0000ff)' },
+    });
+    db.userCosmetic.findMany.mockResolvedValue([
+      { equippedToId: 31, equippedToType: 'Image' },
+      { equippedToId: 41, equippedToType: 'Article' },
+    ] as never);
+    await save({
+      id: 6,
+      type: 'ContentDecoration',
+      data: { set: { cssFrame: 'linear-gradient(#00ff00, #0000ff)' } },
+    });
+    expect(caches.cosmeticEntityCaches.Image.refresh).toHaveBeenCalledExactlyOnceWith([31]);
+    expect(caches.cosmeticEntityCaches.Article.refresh).toHaveBeenCalledExactlyOnceWith([41]);
+    expect(caches.eventDecorationEntityCaches.Image.refresh).not.toHaveBeenCalled();
+  });
+
   it('a cosmetic outside an event refreshes no wearer copies', async () => {
     await seed({ id: 1, type: 'Badge', data: BADGE });
     await save({ id: 1, type: 'Badge', name: 'Renamed' });
