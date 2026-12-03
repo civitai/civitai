@@ -1120,7 +1120,7 @@ describe('moss-image.handler', () => {
     expect(firstInput(steps)).toMatchObject({
       ecosystem: 'mossImage',
       model: 'base',
-      steps: 25,
+      steps: 40,
       cfgScale: 3,
     });
     expect(firstInput(steps)).not.toHaveProperty('diffusionModel');
