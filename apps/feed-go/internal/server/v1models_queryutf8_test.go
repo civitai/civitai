@@ -10,11 +10,11 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
 )
 
-// FEED_GO_V1_MODELS_SERVE_QUERY_UTF8 reaches every reader of the list query, not only the port: with
-// it on, an `etag` whose escaped bytes are not UTF-8 is read as MixedAuthEndpoint reads it (U+FFFD, a
-// non-empty etag: `v1-models-etag`), and a `favorites` key spelled with such bytes after it is no own
-// list. Off (the encoding switch alone), the etag reader cannot read the query (no etag), so the request
-// goes on to the compute, which hands it back as before. Red before the change: the reader never read it.
+// FEED_GO_V1_MODELS_SERVE_QUERY_UTF8 reaches the server's own readers of the list query, not only the
+// port (v1ListDecoding): with it on, an `etag` whose escaped bytes are not UTF-8 is read as
+// MixedAuthEndpoint reads it (U+FFFD, a non-empty etag: `v1-models-etag`). Off (the encoding switch alone), the etag reader cannot read the query (no etag), so the request
+// goes on to the compute, which hands it back as before. A wiring guard: it landed with the switch,
+// and passes with the decoder stubbed too (it pins that the readers see the switch, not the decoding).
 func TestV1ModelsQueryUTF8Readers(t *testing.T) {
 	for _, on := range []bool{true, false} {
 		reg := prometheus.NewRegistry()

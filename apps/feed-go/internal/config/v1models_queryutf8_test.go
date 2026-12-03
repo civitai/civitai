@@ -4,7 +4,7 @@ import "testing"
 
 // FEED_GO_V1_MODELS_SERVE_QUERY_UTF8 is off unless set to a true value, turns on no other switch, and
 // is refused without FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING (it reads only that switch's lenient
-// decoding). Red before the change: it was not read.
+// decoding). A wiring guard: it landed with the switch, so it was never run against code without it.
 func TestLoadV1ModelsServeQueryUTF8(t *testing.T) {
 	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
 		t.Setenv("FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING", "")
