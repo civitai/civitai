@@ -406,6 +406,18 @@ func ListKeyNone(req *http.Request) bool {
 	return fallback.Reason(err) == "v1-models-key-none"
 }
 
+// ListHeaderBearer reports whether readRequestBearerToken reads the list request's token from its
+// Authorization header: one header line, not empty, whose second space-separated part
+// (`header.split(' ')[1]`, whatever the scheme) is not empty. resolveSession then takes the session from
+// getSessionFromBearerToken alone and never reads the cookies, so a session cookie beside such a header
+// changes nothing Node answers. Every other shape is false: no header, or an empty one (the `?token=`
+// is read then, and a webhook token there is no bearer, so the cookies are read), a header with no
+// token part (the cookies are read), and several lines (not decided here: listBearer's
+// `bearer-multiple-headers`).
+func ListHeaderBearer(_ *http.Request) bool {
+	return false
+}
+
 // listBearer is readRequestBearerToken for the list: the Authorization header when it is set and not
 // empty (its second space-separated part, `header.split(' ')[1]`, whatever the scheme; a header with
 // no second part, or an empty one, gives no token and the query is NOT read), else the first `token`
