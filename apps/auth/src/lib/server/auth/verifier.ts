@@ -7,7 +7,7 @@ import {
 } from '@civitai/auth';
 import { hubRevocationDeniedCachedTotal, hubRevocationFailOpenTotal } from '../metrics';
 import { getSysRedis } from '../redis';
-import { waitForRedisReady } from '../redis-ready';
+import { waitForRedisReady } from '@civitai/redis';
 import { markUnconfirmedSession } from './unconfirmed-session';
 
 // The shared revocation check (the same one the main app and the spokes use). When the read fails it answers
