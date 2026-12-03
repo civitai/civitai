@@ -2327,6 +2327,10 @@ model Image {
   @@index([userId, postId])
   @@index([userId, id], map: "image_userid_id_idx")
   @@index([sortAt])
+  // NOTE: a partial index `("createdAt") WHERE "postId" IS NULL AND (metadata->>'batchDraft') = 'true'`
+  // exists for the batch-draft-images-cleanup job. It is created via a manual migration and is
+  // not modeled here because Prisma does not support partial indexes. See:
+  // prisma/migrations/20271231230000_image_batch_draft_idx/
   // Also INCLUDE (id, "hideMeta"), which Prisma cannot express: it lives in migration
   // 20271119051500 and will not round-trip here. The auth session producer relies on it.
   @@index([url], map: "Image_url_covered_idx")

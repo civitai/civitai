@@ -1937,6 +1937,35 @@ const parseExternalMetadata = async (src: string | undefined, user: number) => {
   return detailData;
 };
 
+/** The tool and technique an image's generation meta names, as `addPostImage` attaches them. */
+export async function resolveMetaToolAndTechnique(meta: ImageSchema['meta']) {
+  let toolId: number | undefined;
+  const { name: sourceName, homepage: sourceHomepage } = meta?.external?.source ?? {};
+  if (meta && 'engine' in meta) {
+    toolId = (await getToolByAlias(meta.engine as string))?.id;
+    if (!toolId) {
+      toolId = (await getToolByName(meta.engine as string))?.id;
+    }
+  } else if (sourceName || sourceHomepage) {
+    if (sourceName) {
+      toolId = (await getToolByName(sourceName))?.id;
+    }
+    if (sourceHomepage && !toolId) {
+      toolId = (await getToolByDomain(sourceHomepage))?.id;
+    }
+  }
+
+  let techniqueId: number | undefined;
+  if (meta && 'engine' in meta) {
+    // older meta has type: string, but the updated meta has process: string
+    const process = (meta.process ?? meta.type ?? meta.workflow) as string | undefined;
+    if (process) {
+      techniqueId = (await getTechniqueForWorkflow(process))?.id;
+    }
+  }
+  return { toolId, techniqueId };
+}
+
 const UPLOAD_METADATA_READ_BYTES = 8 * 1024 * 1024;
 
 /** The one rule for who may store a song: the `music` flag. */
@@ -2034,30 +2063,7 @@ export const addPostImage = async ({
     }
   }
 
-  let toolId: number | undefined;
-  const { name: sourceName, homepage: sourceHomepage } = meta?.external?.source ?? {};
-  if (meta && 'engine' in meta) {
-    toolId = (await getToolByAlias(meta.engine as string))?.id;
-    if (!toolId) {
-      toolId = (await getToolByName(meta.engine as string))?.id;
-    }
-  } else if (sourceName || sourceHomepage) {
-    if (sourceName) {
-      toolId = (await getToolByName(sourceName))?.id;
-    }
-    if (sourceHomepage && !toolId) {
-      toolId = (await getToolByDomain(sourceHomepage))?.id;
-    }
-  }
-
-  let techniqueId: number | undefined;
-  if (meta && 'engine' in meta) {
-    // older meta has type: string, but the updated meta has process: string
-    const process = (meta.process ?? meta.type ?? meta.workflow) as string | undefined;
-    if (process) {
-      techniqueId = (await getTechniqueForWorkflow(process))?.id;
-    }
-  }
+  const { toolId, techniqueId } = await resolveMetaToolAndTechnique(meta);
 
   // A song's read is on the primary: it guards the scheduled-post refusal below, and a post
   // scheduled a moment ago may still read as a draft on the replica.

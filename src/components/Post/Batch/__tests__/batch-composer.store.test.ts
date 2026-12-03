@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { createBatchComposerStore } from '../batch-composer.store';
-import type { PlannedPost, UploadedMedia } from '../batch-composer.utils';
+import type { PlannedPost, PostableMedia } from '../batch-composer.utils';
 
-const media = (n: number) => ({ status: 'added', url: `u${n}`, name: `${n}.png` } as UploadedMedia);
+const media = (n: number) =>
+  ({ status: 'added', url: `u${n}`, name: `${n}.png`, imageId: n } as PostableMedia);
 const post = (key: string, urls: number[]): PlannedPost => ({
   key,
   title: null,

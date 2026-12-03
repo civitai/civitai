@@ -246,7 +246,7 @@ const BASELINE: Counts = {
   'src/server/services/placement-moderation.service.ts': 7,
   'src/server/services/placement-space.service.ts': 7,
   'src/server/services/poi-hash.service.ts': 1,
-  'src/server/services/post-batch.service.ts': 4,
+  'src/server/services/post-batch.service.ts': 3,
   'src/server/services/post-intent/post-intent.service.ts': 5,
   'src/server/services/post-planner.service.ts': 7,
   'src/server/services/post-preset.service.ts': 1,
