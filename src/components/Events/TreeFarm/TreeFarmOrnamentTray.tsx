@@ -43,7 +43,7 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
   if (!canPlay)
     return (
       <Text size="sm" c="gray.3">
-        Hanging isn't open to you yet.
+        Hanging is not open to you yet.
       </Text>
     );
   if (ordered.length === 0)
