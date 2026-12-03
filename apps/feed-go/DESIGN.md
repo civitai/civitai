@@ -6186,10 +6186,12 @@ SSR call, an API host), the route's handler forwards to this service's PUBLIC ro
 - REST: the original request (method, path, query, the parsed body re-serialized, every header but
   the hop-by-hop ones and `Accept-Encoding`, the credential included), and the answer's status,
   headers and body written back as they are;
-- tRPC: `GET /api/trpc/<procedure>?input=<superjson input>` (and the original `?token=`, if any) with
-  the original credential, session cookies, host, region, client-address, user-agent,
-  verified-crawler, Origin and Referer headers; a result is returned decoded, an error envelope
-  thrown as a `TRPCError` with the same code;
+- tRPC: `GET /api/trpc/<procedure>?input=<superjson input>` with the original credential, session
+  cookies, host, region, client-address, user-agent, verified-crawler, Origin and Referer headers; a
+  `?token=` the app reads as the credential (no Authorization header, not the webhook token:
+  `queryTokenBearer`) is sent as `Authorization: Bearer <token>` instead, and any other `?token=` is
+  passed on as received; a result is returned decoded, an error envelope thrown as a `TRPCError` with
+  the same code;
 - an answer without `X-Feed-Go-Served` (the mux's 404 of a release without the route), a timeout, a
   failed call or the URL unset is the app's own 503, never a 404.
 
