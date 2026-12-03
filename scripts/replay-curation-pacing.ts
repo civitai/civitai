@@ -8,7 +8,10 @@
  * - `ReplayStopped` (exit non-zero): the retrieve cap, a failed read (5xx included), or one read
  *   slower than `slowMs`. Not a `VectorReadError`, which the selector would turn into a skip and
  *   carry on to the next day.
- * - `StoppedByControl` (a clean stop): the operator's signal, `stopRequested()`.
+ * - `StoppedByControl`: the operator's signal, `stopRequested()`.
+ * A dry-run `runSelector` turns any throw into a per-day `skip`, so a stop is also latched: every
+ * later read throws it again without calling Qdrant, and `untilStopped` rethrows it after the
+ * selector returns, which is what actually ends the run.
  */
 const BATCH_SIZE = 256;
 
@@ -27,6 +30,7 @@ export class StoppedByControl extends Error {
 }
 
 type Read = (ids: number[]) => Promise<Map<number, number[]>>;
+type Stop = ReplayStopped | StoppedByControl;
 
 export function pacedVectorReader({
   read,
@@ -49,15 +53,21 @@ export function pacedVectorReader({
   const vectors = new Map<number, number[]>();
   const seen = new Set<number>();
   let retrieves = 0;
+  let stop: Stop | null = null;
+  const halt = (e: Stop) => {
+    stop = e;
+    return e;
+  };
 
   const readVectors = async (ids: number[]) => {
+    if (stop) throw stop;
     const todo = [...new Set(ids)].filter((id) => !seen.has(id));
     for (let i = 0; i < todo.length; i += BATCH_SIZE) {
       const batch = todo.slice(i, i + BATCH_SIZE);
       if (retrieves >= maxRetrieves)
-        throw new ReplayStopped(`retrieve cap reached (${maxRetrieves}); replay stopped`);
+        throw halt(new ReplayStopped(`retrieve cap reached (${maxRetrieves}); replay stopped`));
       if (read && retrieves > 0) await sleep(gapMs);
-      if (read && stopRequested()) throw new StoppedByControl(retrieves);
+      if (read && stopRequested()) throw halt(new StoppedByControl(retrieves));
       retrieves++;
       if (read) {
         const start = now();
@@ -66,12 +76,16 @@ export function pacedVectorReader({
           got = await read(batch);
         } catch (e) {
           // VectorReadError messages carry a status code or nothing; never an id.
-          throw new ReplayStopped(`vector read failed: ${(e as Error).message}; replay stopped`);
+          throw halt(
+            new ReplayStopped(`vector read failed: ${(e as Error).message}; replay stopped`)
+          );
         }
         const took = now() - start;
         if (took > slowMs)
-          throw new ReplayStopped(
-            `a retrieve took ${Math.round(took)} ms (> ${slowMs}); replay stopped`
+          throw halt(
+            new ReplayStopped(
+              `a retrieve took ${Math.round(took)} ms (> ${slowMs}); replay stopped`
+            )
           );
         for (const [id, v] of got) vectors.set(id, v);
       }
@@ -80,5 +94,12 @@ export function pacedVectorReader({
     return new Map(ids.flatMap((id) => (vectors.has(id) ? [[id, vectors.get(id)!]] : [])));
   };
 
-  return { readVectors, retrieves: () => retrieves };
+  /** Runs one selector pass, then rethrows a stop it swallowed. */
+  const untilStopped = async <T>(pass: () => Promise<T>) => {
+    const result = await pass();
+    if (stop) throw stop;
+    return result;
+  };
+
+  return { readVectors, untilStopped, retrieves: () => retrieves };
 }

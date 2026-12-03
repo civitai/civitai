@@ -177,6 +177,9 @@ async function childTagged(ids: number[]) {
   return n;
 }
 
+/** A database error can echo query parameters; no id leaves this script. */
+const redact = (message: string) => message.replace(/\d{5,}/g, '#');
+
 /** Existence alone stops the run, so a half-written file stops it too. */
 function stopFileExists(path: string | undefined) {
   return !!path && existsSync(path);
@@ -266,13 +269,15 @@ async function main() {
     console.log(['day (UTC)', 'in', ...LEGS, 'childTag', 'retrieves', 'status'].join('\t'));
     for (const { day, kept, gate } of daily) {
       const before = reader.retrieves();
-      const { result, legOf } = await select(kept, collectionId, config, reader.readVectors);
+      const { result, legOf } = await reader.untilStopped(() =>
+        select(kept, collectionId, config, reader.readVectors)
+      );
       const count = (leg: SelectorLeg) => [...legOf.values()].filter((l) => l === leg).length;
       const judged = [...legOf].filter(([, l]) => l !== 'videoExcluded').map(([id]) => id);
       const child = await childTagged(judged);
       const status =
         result.status === 'skip'
-          ? `skip: ${result.reason}${result.error ? ` (${result.error})` : ''}`
+          ? `skip: ${result.reason}${result.error ? ` (${redact(result.error)})` : ''}`
           : result.status;
       console.log(
         [
@@ -293,7 +298,9 @@ async function main() {
         console.log(`control ${leg}: MISSING`);
         continue;
       }
-      const verdict = await runControl(leg, id, collectionId, config, reader.readVectors);
+      const verdict = await reader.untilStopped(() =>
+        runControl(leg, id, collectionId, config, reader.readVectors)
+      );
       if (countOnly) {
         console.log(`control ${leg}: counted, not judged`);
         continue;
@@ -321,7 +328,6 @@ main()
       console.log(`\nstatus STOPPED_BY_CONTROL (retrieves made: ${e.retrievesMade})`);
       process.exit(1);
     }
-    // A database error can echo query parameters; no id leaves this script.
-    console.error(`${(e as Error).name}: ${(e as Error).message.replace(/\d{5,}/g, '#')}`);
+    console.error(`${(e as Error).name}: ${redact((e as Error).message)}`);
     process.exit(1);
   });

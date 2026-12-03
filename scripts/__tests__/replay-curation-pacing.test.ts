@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readCurationVectors } from '~/server/services/curation-vectors';
+import { runSelector, type SelectorDeps } from '~/server/services/curation-selector.service';
 import { pacedVectorReader, ReplayStopped, StoppedByControl } from '../replay-curation-pacing';
 
 /** A Qdrant that answers every retrieve after `delayMs`, recording when each call started and ended. */
@@ -112,5 +113,79 @@ describe('replay vector reads are paced and capped', () => {
     await expect(run).rejects.toThrow(StoppedByControl);
     await expect(run).rejects.toMatchObject({ retrievesMade: 1 });
     expect(q.calls).toHaveLength(1);
+  });
+
+  // A dry-run runSelector turns any throw into a per-day skip; without the latch the replay would
+  // carry on to the next day and read again after a stop.
+  describe('through a dry-run runSelector', () => {
+    // Synthetic head and policy, not real weights.
+    const config = {
+      head: JSON.stringify({ classes: ['a', 'b'], dimensions: 2, W: [4, 0, 0, 0, 4, 0] }),
+      policy: JSON.stringify({ classes: ['b'], minProb: 0.9 }),
+      excludedTagIds: 'none',
+    };
+    const deps = (readVectors: SelectorDeps['readVectors']): SelectorDeps => ({
+      nonImageIds: async () => new Set<number>(),
+      gateKept: async (gateIds) => new Set(gateIds),
+      undoneIds: async () => new Set<number>(),
+      readVectors,
+      writeExclusions: () => {
+        throw new Error('dry run never writes');
+      },
+      audit: async () => undefined,
+      config,
+    });
+    const day = (from: number) => Array.from({ length: 10 }, (_, i) => ({ imageId: from + i }));
+
+    it('a 5xx ends the run: the selector swallows it, the latch does not, and nothing reads again', async () => {
+      let calls = 0;
+      const reader = pacedVectorReader({
+        read: (batch) =>
+          readCurationVectors(batch, {
+            url: 'http://q',
+            fetch: async () => {
+              calls++;
+              return new Response('', { status: 500 });
+            },
+          }),
+        gapMs: 0,
+        maxRetrieves: 10,
+      });
+      const pass = (from: number) =>
+        runSelector(day(from), true, {
+          dryRun: true,
+          collectionId: 0,
+          userId: 0,
+          deps: deps(reader.readVectors),
+        });
+
+      // The swallow this guards against, observed: the selector itself reports a skip.
+      await expect(pass(1)).resolves.toMatchObject({ status: 'skip', reason: 'error' });
+      await expect(reader.untilStopped(() => pass(100))).rejects.toThrow(ReplayStopped);
+      await expect(reader.untilStopped(() => pass(200))).rejects.toThrow(ReplayStopped);
+      expect(calls).toBe(1);
+    });
+
+    it('the operator signal ends the run with no read', async () => {
+      const q = fakeQdrant();
+      const reader = pacedVectorReader({
+        read: q.read,
+        gapMs: 0,
+        maxRetrieves: 10,
+        stopRequested: () => true,
+      });
+      const pass = () =>
+        reader.untilStopped(() =>
+          runSelector(day(1), true, {
+            dryRun: true,
+            collectionId: 0,
+            userId: 0,
+            deps: deps(reader.readVectors),
+          })
+        );
+
+      await expect(pass()).rejects.toThrow(StoppedByControl);
+      expect(q.calls).toHaveLength(0);
+    });
   });
 });
