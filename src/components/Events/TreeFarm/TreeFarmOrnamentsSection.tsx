@@ -2,7 +2,6 @@ import { Button, Text } from '@mantine/core';
 import { IconCheck, IconGift, IconSnowflake } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useMemo, useState } from 'react';
-import { openDialog } from '~/components/Dialog/openDialog';
 import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
@@ -15,7 +14,8 @@ import {
   useTreeFarmMine,
   useTreeFarmStarters,
 } from './tree-farm.data';
-import { firstOpenTree } from './tree-farm.utils';
+import { startHangAndReveal } from './tree-farm.hang';
+import { firstOpenTree, nextOrnament } from './tree-farm.utils';
 import type { TreeFarmStarter, TreeFarmTree } from './tree-farm.types';
 import { TREE_FARM_ART } from './tree-farm.types';
 
@@ -41,7 +41,8 @@ export function TreeFarmOrnamentsSection({
   const { data: mine } = useTreeFarmMine();
   const { canPlay } = useTreeFarmAccess();
   const open = firstOpenTree(trees);
-  const hang = () => open && openDialog(() => import('./TreeFarmTreeModal'), { tree: open });
+  const ornament = nextOrnament(mine);
+  const hang = () => open && ornament != null && startHangAndReveal(open, ornament);
   const needsStarter = signedIn && mine.starterCosmeticId == null;
 
   return (

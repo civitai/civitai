@@ -11,6 +11,7 @@ import { TreeFarmMeter } from './TreeFarmMeter';
 import { TreeFarmOrnamentTray } from './TreeFarmOrnamentTray';
 import { TreeFarmTreeImage } from './TreeFarmTreeImage';
 import { useNow } from './tree-farm.data';
+import { treeElementId } from './tree-farm.hang';
 import { useTreeFarmImagesStore } from './tree-farm.store';
 import type { TreeFarmTree } from './tree-farm.types';
 import { TREE_CAPACITY } from './tree-farm.types';
@@ -22,7 +23,7 @@ export function TreeFarmLineSection({ trees }: { trees: TreeFarmTree[] }) {
   // Trees are unpublished drafts, so the placement space only accepts them once the client says so.
   useEffect(() => trees.forEach((t) => mark(t.imageId)), [trees, mark]);
   return (
-    <section className="flex flex-col gap-4" aria-label="The line">
+    <section id="the-line" className="flex flex-col gap-4" aria-label="The line">
       <EventSectionHeading
         icon={IconTree}
         color="green"
@@ -44,7 +45,10 @@ function TreeCard({ tree, now }: { tree: TreeFarmTree; now: Date | null }) {
   const seconds = secondsUntil(tree.shipsAt, now);
   const full = tree.status === 'full';
   return (
-    <div className={clsx(styles.surface, 'flex flex-col gap-3 rounded-2xl p-3')}>
+    <div
+      id={treeElementId(tree)}
+      className={clsx(styles.surface, 'flex flex-col gap-3 rounded-2xl p-3')}
+    >
       <div className="relative">
         <TreeFarmTreeImage
           tree={tree}

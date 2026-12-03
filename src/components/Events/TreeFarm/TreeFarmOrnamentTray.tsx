@@ -10,22 +10,19 @@ import { formatDate } from '~/utils/date-helpers';
 import styles from './TreeFarm.module.scss';
 import { useTreeFarmAccess, useTreeFarmMine } from './tree-farm.data';
 import type { TreeFarmTree } from './tree-farm.types';
-import { defaultSpot, orderOrnaments } from './tree-farm.utils';
+import { startHang } from './tree-farm.hang';
+import { orderOrnaments } from './tree-farm.utils';
 
-/** Tiles that fit one row of a tree card before the rest move behind "+N". */
 const VISIBLE_TILES = 5;
 
 /**
  * The ornaments under a tree. Pressing one drops it on the tree at a default spot, as a draft the
- * placer can drag; the draft's own Place button commits it. There is no dialog.
+ * placer can drag; the draft's own Place button commits it.
  */
 export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
   const currentUser = useCurrentUser();
   const { data: mine } = useTreeFarmMine();
   const { canPlay } = useTreeFarmAccess();
-  const open = useStickerPlacementDraftStore((s) => s.open);
-  const begin = useStickerPlacementDraftStore((s) => s.begin);
-  const closeTray = useStickerPlacementDraftStore((s) => s.closeTray);
   const placing = useStickerPlacementDraftStore(
     (s) => s.targetImageId === tree.imageId && s.drafts.some((d) => d.imageId === tree.imageId)
   );
@@ -55,12 +52,6 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
       </Text>
     );
 
-  const hang = (cosmeticId: number) => {
-    open(tree.imageId);
-    begin(cosmeticId, defaultSpot(tree.ornaments));
-    // `open` raises the sticker tray; the ornaments here are the picker.
-    closeTray();
-  };
   const tile = (cosmeticId: number, spent: boolean) => {
     const art = sticker.get(cosmeticId);
     return (
@@ -69,10 +60,10 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
         aria-label={art ? `Hang ${art.name}` : 'Hang an ornament'}
         title={art?.name}
         disabled={spent}
-        onClick={() => hang(cosmeticId)}
+        onClick={() => startHang(tree, cosmeticId)}
         className={clsx(
           styles.tile,
-          'relative flex size-12 items-center justify-center rounded-xl',
+          'relative flex aspect-square w-full items-center justify-center rounded-xl',
           spent && 'opacity-40'
         )}
       >
@@ -80,7 +71,7 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
           <EdgeImage
             src={art.url}
             options={{ width: 64, anim: false }}
-            style={{ width: 34, height: 34, objectFit: 'contain' }}
+            style={{ width: '70%', height: '70%', objectFit: 'contain' }}
             alt=""
           />
         )}
@@ -96,7 +87,7 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
           Drag it where you like, then press Place.
         </Text>
       )}
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="grid grid-cols-6 gap-2">
         {available.slice(0, VISIBLE_TILES).map((o) => tile(o.cosmeticId, false))}
         {hidden > 0 && (
           <Popover position="top" withArrow shadow="md">
@@ -105,7 +96,7 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
                 aria-label={`${hidden} more ornaments`}
                 className={clsx(
                   styles.tile,
-                  'flex size-12 items-center justify-center rounded-xl border-dashed text-sm font-semibold'
+                  'flex aspect-square w-full items-center justify-center rounded-xl border-dashed text-sm font-semibold'
                 )}
               >
                 +{hidden}
