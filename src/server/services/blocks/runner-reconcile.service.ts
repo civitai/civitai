@@ -52,15 +52,18 @@ export interface RunnerReconcileDeps {
   mirrorFinal?(attemptId: string, state: RunnerAttemptState, workflow: Workflow): Promise<void>;
 }
 
+/** Reads a workflow from the orchestrator; null when it no longer exists, throws on any other error. */
+export async function readWorkflowOrNull(workflowId: string): Promise<Workflow | null> {
+  try {
+    return await getWorkflow({ client: internalOrchestratorClient, path: { workflowId } });
+  } catch (error) {
+    if (error instanceof TRPCError && error.code === 'NOT_FOUND') return null;
+    throw error;
+  }
+}
+
 const liveDeps: RunnerReconcileDeps = {
-  getWorkflow: async (workflowId) => {
-    try {
-      return await getWorkflow({ client: internalOrchestratorClient, path: { workflowId } });
-    } catch (error) {
-      if (error instanceof TRPCError && error.code === 'NOT_FOUND') return null;
-      throw error;
-    }
-  },
+  getWorkflow: readWorkflowOrNull,
   cancelWorkflow: async (workflowId) =>
     cancelWorkflow({ workflowId, client: internalOrchestratorClient, throwOnError: true }),
   markWorkflowStatus: async (workflowId, status) => {

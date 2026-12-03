@@ -763,39 +763,53 @@ export async function latestAttempt(db: Kysely<DB>, runId: string) {
   return rows[0] ?? null;
 }
 
-async function fetchWorkflow(workflowId: string): Promise<Workflow> {
-  const { getWorkflow } = await import('~/server/services/orchestrator/workflows');
-  const { internalOrchestratorClient } = await import('~/server/services/orchestrator/client');
-  return getWorkflow({ client: internalOrchestratorClient, path: { workflowId } });
+async function fetchWorkflow(workflowId: string): Promise<Workflow | null> {
+  const { readWorkflowOrNull } = await import('~/server/services/blocks/runner-reconcile.service');
+  return readWorkflowOrNull(workflowId);
 }
+
+const WORKFLOW_UNREAD: unique symbol = Symbol('workflow unread');
 
 /**
  * Mirrors a final attempt from the ledger, re-reading its workflow for the output and timings. A
- * settled attempt whose workflow cannot be read is left for the next tick: mirroring it without the
+ * settled attempt whose workflow read fails is left for the next tick: mirroring it without the
  * output would post the final state with no verdict, and the run would then leave the scan for good.
+ * A workflow the orchestrator no longer has is mirrored without its output, since no retry can
+ * bring the verdict back.
  */
 export async function mirrorFinalFromLedger(
   attemptId: string,
   state: RunnerAttemptState,
   workflowId: string | null,
   deps: {
-    fetchWorkflow?: (workflowId: string) => Promise<Workflow>;
+    fetchWorkflow?: (workflowId: string) => Promise<Workflow | null>;
     mirror?: Parameters<typeof mirrorFinalAttempt>[3];
   } = {}
 ) {
   let workflow: Workflow | null = null;
   if (workflowId) {
-    workflow = await (deps.fetchWorkflow ?? fetchWorkflow)(workflowId).catch((error) => {
+    const read = await (deps.fetchWorkflow ?? fetchWorkflow)(workflowId).catch(
+      (error): typeof WORKFLOW_UNREAD => {
+        logToAxiom({
+          name: 'recipe-runner-loop',
+          type: 'warning',
+          message: 'workflow not read for the final mirror',
+          payload: { attemptId, workflowId },
+          error: safeError(error),
+        });
+        return WORKFLOW_UNREAD;
+      }
+    );
+    if (read === WORKFLOW_UNREAD && state === 'settled') return;
+    if (read === null) {
       logToAxiom({
         name: 'recipe-runner-loop',
         type: 'warning',
-        message: 'workflow not read for the final mirror',
-        payload: { attemptId, workflowId },
-        error: safeError(error),
+        message: 'workflow gone; final mirror has no output',
+        payload: { attemptId, workflowId, state },
       });
-      return null;
-    });
-    if (!workflow && state === 'settled') return;
+    }
+    workflow = read === WORKFLOW_UNREAD ? null : read;
   }
   await mirrorFinalAttempt(
     attemptId,

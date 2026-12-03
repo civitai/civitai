@@ -7,8 +7,16 @@ import { outboundFetch } from '~/server/utils/fetch-timeout';
  * record bodies from the registry relay. Neither call carries a token. Contract: portable-data
  * `docs/contracts/platform-wire.md` § 7.3.
  *
- * A read never says a record is absent: an error, a timeout or a short answer is `complete: false`,
- * and the loop does nothing with an incomplete read but try again next tick.
+ * A read never says a record is absent: an error, a timeout or a short answer is `complete: false`.
+ * What the loop does with what an incomplete read did return depends on the step:
+ * - pickup and in-flight reconcile act on the URNs and bodies it did get, each checked by status
+ *   and pipe, and leave the rest for the next tick;
+ * - run requests skip the pipe for the tick when the run bodies are incomplete, or when the runs
+ *   list is incomplete and short of the scan window; an incomplete list that fills the window is
+ *   used as it is;
+ * - closing a run on a re-pinned recipe needs a complete fresh pipe read and closes nothing without
+ *   one; the tick's pipe read and the mirror's shadow check treat a pipe the read did not return as
+ *   not served.
  */
 
 export const RECIPE_RUNS_SCHEMAS = {

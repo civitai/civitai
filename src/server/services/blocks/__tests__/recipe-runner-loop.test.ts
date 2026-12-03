@@ -283,7 +283,7 @@ describe('runRecipeRunnerLoop: picking up', () => {
       pipeAuthorizations: { spam: 'auth_1', scam: 'auth_2' },
       submit: vi.fn(async (): Promise<SubmitResult> => ({ kind: 'ambiguous' })),
     });
-    await runRecipeRunnerLoop(failing.d);
+    expect(await runRecipeRunnerLoop(failing.d)).toMatchObject({ submitted: 0, skipped: 10 });
     expect(failing.d.submit).toHaveBeenCalledTimes(10);
   });
 
@@ -765,6 +765,14 @@ describe('mirrorFinalAttempt', () => {
     expect(calls).toEqual([]);
     await mirrorFinalFromLedger('att', 'settled', 'wf-1', { fetchWorkflow, mirror: deps });
     expect(calls.map((c) => c.fn)).toEqual(['run-update', 'verdict-post']);
+  });
+
+  it('mirrors a settled attempt whose workflow is gone, without output, instead of retrying it forever', async () => {
+    const { calls, deps } = setup({ urn, charged: 12 });
+    const fetchWorkflow = vi.fn(async (): Promise<Workflow | null> => null);
+    await mirrorFinalFromLedger('att', 'settled', 'wf-1', { fetchWorkflow, mirror: deps });
+    expect(calls.map((c) => c.fn)).toEqual(['run-update']);
+    expect(calls[0].input).toMatchObject({ run: urn, status: 'settled', workflowId: 'wf-1' });
   });
 
   it.each(['failed', 'refunded'] as const)(
