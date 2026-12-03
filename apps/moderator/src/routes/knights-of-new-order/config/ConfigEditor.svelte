@@ -1,10 +1,10 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { deserialize } from '$app/forms';
   import { invalidateAll } from '$app/navigation';
-  import * as AlertDialog from '@civitai/ui/components/ui/alert-dialog/index.js';
+  import { IconChevronRight } from '@tabler/icons-svelte';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import * as Card from '@civitai/ui/components/ui/card/index.js';
+  import * as Collapsible from '@civitai/ui/components/ui/collapsible/index.js';
   import { Separator } from '@civitai/ui/components/ui/separator/index.js';
   import { Switch } from '@civitai/ui/components/ui/switch/index.js';
   import { toast } from '@civitai/ui/components/ui/sonner/index.js';
@@ -12,7 +12,7 @@
     ToggleGroup,
     ToggleGroupItem,
   } from '@civitai/ui/components/ui/toggle-group/index.js';
-  import { KNIGHTS_GAME_SETTINGS } from '@civitai/shared/new-order';
+  import { KNIGHTS_GAME_SETTINGS, type KnightsGameSettingKey } from '@civitai/shared/new-order';
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
   import type { SourcesSettings } from '$lib/server/knights/sources-config.service';
   import {
@@ -20,8 +20,12 @@
     fieldError,
     gameFormData,
     killSwitchChanged,
+    MAX_OPEN_DEFAULT,
+    MAX_OPEN_LABEL,
     NUMBER_ROWS,
     maxOpenError,
+    numberDefault,
+    numberPlaceholder,
     percentError,
     seedDraft,
     sourcesFormData,
@@ -29,9 +33,12 @@
     TOGGLE_ROWS,
     type NumberKey,
     type ToggleKey,
+    YESNO_DEFAULT_PERCENT,
   } from './config-draft';
+  import ConfirmSaveDialog from './ConfirmSaveDialog.svelte';
   import type { ToggleChoice } from './game-form';
   import NumberInput from './NumberInput.svelte';
+  import { postAction } from './post-action';
   import SettingRow from './SettingRow.svelte';
 
   let { settings }: { settings: SourcesSettings } = $props();
@@ -49,6 +56,7 @@
     sfw: sourcesTouched ? percentError(draft.sources.sfw, true) : null,
     nsfw: sourcesTouched ? percentError(draft.sources.nsfw, true) : null,
     maxOpen: maxOpenError(draft.sources.maxOpen),
+    yesNo: draft.sources.yesNo.reset ? null : percentError(draft.sources.yesNo.text, false),
     ...Object.fromEntries(
       (Object.keys(NUMBER_ROWS) as NumberKey[]).map((key) => [
         key,
@@ -59,36 +67,44 @@
   const invalid = $derived(Object.values(errors).filter(Boolean).length);
   const needsConfirm = $derived(killSwitchChanged(seed, draft) || startsFilling(seed, draft));
 
-  const SECTIONS: { id: string; title: string; numbers: NumberKey[]; toggles: ToggleKey[] }[] = [
+  type Group = { title?: string; collapsed?: boolean; keys: KnightsGameSettingKey[] };
+  const SECTIONS: { id: string; title: string; groups: Group[] }[] = [
     {
       id: 'skill-checks',
       title: 'Skill checks',
-      numbers: [
-        'hiddenCheckRate',
-        'hiddenCheckProbationShare',
-        'hiddenCheckFailureWindowHours',
-        'hiddenCheckSevereDistance',
-        'hiddenCheckSettleDelayMinutes',
-        'hiddenCheckRetireMinAnswers',
-        'hiddenCheckRetireFailureRate',
-        'skillCheckPoolCap',
-        'inquisitorMaxOpen',
+      groups: [
+        {
+          keys: [
+            'inquisitorQueue',
+            'hiddenCheckRate',
+            'skillCheckServeJudged',
+            'hiddenCheckProbationShare',
+          ],
+        },
+        { title: 'Grading', keys: ['hiddenCheckFailureWindowHours', 'hiddenCheckSevereDistance'] },
+        {
+          title: 'Advanced',
+          collapsed: true,
+          keys: [
+            'hiddenCheckSettleDelayMinutes',
+            'hiddenCheckRetireMinAnswers',
+            'hiddenCheckRetireFailureRate',
+            'skillCheckPoolCap',
+            'inquisitorMaxOpen',
+          ],
+        },
       ],
-      toggles: ['inquisitorQueue', 'skillCheckServeJudged'],
     },
-    { id: 'yes-no', title: 'Yes/no questions', numbers: ['yesNoStretch', 'yesNoMaxAgeDays', 'yesNoReportThreshold'], toggles: ['yesNoPlayerDefault'] },
-    { id: 'acolytes', title: 'Acolytes', numbers: [], toggles: ['apprenticeSmites'] },
+    {
+      id: 'yes-no',
+      title: 'Yes/no questions',
+      groups: [
+        { keys: ['yesNoPlayerDefault', 'yesNoStretch', 'yesNoMaxAgeDays', 'yesNoReportThreshold'] },
+      ],
+    },
+    { id: 'acolytes', title: 'Acolytes', groups: [{ keys: ['apprenticeSmites'] }] },
   ];
   const DANGER: ToggleKey[] = ['shopDisabled', 'conversionDisabled', 'signalsDisabled'];
-
-  async function post(action: string, body: FormData) {
-    const response = await fetch(`?/${action}`, {
-      method: 'POST',
-      body,
-      headers: { 'x-sveltekit-action': 'true' },
-    });
-    return deserialize(await response.text());
-  }
 
   // Through the page's two existing actions, so validation, carry-over and the audit stay the server's.
   async function save(confirmed: boolean) {
@@ -101,7 +117,7 @@
       ];
       for (const [action, body] of steps) {
         if (!body) continue;
-        const result = await post(action, body);
+        const result = await postAction(action, body);
         if (result.type === 'failure') {
           error = String(result.data?.error ?? 'The settings could not be saved. Try again.');
           return;
@@ -129,6 +145,9 @@
     !draft.numbers[key].reset && draft.numbers[key].text.trim() !== '';
   const setNumber = (key: NumberKey, text: string) => (draft.numbers[key] = { text, reset: false });
   const resetNumber = (key: NumberKey) => (draft.numbers[key] = { text: '', reset: true });
+  const yesNoCustom = $derived(!draft.sources.yesNo.reset && draft.sources.yesNo.text.trim() !== '');
+  const isToggle = (key: KnightsGameSettingKey): key is ToggleKey =>
+    KNIGHTS_GAME_SETTINGS[key].kind === 'toggle';
   const setToggle = (key: ToggleKey, value: string) => {
     // A second click on the chosen item would empty a single group; keep the choice instead.
     if (value) draft.toggles[key] = value as ToggleChoice;
@@ -143,12 +162,14 @@
     description={row.description}
     custom={numberCustom(key)}
     env={KNIGHTS_GAME_SETTINGS[key].env}
+    defaultValue={numberDefault(key)}
     error={errors[key]}
     onreset={() => resetNumber(key)}
   >
     <NumberInput
       id="cfg-{key}"
       unit={row.unit}
+      placeholder={numberPlaceholder(key)}
       value={draft.numbers[key].text}
       invalid={Boolean(errors[key])}
       oninput={(value) => setNumber(key, value)}
@@ -163,6 +184,7 @@
     description={TOGGLE_ROWS[key].description}
     custom={draft.toggles[key] !== 'default'}
     env={KNIGHTS_GAME_SETTINGS[key].env}
+    defaultValue={TOGGLE_ROWS[key].builtIn}
   >
     <ToggleGroup
       type="single"
@@ -179,17 +201,13 @@
   </SettingRow>
 {/snippet}
 
-{#snippet rows(keys: { numbers: NumberKey[]; toggles: ToggleKey[] })}
-  {@const all = [
-    ...keys.toggles.map((key) => ({ kind: 'toggle' as const, key })),
-    ...keys.numbers.map((key) => ({ kind: 'number' as const, key })),
-  ]}
-  {#each all as item, i (item.key)}
+{#snippet rows(keys: KnightsGameSettingKey[])}
+  {#each keys as key, i (key)}
     {#if i > 0}<Separator />{/if}
-    {#if item.kind === 'toggle'}
-      {@render toggleRow(item.key)}
+    {#if isToggle(key)}
+      {@render toggleRow(key)}
     {:else}
-      {@render numberRow(item.key)}
+      {@render numberRow(key)}
     {/if}
   {/each}
 {/snippet}
@@ -246,14 +264,17 @@
       <Separator />
       <SettingRow
         id="cfg-max-open"
-        label="Open-item cap"
-        description="Scan intake pauses while more Knight-stage rating items than this are open. Owner ratings always queue. Blank keeps the stored cap (5,000 when none is stored)."
+        label={MAX_OPEN_LABEL}
+        description="Scan intake pauses while more Knight-stage rating items than this are open. Owner ratings always queue. Blank keeps the stored cap."
+        custom={draft.sources.maxOpen.trim() !== ''}
+        defaultValue="{MAX_OPEN_DEFAULT} items"
+        defaultHint="The built-in cap, used while none is saved."
         error={errors.maxOpen}
       >
         <NumberInput
           id="cfg-max-open"
           unit="items"
-          placeholder="5000"
+          placeholder={MAX_OPEN_DEFAULT}
           value={draft.sources.maxOpen}
           invalid={Boolean(errors.maxOpen)}
           oninput={(value) => (draft.sources.maxOpen = value)}
@@ -262,25 +283,22 @@
       <Separator />
       <SettingRow
         id="cfg-yesno"
-        label="Yes/no questions"
-        description="Knights and above get a few yes/no questions between ratings."
-        custom={draft.sources.yesNo !== 'default'}
+        label="Yes/no share"
+        description="Share of feed slots that offer Knights and above a yes/no question. 0% turns them off."
+        custom={yesNoCustom}
         env="KNIGHTS_YESNO_SHARE"
+        defaultValue="{YESNO_DEFAULT_PERCENT}%"
+        error={errors.yesNo}
+        onreset={() => (draft.sources.yesNo = { text: '', reset: true })}
       >
-        <ToggleGroup
-          type="single"
-          size="sm"
-          variant="outline"
-          aria-labelledby="cfg-yesno-label"
-          value={draft.sources.yesNo}
-          onValueChange={(value) => {
-            if (value) draft.sources.yesNo = value as ToggleChoice;
-          }}
-        >
-          <ToggleGroupItem value="default" class="min-w-16">Default</ToggleGroupItem>
-          <ToggleGroupItem value="on" class="min-w-16">On</ToggleGroupItem>
-          <ToggleGroupItem value="off" class="min-w-16">Off</ToggleGroupItem>
-        </ToggleGroup>
+        <NumberInput
+          id="cfg-yesno"
+          unit="%"
+          placeholder={YESNO_DEFAULT_PERCENT}
+          value={draft.sources.yesNo.text}
+          invalid={Boolean(errors.yesNo)}
+          oninput={(value) => (draft.sources.yesNo = { text: value, reset: false })}
+        />
       </SettingRow>
     </Card.Content>
   </Card.Root>
@@ -291,7 +309,32 @@
         <Card.Title>{section.title}</Card.Title>
       </Card.Header>
       <Card.Content>
-        {@render rows(section)}
+        {#each section.groups as group, g (group.title ?? g)}
+          {#if group.collapsed}
+            <Collapsible.Root class="group/advanced mt-2 border-t border-dark-4 pt-2">
+              <Collapsible.Trigger
+                class="flex w-full cursor-pointer items-center gap-1 py-2 text-left text-sm font-medium text-dark-1 hover:text-dark-0"
+                data-touch-target
+              >
+                <IconChevronRight
+                  size={16}
+                  class="transition-transform group-data-[state=open]/advanced:rotate-90"
+                />
+                {group.title}
+              </Collapsible.Trigger>
+              <Collapsible.Content>
+                {@render rows(group.keys)}
+              </Collapsible.Content>
+            </Collapsible.Root>
+          {:else}
+            {#if group.title}
+              <h3 class="mt-2 border-t border-dark-4 pb-1 pt-4 text-sm font-medium text-dark-1">
+                {group.title}
+              </h3>
+            {/if}
+            {@render rows(group.keys)}
+          {/if}
+        {/each}
       </Card.Content>
     </Card.Root>
   {/each}
@@ -304,7 +347,7 @@
       </Card.Description>
     </Card.Header>
     <Card.Content>
-      {@render rows({ numbers: [], toggles: DANGER })}
+      {@render rows(DANGER)}
     </Card.Content>
   </Card.Root>
 
@@ -341,23 +384,7 @@
   {/if}
 </div>
 
-<AlertDialog.Root bind:open={confirmOpen}>
-  <AlertDialog.Content>
-    <AlertDialog.Header>
-      <AlertDialog.Title>Save these changes?</AlertDialog.Title>
-      <AlertDialog.Description>
-        {#if killSwitchChanged(seed, draft)}This changes whether players can shop or buy Buzz with gold.{/if}
-        {#if startsFilling(seed, draft)}Turning the sources on starts filling the queue.{/if}
-      </AlertDialog.Description>
-    </AlertDialog.Header>
-    <AlertDialog.Footer>
-      <AlertDialog.Cancel>Cancel</AlertDialog.Cancel>
-      <AlertDialog.Action
-        onclick={() => {
-          confirmOpen = false;
-          save(true);
-        }}>Save</AlertDialog.Action
-      >
-    </AlertDialog.Footer>
-  </AlertDialog.Content>
-</AlertDialog.Root>
+<ConfirmSaveDialog bind:open={confirmOpen} onconfirm={() => save(true)}>
+  {#if killSwitchChanged(seed, draft)}This changes whether players can shop or buy Buzz with gold.{/if}
+  {#if startsFilling(seed, draft)}Turning the sources on starts filling the queue.{/if}
+</ConfirmSaveDialog>

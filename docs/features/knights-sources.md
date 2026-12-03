@@ -43,10 +43,10 @@ index `KnightsQueueItem_open_question_image_key` (migration `20261210120000_knig
   most 500 ms for it and is not throttled when it is slower, and the count still fills the cache when it lands. A failed count does not
   throttle, is not cached, and pauses counting for 10 s. The publish job counts once per run instead, uncached, after dropping images that
   already had an item, and queues at most as many as keep the count within `maxOpen`; the rest are dropped as a capped scan is, and a failed
-  count fails the run, which the next run retries. The moderator Config page edits the three fields above, the open-item cap `maxOpen` (a blank box keeps the stored cap; whole
+  count fails the run, which the next run retries. The moderator Config page edits the three fields above, the open-item cap `maxOpen` ("Knights queue: max open items"; a blank box keeps the stored cap; whole
   numbers up to `KNIGHTS_SOURCES_MAX_OPEN_LIMIT`), and the optional
-  `yesNoShare` (0-1, Knights' yes/no question share, see [yes/no questions](knights-yesno-questions.md)); a save there keeps the stored game settings, and keeps a stored `yesNoShare` when its box is left blank. Its "Reset" button
-  removes a stored `yesNoShare` (audited like any save), so Knights falls back to `KNIGHTS_YESNO_SHARE`. The same page edits
+  `yesNoShare` ("Yes/no share", typed as a percentage and stored as 0-1, Knights' yes/no question share, see [yes/no questions](knights-yesno-questions.md)); a save there keeps the stored game settings, and keeps a stored `yesNoShare` when its box is left blank. Its "Reset" button
+  removes a stored `yesNoShare` (audited like any save), so Knights falls back to `KNIGHTS_YESNO_SHARE`, then `KNIGHTS_YESNO_DEFAULT_SHARE`. The same page edits
   the [game settings](#game-settings).
 - Inquisitor queue: moderator app `/knights-of-new-order/inquisitor` (own page grant), tabbed Blocked, Pushed down and Write-back conflict; a rating with no consensus never comes here, Knights re-rates it ([queue escalation](knights-queue-escalation.md#rule-4-a-split-at-the-end-of-the-path-is-re-rated)). A moderator's rating goes through the moderator app's
   `updateImageNsfwLevel` (activity `setNsfwLevel`), the item closes (`moderator-ruled`) and its pending votes are graded against that level, Blocked included.
@@ -119,11 +119,17 @@ Knights reads them, with `yesNoShare`, through one cached source (`apps/knights/
 The two kill switches follow the same rule, so a store outage never flips the shop or conversion away from the last known state.
 
 The moderator Config page (`/knights-of-new-order/config`) is one column: the queue counts, then cards for Queue sources (switch,
-both rates, the yes/no questions switch), Skill checks, Yes/no questions, Acolytes, and a "Shop and conversion" danger-zone card. Each
-setting with a Knights default carries a "Default" or "Custom" badge (its tooltip names the variable behind the default), and a
-custom number has a "Reset" button that removes the saved value. Toggles are segmented with the default first and positive labels:
-Shop Default / Open / Closed, Gold to Buzz conversion Default / On / Off, Acolyte wrong-answer smites Default / On / Off,
-stored as the same booleans. A sticky bar counts unsaved changes and saves them through the page's two
+both rates, the open-item cap, the yes/no share), Skill checks, Yes/no questions, Acolytes, a "Shop and conversion" danger-zone card,
+and [Vote limits & abuse detection](knights-vote-limits.md#editing-on-the-moderator-config-page). The Skill checks card lists the
+in-game inquisitor queue, the skill check rate, checks on images already seen and the probation share, then a "Grading" group
+(`hiddenCheckFailureWindowHours`, `hiddenCheckSevereDistance`) and a collapsed "Advanced" group (`hiddenCheckSettleDelayMinutes`,
+`hiddenCheckRetireMinAnswers`, `hiddenCheckRetireFailureRate`, `skillCheckPoolCap`, and `inquisitorMaxOpen` as "Mod review backlog:
+max open reviews"). Each setting with a Knights default carries a "Default (…)" or "Custom" badge that names the built-in default
+from `KNIGHTS_GAME_SETTINGS` (its tooltip says the variable can override it on the Knights server, which the page cannot see); number
+boxes show the same default as their placeholder, and recorded changes name an unset value the same way. A custom number has a
+"Reset" button that removes the saved value. Toggles are segmented with the default first, named after the option it matches, and
+positive labels: Shop Default (Open) / Open / Closed, Gold to Buzz conversion Default (On) / On / Off, Acolyte wrong-answer smites
+Default (On) / On / Off, stored as the same booleans. A sticky bar counts unsaved changes and saves them through the page's two
 actions (`?/save` for the sources, `?/game` for the game settings, each only when its fields changed); Discard restores what is
 stored. The game form posts only the changed fields; `saveGameSettings`
 (`apps/moderator/src/lib/server/knights/sources-config.service.ts`) applies them over what is stored, carries every other field over

@@ -2,7 +2,9 @@ import {
   isValidKnightsGameSetting,
   KNIGHTS_GAME_SETTING_KEYS,
   KNIGHTS_GAME_SETTINGS,
+  KNIGHTS_SOURCES_DEFAULT_MAX_OPEN,
   KNIGHTS_SOURCES_MAX_OPEN_LIMIT,
+  KNIGHTS_YESNO_DEFAULT_SHARE,
   type KnightsGameSettingKey,
   type KnightsGameSettings,
   type KnightsSourcesConfig,
@@ -30,7 +32,7 @@ export const NUMBER_ROWS: Record<NumberKey, { unit: string; percent?: true; desc
     hiddenCheckRate: {
       unit: '%',
       percent: true,
-      description: 'Share of feed slots that hold a hidden skill check. 0% pauses them.',
+      description: 'Share of feed slots that hold a skill check. 0% pauses them.',
     },
     hiddenCheckFailureWindowHours: {
       unit: 'hours',
@@ -84,70 +86,107 @@ export const NUMBER_ROWS: Record<NumberKey, { unit: string; percent?: true; desc
     },
   };
 
+export const defaultLabel = (value: string) => `Default (${value})`;
+
+const count = (value: number) => value.toLocaleString('en-US', { maximumFractionDigits: 20 });
+
+/** A number setting's value as the page shows it: percent rows as a %, the others with their unit. */
+export const showNumber = (key: NumberKey, value: number) =>
+  NUMBER_ROWS[key].percent
+    ? `${rateToPercent(value)}%`
+    : `${count(value)} ${NUMBER_ROWS[key].unit}`;
+
+/** Knights' built-in default for a number setting, e.g. "5%" or "24 hours". */
+export const numberDefault = (key: NumberKey) =>
+  showNumber(key, KNIGHTS_GAME_SETTINGS[key].default);
+
+/** The default as it would be typed in the box, whose addon already shows the unit. */
+export const numberPlaceholder = (key: NumberKey) =>
+  numberText(key, KNIGHTS_GAME_SETTINGS[key].default);
+
+export const YESNO_DEFAULT_PERCENT = rateToPercent(KNIGHTS_YESNO_DEFAULT_SHARE);
+export const MAX_OPEN_LABEL = 'Knights queue: max open items';
+export const MAX_OPEN_DEFAULT = KNIGHTS_SOURCES_DEFAULT_MAX_OPEN.toLocaleString('en-US');
+
 type ToggleOption = { value: ToggleChoice; label: string };
 
-/** Positive labels, the Knights default first. `on`/`off` are the stored boolean (true/false), whatever the label says. */
-export const TOGGLE_ROWS: Record<ToggleKey, { description: string; options: ToggleOption[] }> = {
-  yesNoPlayerDefault: {
-    description:
-      "Whether players who never touched the questions switch in Knights settings get yes/no questions. Default follows KNIGHTS_YESNO_PLAYER_DEFAULT, which is off unless set to on. A player's own choice always wins.",
-    options: [
-      { value: 'default', label: 'Default' },
+/** The default option first, named after the option it matches, e.g. "Default (Off)". */
+function toggleRow(
+  key: ToggleKey,
+  description: string,
+  options: [ToggleOption, ToggleOption]
+): { description: string; builtIn: string; options: ToggleOption[] } {
+  const builtIn = KNIGHTS_GAME_SETTINGS[key].default ? 'on' : 'off';
+  const match = options.find((option) => option.value === builtIn)?.label ?? '';
+  return {
+    description,
+    builtIn: match,
+    options: [{ value: 'default', label: defaultLabel(match) }, ...options],
+  };
+}
+
+/** Positive labels. `on`/`off` are the stored boolean (true/false), whatever the label says. */
+export const TOGGLE_ROWS: Record<
+  ToggleKey,
+  {
+    description: string;
+    /** The label of the option Knights runs when nothing is stored, e.g. "Off". */
+    builtIn: string;
+    options: ToggleOption[];
+  }
+> = {
+  yesNoPlayerDefault: toggleRow(
+    'yesNoPlayerDefault',
+    "Whether players who never touched the questions switch in Knights settings get yes/no questions. A player's own choice always wins.",
+    [
       { value: 'on', label: 'On' },
       { value: 'off', label: 'Off' },
-    ],
-  },
-  apprenticeSmites: {
-    description: 'Too many wrong answers earn an Acolyte a smite.',
-    options: [
-      { value: 'default', label: 'Default' },
+    ]
+  ),
+  apprenticeSmites: toggleRow(
+    'apprenticeSmites',
+    'Too many wrong answers earn an Acolyte a smite.',
+    [
       { value: 'on', label: 'On' },
       { value: 'off', label: 'Off' },
-    ],
-  },
-  shopDisabled: {
-    description: 'Players can spend gold in the shop. Gold keeps accruing either way.',
-    options: [
-      { value: 'default', label: 'Default' },
+    ]
+  ),
+  shopDisabled: toggleRow(
+    'shopDisabled',
+    'Players can spend gold in the shop. Gold keeps accruing either way.',
+    [
       { value: 'off', label: 'Open' },
       { value: 'on', label: 'Closed' },
-    ],
-  },
-  conversionDisabled: {
-    description: 'Players can buy Buzz packs with gold.',
-    options: [
-      { value: 'default', label: 'Default' },
-      { value: 'off', label: 'On' },
-      { value: 'on', label: 'Off' },
-    ],
-  },
-  inquisitorQueue: {
-    description:
-      'Moderators review settled ratings in the game on /play, and two agreeing moderators add skill checks served to Acolytes and Knights. Off, no review opens and the mod-confirmed pool is not served.',
-    options: [
-      { value: 'default', label: 'Default' },
+    ]
+  ),
+  conversionDisabled: toggleRow('conversionDisabled', 'Players can buy Buzz packs with gold.', [
+    { value: 'off', label: 'On' },
+    { value: 'on', label: 'Off' },
+  ]),
+  inquisitorQueue: toggleRow(
+    'inquisitorQueue',
+    'Moderators review settled ratings in the game on /play, and two agreeing moderators add skill checks served to Acolytes and Knights. Off, no review opens and the mod-confirmed pool is not served.',
+    [
       { value: 'off', label: 'Off' },
       { value: 'on', label: 'On' },
-    ],
-  },
-  skillCheckServeJudged: {
-    description:
-      'On, a player can be served a mod-confirmed skill check on an image they already judged in the queue or answered as an Acolyte. Never the same check twice.',
-    options: [
-      { value: 'default', label: 'Default' },
+    ]
+  ),
+  skillCheckServeJudged: toggleRow(
+    'skillCheckServeJudged',
+    'On, a player can be served a mod-confirmed skill check on an image they already judged in the queue or answered as an Acolyte. Never the same check twice.',
+    [
       { value: 'off', label: 'Off' },
       { value: 'on', label: 'On' },
-    ],
-  },
-  signalsDisabled: {
-    description:
-      'Judging pages drop settled items and update stats live. Off, they refresh after each judgment as before.',
-    options: [
-      { value: 'default', label: 'Default' },
+    ]
+  ),
+  signalsDisabled: toggleRow(
+    'signalsDisabled',
+    'Judging pages drop settled items and update stats live. Off, they refresh after each judgment as before.',
+    [
       { value: 'off', label: 'On' },
       { value: 'on', label: 'Off' },
-    ],
-  },
+    ]
+  ),
 };
 
 export const KILL_SWITCHES: ToggleKey[] = ['shopDisabled', 'conversionDisabled', 'signalsDisabled'];
@@ -160,8 +199,8 @@ export type Draft = {
     enabled: boolean;
     sfw: string;
     nsfw: string;
-    /** Yes/no questions: on, off, or the Knights environment default. Stored as the share Knights reads (1, 0 or none). */
-    yesNo: ToggleChoice;
+    /** The yes/no share as a percentage; blank keeps what is stored, `reset` removes it. */
+    yesNo: { text: string; reset: boolean };
     /** The open-item cap; blank keeps what is stored. */
     maxOpen: string;
   };
@@ -188,7 +227,10 @@ export function seedDraft(settings: SourcesSettings): Draft {
       enabled: config.enabled,
       sfw: stored ? rateToPercent(config.sfwRate) : '',
       nsfw: stored ? rateToPercent(config.nsfwRate) : '',
-      yesNo: yesNoChoice(config.yesNoShare),
+      yesNo: {
+        text: config.yesNoShare === undefined ? '' : rateToPercent(config.yesNoShare),
+        reset: false,
+      },
       maxOpen: config.maxOpen === undefined ? '' : String(config.maxOpen),
     },
     numbers: Object.fromEntries(
@@ -216,13 +258,15 @@ function numberChange(
   return rate === null ? trimmed : String(rate);
 }
 
-// Knights only checks the share against 0 (the rhythm of ratings and yes/no bursts sets how often), so any stored share
-// above 0 is on.
-const yesNoChoice = (share: number | undefined): ToggleChoice =>
-  share === undefined ? 'default' : share > 0 ? 'on' : 'off';
-
-const yesNoChange = (settings: SourcesSettings, draft: Draft): ToggleChoice | null =>
-  draft.sources.yesNo === yesNoChoice(settings.config.yesNoShare) ? null : draft.sources.yesNo;
+/** What the yes/no box would post: a 0-1 share as text, `clear`, or null when unchanged (a blank box keeps the share). */
+function yesNoChange(settings: SourcesSettings, draft: Draft): string | 'clear' | null {
+  const saved = settings.config.yesNoShare;
+  const { text, reset } = draft.sources.yesNo;
+  if (reset) return saved === undefined ? null : 'clear';
+  const trimmed = text.trim();
+  if (trimmed === '' || trimmed === (saved === undefined ? '' : rateToPercent(saved))) return null;
+  return trimmed;
+}
 
 /** What the cap box would post: the typed text, or null when blank or unchanged (a blank box keeps the stored cap). */
 const maxOpenChange = (settings: SourcesSettings, draft: Draft): string | null => {
@@ -261,7 +305,8 @@ export function sourcesFormData(settings: SourcesSettings, draft: Draft): FormDa
   form.set('sfwPercent', draft.sources.sfw.trim());
   form.set('nsfwPercent', draft.sources.nsfw.trim());
   const yesNo = yesNoChange(settings, draft);
-  if (yesNo !== null) form.set('yesNo', yesNo);
+  if (yesNo === 'clear') form.set('yesNoDefault', 'true');
+  else if (yesNo !== null) form.set('yesNoPercent', yesNo);
   const maxOpen = maxOpenChange(settings, draft);
   if (maxOpen !== null) form.set('maxOpen', maxOpen);
   return form;
@@ -327,9 +372,10 @@ export const startsFilling = (settings: SourcesSettings, draft: Draft) =>
 const showGame = (key: KnightsGameSettingKey, value: number | boolean | undefined) => {
   if (KNIGHTS_GAME_SETTINGS[key].kind === 'toggle')
     return toggleLabel(key as ToggleKey, value as boolean | undefined);
-  if (value === undefined) return 'Default';
-  const row = NUMBER_ROWS[key as NumberKey];
-  return row.percent ? `${rateToPercent(value as number)}%` : `${value} ${row.unit}`;
+  const numberKey = key as NumberKey;
+  return value === undefined
+    ? defaultLabel(numberDefault(numberKey))
+    : showNumber(numberKey, value as number);
 };
 
 /** What a recorded change moved, in the page's own words. `before` is null for the first save. */
@@ -341,20 +387,19 @@ export function changeSummary(
   const parts: string[] = [];
   const moved = <T>(label: string, a: T | undefined, b: T, show: (v: T) => string) => {
     if (!before) parts.push(`${label}: ${show(b)}`);
-    else if (a !== b)
-      parts.push(`${label}: ${a === undefined ? 'Default' : show(a)} to ${show(b)}`);
+    else if (a !== b) parts.push(`${label}: ${show(a as T)} to ${show(b)}`);
   };
   moved('Queue sources', before?.enabled, after.enabled, (v) => (v ? 'on' : 'off'));
   moved('SFW rate', before?.sfwRate, after.sfwRate, (v) => `${rateToPercent(v)}%`);
   moved('NSFW rate', before?.nsfwRate, after.nsfwRate, (v) => `${rateToPercent(v)}%`);
   if (before?.yesNoShare !== after.yesNoShare && (before || after.yesNoShare !== undefined)) {
-    const show = (v: number | undefined) => (v === undefined ? 'Default' : v > 0 ? 'on' : 'off');
-    if (!before || show(before.yesNoShare) !== show(after.yesNoShare))
-      parts.push(
-        before
-          ? `Yes/no questions: ${show(before.yesNoShare)} to ${show(after.yesNoShare)}`
-          : `Yes/no questions: ${show(after.yesNoShare)}`
-      );
+    const show = (v: number | undefined) =>
+      v === undefined ? defaultLabel(`${YESNO_DEFAULT_PERCENT}%`) : `${rateToPercent(v)}%`;
+    parts.push(
+      before
+        ? `Yes/no share: ${show(before.yesNoShare)} to ${show(after.yesNoShare)}`
+        : `Yes/no share: ${show(after.yesNoShare)}`
+    );
   }
   if (before?.modTagReview !== after.modTagReview && (before || after.modTagReview !== undefined)) {
     const show = (v: boolean | undefined) => (v ? 'on' : 'off');
@@ -366,11 +411,11 @@ export function changeSummary(
   }
   if (before?.maxOpen !== after.maxOpen && (before || after.maxOpen !== undefined)) {
     const show = (v: number | undefined) =>
-      v === undefined ? 'Default' : v.toLocaleString('en-US');
+      v === undefined ? defaultLabel(MAX_OPEN_DEFAULT) : v.toLocaleString('en-US');
     parts.push(
       before
-        ? `Open-item cap: ${show(before.maxOpen)} to ${show(after.maxOpen)}`
-        : `Open-item cap: ${show(after.maxOpen)}`
+        ? `${MAX_OPEN_LABEL}: ${show(before.maxOpen)} to ${show(after.maxOpen)}`
+        : `${MAX_OPEN_LABEL}: ${show(after.maxOpen)}`
     );
   }
   const beforeGame: KnightsGameSettings = before?.game ?? {};

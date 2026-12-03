@@ -30,8 +30,8 @@ check and form validation, so only real vote attempts count. Moderators are neve
 - When a minute or hour pause ends the ledger window still holds `max - 1` votes, so the next vote can start a new, shorter one: the
   sliding limit as configured. The ledger counts the day window from UTC midnight (`windowSpan`, `queue/vote-rate.ts`), so a day pause
   ends at the next one.
-- Limits: the original game's sysRedis key `new-order:config` (`{ perMinute, perHour, perDay }`, tuned by moderators), cached 60 s in
-  `config.ts`. A missing, unreadable or invalid value keeps `VOTE_LIMITS` (`queue/vote-rate.ts`).
+- Limits: the original game's sysRedis key `new-order:config` (`{ perMinute, perHour, perDay }`, edited on the moderator Config page,
+  below), cached 60 s in `config.ts`. A missing, unreadable or invalid value keeps `VOTE_LIMITS` (`queue/vote-rate.ts`).
 - Redis down or silent: the gate is skipped (with a 5 s breaker, so votes do not each wait on it) and the ledger check decides. Failing votes
   because a cache is unavailable would be worse than leaning on the database.
 
@@ -39,6 +39,29 @@ check and form validation, so only real vote attempts count. Moderators are neve
 
 `pacingGate` (`queue.service.ts`) takes the per-player advisory lock and calls `voteLockUntil`, which counts `KnightsVote`. `queueDeps.voteLimits`
 is a getter over the same live-limits cache. Note that spreading `queueDeps` (`{ ...queueDeps }`) copies the limits as they are at that moment.
+
+## Editing on the moderator Config page
+
+The "Vote limits & abuse detection" card on `/knights-of-new-order/config` edits the page-owned fields of `new-order:config`
+(`vote-limits-config.service.ts` in the moderator app) and saves on its own, through the `?/voteLimits` action:
+
+- **Vote limits (both games):** `perMinute`, `perHour`, `perDay`, the most votes one player can cast in each window. Every save
+  writes all three; each is a required whole number of at least 1, with no reset.
+- **Flag thresholds:** `minTotalRatings` (fewest ratings before a player can be flagged), `havingDominantPct` (share of a player's
+  ratings on their most-used level that flags them) and `havingAvgPerMinute` (average ratings per minute that flags a player). These
+  feed the old game's abuse scan.
+- **Auto-smite (old game only):** the `autoSmiteAbusers` switch, `smiteDominantPct` (share of a flagged player's ratings on one level
+  that gets them smitten) and `smiteMaxUniqueRatings` (most distinct rating levels a flagged player can use and still be smitten).
+
+Each threshold shows a "Default (…)" or "Custom" badge with the shared default from `@civitai/shared/new-order-config`, and "Reset"
+removes the stored field so the scan uses that default. A blank box is an error, never saved as 0. Turning auto-smite on, or changing
+any threshold while it is on, asks for confirmation first, because it changes which players the scan smites automatically. Fields
+the page does not own (`poolQuotas`, `abuseThreshold`, anything unknown) are carried over. Each save writes a `ModActivity` row
+(`NewOrderConfig`, `new-order.config.update`, before and after), and the card shows the last one.
+
+The main-app moderator endpoint (`src/server/api-routes/mod/new-order/rate-limit-config.ts`) writes the same key and shares the same
+validation and merge (`newOrderConfigPatchSchema`, `mergeNewOrderConfig`). If the system store cannot be read, the card says so and
+cannot save; the rest of the page still works.
 
 ## Tests
 

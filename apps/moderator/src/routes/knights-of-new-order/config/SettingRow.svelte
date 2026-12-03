@@ -10,6 +10,8 @@
     description,
     custom,
     env,
+    defaultValue,
+    defaultHint,
     error = null,
     onreset,
     children,
@@ -19,12 +21,27 @@
     description: string;
     /** Null for a row with no Knights default (it is always saved). */
     custom?: boolean | null;
-    /** The environment variable behind the default, shown only in the badge tooltip. */
+    /** The Knights environment variable that can override the default, named in the badge tooltip. */
     env?: string;
+    /** The built-in default as the control shows it, e.g. "5%", read on the badge. */
+    defaultValue?: string;
+    /** The badge tooltip for a default no environment variable overrides. */
+    defaultHint?: string;
     error?: string | null;
     onreset?: () => void;
     children: Snippet;
   } = $props();
+
+  const badge = $derived(
+    custom ? 'Custom' : defaultValue === undefined ? 'Default' : `Default (${defaultValue})`
+  );
+  const tip = $derived(
+    custom
+      ? 'Saved on this page.'
+      : env
+        ? `Knights' built-in default. ${env} on the Knights server overrides it when set; this page can't see that.`
+        : (defaultHint ?? 'Built-in default.')
+  );
 </script>
 
 <div class="grid gap-2 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-6">
@@ -37,12 +54,12 @@
             <Tooltip.Trigger>
               {#snippet child({ props })}
                 <span {...props} class="inline-flex">
-                  <Badge variant={custom ? 'secondary' : 'outline'}>{custom ? 'Custom' : 'Default'}</Badge>
+                  <Badge variant={custom ? 'secondary' : 'outline'}>{badge}</Badge>
                 </span>
               {/snippet}
             </Tooltip.Trigger>
             <Tooltip.Content class="max-w-xs">
-              {custom ? 'Saved on this page.' : `Default from ${env} when set, else built in.`}
+              {tip}
             </Tooltip.Content>
           </Tooltip.Root>
         </Tooltip.Provider>
@@ -54,7 +71,7 @@
   <div class="flex items-center gap-1 sm:justify-end">
     {@render children()}
     <!-- A fixed slot, so controls stay in one column whether or not a row can be reset. -->
-    <div class="flex w-16 justify-end">
+    <div class="flex w-16 shrink-0 justify-end">
       {#if custom && onreset}
         <Tooltip.Provider delayDuration={200}>
           <Tooltip.Root>
@@ -65,7 +82,9 @@
                 </Button>
               {/snippet}
             </Tooltip.Trigger>
-            <Tooltip.Content>Use the Knights default</Tooltip.Content>
+            <Tooltip.Content>
+              Use the default{defaultValue === undefined ? '' : ` (${defaultValue})`}
+            </Tooltip.Content>
           </Tooltip.Root>
         </Tooltip.Provider>
       {/if}

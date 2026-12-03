@@ -1,11 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { save, saveGame, saveTagReview, requireAccess } = vi.hoisted(() => ({
-  save: vi.fn(),
-  saveGame: vi.fn(),
-  saveTagReview: vi.fn(),
-  requireAccess: vi.fn(),
-}));
+const { save, saveGame, saveTagReview, saveVoteLimits, getVoteLimits, requireAccess } = vi.hoisted(
+  () => ({
+    save: vi.fn(),
+    saveGame: vi.fn(),
+    saveTagReview: vi.fn(),
+    saveVoteLimits: vi.fn(),
+    getVoteLimits: vi.fn(),
+    requireAccess: vi.fn(),
+  })
+);
 
 vi.mock('$lib/server/knights/sources-config.service', () => ({
   getLastSourcesChange: vi.fn(),
@@ -14,6 +18,11 @@ vi.mock('$lib/server/knights/sources-config.service', () => ({
   saveSourcesConfig: save,
   saveGameSettings: saveGame,
   saveModTagReview: saveTagReview,
+}));
+vi.mock('$lib/server/knights/vote-limits-config.service', () => ({
+  getVoteLimitsSettings: getVoteLimits,
+  getLastVoteLimitsChange: vi.fn(),
+  saveVoteLimitsConfig: saveVoteLimits,
 }));
 vi.mock('$lib/server/access', () => ({ requireAccess }));
 vi.mock('$lib/server/db', () => ({ dbRead: {}, dbWrite: {} }));
@@ -94,31 +103,38 @@ describe('Knights of New Order sources config action', () => {
     expect(save).toHaveBeenCalledTimes(2);
   });
 
-  it.each([
-    ['on', 1],
-    ['off', 0],
-    ['default', null],
-  ] as const)('saves yes/no questions %s as a share of %s', async (choice, share) => {
+  it('saves a yes/no percentage as the stored 0-1 share', async () => {
     save.mockResolvedValueOnce({ ok: true, changed: true });
     await actions.save(
-      formEvent({ enabled: 'true', sfwPercent: '5', nsfwPercent: '5', yesNo: choice })
+      formEvent({ enabled: 'true', sfwPercent: '5', nsfwPercent: '5', yesNoPercent: '35' })
     );
     expect(save).toHaveBeenCalledWith(
-      { enabled: true, sfwRate: 0.05, nsfwRate: 0.05, yesNoShare: share },
+      { enabled: true, sfwRate: 0.05, nsfwRate: 0.05, yesNoShare: 0.35 },
       77
     );
   });
 
-  it('leaves the yes/no switch out when it is not posted, so the stored one is kept', async () => {
+  it('sends null for a yes/no reset, so the stored share is removed', async () => {
+    save.mockResolvedValueOnce({ ok: true, changed: true });
+    await actions.save(
+      formEvent({ enabled: 'true', sfwPercent: '5', nsfwPercent: '5', yesNoDefault: 'true' })
+    );
+    expect(save).toHaveBeenCalledWith(
+      { enabled: true, sfwRate: 0.05, nsfwRate: 0.05, yesNoShare: null },
+      77
+    );
+  });
+
+  it('leaves the yes/no share out when it is not posted, so the stored one is kept', async () => {
     save.mockResolvedValueOnce({ ok: true, changed: true });
     await actions.save(formEvent({ enabled: 'true', sfwPercent: '5', nsfwPercent: '5' }));
     expect(save).toHaveBeenCalledWith({ enabled: true, sfwRate: 0.05, nsfwRate: 0.05 }, 77);
   });
 
-  it('refuses a yes/no value other than on, off or default without saving', async () => {
+  it.each(['150', 'on', ''])('refuses a yes/no percentage of %j without saving', async (text) => {
     expect(
       await actions.save(
-        formEvent({ enabled: 'true', sfwPercent: '5', nsfwPercent: '5', yesNo: '40' })
+        formEvent({ enabled: 'true', sfwPercent: '5', nsfwPercent: '5', yesNoPercent: text })
       )
     ).toMatchObject({ status: 400 });
     expect(save).not.toHaveBeenCalled();
@@ -291,5 +307,101 @@ describe('the tagReview action', () => {
     const result = await actions.tagReview(formEvent({ modTagReview: 'true' }));
     expect(result).toMatchObject({ status: 400 });
     expect(saveTagReview).not.toHaveBeenCalled();
+  });
+});
+
+describe('the voteLimits action', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    saveVoteLimits.mockResolvedValue({ ok: true, changed: true });
+  });
+
+  const limits = { perMinute: '40', perHour: '600', perDay: '3,000' };
+
+  it('sends numbers, null for a reset threshold, the switch and the confirmation to the service', async () => {
+    expect(
+      await actions.voteLimits(
+        formEvent({
+          ...limits,
+          minTotalRatings: ' 25 ',
+          'default.havingDominantPct': 'true',
+          smiteDominantPct: '90.5',
+          autoSmiteAbusers: 'true',
+          confirmSmite: 'true',
+        })
+      )
+    ).toEqual({ success: true, changed: true });
+    expect(saveVoteLimits).toHaveBeenCalledWith(
+      {
+        limits: { perMinute: 40, perHour: 600, perDay: 3000 },
+        abuseDetection: { minTotalRatings: 25, havingDominantPct: null, smiteDominantPct: 90.5 },
+        autoSmiteAbusers: true,
+      },
+      77,
+      { smiteConfirmed: true }
+    );
+  });
+
+  it('leaves thresholds that were not posted out, and is unconfirmed without the field', async () => {
+    await actions.voteLimits(formEvent({ ...limits, autoSmiteAbusers: 'false' }));
+    expect(saveVoteLimits).toHaveBeenCalledWith(
+      {
+        limits: { perMinute: 40, perHour: 600, perDay: 3000 },
+        abuseDetection: {},
+        autoSmiteAbusers: false,
+      },
+      77,
+      { smiteConfirmed: false }
+    );
+  });
+
+  it.each([
+    ['a blank limit', { ...limits, perHour: '', autoSmiteAbusers: 'false' }],
+    ['a missing limit', { perMinute: '40', perDay: '3000', autoSmiteAbusers: 'false' }],
+    ['a fractional limit', { ...limits, perMinute: '1.5', autoSmiteAbusers: 'false' }],
+    ['a zero limit', { ...limits, perDay: '0', autoSmiteAbusers: 'false' }],
+    ['a blank threshold', { ...limits, minTotalRatings: '', autoSmiteAbusers: 'false' }],
+    ['a word for a threshold', { ...limits, smiteDominantPct: 'all', autoSmiteAbusers: 'false' }],
+    ['a missing switch', limits],
+  ])('refuses %s before the service is called', async (_label, fields) => {
+    expect(await actions.voteLimits(formEvent(fields))).toMatchObject({ status: 400 });
+    expect(saveVoteLimits).not.toHaveBeenCalled();
+  });
+
+  it('shows the service refusing as a 400', async () => {
+    saveVoteLimits.mockResolvedValueOnce({ ok: false, error: 'Confirm the change' });
+    expect(
+      await actions.voteLimits(formEvent({ ...limits, autoSmiteAbusers: 'true' }))
+    ).toMatchObject({ status: 400, data: { error: 'Confirm the change' } });
+  });
+
+  it('fails the action, not the page, when the store is unreachable', async () => {
+    saveVoteLimits.mockRejectedValueOnce(new Error('redis down'));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(
+      await actions.voteLimits(formEvent({ ...limits, autoSmiteAbusers: 'false' }))
+    ).toMatchObject({ status: 500 });
+  });
+
+  it('refuses a user without the Config grant before anything is written', async () => {
+    requireAccess.mockImplementationOnce(() => {
+      throw new Error('forbidden');
+    });
+    await expect(
+      actions.voteLimits(formEvent({ ...limits, autoSmiteAbusers: 'true', confirmSmite: 'true' }))
+    ).rejects.toThrow('forbidden');
+    expect(requireAccess).toHaveBeenCalledWith({ id: 77 }, '/knights-of-new-order/config');
+    expect(saveVoteLimits).not.toHaveBeenCalled();
+  });
+});
+
+describe('the page load', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('still loads, with the vote limits marked unreadable, when the system store read fails', async () => {
+    getVoteLimits.mockRejectedValueOnce(new Error('sys redis down'));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const data = (await load(formEvent({}) as never)) as { voteLimits: { settings: unknown } };
+    expect(data.voteLimits.settings).toBeNull();
   });
 });

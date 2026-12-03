@@ -6,6 +6,8 @@ import {
   fieldError,
   gameFormData,
   killSwitchChanged,
+  numberDefault,
+  numberPlaceholder,
   seedDraft,
   sourcesFormData,
   startsFilling,
@@ -26,18 +28,18 @@ const entries = (form: FormData | null) => (form ? Object.fromEntries(form.entri
 describe('toggle labels', () => {
   it('lists the Knights default first, then positive labels mapped to the stored boolean', () => {
     expect(TOGGLE_ROWS.shopDisabled.options).toEqual([
-      { value: 'default', label: 'Default' },
+      { value: 'default', label: 'Default (Open)' },
       { value: 'off', label: 'Open' },
       { value: 'on', label: 'Closed' },
     ]);
     expect(TOGGLE_ROWS.conversionDisabled.options.map((o) => o.label)).toEqual([
-      'Default',
+      'Default (On)',
       'On',
       'Off',
     ]);
     expect(TOGGLE_ROWS.conversionDisabled.options[1].value).toBe('off');
     expect(TOGGLE_ROWS.apprenticeSmites.options.map((o) => [o.value, o.label])).toEqual([
-      ['default', 'Default'],
+      ['default', 'Default (On)'],
       ['on', 'On'],
       ['off', 'Off'],
     ]);
@@ -46,7 +48,22 @@ describe('toggle labels', () => {
   it('names a stored value by its positive label', () => {
     expect(toggleLabel('shopDisabled', true)).toBe('Closed');
     expect(toggleLabel('shopDisabled', false)).toBe('Open');
-    expect(toggleLabel('apprenticeSmites', undefined)).toBe('Default');
+    expect(toggleLabel('apprenticeSmites', undefined)).toBe('Default (On)');
+    expect(toggleLabel('inquisitorQueue', undefined)).toBe('Default (Off)');
+  });
+});
+
+describe('number defaults', () => {
+  it('shows the code default as the box shows a value: percent rows as %, the others with their unit', () => {
+    expect(numberDefault('hiddenCheckRate')).toBe('5%');
+    expect(numberDefault('hiddenCheckProbationShare')).toBe('0%');
+    expect(numberDefault('hiddenCheckFailureWindowHours')).toBe('24 hours');
+    expect(numberDefault('inquisitorMaxOpen')).toBe('5,000 reviews');
+  });
+
+  it('puts the default in the box placeholder, without the unit the box already shows', () => {
+    expect(numberPlaceholder('hiddenCheckRate')).toBe('5');
+    expect(numberPlaceholder('hiddenCheckFailureWindowHours')).toBe('24');
   });
 });
 
@@ -58,7 +75,7 @@ describe('seedDraft and changeCount', () => {
       enabled: true,
       sfw: '50',
       nsfw: '25',
-      yesNo: 'on',
+      yesNo: { text: '40', reset: false },
       maxOpen: '',
     });
     expect(draft.numbers.hiddenCheckRate).toEqual({ text: '5', reset: false });
@@ -68,10 +85,16 @@ describe('seedDraft and changeCount', () => {
     expect(changeCount(seed, draft)).toBe(0);
   });
 
-  it('seeds the yes/no switch from the stored share: none is Default, 0 is Off, any other share is On', () => {
-    expect(seedDraft(settings({})).sources.yesNo).toBe('default');
-    expect(seedDraft(settings({ yesNoShare: 0 })).sources.yesNo).toBe('off');
-    expect(seedDraft(settings({ yesNoShare: 0.3 })).sources.yesNo).toBe('on');
+  it('seeds the yes/no box with the stored share as a percentage, blank when none is stored', () => {
+    expect(seedDraft(settings({})).sources.yesNo).toEqual({ text: '', reset: false });
+    expect(seedDraft(settings({ yesNoShare: 0 })).sources.yesNo).toEqual({
+      text: '0',
+      reset: false,
+    });
+    expect(seedDraft(settings({ yesNoShare: 0.35 })).sources.yesNo).toEqual({
+      text: '35',
+      reset: false,
+    });
   });
 
   it('starts the rate boxes empty when nothing is stored', () => {
@@ -82,7 +105,7 @@ describe('seedDraft and changeCount', () => {
     const seed = settings({ yesNoShare: 0.4, game: { yesNoStretch: 4, apprenticeSmites: true } });
     const draft = seedDraft(seed);
     draft.sources.sfw = '60';
-    draft.sources.yesNo = 'default';
+    draft.sources.yesNo = { text: '', reset: true };
     draft.numbers.yesNoStretch.reset = true;
     draft.numbers.yesNoMaxAgeDays.text = '9';
     draft.toggles.apprenticeSmites = 'off';
@@ -96,7 +119,7 @@ describe('seedDraft and changeCount', () => {
     draft.numbers.yesNoMaxAgeDays.reset = true;
     draft.numbers.hiddenCheckRate.text = '  ';
     draft.numbers.yesNoStretch.text = ' 4 ';
-    draft.sources.yesNo = 'default';
+    draft.sources.yesNo = { text: '', reset: true };
     expect(changeCount(seed, draft)).toBe(0);
   });
 });
@@ -118,10 +141,21 @@ describe('form data', () => {
       sfwPercent: '50',
       nsfwPercent: '30',
     });
-    draft.sources.yesNo = 'default';
-    expect(entries(sourcesFormData(seed, draft))).toMatchObject({ yesNo: 'default' });
-    draft.sources.yesNo = 'off';
-    expect(entries(sourcesFormData(seed, draft))).toMatchObject({ yesNo: 'off' });
+  });
+
+  it('posts a typed yes/no percentage, and a reset as a request for the default', () => {
+    const seed = settings({ yesNoShare: 0.4 });
+    const draft = seedDraft(seed);
+    draft.sources.yesNo = { text: ' 35 ', reset: false };
+    expect(entries(sourcesFormData(seed, draft))).toEqual({
+      enabled: 'true',
+      sfwPercent: '50',
+      nsfwPercent: '25',
+      yesNoPercent: '35',
+    });
+    draft.sources.yesNo = { text: '', reset: true };
+    expect(entries(sourcesFormData(seed, draft))).toMatchObject({ yesNoDefault: 'true' });
+    expect(entries(sourcesFormData(seed, draft))).not.toHaveProperty('yesNoPercent');
   });
 
   it('posts the open-item cap only when it changed, and counts it as a change', () => {
@@ -194,7 +228,15 @@ describe('changeSummary', () => {
         { enabled: true, sfwRate: 0.5, nsfwRate: 0.25, maxOpen: 18300 },
         { enabled: true, sfwRate: 1, nsfwRate: 0.3, maxOpen: 60000 }
       )
-    ).toBe('SFW rate: 50% to 100%; NSFW rate: 25% to 30%; Open-item cap: 18,300 to 60,000');
+    ).toBe(
+      'SFW rate: 50% to 100%; NSFW rate: 25% to 30%; Knights queue: max open items: 18,300 to 60,000'
+    );
+    expect(
+      changeSummary(
+        { enabled: true, sfwRate: 1, nsfwRate: 0.3 },
+        { enabled: true, sfwRate: 1, nsfwRate: 0.3, maxOpen: 60000 }
+      )
+    ).toBe('Knights queue: max open items: Default (5,000) to 60,000');
   });
 
   it('names what a recorded change moved, in page terms', () => {
@@ -214,23 +256,32 @@ describe('changeSummary', () => {
         }
       )
     ).toBe(
-      'Queue sources: on to off; SFW rate: 100% to 50%; Skill check rate: 5% to 10%; Acolyte wrong-answer smites: Default to Off; Shop: Open to Default'
+      'Queue sources: on to off; SFW rate: 100% to 50%; Skill check rate: 5% to 10%; Acolyte wrong-answer smites: Default (On) to Off; Shop: Open to Default (Open)'
     );
   });
 
-  it('names a yes/no change as on, off or Default', () => {
+  it('names an unset number by its default value', () => {
+    expect(
+      changeSummary(
+        { enabled: true, sfwRate: 1, nsfwRate: 0.3, game: { hiddenCheckFailureWindowHours: 12 } },
+        { enabled: true, sfwRate: 1, nsfwRate: 0.3, game: { hiddenCheckRate: 0.1 } }
+      )
+    ).toBe('Skill check rate: Default (5%) to 10%; Failure window: 12 hours to Default (24 hours)');
+  });
+
+  it('names a yes/no change by its share, and an unset share by its default', () => {
     expect(
       changeSummary(
         { enabled: true, sfwRate: 1, nsfwRate: 0.3, yesNoShare: 0.3 },
         { enabled: true, sfwRate: 1, nsfwRate: 0.3, yesNoShare: 0 }
       )
-    ).toBe('Yes/no questions: on to off');
+    ).toBe('Yes/no share: 30% to 0%');
     expect(
       changeSummary(
         { enabled: true, sfwRate: 1, nsfwRate: 0.3, yesNoShare: 0 },
         { enabled: true, sfwRate: 1, nsfwRate: 0.3 }
       )
-    ).toBe('Yes/no questions: off to Default');
+    ).toBe('Yes/no share: 0% to Default (70%)');
   });
 
   it('describes a first save and an unchanged record', () => {

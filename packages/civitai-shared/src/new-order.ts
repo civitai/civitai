@@ -230,7 +230,7 @@ export const KNIGHTS_GAME_SETTINGS = {
     kind: 'number',
     env: 'KNIGHTS_INQUISITOR_MAX_OPEN',
     default: 5000,
-    label: 'Open inquisitor reviews kept',
+    label: 'Mod review backlog: max open reviews',
     range: 'a whole number greater than 0',
     valid: (n: number) => Number.isInteger(n) && n > 0,
   },

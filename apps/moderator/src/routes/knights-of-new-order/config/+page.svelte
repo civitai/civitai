@@ -1,8 +1,10 @@
 <script lang="ts">
   import ConfigEditor from './ConfigEditor.svelte';
+  import { changeSummary } from './config-draft';
   import RecentChanges from './RecentChanges.svelte';
   import StatusStrip from './StatusStrip.svelte';
   import TagReviewSwitch from './TagReviewSwitch.svelte';
+  import VoteLimitsSection from './VoteLimitsSection.svelte';
   import type { PageData } from './$types';
 
   let { data }: { data: PageData } = $props();
@@ -22,5 +24,12 @@
 
   <TagReviewSwitch on={data.settings.config.modTagReview === true} />
 
-  <RecentChanges lastChange={data.lastChange} />
+  <RecentChanges lastChange={data.lastChange} summary={changeSummary} />
+
+  {#key JSON.stringify(data.voteLimits.settings)}
+    <VoteLimitsSection
+      settings={data.voteLimits.settings}
+      lastChange={data.voteLimits.lastChange}
+    />
+  {/key}
 </div>
