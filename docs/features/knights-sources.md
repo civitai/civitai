@@ -63,7 +63,7 @@ index `KnightsQueueItem_open_question_image_key` (migration `20261210120000_knig
   ([queue escalation](knights-queue-escalation.md)), so while a batch is open other work waits for the players it reaches. The backlog (images
   restricted before restricted review existed) drains through the hourly `knights-restricted-review-drip` job: with `restrictedReviewDrip` set
   on the sources switch (0 to 2,000; absent or 0 is off; the moderator Config page's "Restricted backlog"), it tops the open restricted-review items up to that
-  many with the newest R candidates, so players are never handed more than that at once. It can also be queued by hand:
+  many with the newest R candidates; it adds only while fewer than that are open, and does not cap what other paths queue. It can also be queued by hand:
   `POST /api/mod/knights/enqueue` with `{ mode: "restrictedReview", level: 4, limit (≤ 2000), dryRun }` (R only), and
   `{ mode: "closeRestrictedReview", dryRun }` closes every open, unwritten or Inquisitor restricted-review item (not one a moderator is ruling),
   after which the backlog mode can queue those images again. A consensus below R unhides the image; every unhide is logged as a

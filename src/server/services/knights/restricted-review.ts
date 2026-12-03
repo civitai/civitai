@@ -217,9 +217,8 @@ export type RestrictedReviewDripResult =
   | ({ open: number } & RestrictedReviewBacklogResult);
 
 /**
- * The backlog's hourly slice: tops the open restricted-review items up to `restrictedReviewDrip` with the newest R
- * candidates, so players are never handed more than that many at once (priority 0 takes every pick while any is open).
- * Nothing runs while the sources switch is off or unread, or with no drip set.
+ * The backlog's hourly slice: tops the open restricted-review items (any origin) up to `restrictedReviewDrip` with the
+ * newest R candidates. It adds nothing once that many are open, but does not cap what other paths queue.
  */
 export async function runRestrictedReviewDrip(
   db: Kysely<DB>,

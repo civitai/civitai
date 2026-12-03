@@ -270,7 +270,7 @@
       <SettingRow
         id="cfg-restricted-drip"
         label="Restricted backlog"
-        description="Older images restricted by their base model are queued so that up to this many are open at once, topped up hourly. Players get these first, so keep it small. Runs only while Sources on is on. 0 turns it off; blank keeps what is stored."
+        description="Older images restricted by their base model are topped up hourly while fewer than this many are open. Players get these first, so keep it small. Runs only while Sources on is on. 0 turns it off; blank keeps what is stored."
         error={errors.restrictedReviewDrip}
       >
         <NumberInput

@@ -5,7 +5,7 @@ import { createJob } from './job';
 
 /**
  * Drains the Knights restricted-review backlog an hourly slice at a time (`restrictedReviewDrip` on the sources switch),
- * so players' queues are never filled with restricted images. New restricted images arrive on their own; this only
+ * so the backlog trickles in instead of flooding players' queues. New restricted images arrive on their own; this only
  * reaches the ones restricted before restricted review existed.
  */
 export const knightsRestrictedReviewDrip = createJob(
