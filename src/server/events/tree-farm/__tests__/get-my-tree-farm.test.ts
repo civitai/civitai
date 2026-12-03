@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { getMyTreeFarm } from '~/server/events/tree-farm/tree-farm.service';
 
-/** What a card needs to draw an ornament comes from the Cosmetic row; anything unusable reads null. */
 beforeEach(() => {
   dbMock.dbWrite.$queryRaw.mockReset();
 });
