@@ -335,7 +335,6 @@ describe('MusicSection', () => {
         .elements()
         .filter((el) => getComputedStyle(el).visibility !== 'hidden');
     await expect.poll(() => shown().length).toBe(2);
-    // Each card is as tall as a song card as wide as its cell.
     const cell = shown()[0].closest('[data-song-cell]') as HTMLElement;
     await expect
       .poll(() => (cell.firstElementChild as HTMLElement).getBoundingClientRect().height)
@@ -354,6 +353,7 @@ describe('MusicSection', () => {
     const screen = await mount(MusicSection, `music-pending-${providerCount++}`, 0);
     await settle();
     expect(host().firstElementChild).not.toBeNull();
+    expect(h.songQueries.some(Boolean)).toBe(false);
     release();
     await expect.element(screen.getByText(UNTITLED_SONG)).toBeVisible();
   });

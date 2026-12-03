@@ -21,8 +21,7 @@ import { trpc } from '~/utils/trpc';
 const MUSIC_SECTION_LIMIT = 8;
 const SONG_MIN_COLUMN_WIDTH = 240;
 
-// ShowcaseGrid's columns, so cards line up with the sibling sections and swipe on a phone. Every
-// cell has the same width, so the first one sizes all the cards.
+// Every cell has the same width, so the first one sizes all the cards.
 function SongRow({ songs }: { songs: ImagesInfiniteModel[] }) {
   const [cardWidth, setCardWidth] = useState(SONG_MIN_COLUMN_WIDTH);
   const firstRef = useResizeObserver<HTMLDivElement>((entry) => {
