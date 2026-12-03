@@ -20,6 +20,7 @@ import { join, resolve } from 'node:path';
 import { createClient } from '@clickhouse/client';
 import { imageAuditContentHash } from '@civitai/shared/media-signals';
 import { aucCi, confusion, domainOf, MIN_CLASS_N } from './minor-metrics.mjs';
+import { queryByHashes } from './ch-hashes';
 import { buildSets } from './minor-sets';
 
 const arg = (name: string, fallback?: string) => {
@@ -82,16 +83,9 @@ async function main() {
   });
   const byHash = new Map<string, DetectorRow>();
   try {
-    for (let i = 0; i < evalRows.length; i += 1000) {
-      const hashes = evalRows.slice(i, i + 1000).map((r) => imageAuditContentHash(r.imageId));
-      const result = await ch.query({
-        query: DETECTOR_SQL,
-        query_params: { hashes, modelVersion },
-        format: 'JSONEachRow',
-        clickhouse_settings: { max_execution_time: 60, readonly: '1' },
-      });
-      for (const row of await result.json<DetectorRow>()) byHash.set(row.contentHash, row);
-    }
+    const hashes = evalRows.map((r) => imageAuditContentHash(r.imageId));
+    for (const row of await queryByHashes<DetectorRow>(ch, DETECTOR_SQL, hashes, { modelVersion }))
+      byHash.set(row.contentHash, row);
   } finally {
     await ch.close();
   }

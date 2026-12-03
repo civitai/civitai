@@ -24,6 +24,7 @@ import {
   sharedFileHeldImageSql,
 } from '@civitai/shared/held-media';
 import { imageAuditContentHash, SCANNER_HITS_SQL } from '@civitai/shared/media-signals';
+import { queryByHashes } from './ch-hashes';
 
 const arg = (name: string, fallback?: string) => {
   const i = process.argv.indexOf(name);
@@ -102,21 +103,13 @@ async function scannerCsamHits(ids: number[]) {
   const byHash = new Map(ids.map((id) => [imageAuditContentHash(id), id]));
   const hits = new Set<number>();
   try {
-    const hashes = [...byHash.keys()];
-    for (let i = 0; i < hashes.length; i += 1000) {
-      const result = await ch.query({
-        query: SCANNER_HITS_SQL,
-        query_params: { hashes: hashes.slice(i, i + 1000) },
-        format: 'JSONEachRow',
-        clickhouse_settings: { max_execution_time: 60, readonly: '1' },
-      });
-      for (const row of await result.json<{
-        contentHash: string;
-        csamHit: number | string | boolean;
-      }>())
-        if (Number(row.csamHit) === 1 || row.csamHit === true)
-          hits.add(byHash.get(row.contentHash)!);
-    }
+    const rows = await queryByHashes<{ contentHash: string; csamHit: number | string | boolean }>(
+      ch,
+      SCANNER_HITS_SQL,
+      [...byHash.keys()]
+    );
+    for (const row of rows)
+      if (Number(row.csamHit) === 1 || row.csamHit === true) hits.add(byHash.get(row.contentHash)!);
   } finally {
     await ch.close();
   }
