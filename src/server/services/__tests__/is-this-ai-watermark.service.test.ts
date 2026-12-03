@@ -44,6 +44,7 @@ const routes = {
   bytes: undefined as Route | undefined,
   submitStatus: undefined as number | undefined,
   submitDetail: undefined as string | undefined,
+  submitThrows: false,
   workflowId: 'system-1700000000000',
 };
 const submitted: Record<string, unknown>[] = [];
@@ -91,6 +92,7 @@ vi.mock('@civitai/orchestration-client', async (importOriginal) => ({
   })),
   submitWorkflow: vi.fn(async ({ body }: { body: Record<string, unknown> }) => {
     submitted.push(body);
+    if (routes.submitThrows) throw new TypeError('fetch failed');
     if (routes.submitStatus)
       return {
         data: undefined,
@@ -143,6 +145,7 @@ beforeEach(() => {
   routes.bytes = undefined;
   routes.submitStatus = undefined;
   routes.submitDetail = undefined;
+  routes.submitThrows = false;
   routes.workflowId = 'system-1700000000000';
   workflow.status = 'processing';
   workflow.output = undefined;
@@ -370,6 +373,16 @@ describe('the submit', () => {
     await check.status();
     workflow.readStatus = 404;
     expect(await check.status()).toEqual({ status: 'cannot_check' });
+  });
+
+  it('submits again, with the same externalId, after a submit that got no response', async () => {
+    routes.submitThrows = true;
+    const check = await poll('jpg');
+    expect(await check.status()).toEqual({ status: 'pending' });
+    routes.submitThrows = false;
+    expect(await check.status()).toEqual({ status: 'pending' });
+    expect(submitted.length).toBeGreaterThan(1);
+    expect(new Set(submitted.map((body) => body.externalId)).size).toBe(1);
   });
 
   it('submits again on the next poll when the queue is busy', async () => {

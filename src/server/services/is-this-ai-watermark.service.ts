@@ -103,12 +103,13 @@ async function claimDailyCheck(userId: number, req: NextApiRequest) {
     req
   );
   try {
-    await claimDailyBucket(
+    const site = await claimDailyBucket(
       'isThisAi:global',
       WATERMARK_CHECK_GLOBAL_DAILY_LIMIT,
       GLOBAL_BUCKET_USER,
       req
     );
+    await site();
   } catch (error) {
     // Nothing ran, so the site's refusal does not cost the user a check.
     await user.refund();
@@ -317,12 +318,9 @@ async function submitOnce(checkId: string): Promise<WatermarkCheckStatus> {
   if (record.result) return toStatus(record.result);
   if (record.workflowId) return { status: 'pending' };
 
-  let workflowId: string | undefined;
-  try {
-    workflowId = await submitCheck(record, checkId);
-  } catch {
-    return finish(checkId, record, { status: 'unavailable' });
-  }
+  // A submit that throws (no response, or timed out) may have been accepted: retried like a busy
+  // queue, whose same externalId the orchestrator dedupes, rather than ended and left unrecorded.
+  const workflowId = await submitCheck(record, checkId).catch(() => 'retry' as const);
   if (workflowId === 'retry')
     return Date.now() - record.createdAt > WATERMARK_CHECK_SCAN_TIMEOUT_MS
       ? finish(checkId, record, { status: 'unavailable' })
