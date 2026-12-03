@@ -197,8 +197,8 @@ func TestServeParityPerEndpointClassification(t *testing.T) {
 	}{
 		{EndpointAsPosts, func(s *Server) func(http.ResponseWriter, *http.Request) { return s.ServeHTTP }, Procedure,
 			`{"json":{"items":[{"postId":1,"title":"a"}]}}`, `{"json":{"items":[{"postId":2,"title":"a"}]}}`, "membership", "items.*.postId"},
-		{EndpointInfinite, func(s *Server) func(http.ResponseWriter, *http.Request) { return s.ServeInfiniteHTTP }, ProcedureInfinite,
-			`{"json":{"items":[{"id":1},{"id":2}]}}`, `{"json":{"items":[{"id":2},{"id":1}]}}`, "order", "items.*.id"},
+		// Not image.getInfinite: its Node implementation is deleted, so it is not replayed
+		// (infinite_node_deleted_test.go).
 		{EndpointModelGetAll, func(s *Server) func(http.ResponseWriter, *http.Request) { return s.ServeModelGetAllHTTP }, ProcedureModelGetAll,
 			`{"json":{"items":[{"id":1,"name":"a"}]}}`, `{"json":{"items":[{"id":1,"name":"b"}]}}`, "fields", "items.*.name"},
 	}

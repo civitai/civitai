@@ -76,6 +76,9 @@ func TestPrepareNotReplayable(t *testing.T) {
 		want string
 	}{
 		{Case{Endpoint: "v1-images"}, "endpoint"},
+		// image.getInfinite: Node's implementation is deleted, so whatever the case holds.
+		{Case{Endpoint: evalcorpus.EndpointInfinite, Request: evalcapture.StoredRequest{Input: `{"json":{"limit":20}}`}}, "node-deleted"},
+		{Case{Endpoint: evalcorpus.EndpointInfinite, SigText: `{"input":{"$envelope":"invalid"}}`}, "node-deleted"},
 		{Case{Endpoint: evalcorpus.EndpointAsPosts, SigText: `{"input":{"$envelope":"invalid"}}`}, "input-not-stored"},
 		{Case{Endpoint: evalcorpus.EndpointAsPosts, Request: evalcapture.StoredRequest{Input: `{"json":{"userId":"$self"}}`}}, "placeholder-unfilled"},
 		{Case{Endpoint: evalcorpus.EndpointAsPosts, Request: evalcapture.StoredRequest{Input: `{"json":"$self`}}, "input-invalid"},
@@ -87,8 +90,8 @@ func TestPrepareNotReplayable(t *testing.T) {
 		}
 	}
 	// A tRPC case with no input at all is sent with none.
-	p, why := Prepare(Case{Endpoint: evalcorpus.EndpointInfinite, Request: evalcapture.StoredRequest{Headers: map[string]string{}}}, anon)
-	if why != "" || p.Path != "/api/trpc/image.getInfinite" || p.RawQuery != "" || len(p.Header) != 0 {
+	p, why := Prepare(Case{Endpoint: evalcorpus.EndpointModelGetAll, Request: evalcapture.StoredRequest{Headers: map[string]string{}}}, anon)
+	if why != "" || p.Path != "/api/trpc/model.getAll" || p.RawQuery != "" || len(p.Header) != 0 {
 		t.Errorf("no input: %+v %q", p, why)
 	}
 }

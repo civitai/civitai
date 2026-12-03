@@ -406,7 +406,7 @@ const imageFeedDefaults = {
   //   cosmetics + profilePictures -> the creator's avatar and frame
   //   tagIds -> what useApplyHiddenPreferences matches a viewer's hidden tags against,
   //             so omitting it silently stops honoring them
-  // getInfiniteImagesHandler appends tagIds for the same reason; this path calls
+  // image.getInfinite (the Go feed service) adds tagIds for the same reason; this path calls
   // getAllImagesIndex directly, so it has to ask for them itself.
   include: ['cosmetics', 'profilePictures', 'tagIds'] as ImageInclude[],
   withMeta: false,

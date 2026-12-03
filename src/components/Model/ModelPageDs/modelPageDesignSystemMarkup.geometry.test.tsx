@@ -53,7 +53,7 @@ vi.mock('~/server/utils/server-side-helpers', () => ({
 }));
 vi.mock('~/server/services/common.service', () => ({ hasEntityAccess: vi.fn() }));
 vi.mock('~/server/services/model-version.service', () => ({ getDefaultModelVersion: vi.fn() }));
-vi.mock('~/server/trpc/feed-go-ssr-prefetch', () => ({ prefetchImageInfiniteForSsr: vi.fn() }));
+vi.mock('~/server/trpc/ssr-prefetch-bound', () => ({ prefetchWithinSsrBound: vi.fn() }));
 vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => {
   const flags = () => ({

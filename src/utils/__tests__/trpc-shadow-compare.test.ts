@@ -60,6 +60,8 @@ let sent: Sent[] = [];
 let replies: Record<Leg, Reply>;
 let fetchMock: ReturnType<typeof vi.fn>;
 
+// image.getInfinite is not shadowed: its Node implementation is deleted (the control leg would forward
+// to the Go service too). Kept to show it is ruled out, with every other gate open.
 const INFINITE = 'image.getInfinite';
 const INFINITE_INPUT = { limit: 50, browsingLevel: 1, period: 'Week' };
 const MODELS = 'model.getAll';
@@ -86,7 +88,7 @@ const ERROR_500_BODY = JSON.stringify({
     json: {
       message: 'boom',
       code: -32603,
-      data: { code: 'INTERNAL_SERVER_ERROR', httpStatus: 500, path: INFINITE },
+      data: { code: 'INTERNAL_SERVER_ERROR', httpStatus: 500, path: MODELS },
     },
   },
 });
@@ -201,7 +203,7 @@ const nodeRequests = () => sent.filter((s) => s.leg === 'node');
 
 type Push = [
   { type: string; values: Record<string, number> },
-  { skipDedupe: boolean; context: Record<string, string> },
+  { skipDedupe: boolean; context: Record<string, string> }
 ];
 const shadowPushes = () =>
   (h.pushMeasurement.mock.calls as unknown as Push[]).filter(
@@ -216,12 +218,27 @@ const settleAll = async () => {
 };
 
 describe('the allowlist', () => {
-  it('is exactly these three procedures', () => {
+  it('is exactly these two procedures', () => {
     expect([...SHADOW_COMPARE_PROCEDURES].sort()).toEqual([
       'image.getImagesAsPostsInfinite',
-      'image.getInfinite',
       'model.getAll',
     ]);
+  });
+
+  it('image.getInfinite is not shadowed, with every flag on: one request, to the Go path', async () => {
+    shadowOn();
+    await callQuery(INFINITE, INFINITE_INPUT);
+    await settleAll();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(goRequests()).toHaveLength(1);
+    expect(goRequests()[0].url).toContain(`/api/trpc-go/${INFINITE}?`);
+    expect(nodeRequests()).toHaveLength(0);
+    expect(shadowPushes()).toHaveLength(0);
+    // Control: the same setup shadows model.getAll.
+    await callQuery(MODELS, MODELS_INPUT);
+    await settleAll();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
   });
 
   it('every shadowed procedure is never batched, so the control leg is the request the app sends', () => {
@@ -239,17 +256,17 @@ describe('gating: no candidate request at all', () => {
   it('flag off, signed in, transport on: one request, on the Go path, no beacon', async () => {
     browser(true);
     allTransport(true);
-    await callQuery(INFINITE, INFINITE_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
     await settleAll();
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(sent[0].url).toContain('/api/trpc-go/image.getInfinite?');
+    expect(sent[0].url).toContain('/api/trpc-go/model.getAll?');
     expect(shadowPushes()).toHaveLength(0);
   });
 
   it('SSR (no window), flag on: one request', async () => {
     allTransport(true);
     setClientShadowCompareEnabled(true);
-    await callQuery(INFINITE, INFINITE_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
     await settleAll();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(goRequests()).toHaveLength(0);
@@ -259,7 +276,7 @@ describe('gating: no candidate request at all', () => {
     browser(false);
     allTransport(true);
     setClientShadowCompareEnabled(true);
-    await callQuery(INFINITE, INFINITE_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
     await settleAll();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(goRequests()).toHaveLength(0);
@@ -275,7 +292,7 @@ describe('gating: no candidate request at all', () => {
 
   it('a mutation on an allowlisted path, flag on: one request', async () => {
     shadowOn();
-    await callMutation(INFINITE, INFINITE_INPUT);
+    await callMutation(MODELS, MODELS_INPUT);
     await settleAll();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(sent[0].method).toBe('POST');
@@ -284,8 +301,8 @@ describe('gating: no candidate request at all', () => {
 
   it('an input too large for a GET, flag on: one POST request', async () => {
     shadowOn();
-    await callQuery(INFINITE, {
-      ...INFINITE_INPUT,
+    await callQuery(MODELS, {
+      ...MODELS_INPUT,
       excludedTagIds: Array.from({ length: 800 }, (_, i) => i),
     });
     await settleAll();
@@ -299,7 +316,6 @@ describe('gating: no candidate request at all', () => {
   const transportCases: Array<[string, Record<string, unknown>, (on: boolean) => void]> = [
     ['image.getImagesAsPostsInfinite', { modelId: 3, limit: 50 }, setFeedGoTransportEnabled],
     ['model.getAll', MODELS_INPUT, setFeedGoTransportModelGetAllEnabled],
-    ['image.getInfinite', INFINITE_INPUT, setFeedGoTransportInfiniteEnabled],
   ];
   for (const [procedure, input, setOwnTransport] of transportCases) {
     it(`${procedure}: its transport flag off, flag on: one request to /api/trpc`, async () => {
@@ -332,7 +348,7 @@ describe('gating: no candidate request at all', () => {
   // does send the candidate, so the zeros above are the gates speaking.
   it('positive control: flag on, signed in, allowlisted GET: two requests', async () => {
     shadowOn();
-    await callQuery(INFINITE, INFINITE_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
     await settleAll();
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(goRequests()).toHaveLength(1);
@@ -344,13 +360,13 @@ describe('the two legs', () => {
   it('the control leg is byte-for-byte the request the flag-off app sends', async () => {
     // The old route, as a signed-in user with no Go-transport flag sends it.
     browser(true);
-    await callQuery(INFINITE, INFINITE_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
     const flagOff = sent[0];
-    expect(flagOff.url).toContain('/api/trpc/image.getInfinite?');
+    expect(flagOff.url).toContain('/api/trpc/model.getAll?');
 
     sent = [];
     shadowOn();
-    await callQuery(INFINITE, INFINITE_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
     const control = sent.find((s) => s.leg === 'node');
 
     expect(control?.url).toBe(flagOff.url);
@@ -363,21 +379,21 @@ describe('the two legs', () => {
   it('in the batch cohort the control leg is still one unbatched GET', async () => {
     shadowOn();
     setTrpcBatchingEnabled(true);
-    await callQuery(INFINITE, INFINITE_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
     const control = sent.find((s) => s.leg === 'node');
-    expect(control?.url).toContain('/api/trpc/image.getInfinite?');
+    expect(control?.url).toContain('/api/trpc/model.getAll?');
     expect(control?.url).not.toContain('batch=1');
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
   });
 
   it('the candidate asks the same question: same query string, same headers, Go path', async () => {
     shadowOn();
-    await callQuery(INFINITE, INFINITE_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
     await settleAll();
     const control = new URL(sent.find((s) => s.leg === 'node')?.url ?? '', 'https://x.invalid');
     const candidate = new URL(goRequests()[0]?.url ?? '', 'https://x.invalid');
-    expect(control.pathname).toBe('/api/trpc/image.getInfinite');
-    expect(candidate.pathname).toBe('/api/trpc-go/image.getInfinite');
+    expect(control.pathname).toBe('/api/trpc/model.getAll');
+    expect(candidate.pathname).toBe('/api/trpc-go/model.getAll');
     expect(candidate.search).toBe(control.search);
     expect(candidate.search).toContain('input=');
     expect(goRequests()[0].method).toBe('GET');
@@ -392,7 +408,7 @@ describe('the two legs', () => {
     replies.node.gate = nodeGate.promise;
     replies.go.gate = goGate.promise;
 
-    const pending = callQuery(INFINITE, INFINITE_INPUT);
+    const pending = callQuery(MODELS, MODELS_INPUT);
     // Neither gate is open, so two requests here means neither waited for the other.
     await vi.waitFor(() => expect(sent.map((s) => s.leg).sort()).toEqual(['go', 'node']));
 
@@ -406,7 +422,7 @@ describe('the two legs', () => {
 describe('verdicts', () => {
   it('match: identical raw texts', async () => {
     shadowOn();
-    await callQuery(INFINITE, INFINITE_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
     expect(shadowPushes()[0]).toEqual([
       {
@@ -416,7 +432,7 @@ describe('verdicts', () => {
       {
         skipDedupe: true,
         context: {
-          procedure: 'image.getInfinite',
+          procedure: 'model.getAll',
           candidate: 'go-transport',
           verdict: 'match',
           control_status: '200',
@@ -454,7 +470,7 @@ describe('verdicts', () => {
   it('mismatch on raw bytes even when both parse to the same value (key order)', async () => {
     shadowOn();
     replies.go.body = REORDERED_BODY;
-    await callQuery(INFINITE, INFINITE_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
     expect(shadowPushes()[0][1].context).toMatchObject({
       verdict: 'mismatch',
@@ -476,7 +492,7 @@ describe('verdicts', () => {
       shadowOn();
       replies.node.body = NODE_WITH_REFEQ;
       replies.go.body = GO_SAME_VALUE;
-      await callQuery(INFINITE, INFINITE_INPUT);
+      await callQuery(MODELS, MODELS_INPUT);
       await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
       const [payload, options] = shadowPushes()[0];
       expect(payload.values).toEqual({
@@ -486,7 +502,7 @@ describe('verdicts', () => {
         candidate_bytes: 324,
       });
       expect(options.context).toEqual({
-        procedure: 'image.getInfinite',
+        procedure: 'model.getAll',
         candidate: 'go-transport',
         verdict: 'match',
         control_status: '200',
@@ -501,7 +517,7 @@ describe('verdicts', () => {
         '{"result":{"data":{"json":{"items":[{"id":4101,"user":{"id":9,"cosmetics":[{"id":7}]}},{"id":4102,"user":{"id":9,"cosmetics":[{"id":7}]}}],"nextCursor":"n-88"},"meta":{"referentialEqualities":{"items.0.user":["items.1.user"]},"v":1}}}}';
       replies.go.body =
         '{"result":{"data":{"json":{"items":[{"id":4101,"user":{"id":9,"cosmetics":[{"id":7}]}},{"id":4102,"user":{"id":9,"cosmetics":[{"id":7}]}}],"nextCursor":"n-88"}}}}';
-      await callQuery(INFINITE, INFINITE_INPUT);
+      await callQuery(MODELS, MODELS_INPUT);
       await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
       expect(shadowPushes()[0][1].context.verdict).toBe('match');
     });
@@ -511,7 +527,7 @@ describe('verdicts', () => {
       // NODE_WITH_REFEQ with nextCursor's "88" written as 88: the same value, other bytes.
       replies.node.body = NODE_WITH_REFEQ.replace('"n-88"', '"n-\\u0038\\u0038"');
       replies.go.body = GO_SAME_VALUE;
-      await callQuery(INFINITE, INFINITE_INPUT);
+      await callQuery(MODELS, MODELS_INPUT);
       await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
       expect(shadowPushes()[0][1].context).toMatchObject({
         verdict: 'mismatch',
@@ -525,7 +541,7 @@ describe('verdicts', () => {
       replies.node.body = NODE_WITH_REFEQ;
       replies.go.body =
         '{"result":{"data":{"json":{"items":[{"id":4101,"createdAt":"2026-11-20T08:00:00.000Z","user":{"id":9,"cosmetics":[{"id":7}]}},{"id":41020,"createdAt":"2026-11-21T08:00:00.000Z","user":{"id":9,"cosmetics":[{"id":7}]}}],"nextCursor":"n-88"},"meta":{"values":{"items.0.createdAt":["Date"],"items.1.createdAt":["Date"]},"v":1}}}}';
-      await callQuery(INFINITE, INFINITE_INPUT);
+      await callQuery(MODELS, MODELS_INPUT);
       await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
       expect(shadowPushes()[0][1].context).toMatchObject({
         verdict: 'mismatch',
@@ -539,7 +555,7 @@ describe('verdicts', () => {
       replies.node.body = NODE_WITH_REFEQ;
       replies.go.body =
         '{"result":{"data":{"json":{"items":[{"id":4101,"createdAt":"2026-11-20T08:00:00.000Z","user":{"id":9,"cosmetics":[{"id":7}]}},{"id":4102,"createdAt":"2026-11-21T08:00:00.000Z","user":{"id":9,"cosmetics":[{"id":7}]}}],"nextCursor":"n-88"}}}}';
-      await callQuery(INFINITE, INFINITE_INPUT);
+      await callQuery(MODELS, MODELS_INPUT);
       await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
       expect(shadowPushes()[0][1].context).toMatchObject({
         verdict: 'mismatch',
@@ -570,7 +586,7 @@ describe('verdicts', () => {
       shadowOn();
       replies.node.body = NODE_DEVALUE;
       replies.go.body = GO_SAME_VALUE_DEVALUE;
-      await callQuery(INFINITE, INFINITE_INPUT);
+      await callQuery(MODELS, MODELS_INPUT);
       await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
       const [payload, options] = shadowPushes()[0];
       expect(payload.values).toEqual({
@@ -580,7 +596,7 @@ describe('verdicts', () => {
         candidate_bytes: 378,
       });
       expect(options.context).toEqual({
-        procedure: 'image.getInfinite',
+        procedure: 'model.getAll',
         candidate: 'go-transport',
         verdict: 'match',
         control_status: '200',
@@ -593,10 +609,10 @@ describe('verdicts', () => {
       shadowOn();
       replies.node.body = NODE_DEVALUE;
       replies.go.body = GO_OTHER_ID_DEVALUE;
-      await callQuery(INFINITE, INFINITE_INPUT);
+      await callQuery(MODELS, MODELS_INPUT);
       await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
       expect(shadowPushes()[0][1].context).toEqual({
-        procedure: 'image.getInfinite',
+        procedure: 'model.getAll',
         candidate: 'go-transport',
         verdict: 'mismatch',
         control_status: '200',
@@ -613,7 +629,7 @@ describe('verdicts', () => {
       shadowOn();
       replies.node.body = NODE_DEVALUE;
       replies.go.body = CONTROL_BODY;
-      await callQuery(INFINITE, INFINITE_INPUT);
+      await callQuery(MODELS, MODELS_INPUT);
       await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
       expect(shadowPushes()[0][1].context).toMatchObject({
         verdict: 'mismatch',
@@ -627,7 +643,7 @@ describe('verdicts', () => {
       shadowOn();
       replies.node.body = answer(`[{"items":1},[2],{"id":3,"username":4},4101,"${SENTINEL}-a"]`);
       replies.go.body = answer(`[{"items":1},[2],{"id":3,"username":4},4101,"${SENTINEL}-b"]`);
-      await callQuery(INFINITE, INFINITE_INPUT);
+      await callQuery(MODELS, MODELS_INPUT);
       await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
       // Positive control: the walk reached the differing value.
       expect(shadowPushes()[0][1].context).toMatchObject({
@@ -644,7 +660,7 @@ describe('verdicts', () => {
   it('candidate_fallback: the Go service handed it to Node, so identical bytes are not a match', async () => {
     shadowOn();
     replies.go = { status: 200, body: CONTROL_BODY, servedBy: 'node' };
-    await callQuery(INFINITE, INFINITE_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
     expect(shadowPushes()[0]).toEqual([
       {
@@ -654,7 +670,7 @@ describe('verdicts', () => {
       {
         skipDedupe: true,
         context: {
-          procedure: 'image.getInfinite',
+          procedure: 'model.getAll',
           candidate: 'go-transport',
           verdict: 'candidate_fallback',
           control_status: '200',
@@ -668,7 +684,7 @@ describe('verdicts', () => {
   it('candidate_fallback: a different body from a fallback is not a mismatch either', async () => {
     shadowOn();
     replies.go = { status: 200, body: CANDIDATE_BODY, servedBy: 'node' };
-    await callQuery(INFINITE, INFINITE_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
     const context = shadowPushes()[0][1].context;
     expect(context.verdict).toBe('candidate_fallback');
@@ -678,7 +694,7 @@ describe('verdicts', () => {
   it('candidate_fallback: no served-by header at all (the request never reached the Go service)', async () => {
     shadowOn();
     replies.go = { status: 200, body: CONTROL_BODY, servedBy: null };
-    await callQuery(INFINITE, INFINITE_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
     expect(shadowPushes()[0][1].context).toMatchObject({
       verdict: 'candidate_fallback',
@@ -689,7 +705,7 @@ describe('verdicts', () => {
   it('candidate_fallback: an unknown served-by value is not trusted as Go, and is not beaconed', async () => {
     shadowOn();
     replies.go = { status: 200, body: CONTROL_BODY, servedBy: 'zq-unknown-value' };
-    await callQuery(INFINITE, INFINITE_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
     expect(shadowPushes()[0][1].context).toMatchObject({
       verdict: 'candidate_fallback',
@@ -700,11 +716,11 @@ describe('verdicts', () => {
   it('candidate_error: the candidate answered 502', async () => {
     shadowOn();
     replies.go = { status: 502, body: '<html>bad gateway</html>' };
-    await callQuery(INFINITE, INFINITE_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
     const [payload, options] = shadowPushes()[0];
     expect(options.context).toEqual({
-      procedure: 'image.getInfinite',
+      procedure: 'model.getAll',
       candidate: 'go-transport',
       verdict: 'candidate_error',
       control_status: '200',
@@ -716,10 +732,10 @@ describe('verdicts', () => {
   it('candidate_error: the candidate request failed outright (no status)', async () => {
     shadowOn();
     replies.go = { status: 200, body: '', reject: new TypeError('Failed to fetch') };
-    await callQuery(INFINITE, INFINITE_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
     expect(shadowPushes()[0][1].context).toEqual({
-      procedure: 'image.getInfinite',
+      procedure: 'model.getAll',
       candidate: 'go-transport',
       verdict: 'candidate_error',
       control_status: '200',
@@ -729,11 +745,11 @@ describe('verdicts', () => {
   it('control_error: the control answered 500, whatever the candidate said', async () => {
     shadowOn();
     replies.node = { status: 500, body: ERROR_500_BODY };
-    const outcome = await callQuery(INFINITE, INFINITE_INPUT);
+    const outcome = await callQuery(MODELS, MODELS_INPUT);
     expect(outcome.error).toBeDefined();
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
     expect(shadowPushes()[0][1].context).toEqual({
-      procedure: 'image.getInfinite',
+      procedure: 'model.getAll',
       candidate: 'go-transport',
       verdict: 'control_error',
       control_status: '500',
@@ -745,7 +761,7 @@ describe('verdicts', () => {
   it('control_error: the control request failed outright', async () => {
     shadowOn();
     replies.node = { status: 200, body: '', reject: new TypeError('Failed to fetch') };
-    const outcome = await callQuery(INFINITE, INFINITE_INPUT);
+    const outcome = await callQuery(MODELS, MODELS_INPUT);
     expect(outcome.error).toBeDefined();
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
     expect(shadowPushes()[0][1].context.verdict).toBe('control_error');
@@ -761,7 +777,7 @@ describe('verdicts', () => {
 
     // No `vi.waitFor` until both legs have read their clocks: under fake timers it advances the
     // clock on every check, which would add to both latencies.
-    const pending = callQuery(INFINITE, INFINITE_INPUT);
+    const pending = callQuery(MODELS, MODELS_INPUT);
     await settleAll();
     expect(sent).toHaveLength(2);
     vi.advanceTimersByTime(120);
@@ -787,7 +803,7 @@ describe('candidate_timeout', () => {
   it('a candidate that never answers is aborted at 10 s and beaconed as a timeout', async () => {
     shadowOn();
     replies.go = { status: 200, body: CANDIDATE_BODY, hang: true };
-    const outcome = await callQuery(INFINITE, INFINITE_INPUT);
+    const outcome = await callQuery(MODELS, MODELS_INPUT);
     // The app had its answer long before the candidate gave up.
     expect(outcome.data).toEqual(CONTROL_DATA);
 
@@ -800,7 +816,7 @@ describe('candidate_timeout', () => {
     expect(goRequests()[0].signal?.aborted).toBe(true);
     const [payload, options] = shadowPushes()[0];
     expect(options.context).toEqual({
-      procedure: 'image.getInfinite',
+      procedure: 'model.getAll',
       candidate: 'go-transport',
       verdict: 'candidate_timeout',
       control_status: '200',
@@ -811,7 +827,7 @@ describe('candidate_timeout', () => {
   it('a candidate that never answers does not hold the caller', async () => {
     shadowOn();
     replies.go = { status: 200, body: CANDIDATE_BODY, hang: true };
-    const outcome = await callQuery(INFINITE, INFINITE_INPUT);
+    const outcome = await callQuery(MODELS, MODELS_INPUT);
     expect(outcome.error).toBeUndefined();
     expect(outcome.data).toEqual(CONTROL_DATA);
     expect(shadowPushes()).toHaveLength(0);
@@ -833,7 +849,7 @@ describe('the app only ever gets the control leg', () => {
     it(`candidate gave ${name}: the caller gets the control's data`, async () => {
       shadowOn();
       replies.go = reply;
-      const outcome = await callQuery(INFINITE, INFINITE_INPUT);
+      const outcome = await callQuery(MODELS, MODELS_INPUT);
       expect(outcome.error).toBeUndefined();
       expect(outcome.data).toEqual(CONTROL_DATA);
       // Compared with the flag off: the same data.
@@ -844,10 +860,10 @@ describe('the app only ever gets the control leg', () => {
   it('a control error reaches the caller as the same error it would without the flag', async () => {
     browser(true);
     replies.node = { status: 500, body: ERROR_500_BODY };
-    const flagOff = await callQuery(INFINITE, INFINITE_INPUT);
+    const flagOff = await callQuery(MODELS, MODELS_INPUT);
 
     shadowOn();
-    const flagOn = await callQuery(INFINITE, INFINITE_INPUT);
+    const flagOn = await callQuery(MODELS, MODELS_INPUT);
     expect((flagOn.error as Error).message).toBe((flagOff.error as Error).message);
     expect((flagOn.error as Error).message).toBe('boom');
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
@@ -858,7 +874,7 @@ describe('the app only ever gets the control leg', () => {
     replies.node = { status: 200, body: CONTROL_BODY, hang: true };
     replies.go = { status: 200, body: CONTROL_BODY, hang: true };
     const controller = new AbortController();
-    const pending = callQuery(INFINITE, INFINITE_INPUT, controller.signal);
+    const pending = callQuery(MODELS, MODELS_INPUT, controller.signal);
     await vi.waitFor(() => expect(sent).toHaveLength(2));
     controller.abort();
     await pending;
@@ -871,7 +887,7 @@ describe('the app only ever gets the control leg', () => {
 describe('per page-load cap', () => {
   it('stops sending candidates after 20 compares', async () => {
     shadowOn();
-    for (let i = 0; i < 21; i++) await callQuery(INFINITE, { ...INFINITE_INPUT, cursor: i });
+    for (let i = 0; i < 21; i++) await callQuery(MODELS, { ...MODELS_INPUT, cursor: i });
     await settleAll();
     // 20 compares (a control and a candidate each), then the 21st goes on the Go path alone.
     expect(nodeRequests()).toHaveLength(20);
@@ -883,7 +899,7 @@ describe('per page-load cap', () => {
   it('holds under concurrent queries, which all pass the link check before any is sent', async () => {
     shadowOn();
     await Promise.all(
-      Array.from({ length: 25 }, (_, i) => callQuery(INFINITE, { ...INFINITE_INPUT, cursor: i }))
+      Array.from({ length: 25 }, (_, i) => callQuery(MODELS, { ...MODELS_INPUT, cursor: i }))
     );
     await settleAll();
     // All 25 took the shadow link; the 5 past the cap are sent as the control alone.
@@ -899,7 +915,7 @@ describe('no response value ever reaches a beacon', () => {
 
   it('across every verdict, with the sentinel in the bodies, a key, the input and an error', async () => {
     shadowOn();
-    const input = { ...INFINITE_INPUT, username: SENTINEL };
+    const input = { ...MODELS_INPUT, username: SENTINEL };
     const body = (name: string) =>
       JSON.stringify({
         result: {
@@ -910,11 +926,11 @@ describe('no response value ever reaches a beacon', () => {
     // match
     replies.node = { status: 200, body: body(`${SENTINEL}-a`) };
     replies.go = { status: 200, body: body(`${SENTINEL}-a`) };
-    await callQuery(INFINITE, input);
+    await callQuery(MODELS, input);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
     // mismatch at a value carrying the sentinel
     replies.go = { status: 200, body: body(`${SENTINEL}-b`) };
-    await callQuery(INFINITE, input);
+    await callQuery(MODELS, input);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(2));
     // mismatch under a key carrying the sentinel
     replies.go = {
@@ -927,11 +943,11 @@ describe('no response value ever reaches a beacon', () => {
         },
       }),
     };
-    await callQuery(INFINITE, input);
+    await callQuery(MODELS, input);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(3));
     // candidate_error whose error message carries the sentinel
     replies.go = { status: 200, body: '', reject: new Error(`refused ${SENTINEL}`) };
-    await callQuery(INFINITE, input);
+    await callQuery(MODELS, input);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(4));
     // control_error whose body carries the sentinel
     replies.node = {
@@ -947,7 +963,7 @@ describe('no response value ever reaches a beacon', () => {
       }),
     };
     replies.go = { status: 200, body: body(SENTINEL) };
-    await callQuery(INFINITE, input);
+    await callQuery(MODELS, input);
 
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(5));
     // Positive controls: the sentinel was on the wire, and the beacons are the ones expected.
@@ -979,7 +995,7 @@ describe('no response value ever reaches a beacon', () => {
       });
     replies.node = { status: 200, body: body(1) };
     replies.go = { status: 200, body: body(2) };
-    await callQuery(INFINITE, INFINITE_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
 
     // Positive control: the key was in both bodies, and the walk reached it (the known field names
@@ -1065,7 +1081,7 @@ describe('a pluggable candidate', () => {
     // The cap is untouched: the real link still sends a candidate afterwards.
     vi.stubGlobal('fetch', fetchMock);
     shadowOn();
-    await callQuery(INFINITE, INFINITE_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
     await settleAll();
     expect(goRequests()).toHaveLength(1);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
@@ -1077,16 +1093,16 @@ describe('a pluggable candidate', () => {
  * own path.
  */
 describe('edge-cache verdicts', () => {
-  it('beacons both legs\' cache verdicts', async () => {
+  it("beacons both legs' cache verdicts", async () => {
     shadowOn();
     replies.node = { status: 200, body: CONTROL_BODY, cache: 'HIT' };
     replies.go = { status: 200, body: CONTROL_BODY, cache: 'MISS' };
-    const outcome = await callQuery(INFINITE, INFINITE_INPUT);
+    const outcome = await callQuery(MODELS, MODELS_INPUT);
     expect(outcome.data).toEqual(CONTROL_DATA);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
     expect(sent.map((s) => s.leg).sort()).toEqual(['go', 'node']);
     expect(shadowPushes()[0][1].context).toEqual({
-      procedure: 'image.getInfinite',
+      procedure: 'model.getAll',
       candidate: 'go-transport',
       verdict: 'match',
       control_status: '200',
@@ -1116,10 +1132,10 @@ describe('feed-go version', () => {
   it('beacons the version of the candidate leg, and no control field when the control sent none', async () => {
     shadowOn();
     replies.go = { status: 200, body: CONTROL_BODY, version: '0.0.51' };
-    await callQuery(INFINITE, INFINITE_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
     expect(shadowPushes()[0][1].context).toEqual({
-      procedure: 'image.getInfinite',
+      procedure: 'model.getAll',
       candidate: 'go-transport',
       verdict: 'match',
       control_status: '200',
@@ -1146,7 +1162,7 @@ describe('feed-go version', () => {
   it('beacons the version of a handed-back candidate too', async () => {
     shadowOn();
     replies.go = { status: 200, body: CONTROL_BODY, servedBy: 'node', version: '0.0.49' };
-    await callQuery(INFINITE, INFINITE_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
     const { context } = shadowPushes()[0][1];
     expect(context.verdict).toBe('candidate_fallback');
@@ -1163,7 +1179,7 @@ describe('feed-go version', () => {
   ])('beacons %j as %j', async (sentVersion, beaconed) => {
     shadowOn();
     replies.go = { status: 200, body: CONTROL_BODY, version: sentVersion };
-    await callQuery(INFINITE, INFINITE_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
     await vi.waitFor(() => expect(shadowPushes()).toHaveLength(1));
     expect(shadowPushes()[0][1].context.candidate_go_version).toBe(beaconed);
   });

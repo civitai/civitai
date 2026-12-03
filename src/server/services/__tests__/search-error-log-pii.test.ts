@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// `getInfiniteImagesHandler` spreads the whole `ctx.user` session object into the
+// The image feed's callers spread the whole `ctx.user` session object into the
 // image search input for business logic. Both `search-error` catch blocks in
 // image.service used to log that input verbatim, which shipped `email`,
 // `emailVerified`, `username` and `createdAt` for every erroring search —
@@ -94,7 +94,7 @@ const searchInput = {
   sort: 'Newest',
   browsingLevel: 31,
   include: ['tagIds'],
-  headers: { src: 'getInfiniteImagesHandler' },
+  headers: { src: 'getEmbedAvailabilityHandler' },
 };
 
 describe('redactSearchInputForLog', () => {

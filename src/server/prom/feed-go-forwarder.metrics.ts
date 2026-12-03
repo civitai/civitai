@@ -1,6 +1,5 @@
 import client from 'prom-client';
 import { instrumentationRegistry, registerInstrumentationMetric } from '@civitai/telemetry/client';
-import { REASON_PATTERN } from '~/server/prom/feed-go-ssr-prefetch.metrics';
 
 // ---------------------------------------------------------------------------
 // The thin forwarder to the Go feed service (see `~/server/trpc/feed-go-forwarder.ts`)
@@ -9,6 +8,9 @@ import { REASON_PATTERN } from '~/server/prom/feed-go-ssr-prefetch.metrics';
 // Loaded lazily by that module. Every label is from a fixed set, except `reason`, the Go service's own
 // hand-back reason (a code-defined set there), checked against REASON_PATTERN and `other` otherwise.
 // Nothing is derived from the URL, the input or the viewer.
+
+/** A Go feed service hand-back reason as it may appear on a label. */
+export const REASON_PATTERN = /^[a-z0-9][A-Za-z0-9-]{0,63}$/;
 
 /** What became of one forwarded call. */
 export const FEED_GO_FORWARD_OUTCOMES = [

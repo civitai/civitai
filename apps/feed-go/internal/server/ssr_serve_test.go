@@ -219,18 +219,22 @@ func TestSSRServeRefusesMalformedRequests(t *testing.T) {
 	}
 }
 
-// The endpoint is on the internal listener only, with no switch of its own (the Node app's flag is
-// the kill switch), and not on an eval pod. A server without image.getInfinite deps hands back the
-// real compute's `infinite-unconfigured`: the route reaches computeInfinite, not a stub.
-func TestSSRServeRouteOnInternalMuxOnly(t *testing.T) {
+// The endpoint is mounted on neither listener: the Node app's image.getInfinite procedure forwards to
+// the public route, which answers a page's in-process prefetch too, so the app no longer calls it. The
+// handler stays: driven directly, a server without image.getInfinite deps still hands back the real
+// compute's `infinite-unconfigured` (the control: the 404s below are the mux's).
+func TestSSRServeRouteNotMounted(t *testing.T) {
 	path := SSRServePathPrefix + ProcedureInfinite
 	s := muxServer()
-	if code := statusOf(InternalMux(s, okHandler(), false), path); code != http.StatusMethodNotAllowed {
-		t.Fatalf("internal %s: %d, want 405 (mounted)", path, code)
+	if code := statusOf(InternalMux(s, okHandler(), false), path); code != http.StatusNotFound {
+		t.Fatalf("internal %s: %d, want 404 (not mounted)", path, code)
 	}
-	w := postSSR(t, InternalMux(s, okHandler(), false), context.Background(), ssrBody(t, nil))
+	if w := postSSR(t, InternalMux(s, okHandler(), false), context.Background(), ssrBody(t, nil)); w.Code != http.StatusNotFound {
+		t.Fatalf("internal POST: %d, want 404 (not mounted)", w.Code)
+	}
+	w := postSSR(t, http.HandlerFunc(s.SSRServeInfiniteHandler), context.Background(), ssrBody(t, nil))
 	if w.Code != http.StatusNoContent || w.Header().Get(HandbackReasonHeader) != "infinite-unconfigured" {
-		t.Fatalf("internal POST without deps: %d reason=%q, want 204 infinite-unconfigured", w.Code, w.Header().Get(HandbackReasonHeader))
+		t.Fatalf("the handler, driven directly, without deps: %d reason=%q, want 204 infinite-unconfigured", w.Code, w.Header().Get(HandbackReasonHeader))
 	}
 	if code := statusOf(PublicMux(s), path); code != http.StatusNotFound {
 		t.Fatalf("public %s: %d, want 404", path, code)

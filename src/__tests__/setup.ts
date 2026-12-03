@@ -346,7 +346,6 @@ vi.mock('~/server/prom/client', () => ({
   cacheMissCounter: promMetricStub(),
   cacheRevalidateCounter: promMetricStub(),
   trpcProcedureDuration: promMetricStub(),
-  imagesFeedWithoutIndexCounter: promMetricStub(),
   creatorCompCreatorsPaidCounter: promMetricStub(),
   creatorCompAmountPaidCounter: promMetricStub(),
   generationTipCreatorsPaidCounter: promMetricStub(),

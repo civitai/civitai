@@ -154,8 +154,8 @@ import { getDefaultModelVersion } from '~/server/services/model-version.service'
 import { getServerBrowsingLevel, getServerImageQueryFilters } from '~/server/utils/browsing-level';
 import { PAID_ACCESS_REFUND_WINDOW_DAYS } from '~/server/utils/early-access-helpers';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { prefetchWithinSsrBound } from '~/server/trpc/ssr-prefetch-bound';
 import { resolveSsrPrefetchCohort } from '~/server/utils/ssr-skip-prefetch';
-import { prefetchImageInfiniteForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
 import { isMobileUserAgent } from '~/shared/utils/mobile-user-agent';
 import {
   forcedMinorModelBrowsingLevel,
@@ -434,13 +434,11 @@ export const getServerSideProps = createServerSideProps({
                   isModerator: session?.user?.isModerator,
                 });
                 if (!filters) return null;
-                // Node's resolver, or the same query answered by feed-go behind
-                // `feed-go-ssr-prefetch-infinite` (default off: exactly `prefetchInfinite`).
-                return prefetchImageInfiniteForSsr({
-                  ssg,
-                  req: ctx.req,
-                  session,
-                  input: {
+                // The procedure forwards to the Go feed service (its Node implementation is
+                // deleted); a page's prefetch gives up after 400 ms, and past 16 at once is
+                // skipped (ssr-prefetch-bound.ts): the browser then loads the carousel itself.
+                return prefetchWithinSsrBound(() =>
+                  ssg.image.getInfinite.prefetchInfinite({
                     modelVersionId: modelVersionIdParsed as number,
                     prioritizedUserIds: [model.user.id],
                     period: 'AllTime',
@@ -450,8 +448,8 @@ export const getServerSideProps = createServerSideProps({
                     include: [],
                     withMeta: false,
                     ...filters,
-                  },
-                }).catch(() => null);
+                  })
+                );
               })()
             : null,
         ].filter(Boolean)
