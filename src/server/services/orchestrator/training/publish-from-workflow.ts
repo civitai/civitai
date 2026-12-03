@@ -206,6 +206,13 @@ export function assertTrainingModerationApproved(workflow: Workflow): void {
   if (!isTrainingModerationApproved(workflow)) refuse(TRAINING_NOT_APPROVED_MESSAGE);
 }
 
+/** Only moderators may publish a run whose base model is still hidden. */
+export function assertBaseModelPublishableBy(user: SessionUser, baseModel: BaseModel): void {
+  if (user.isModerator || !isHiddenBaseModel(baseModel)) return;
+  const message = `${baseModel} models can't be created from Training Studio yet.`;
+  throw throwBadRequestError(message, new PublishRefusalError('unsupported-base', message));
+}
+
 /** The test `assertTrainingModerationApproved` applies, as a boolean: false for a run with no
  *  readable training step. */
 export function isTrainingModerationApproved(workflow: Workflow): boolean {
@@ -582,10 +589,7 @@ async function readRunVersionData(user: SessionUser, workflow: Workflow) {
     trainingKey,
     info: trainingInfo,
   } = mapTrainingBaseModelToBaseModel(workflow);
-  if (!user.isModerator && isHiddenBaseModel(baseModel)) {
-    const message = `${baseModel} models can't be created from Training Studio yet.`;
-    throw throwBadRequestError(message, new PublishRefusalError('unsupported-base', message));
-  }
+  assertBaseModelPublishableBy(user, baseModel);
   const { step } = getTrainingStep(workflow);
   const input = ((step as { input?: TrainingStepInputLike }).input ?? {}) as TrainingStepInputLike;
   const meta = (workflow.metadata ?? {}) as TrainingStudioMeta;

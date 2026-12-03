@@ -3293,8 +3293,6 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: "Bria AI's Fibo 2.0 text-to-image and image editing model",
     type: 'image',
     ecosystemId: ECO.Fibo2,
-    // Remove at launch.
-    hidden: true,
     licenseId: 56,
     matureRestricted: ['generation', 'models', 'images'],
   },
@@ -4239,7 +4237,6 @@ export const baseModelRecords: BaseModelRecord[] = [
     type: 'audio',
     ecosystemId: ECO.YuE2,
     licenseId: 44,
-    hidden: true,
   },
 
   {
