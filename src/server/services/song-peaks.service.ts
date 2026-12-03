@@ -87,6 +87,8 @@ async function readSongPeaksWorkflow(workflowId: string) {
     client: internalOrchestratorClient,
     path: { workflowId },
   });
+  // A failed read says nothing about the measurement: keep reading it rather than start another.
+  if (!data) return { workflowId, measured: { state: 'running' } as const };
   return { workflowId, measured: readMeasuredPeaks(data) };
 }
 
@@ -101,7 +103,9 @@ async function measureSongPeaks(imageId: number, url: string) {
     { client: internalOrchestratorClient, query: { wait: WAIT_SECONDS }, body },
     { perAttemptTimeoutMs: SUBMIT_TIMEOUT_MS }
   );
-  return { workflowId: data?.id, measured: readMeasuredPeaks(data) };
+  // An upstream error or a timed-out attempt resolves with no workflow: an error, not a verdict.
+  if (!data) throw new Error('song peaks submit returned no workflow');
+  return { workflowId: data.id, measured: readMeasuredPeaks(data) };
 }
 
 /** Stores the outcome where the next request finds it, and returns the peaks to draw now. */
