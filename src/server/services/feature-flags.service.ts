@@ -634,6 +634,9 @@ const featureFlags = createFeatureFlags({
   similarImagesHoverPreview: { availability: [], fliptKey: 'similar-images-hover-preview' },
   // "More like this" steering: Prefer a tag within the closest matches. Checked on top of `moreLikeThis`.
   moreLikeThisSteer: { availability: ['mod'], fliptKey: 'more-like-this-steer' },
+  // "More like this" steered by typed text (More of / Less of). Checked on top of `moreLikeThis`.
+  // Dark: Flipt is its only switch.
+  moreLikeThisText: { availability: [], fliptKey: 'more-like-this-text' },
   // Search by uploaded image: drop or pick a file in image search. Checked on top of `moreLikeThis`
   // and never wider than it. Dark for everyone, mods included, until Flipt turns it on.
   imageSearchUpload: { availability: [], fliptKey: 'image-search-upload' },
