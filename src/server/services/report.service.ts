@@ -2103,19 +2103,18 @@ export async function settleResolvedAppeals(
             keptForReviewIds.add(appeal.id);
             // Best-effort: the log must not stop the rest of the lift.
             if (actorUserId)
-              for (const activity of ['resolveAppeal', APPEAL_KEPT_FOR_REVIEW_ACTIVITY] as const)
-                await trackModActivity(actorUserId, {
-                  entityType: 'image',
-                  entityId: appeal.entityId,
-                  activity,
-                }).catch((e: Error) =>
-                  logToAxiom({
-                    type: 'error',
-                    name: 'appeal-kept-for-review-activity-failed',
-                    imageId: appeal.entityId,
-                    error: e.message,
-                  })
-                );
+              await trackModActivity(actorUserId, {
+                entityType: 'image',
+                entityId: appeal.entityId,
+                activity: APPEAL_KEPT_FOR_REVIEW_ACTIVITY,
+              }).catch((e: Error) =>
+                logToAxiom({
+                  type: 'error',
+                  name: 'appeal-kept-for-review-activity-failed',
+                  imageId: appeal.entityId,
+                  error: e.message,
+                })
+              );
           }
           if (restored) {
             await rerateLiftedImages([appeal.entityId]);

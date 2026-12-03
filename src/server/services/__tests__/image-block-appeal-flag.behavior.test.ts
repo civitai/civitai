@@ -1078,7 +1078,7 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
       expect(intro()).toEqual([
         'We have reviewed your appeal and approved it. It gets one more review before it shows.',
       ]);
-      expect(activities()).toEqual(['resolveAppeal', 'appealKeptForReview']);
+      expect(activities()).toEqual(['appealKeptForReview']);
     });
 
     it('an approval with no Hold sends the normal notice and email', async () => {
