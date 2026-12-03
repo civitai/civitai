@@ -394,7 +394,6 @@ describe('getMyTreeFarmMilestones', () => {
     });
   });
 
-  // Why the page's Claim did nothing before launch: no rung opens until boards count from the start.
   it('says locked for every rung while none has opened', async () => {
     await openReachedRungs(0, AFTER_START);
     const mine = await getMyTreeFarmMilestones(PARTICIPANT);
