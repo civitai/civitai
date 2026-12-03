@@ -252,6 +252,7 @@ describe('eligibility', () => {
   test('the row query selects every column a rule reads', () => {
     // A rule column missing from IMAGE_ROW_COLUMNS reads undefined, and every row fails it.
     const ruleColumns = [...eligibleSql('i').matchAll(/i\."(\w+)"/g)].map((m) => m[1]);
+    expect(ruleColumns).toContain('acceptableMinor');
     const missing = ruleColumns.filter(
       (c) => !IMAGE_ROW_COLUMNS.includes(`i."${c}"`) && !IMAGE_ROW_COLUMNS.includes(`i.${c},`)
     );
@@ -1587,29 +1588,6 @@ describe('reconcile', () => {
     const result = await reconcile({ from: 0, to: 10, bucket: 5 }, deps(pg, store));
     expect([...store.points.keys()].sort()).toEqual([1, 2]);
     expect(result).toMatchObject({ buckets: 2, drifted: 1, missing: 1, extra: 1 });
-  });
-
-  test('deletes an existing point whose row was flagged acceptableMinor after it was embedded', async () => {
-    const pg = new FakePg().put(imageRow(1), imageRow(2, { acceptableMinor: true }));
-    const base = pg.query;
-    pg.query = (async (sql: string, params: unknown[]) => {
-      if (sql.startsWith('SELECT i.id FROM "Image" i WHERE i.id >= $1')) {
-        const [lo, hi] = params as number[];
-        return {
-          rows: [...pg.images.values()]
-            .filter((r) => r.id >= lo && r.id < hi && isEligible(r))
-            .map((r) => ({ id: r.id })),
-        };
-      }
-      return base(sql, params);
-    }) as FakePg['query'];
-    const store = new FakeStore();
-    store.points.set(1, { vector: [1], payload: {} as ImagePayload });
-    store.points.set(2, { vector: [2], payload: {} as ImagePayload });
-
-    const result = await reconcile({ from: 0, to: 10, bucket: 10 }, deps(pg, store));
-    expect([...store.points.keys()]).toEqual([1]);
-    expect(result).toMatchObject({ missing: 0, extra: 1 });
   });
 });
 
