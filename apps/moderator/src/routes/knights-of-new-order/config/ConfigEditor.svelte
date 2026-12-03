@@ -22,6 +22,7 @@
     killSwitchChanged,
     NUMBER_ROWS,
     maxOpenError,
+    dripError,
     percentError,
     seedDraft,
     sourcesFormData,
@@ -49,6 +50,7 @@
     sfw: sourcesTouched ? percentError(draft.sources.sfw, true) : null,
     nsfw: sourcesTouched ? percentError(draft.sources.nsfw, true) : null,
     maxOpen: maxOpenError(draft.sources.maxOpen),
+    restrictedReviewDrip: dripError(draft.sources.restrictedReviewDrip),
     ...Object.fromEntries(
       (Object.keys(NUMBER_ROWS) as NumberKey[]).map((key) => [
         key,
@@ -262,6 +264,22 @@
           value={draft.sources.maxOpen}
           invalid={Boolean(errors.maxOpen)}
           oninput={(value) => (draft.sources.maxOpen = value)}
+        />
+      </SettingRow>
+      <Separator />
+      <SettingRow
+        id="cfg-restricted-drip"
+        label="Restricted review drip"
+        description="Each hour, tops restricted-review items up to this many from the backlog of images restricted by their base model. Players get these before anything else, so keep it small. 0 turns it off; blank keeps what is stored."
+        error={errors.restrictedReviewDrip}
+      >
+        <NumberInput
+          id="cfg-restricted-drip"
+          unit="per hour"
+          placeholder="0"
+          value={draft.sources.restrictedReviewDrip}
+          invalid={Boolean(errors.restrictedReviewDrip)}
+          oninput={(value) => (draft.sources.restrictedReviewDrip = value)}
         />
       </SettingRow>
       <Separator />

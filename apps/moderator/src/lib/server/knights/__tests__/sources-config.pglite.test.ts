@@ -229,6 +229,49 @@ describe('saveSourcesConfig', () => {
     expect(redisStore.has(KEY)).toBe(false);
   });
 
+  it('stores the restricted-review drip the form sends, and keeps the stored one when it sends none', async () => {
+    await saveSourcesConfig(
+      { enabled: true, sfwRate: 1, nsfwRate: 0.3, restrictedReviewDrip: 150 },
+      MOD
+    );
+    expect(JSON.parse(redisStore.get(KEY)!)).toMatchObject({ restrictedReviewDrip: 150 });
+
+    await saveSourcesConfig({ enabled: true, sfwRate: 1, nsfwRate: 0.5 }, MOD);
+    expect(JSON.parse(redisStore.get(KEY)!)).toMatchObject({
+      nsfwRate: 0.5,
+      restrictedReviewDrip: 150,
+    });
+
+    await saveSourcesConfig({ enabled: true, sfwRate: 1, nsfwRate: 0.5, restrictedReviewDrip: 0 }, MOD);
+    expect(JSON.parse(redisStore.get(KEY)!)).toMatchObject({ restrictedReviewDrip: 0 });
+  });
+
+  it('records a change of the restricted-review drip alone', async () => {
+    await saveSourcesConfig({ enabled: true, sfwRate: 1, nsfwRate: 0.3 }, MOD);
+    expect(
+      await saveSourcesConfig(
+        { enabled: true, sfwRate: 1, nsfwRate: 0.3, restrictedReviewDrip: 100 },
+        MOD
+      )
+    ).toEqual({ ok: true, changed: true });
+    expect(await activity()).toHaveLength(2);
+  });
+
+  it.each([
+    ['negative', -1],
+    ['fractional', 1.5],
+    ['over the limit', 2001],
+    ['text', '100'],
+  ])('refuses a restricted-review drip that is %s and changes nothing', async (_label, drip) => {
+    expect(
+      await saveSourcesConfig(
+        { enabled: true, sfwRate: 1, nsfwRate: 0.3, restrictedReviewDrip: drip },
+        MOD
+      )
+    ).toEqual({ ok: false, error: expect.stringContaining('restricted-review drip') });
+    expect(redisStore.has(KEY)).toBe(false);
+  });
+
   it('stores a yes/no share, 0 included, in the shape Knights reads', async () => {
     await saveSourcesConfig({ enabled: true, sfwRate: 1, nsfwRate: 0.3, yesNoShare: 0 }, MOD);
 

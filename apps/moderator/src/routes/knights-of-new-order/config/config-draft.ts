@@ -2,6 +2,7 @@ import {
   isValidKnightsGameSetting,
   KNIGHTS_GAME_SETTING_KEYS,
   KNIGHTS_GAME_SETTINGS,
+  KNIGHTS_RESTRICTED_REVIEW_DRIP_LIMIT,
   KNIGHTS_SOURCES_MAX_OPEN_LIMIT,
   type KnightsGameSettingKey,
   type KnightsGameSettings,
@@ -171,6 +172,8 @@ export type Draft = {
     yesNo: ToggleChoice;
     /** The open-item cap; blank keeps what is stored. */
     maxOpen: string;
+    /** Restricted-review backlog images kept open each hour; blank keeps what is stored, 0 turns it off. */
+    restrictedReviewDrip: string;
   };
   numbers: Record<NumberKey, { text: string; reset: boolean }>;
   toggles: Record<ToggleKey, ToggleChoice>;
@@ -197,6 +200,8 @@ export function seedDraft(settings: SourcesSettings): Draft {
       nsfw: stored ? rateToPercent(config.nsfwRate) : '',
       yesNo: yesNoChoice(config.yesNoShare),
       maxOpen: config.maxOpen === undefined ? '' : String(config.maxOpen),
+      restrictedReviewDrip:
+        config.restrictedReviewDrip === undefined ? '' : String(config.restrictedReviewDrip),
     },
     numbers: Object.fromEntries(
       NUMBER_KEYS.map((key) => [key, { text: numberText(key, game[key]), reset: false }])
@@ -231,12 +236,17 @@ const yesNoChoice = (share: number | undefined): ToggleChoice =>
 const yesNoChange = (settings: SourcesSettings, draft: Draft): ToggleChoice | null =>
   draft.sources.yesNo === yesNoChoice(settings.config.yesNoShare) ? null : draft.sources.yesNo;
 
-/** What the cap box would post: the typed text, or null when blank or unchanged (a blank box keeps the stored cap). */
-const maxOpenChange = (settings: SourcesSettings, draft: Draft): string | null => {
-  const trimmed = draft.sources.maxOpen.trim().replaceAll(',', '');
-  const saved = settings.config.maxOpen;
+/** What a whole-number box would post: the typed text, or null when blank or unchanged (a blank box keeps the stored value). */
+const wholeNumberChange = (text: string, saved: number | undefined): string | null => {
+  const trimmed = text.trim().replaceAll(',', '');
   return trimmed === '' || trimmed === (saved === undefined ? '' : String(saved)) ? null : trimmed;
 };
+
+const maxOpenChange = (settings: SourcesSettings, draft: Draft) =>
+  wholeNumberChange(draft.sources.maxOpen, settings.config.maxOpen);
+
+const dripChange = (settings: SourcesSettings, draft: Draft) =>
+  wholeNumberChange(draft.sources.restrictedReviewDrip, settings.config.restrictedReviewDrip);
 
 function sourceChanges(settings: SourcesSettings, draft: Draft) {
   const seed = seedDraft(settings).sources;
@@ -247,6 +257,7 @@ function sourceChanges(settings: SourcesSettings, draft: Draft) {
     sources.nsfw.trim() !== seed.nsfw,
     yesNoChange(settings, draft) !== null,
     maxOpenChange(settings, draft) !== null,
+    dripChange(settings, draft) !== null,
   ];
 }
 
@@ -271,6 +282,8 @@ export function sourcesFormData(settings: SourcesSettings, draft: Draft): FormDa
   if (yesNo !== null) form.set('yesNo', yesNo);
   const maxOpen = maxOpenChange(settings, draft);
   if (maxOpen !== null) form.set('maxOpen', maxOpen);
+  const drip = dripChange(settings, draft);
+  if (drip !== null) form.set('restrictedReviewDrip', drip);
   return form;
 }
 
@@ -308,14 +321,19 @@ export function fieldError(key: NumberKey, text: string): string | null {
   return isValidKnightsGameSetting(key, Number(trimmed)) ? null : `Enter ${spec.range}.`;
 }
 
-/** Blank keeps the stored cap; anything else must be a whole number (commas allowed). */
-export const maxOpenError = (text: string): string | null => {
+/** Blank keeps the stored value; anything else must be a whole number up to `limit` (commas allowed). */
+const wholeNumberError = (text: string, limit: number): string | null => {
   const trimmed = text.trim().replaceAll(',', '');
   if (trimmed === '') return null;
-  return /^\d+$/.test(trimmed) && Number(trimmed) <= KNIGHTS_SOURCES_MAX_OPEN_LIMIT
+  return /^\d+$/.test(trimmed) && Number(trimmed) <= limit
     ? null
-    : `Enter a whole number up to ${KNIGHTS_SOURCES_MAX_OPEN_LIMIT.toLocaleString('en-US')}.`;
+    : `Enter a whole number up to ${limit.toLocaleString('en-US')}.`;
 };
+
+export const maxOpenError = (text: string) => wholeNumberError(text, KNIGHTS_SOURCES_MAX_OPEN_LIMIT);
+
+export const dripError = (text: string) =>
+  wholeNumberError(text, KNIGHTS_RESTRICTED_REVIEW_DRIP_LIMIT);
 
 export const percentError = (text: string, required: boolean): string | null => {
   const trimmed = text.trim();
@@ -378,6 +396,20 @@ export function changeSummary(
       before
         ? `Open-item cap: ${show(before.maxOpen)} to ${show(after.maxOpen)}`
         : `Open-item cap: ${show(after.maxOpen)}`
+    );
+  }
+  if (
+    before?.restrictedReviewDrip !== after.restrictedReviewDrip &&
+    (before || after.restrictedReviewDrip !== undefined)
+  ) {
+    const show = (v: number | undefined) =>
+      v === undefined || v === 0 ? 'Off' : `${v.toLocaleString('en-US')} an hour`;
+    parts.push(
+      before
+        ? `Restricted-review drip: ${show(before.restrictedReviewDrip)} to ${show(
+            after.restrictedReviewDrip
+          )}`
+        : `Restricted-review drip: ${show(after.restrictedReviewDrip)}`
     );
   }
   const beforeGame: KnightsGameSettings = before?.game ?? {};
