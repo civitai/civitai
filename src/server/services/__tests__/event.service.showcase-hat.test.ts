@@ -7,7 +7,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
  */
 
 const { engine, settings, sync, showcase, creator } = vi.hoisted(() => ({
-  engine: { getReadableScoredEvent: vi.fn(), assertPlayable: vi.fn() },
+  engine: { getReadableScoredEvent: vi.fn(), assertPlayable: vi.fn(), assertReadable: vi.fn() },
   settings: { patchUserSettings: vi.fn(), getUserSettings: vi.fn(async () => ({})) },
   sync: {
     syncRosterMembersWith: vi.fn(),
@@ -62,6 +62,43 @@ beforeEach(() => {
   engine.getReadableScoredEvent.mockResolvedValue({ name: event });
 });
 
+describe('setShowcaseHat for an ornament event', () => {
+  const ornamentEvent = 'treefarm2026';
+
+  it('refuses an ornament the caller does not hold, and writes nothing', async () => {
+    dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([] as never);
+    await expect(setShowcaseHat({ event: ornamentEvent, cosmeticId: 9, user })).rejects.toThrow(
+      "You don't have that ornament"
+    );
+    expect(settings.patchUserSettings).not.toHaveBeenCalled();
+  });
+
+  it('checks a Sticker ornament of this event, saves it, and touches no avatar surface', async () => {
+    dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([{ ok: 1 }] as never);
+    const res = await setShowcaseHat({ event: ornamentEvent, cosmeticId: 9, user });
+    expect(dbMock.dbWrite.$queryRaw.mock.calls[0].slice(1)).toEqual([
+      5,
+      9,
+      'Sticker',
+      ornamentEvent,
+      true,
+    ]);
+    expect(settings.patchUserSettings).toHaveBeenCalledWith(5, {
+      mergeInto: { eventShowcaseHat: { [ornamentEvent]: 9 } },
+      location: 'event.service:setShowcaseHat',
+    });
+    expect(showcase.refreshShowcaseHats).not.toHaveBeenCalled();
+    expect(creator.bustUserCreator).not.toHaveBeenCalled();
+    expect(res.pick).toBeNull(); // the mocked settings store holds no pick
+  });
+
+  it('still refuses an event with no showcase at all', async () => {
+    await expect(setShowcaseHat({ event: 'other', cosmeticId: 9, user })).rejects.toThrow(
+      'This event has no showcase hat'
+    );
+  });
+});
+
 describe('setShowcaseHat', () => {
   it("refuses a hat the caller doesn't hold, and writes nothing", async () => {
     dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([] as never);
@@ -76,7 +113,7 @@ describe('setShowcaseHat', () => {
     dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([{ ok: 1 }] as never);
     await setShowcaseHat({ event, cosmeticId: 3, user });
     const values = dbMock.dbWrite.$queryRaw.mock.calls[0].slice(1);
-    expect(values).toEqual([5, 3, event]);
+    expect(values).toEqual([5, 3, 'ContentDecoration', event, false]);
   });
 
   it('saves a held hat, then refreshes every surface that shows it', async () => {

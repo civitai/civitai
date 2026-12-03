@@ -81,6 +81,7 @@ import {
   SHOWCASE_SETTING,
 } from '~/server/events/showcase-hat';
 import { bustUserCreator } from '~/server/services/user-creator.service';
+import { SHOWCASE_ORNAMENT_EVENT } from '~/shared/constants/showcase-hat.constants';
 import { isDefined } from '~/utils/type-guards';
 
 // Every event read is gated on what the viewer may see (event-access.ts); a closed event reads as an
@@ -1087,6 +1088,12 @@ export async function getMyShowcaseHat({
   user,
 }: EventInput & { user: { id: number; isModerator?: boolean } }) {
   try {
+    if (event === SHOWCASE_ORNAMENT_EVENT) {
+      await eventEngine.assertReadable(event, user);
+      const stored = (await getUserSettings(user.id))[SHOWCASE_SETTING]?.[event] ?? null;
+      const off = stored === SHOWCASE_OFF;
+      return { pick: off ? null : stored, showing: off ? null : stored, off };
+    }
     const scored = await eventEngine.getReadableScoredEvent(event, user);
     const [settings, resolved] = await Promise.all([
       getUserSettings(user.id),
@@ -1120,7 +1127,9 @@ export async function setShowcaseHat({
   user,
 }: ShowcaseHatInput & { user: { id: number; isModerator?: boolean } }) {
   try {
-    if (event !== SHOWCASE_EVENT.name) throw throwBadRequestError('This event has no showcase hat');
+    const isOrnament = event === SHOWCASE_ORNAMENT_EVENT;
+    if (event !== SHOWCASE_EVENT.name && !isOrnament)
+      throw throwBadRequestError('This event has no showcase hat');
     await eventEngine.assertPlayable(event, user);
     if (typeof cosmeticId === 'number') {
       const owned = await dbWrite.$queryRaw<{ ok: number }[]>`
@@ -1128,19 +1137,24 @@ export async function setShowcaseHat({
         FROM "UserCosmetic" uc
         JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
         WHERE uc."userId" = ${user.id} AND uc."cosmeticId" = ${cosmeticId}
-          AND c.type = 'ContentDecoration' AND c.data ->> 'event' = ${event}
+          AND c.type = ${isOrnament ? 'Sticker' : 'ContentDecoration'}::"CosmeticType"
+          AND c.data ->> 'event' = ${event}
+          AND (${isOrnament}::boolean IS FALSE OR (c.data ->> 'ornament')::boolean IS TRUE)
         LIMIT 1
       `;
-      if (!owned.length) throw throwBadRequestError("You don't have that hat");
+      if (!owned.length)
+        throw throwBadRequestError(`You don't have that ${isOrnament ? 'ornament' : 'hat'}`);
     }
     await patchUserSettings(user.id, {
       mergeInto: { [SHOWCASE_SETTING]: { [event]: off ? SHOWCASE_OFF : cosmeticId ?? null } },
       location: 'event.service:setShowcaseHat',
     });
-    await refreshShowcaseHats([user.id]);
-    // The creator card and profile header carry it; a listed member's roster card leads with it.
-    await bustUserCreator(user.id);
-    void syncEventRosterMember(user.id, { event, onlyIfListed: true });
+    if (!isOrnament) {
+      await refreshShowcaseHats([user.id]);
+      // The creator card and profile header carry it; a listed member's roster card leads with it.
+      await bustUserCreator(user.id);
+      void syncEventRosterMember(user.id, { event, onlyIfListed: true });
+    }
     return getMyShowcaseHat({ event, user });
   } catch (error) {
     throw getTRPCErrorFromUnknown(error);
