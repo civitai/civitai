@@ -18,19 +18,21 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 // `trpc-flag-guard-per-request` picks where the flag guard reads the flag: the context's own flags
 // (on), or a fresh evaluation against the context's `user` (off). Every other key is unknown.
 const guard = vi.hoisted(() => ({ perRequest: true }));
-const evaluate = (key: string, context?: Record<string, string>) => {
-  if (key === 'app-blocks-author') return context?.isModerator === 'true';
+// `app-blocks-enabled` likewise; AUTHOR (below) is in the author cohort and not in it.
+const evaluate = (key: string, context?: Record<string, string>, entity?: string) => {
+  if (key === 'app-blocks-author') return context?.isModerator === 'true' || entity === '53';
+  if (key === 'app-blocks-enabled') return context?.isModerator === 'true';
   if (key === 'trpc-flag-guard-per-request') return guard.perRequest;
   return null;
 };
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   isFlipt: vi.fn(
-    async (key: string, _entity?: string, context?: Record<string, string>) =>
-      evaluate(key, context) === true
+    async (key: string, entity?: string, context?: Record<string, string>) =>
+      evaluate(key, context, entity) === true
   ),
-  isFliptSync: vi.fn((key: string, _entity?: string, context?: Record<string, string>) =>
-    evaluate(key, context)
+  isFliptSync: vi.fn((key: string, entity?: string, context?: Record<string, string>) =>
+    evaluate(key, context, entity)
   ),
   ensureFliptInitialized: vi.fn(async () => undefined),
 }));
@@ -59,6 +61,7 @@ const USER = {
   muted: false,
 };
 const MOD = { ...USER, id: 52, isModerator: true };
+const AUTHOR = { ...USER, id: 53 };
 
 const CLI_SCOPE = TokenScope.UserRead | TokenScope.AppBlocksSubmit;
 const scopedKey = {
@@ -199,6 +202,38 @@ describe('enforceAppBlocksAuthorFlag', () => {
     await expect(caller.publicAuthorFlag()).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
       message: 'Apps authoring is not enabled',
+    });
+  });
+});
+
+// `civitai login` holds the dev-tunnel bit. The blocks router's App Blocks flag reads the account,
+// as the author gate does, so a moderator on it is not told Apps are off. Empty input: a caller
+// past the flag gate stops at input validation, before any tunnel work.
+describe('blocks router App Blocks flag gate', () => {
+  const cliLogin = {
+    ...appToken,
+    tokenScope: CLI_SCOPE | TokenScope.AppBlocksDevTunnel,
+  };
+  async function startDevTunnelAs(user: Record<string, unknown>) {
+    const { blocksRouter } = await import('~/server/routers/blocks.router');
+    const ctx = await createContext(request({ user }, cliLogin));
+    const caller = createCallerFactory(router({ blocks: blocksRouter }) as never)(
+      ctx as never
+    ) as unknown as { blocks: { startDevTunnel: (input: unknown) => Promise<unknown> } };
+    return { ctx, start: () => caller.blocks.startDevTunnel({}) };
+  }
+
+  it('lets a moderator on a `civitai login` token past it, without moderator rights', async () => {
+    const { ctx, start } = await startDevTunnelAs(MOD);
+    expect(ctx.user?.isModerator).toBe(false);
+    await expect(start()).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('refuses an author who does not have Apps on, on the same token', async () => {
+    const { start } = await startDevTunnelAs(AUTHOR);
+    await expect(start()).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      message: 'Apps are not enabled',
     });
   });
 });
