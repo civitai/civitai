@@ -22,7 +22,9 @@ endpoint `GET /api/v1/images` (§13), the tRPC procedures `image.getInfinite`, t
 `GET /api/v1/models` and `GET /api/v1/models/[id]` (§16). (`image.getInfinite`, `model.getAll` and the
 two REST model endpoints each also have a public route that computes nothing unless its own serve
 switch is on, default off: §14.8, §15.8, §16.8.) `POST /api/search/[...path]`, the site search, is
-shadowed the same way, with a public route behind its own default-off switch (§18). They share the hydration readers, the caches
+shadowed the same way, with a public route behind its own default-off switch (§18).
+`homeBlock.getHomeBlock`, one home-page block, has a public route behind its own default-off switch and
+no shadow: it answers only the shared cache entry's hit, which needs no build (§21). They share the hydration readers, the caches
 (and the images ports the feed-service client), the shadow queue and the metric families, told
 apart by a `feed_endpoint` label (not `endpoint`: that is a reserved scrape target label, which would
 overwrite ours).
@@ -6134,7 +6136,8 @@ and the app's replacement for the route (a thin forwarder, below) would only sen
 loop. So deletion turns the route's hand-back off.
 
 **The switch.** `FEED_GO_HANDBACK_OFF` is a comma-separated list of public route endpoint labels
-(`as-posts`, `model-getall`, `infinite`, `v1-images`, `v1-models`, `v1-models-id`, `site-search`);
+(`as-posts`, `model-getall`, `infinite`, `v1-images`, `v1-models`, `v1-models-id`, `site-search`,
+`home-block`);
 an unknown label fails startup, and so does a listed route whose fallback URL is unset. 🔴 A
 hand-back-off route still needs its `FEED_GO_*_FALLBACK_URL` (`FEED_GO_FALLBACK_URL` for the tRPC
 routes, `FEED_GO_V1_FALLBACK_URL`, `FEED_GO_V1_IMAGES_FALLBACK_URL`, `FEED_GO_SEARCH_FALLBACK_URL`):
@@ -6222,3 +6225,103 @@ Node implementation.
 
 **Counted as public traffic.** A forwarded request is a public request here: it is counted under
 `mode="serve"` like any other (its `trpc_entry` is `node-path`, as it carries no rewritten path).
+
+## 21. `homeBlock.getHomeBlock` (tRPC; served only behind `FEED_GO_SERVE_HOME_BLOCK`, default off)
+
+One home-page block by id. Its Node CPU is payload handling, not a build: the large majority of calls
+are answered from the shared Redis entry (or the per-process copy of it), and the cost is unpacking
+that entry and serializing the answer. So this port answers exactly that hit, and nothing that needs a
+build, a viewer or a write. No shadow: the hit is a cache read laid over one row, and its parity is
+pinned by goldens Node's own code writes (§21.4).
+
+### 21.1 What the Node path does
+
+Router `src/server/routers/home-block.router.ts` (`getHomeBlock`: `publicProcedure`, input
+`getHomeBlockByIdInputSchema`, `{ id?: number, domain?: DomainColor }`), then `applyRequestBoardDomainColor`
+(the input's `domain` overwritten from the host, `getRequestBoardDomainColor`), `isFlagProtected('alternateHome')`
+(availability `public`), `edgeCacheIt({ ttl: 60 })` → `getHomeBlocksByIdHandler` →
+`getHomeBlockById` (`src/server/services/home-block.service.ts`):
+
+1. the HomeBlock row (`id, metadata, type, userId, sourceId`) from the replica (Kysely; a miss or an
+   error asks the primary), through a 10 s per-process copy when `home-block-server-cache` is on;
+2. the metadata, a clone's (`sourceId`) resolved from its system block;
+3. `canViewHomeBlock`: a `featureFlag` member or an Event block is decided per viewer (Flipt, event
+   access);
+4. a Collection block's audience (`getCollectionBlockAudience`): `shared` for a system block
+   (`userId -1`) or a collection everyone may read, else this viewer only, or no one;
+5. `getHomeBlockCached`: the identifier per type (`getHomeBlockIdentifier`), the key
+   `packed:home-blocks:<type>:<identifier>:<domain|unscoped>`, the per-process L1 (behind the same
+   flag) then `redis.packed.get` (plain msgpack: this entry is written without `compress`, so no brotli
+   sentinel). A hit answers `{ ...cachedHomeBlock, ...homeBlock, metadata }`; a miss builds the block
+   and writes the entry (a Collection one only when the collection is shared);
+6. a CosmeticShop block with `random` rotates its section per request.
+
+The controller keeps an Announcement, a gated and a viewer-only block off the edge (`ctx.cache.skip`),
+and answers NOT_FOUND for null. `edgeCacheIt` then sets `public, max-age=60, s-maxage=60,
+stale-while-revalidate=30` on every other answer, signed in or not (`createContext`'s `canCache` is
+always true), except a verified crawler's (TTL 0) and a batch's.
+
+### 21.2 What is served, and what is handed back
+
+Served (`internal/homeblock`, `computeHomeBlock`): an unbatched GET whose input is `{ id }` (a positive
+int4; an enum `domain` is accepted and ignored, as the middleware overwrites it), on a host with no
+port, for a row on the replica with no `sourceId`, no `featureFlag` member, of type Feed, Leaderboard,
+FeaturedModelVersion, FeaturedCollections, or Collection with `userId -1`, whose shared entry is
+present. The answer is the entry's object with the row's `id`, `metadata`, `type`, `userId` and
+`sourceId` assigned in place (appended when the entry lacks one), in JS own-key order, written as
+superjson (the edge-cacheable answer is never devalue), with the public TTL above (private for a
+verified crawler with `FEED_GO_SERVE_CRAWLERS`). The viewer is resolved only so a credential the app
+would refuse or read differently is handed back (`bearer-*`); the answer does not depend on it.
+
+Handed back, each under its own reason:
+
+| Reason | Why |
+|---|---|
+| `home-block-off` | the switch is off (nothing is read) |
+| `home-block-unconfigured` | no stores wired |
+| `method`, `input-envelope` | not a GET; a batch, no input, or an envelope the app's input transformer reads differently |
+| `input-invalid`, `input-unknown-key` | the schema's 400; a key zod would strip (never sent by the web client) |
+| `home-block-no-id`, `home-block-id` | no `id` (Node's Prisma path rejects it); an id that is not a positive int4 (no row, or a replica statement that fails and is retried on the primary) |
+| `home-block-host-port` | the Host carries a port: Node matches it port included (and has a localhost fallback), the host map here strips it |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
+| `home-block-row-miss`, `home-block-row-failed` | no row on the replica (Node asks the primary); the read failed |
+| `home-block-source` | a clone: its metadata is the system block's |
+| `home-block-metadata` | a metadata that is not an object |
+| `home-block-gated` | a `featureFlag` member (any value) or an Event block: per-viewer, and kept off the edge |
+| `home-block-announcement`, `home-block-cosmetic-shop`, `home-block-type` | kept off the edge; a section entry with a per-request rotation (always a miss in production); Social (no identifier) or an unknown type |
+| `home-block-collection-audience` | a user's Collection block: its audience reads the collection and may be this viewer only. A system block's is `shared` without a read, so it is served |
+| `home-block-identifier` | a Collection with no collection id, or one that is not a positive integer |
+| `home-block-cache-miss`, `home-block-cache-failed`, `home-block-cache-decode` | Node builds (and writes) the entry; a failed read is Node's miss; an entry that is not a msgpack object |
+| `home-block-value` | a value superjson writes otherwise than the writer here: NaN, ±Infinity, -0, a Date finer than a millisecond or outside four-digit years, a Buffer, a `__proto__` member |
+| `home-block-shop-rotation` | an entry holding a shop section on a block whose metadata rotates it |
+
+The entry and the L1 are never written: `homeblock.Deps.Cache` is a GET-only interface.
+
+### 21.3 Flags and settings
+
+`FEED_GO_SERVE_HOME_BLOCK` (default off). Off, the route is the `home-block-off` fallback before
+anything else, like the other routes' `*-off`. It shares the serve slots (`FEED_GO_MAX_IN_FLIGHT`),
+`FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and `home-block` is a
+`FEED_GO_HANDBACK_OFF` label. `home-block` is in `ServedEndpoints` but not in `Endpoints` (no shadow):
+its serve series are seeded, no shadow series are. Traffic reaches it only once the ingress (or the web
+client) routes `homeBlock.getHomeBlock` here; nothing in this change does.
+
+### 21.4 Parity evidence and known divergences
+
+`testdata/golden/home-block/` (README "home-block") holds Node's answer to a Feed, a Leaderboard, a
+FeaturedModelVersion, a FeaturedCollections and a system Collection block, each with Dates, written by
+`gen-home-block.mjs` through the real msgpackr, superjson, tRPC `resolveResponse`, input schema,
+`getRequestBoardDomainColor` and `buildTrpcCacheHeaders` (the hit spread, the key and `edgeCacheIt`'s
+assignments are transcribed). `TestHomeBlockGolden` compares the body and every header byte for byte;
+`hosts.json` holds the real host → domain answers (`TestDomainMatchesNode`).
+
+Known divergences, none in the body:
+
+- the per-process copies: Node may answer from a row or an entry up to 10 s older than the replica and
+  Redis (`home-block-server-cache`); this service always reads both;
+- the per-caller response headers `responseMeta` adds (`x-update-required` on a non-edge-cached answer
+  only, the site-alerts version) and the `next.config.mjs` headers (`X-Frame-Options`) are not sent, as
+  on the other tRPC routes (§9); an outdated web client's answer, which Node keeps off the edge
+  (`enforceClientVersion` sets `edgeTTL` 0), carries the public TTL here (the same body);
+- an `alternateHome` override by a `FEATURE_FLAG_*` env on a Node pod is not read (the flag is public);
+- `home_block_get_total` and the L1 counters count only the calls Node still answers.

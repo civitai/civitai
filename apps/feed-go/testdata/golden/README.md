@@ -275,3 +275,21 @@ request back with; the harness runs those fixtures as the public route) and
 `src/server/__tests__/feed-go-site-search.golden.test.ts`, whose failure prints `GOLDEN-ACTUAL` — set a
 fixture's expectation from that output only. `internal/server/sitesearch_golden_test.go` runs feed-go
 over the same files. Upstream bodies are written in `JSON.stringify`'s form, so the bytes compare equal.
+
+## `home-block/`
+
+`homeBlock.getHomeBlock` on the shared-cache hit (DESIGN.md §21): one file per block (a Feed, a
+Leaderboard, a FeaturedModelVersion, a FeaturedCollections and a system Collection block, each with
+Dates), holding the request (`host`, the raw `input`), the HomeBlock row (`db.homeBlock`, its
+`metadata` as the text Postgres prints for the jsonb), the one cache entry (`redis`: its key, the
+msgpackr bytes as base64 and the readable `value`) and Node's answer (`expect`: status, every
+response header, the body). `hosts.json` is the host → domain table for the same `SERVER_DOMAIN_*`
+config. `gen-home-block.mjs` writes them through the real msgpackr, superjson, tRPC `resolveResponse`,
+`getHomeBlockByIdInputSchema`, `getRequestBoardDomainColor` and `buildTrpcCacheHeaders`; the hit's
+spread, the cache key and `edgeCacheIt`'s assignments are transcribed (each names its source line).
+`internal/server/homeblock_golden_test.go` compares the body and headers byte for byte;
+`internal/homeblock/domain_test.go` the host table.
+
+```bash
+TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-home-block.mjs   # from the repo root
+```

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -277,10 +278,10 @@ func f64(f float64) []byte {
 
 // snapshot is every key the fake cache holds and its value.
 func snapshot(r *testkit.Redis) string {
-	s := ""
+	var b strings.Builder
 	for _, k := range r.AllKeys() {
 		v, _ := r.String(k)
-		s += k + "=" + strconv.Quote(string(v)) + ";"
+		b.WriteString(k + "=" + strconv.Quote(string(v)) + ";")
 	}
-	return s
+	return b.String()
 }

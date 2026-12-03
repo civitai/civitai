@@ -2,17 +2,25 @@
 // HomeBlock row read from the replica, and the block's content read from the shared Redis entry
 // getHomeBlockCached fills (src/server/services/home-block-cache.service.ts). It answers only a block
 // whose content is the same for every viewer and whose entry is present; everything else is a named
-// fallback, handed to the Node app. It never writes the entry.
+// fallback, handed to the Node app. It never writes the entry: Deps.Cache can only GET.
 package homeblock
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"math"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/jspack"
+	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
 
 // Querier reads the replica.
@@ -44,20 +52,330 @@ type Request struct {
 	Domain string
 }
 
-var errUnimplemented = fallback.New("home-block-unimplemented")
+// domainColors is DomainColor (the Prisma enum the input's `domain` is a z.enum of).
+var domainColors = map[string]bool{"red": true, "green": true, "blue": true, "all": true}
 
-// ParseInput reads the input getHomeBlockByIdInputSchema accepts and returns its `id`.
-func ParseInput(_ map[string]any) (int, error) {
-	return 0, errUnimplemented
+// ParseInput reads the input getHomeBlockByIdInputSchema accepts (`getByIdSchema.partial()` extended
+// with `domain: z.enum(DomainColor).optional()`; raw is trpc.ParseInput's, numbers as json.Number) and
+// returns its `id`. The input's own `domain` is checked, never read: applyRequestBoardDomainColor
+// overwrites it from the host (Domain).
+//
+//   - a key outside the schema is `input-unknown-key`: zod strips it, so Node would ignore it; handed
+//     back rather than modelled, as the web client never sends one;
+//   - an `id` that is not a number, or a `domain` outside the enum (null included), is
+//     `input-invalid`: the schema's 400;
+//   - no `id` is `home-block-no-id`: the schema accepts it and getHomeBlockById takes its Prisma path,
+//     which rejects it;
+//   - an `id` that is not a positive int4 is `home-block-id`: zero or a negative one names no row, and a
+//     fraction or a value past int4 fails the replica statement, after which Node asks the primary.
+func ParseInput(raw map[string]any) (int, error) {
+	for k := range raw {
+		if k != "id" && k != "domain" {
+			return 0, fallback.Newf("input-unknown-key", "%s", k)
+		}
+	}
+	if d, ok := raw["domain"]; ok {
+		if s, isStr := d.(string); !isStr || !domainColors[s] {
+			return 0, fallback.New("input-invalid")
+		}
+	}
+	v, ok := raw["id"]
+	if !ok {
+		return 0, fallback.New("home-block-no-id")
+	}
+	var f float64
+	switch t := v.(type) {
+	case json.Number:
+		n, err := strconv.ParseFloat(string(t), 64)
+		if err != nil {
+			return 0, fallback.New("input-invalid")
+		}
+		f = n
+	case float64:
+		f = t
+	default:
+		return 0, fallback.New("input-invalid")
+	}
+	if f != math.Trunc(f) || f < 1 || f > math.MaxInt32 {
+		return 0, fallback.New("home-block-id")
+	}
+	return int(f), nil
 }
 
-// Domain is applyRequestBoardDomainColor's input.domain for a request to host.
-func Domain(_ string, _ browsing.HostColors, _ map[string]string) (string, error) {
-	return "", errUnimplemented
+// Domain is applyRequestBoardDomainColor's input.domain for a request to host
+// (getRequestBoardDomainColor, src/server/utils/server-domain.ts): browsing.HostColors.BoardColorOf.
+// A host carrying a port is handed back (`home-block-host-port`): Node compares the whole Host header,
+// port included, with the configured hosts, and resolves an unmatched `localhost:<port>` to the first
+// color whose primary is on localhost, where BoardColorOf strips the port first, so the two could
+// answer different colors (and read different entries).
+func Domain(host string, hosts browsing.HostColors, primaries map[string]string) (string, error) {
+	if strings.Contains(host, ":") {
+		return "", fallback.New("home-block-host-port")
+	}
+	return hosts.BoardColorOf(host, primaries), nil
 }
 
-// Serve answers the call from the replica row and the shared entry, as the superjson value the
-// procedure returns.
-func Serve(_ context.Context, _ *Deps, _ Request) (any, error) {
-	return nil, errUnimplemented
+// keyBase is REDIS_KEYS.HOMEBLOCKS.BASE (packages/civitai-redis/src/client.ts).
+const keyBase = "packed:home-blocks"
+
+// featuredModelsKey is FEATURED_MODELS_HOME_BLOCK_KEY (home-block-cache.service.ts).
+const featuredModelsKey = "pg"
+
+// CacheKey is homeBlockCacheKey: the shared entry's key for a block type, its identifier and the
+// request's domain ("" is the `unscoped` segment, domainSegment).
+func CacheKey(typ, identifier, domain string) string {
+	if domain == "" {
+		domain = "unscoped"
+	}
+	return keyBase + ":" + typ + ":" + identifier + ":" + domain
+}
+
+// sqlRow is readHomeBlockViaKysely's statement (getHomeBlockRow, packages/civitai-db-queries/src/
+// hot-reads-5.db.ts), on the replica: the jsonb as text (the pg driver hands JSON.parse of it to Node,
+// FromJSON here) and the enum as text.
+const sqlRow = `SELECT "id", "metadata"::text, "type"::text, "userId", "sourceId" FROM "HomeBlock" WHERE "id" = $1`
+
+// homeBlockRow is one HomeBlock row.
+type homeBlockRow struct {
+	id, userID int
+	metadata   *string
+	typ        string
+	sourceID   *int
+}
+
+// readRow reads the row of id; found is false for no row.
+func readRow(ctx context.Context, db Querier, id int) (homeBlockRow, bool, error) {
+	rows, err := db.Query(ctx, sqlRow, id)
+	if err != nil {
+		return homeBlockRow{}, false, err
+	}
+	defer rows.Close()
+	var r homeBlockRow
+	found := false
+	if rows.Next() {
+		if err := rows.Scan(&r.id, &r.metadata, &r.typ, &r.userID, &r.sourceID); err != nil {
+			return homeBlockRow{}, false, err
+		}
+		found = true
+	}
+	return r, found, rows.Err()
+}
+
+// Serve answers the call as getHomeBlockById does on the shared entry's hit, as the superjson value
+// the procedure returns: `{ ...cachedHomeBlock, ...homeBlock, metadata }` (getHomeBlockCached), the
+// cached block with the row's own members laid over it in place and the row's metadata. It answers
+// only when every viewer would get the same answer and the entry is there; every other case is a
+// fallback, each under its own reason, in getHomeBlockById's order:
+//
+//   - `home-block-row-miss` (no row on the replica: Node then asks the primary), `home-block-row-failed`;
+//   - `home-block-source`: a clone (sourceId) resolves its metadata from the system block's;
+//   - `home-block-metadata`: a metadata that is not an object (Node reads null as `{}`);
+//   - `home-block-gated`: a `featureFlag` member (any value: isHomeBlockGated tests `!== undefined`) or
+//     an Event block: canViewHomeBlock decides per viewer, and the controller keeps it off the edge;
+//   - `home-block-announcement` (the controller keeps it off the edge), `home-block-cosmetic-shop` (its
+//     entry is a section, read with a rotation and never measured a hit), `home-block-type` (Social has
+//     no identifier, and any other type is unknown here);
+//   - `home-block-collection-audience`: a Collection block not owned by the system user. Only
+//     blockUserId -1 is `shared` whatever the viewer without a read (getCollectionBlockAudience); a
+//     user's block reads the collection, and can be answered for one viewer only;
+//   - `home-block-identifier`: no identifier, or one this service does not spell as Node's String() does;
+//   - `home-block-cache-failed` (Node reads a failed read as a miss and builds the block),
+//     `home-block-cache-miss` (Node builds and writes the entry: never done here),
+//     `home-block-cache-decode` (not msgpack, or not an object: Node evicts it, or spreads a scalar);
+//   - `home-block-value`: a value in the answer superjson would write otherwise than this service
+//     (see wireValue);
+//   - `home-block-shop-rotation`: an entry holding a shop section on a block whose metadata rotates it.
+func Serve(ctx context.Context, d *Deps, req Request) (any, error) {
+	r, found, err := readRow(ctx, d.Replica, req.ID)
+	if err != nil {
+		return nil, fallback.Wrap("home-block-row-failed", err)
+	}
+	if !found {
+		return nil, fallback.New("home-block-row-miss")
+	}
+	if r.sourceID != nil {
+		return nil, fallback.New("home-block-source")
+	}
+	metadata, err := rowMetadata(r.metadata)
+	if err != nil {
+		return nil, err
+	}
+	if _, flagged := metadata.Get("featureFlag"); flagged || r.typ == "Event" {
+		return nil, fallback.New("home-block-gated")
+	}
+	identifier, err := blockIdentifier(r, metadata)
+	if err != nil {
+		return nil, err
+	}
+	key := d.Prefix + CacheKey(r.typ, identifier, req.Domain)
+	raw, err := d.Cache.Get(ctx, key).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return nil, fallback.New("home-block-cache-miss")
+	}
+	if err != nil {
+		return nil, fallback.Wrap("home-block-cache-failed", err)
+	}
+	decoded, err := jspack.Decode(raw)
+	if err != nil {
+		return nil, fallback.Wrap("home-block-cache-decode", err)
+	}
+	cached, isObj := decoded.(jspack.Obj)
+	if !isObj {
+		return nil, fallback.Newf("home-block-cache-decode", "a %T entry", decoded)
+	}
+	block := spread(cached, jspack.O(
+		"id", float64(r.id),
+		"metadata", metadata,
+		"type", r.typ,
+		"userId", float64(r.userID),
+		"sourceId", nil,
+	))
+	if section, _ := block.Get("cosmeticShopSection"); truthy(section) {
+		if rotation, _ := metadata.Get("cosmeticShopSection"); rotation != nil {
+			if o, ok := rotation.(jspack.Obj); ok {
+				if random, _ := o.Get("random"); truthy(random) {
+					return nil, fallback.New("home-block-shop-rotation")
+				}
+			}
+		}
+	}
+	return wireValue(block)
+}
+
+// rowMetadata is the row's metadata as an object, its members in the order JSON.parse gives them.
+func rowMetadata(text *string) (jspack.Obj, error) {
+	if text == nil {
+		return nil, fallback.New("home-block-metadata")
+	}
+	v, err := jspack.FromJSON(*text)
+	if err != nil {
+		return nil, fallback.Wrap("home-block-metadata", err)
+	}
+	o, ok := v.(jspack.Obj)
+	if !ok {
+		return nil, fallback.Newf("home-block-metadata", "a %T metadata", v)
+	}
+	return o, nil
+}
+
+// blockIdentifier is getHomeBlockIdentifier for a row with no source, for the types this service
+// answers, after getCollectionBlockAudience's shared case for a Collection.
+func blockIdentifier(r homeBlockRow, metadata jspack.Obj) (string, error) {
+	switch r.typ {
+	case "Announcement":
+		return "", fallback.New("home-block-announcement")
+	case "CosmeticShop":
+		return "", fallback.New("home-block-cosmetic-shop")
+	case "Leaderboard", "FeaturedCollections", "Feed":
+		return strconv.Itoa(r.id), nil
+	case "FeaturedModelVersion":
+		return featuredModelsKey, nil
+	case "Collection":
+		if r.userID != -1 {
+			return "", fallback.New("home-block-collection-audience")
+		}
+		collection, _ := metadata.Get("collection")
+		o, _ := collection.(jspack.Obj)
+		id, _ := o.Get("id")
+		n, isNum := id.(float64)
+		// metadata.collection?.id, truthy (the audience's and the identifier's `!id`), spelled as String()
+		// spells it: a positive integer within float64's exact range only.
+		if !isNum || n != math.Trunc(n) || n < 1 || n > 1<<53 {
+			return "", fallback.New("home-block-identifier")
+		}
+		return strconv.FormatInt(int64(n), 10), nil
+	}
+	return "", fallback.Newf("home-block-type", "%s", fallback.Token(r.typ))
+}
+
+// spread is `{ ...base, ...over }`: base's members in its order, each of over's assigned in place when
+// base has it and appended otherwise, in JS own-key order (array-index keys first).
+func spread(base, over jspack.Obj) jspack.Obj {
+	out := make(jspack.Obj, len(base), len(base)+len(over))
+	copy(out, base)
+outer:
+	for _, kv := range over {
+		for i := range out {
+			if out[i].K == kv.K {
+				out[i].V = kv.V
+				continue outer
+			}
+		}
+		out = append(out, kv)
+	}
+	return jspack.Order(out)
+}
+
+// truthy is JS truthiness of a decoded value.
+func truthy(v any) bool {
+	switch t := v.(type) {
+	case nil, jspack.Undefined:
+		return false
+	case bool:
+		return t
+	case float64:
+		return t != 0 && !math.IsNaN(t)
+	case string:
+		return t != ""
+	}
+	return true
+}
+
+// errValue is the `home-block-value` fallback.
+func errValue(format string, args ...any) error {
+	return fallback.Newf("home-block-value", format, args...)
+}
+
+// wireValue is v (jspack's: Decode, FromJSON) as the superjson writer takes it, for the values this
+// service writes exactly as superjson.serialize does: objects in their member order, arrays, strings,
+// booleans, null, finite numbers, `undefined` (null plus its annotation) and Dates (their ISO string
+// plus a Date annotation). Anything else is `home-block-value`:
+//
+//   - a NaN, an infinity or -0: superjson writes each as a string with a `number` annotation, which the
+//     writer here does not;
+//   - a Date with nanoseconds below a millisecond (msgpackr never writes one; JS truncates it), or
+//     outside the years toISOString writes with four digits;
+//   - a msgpack bin (msgpackr reads a Buffer);
+//   - a `__proto__` member: JS assigns it as the prototype in superjson's walk, so it leaves the answer.
+func wireValue(v any) (any, error) {
+	switch t := v.(type) {
+	case nil, string, bool:
+		return t, nil
+	case float64:
+		if math.IsNaN(t) || math.IsInf(t, 0) || (t == 0 && math.Signbit(t)) {
+			return nil, errValue("%v", t)
+		}
+		return t, nil
+	case time.Time:
+		if t.Nanosecond()%int(time.Millisecond) != 0 || t.Year() < 0 || t.Year() > 9999 {
+			return nil, errValue("a Date")
+		}
+		return t, nil
+	case jspack.Undefined:
+		return superjson.Undefined{}, nil
+	case jspack.Obj:
+		out := make(superjson.Object, 0, len(t))
+		for _, kv := range t {
+			if kv.K == "__proto__" {
+				return nil, errValue("a __proto__ member")
+			}
+			w, err := wireValue(kv.V)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, superjson.Field{Key: kv.K, Val: w})
+		}
+		return out, nil
+	case []any:
+		out := make([]any, len(t))
+		for i, e := range t {
+			w, err := wireValue(e)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = w
+		}
+		return out, nil
+	}
+	return nil, errValue("%T", v)
 }
