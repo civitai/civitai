@@ -256,8 +256,9 @@ export function buildCandidatesQuery({
 /**
  * `rows` without any the shared image gate ("KnightsImageGate") does not mark servable (no gate
  * row is not servable), then without any whose pHash a held image has. The candidate query has no
- * post checks; the gate view's `servable` (packages/civitai-db/src/knights.ts) carries them, and it
- * marks every video and audio unservable, so none is auto-featured until a video gate exists.
+ * post checks; the gate view's `servable` column (`imageGateViewSql`,
+ * apps/knights/src/lib/server/image-gate.ts) carries them, and it marks every video and audio
+ * unservable, so none is auto-featured until a video gate exists.
  */
 export async function withoutUnservable<T extends { imageId: number }>(
   rows: T[],
