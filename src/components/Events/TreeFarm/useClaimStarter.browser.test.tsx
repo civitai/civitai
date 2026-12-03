@@ -1,7 +1,6 @@
 import { describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type * as Trpc from '~/utils/trpc';
-// `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
 import { makeTrpcProxy } from '../../../../test/trpcProxyStub';
 import { useClaimStarter } from '~/components/Events/TreeFarm/tree-farm.data';
@@ -15,7 +14,6 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
     trpc: makeTrpcProxy(
       {
         'treeFarm.claimStarter': {
-          // The server answers the claim; what the hook does next is what is measured.
           useMutation: (options: { onSuccess: () => Promise<unknown> }) => ({
             mutate: () => void options.onSuccess(),
             isPending: false,
