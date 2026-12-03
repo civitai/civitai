@@ -60,6 +60,13 @@ const age = (id: string) =>
     new Date(NOW.getTime() - 11 * 60_000),
   ]);
 
+/** Set when an attempt was reserved, `minutes` before NOW. */
+const reservedAgo = (id: string, minutes: number) =>
+  pg.query(`UPDATE block_delegate_attempts SET created_at = $2 WHERE attempt_id = $1`, [
+    id,
+    new Date(NOW.getTime() - minutes * 60_000),
+  ]);
+
 const rowOf = async (id: string) =>
   (
     await pg.query<{ state: string; charged_amount: number | null; settled_at: Date | null }>(
@@ -181,6 +188,27 @@ describe('reserveDelegateAttempt', () => {
     expect(await reserve(50)).toEqual({ ok: false, refusal: 'cap' });
     expect(await reserve(61, { externalId: 'ext_k1' })).toEqual({ ok: false, refusal: 'cap' });
     expect((await reserve(50, { externalId: 'ext_k1' })).ok).toBe(true);
+  });
+
+  it('a same-key retry is admitted when its ambiguous attempt holds the rest of the cap', async () => {
+    const spent = await reserve(40);
+    const ambiguous = await reserve(60, { externalId: 'ext_k1' });
+    if (!spent.ok || !ambiguous.ok) throw new Error('reserve');
+    await transitionDelegateAttempt(db, ambiguous.attemptId, 'reserved', 'unknown');
+    await age(ambiguous.attemptId);
+    expect(await reserve(1)).toEqual({ ok: false, refusal: 'cap' });
+    expect((await reserve(60, { externalId: 'ext_k1' })).ok).toBe(true);
+  });
+
+  it('credits a same-key retry only with an ambiguous attempt still inside the cap period', async () => {
+    const ambiguous = await reserve(50, { externalId: 'ext_k1' });
+    if (!ambiguous.ok) throw new Error('reserve');
+    await transitionDelegateAttempt(db, ambiguous.attemptId, 'reserved', 'unknown');
+    // Out of the weekly period: no longer in capUsed, so it frees nothing for the retry.
+    await reservedAgo(ambiguous.attemptId, 8 * 24 * 60);
+    expect((await reserve(90)).ok).toBe(true);
+    expect(await reserve(50, { externalId: 'ext_k1' })).toEqual({ ok: false, refusal: 'cap' });
+    expect((await reserve(10, { externalId: 'ext_k1' })).ok).toBe(true);
   });
 
   it('a second attempt submitted as a workflow an older attempt holds is refunded, once', async () => {
@@ -343,21 +371,30 @@ describe('sweepDelegateAttempts', () => {
     expect(await used()).toBe(25);
   });
 
-  it('refunds an unknown attempt its same-key retry superseded, once it is old enough', async () => {
-    const ambiguous = await reserve(25, { externalId: 'ext_k1' });
-    const retry = await reserve(25, { externalId: 'ext_k1' });
-    if (!ambiguous.ok || !retry.ok) throw new Error('reserve');
-    await transitionDelegateAttempt(db, ambiguous.attemptId, 'reserved', 'unknown');
-    await transitionDelegateAttempt(db, retry.attemptId, 'reserved', 'submitted', {
-      workflowId: 'wf_k1',
-    });
-    await pg.query(`UPDATE block_delegate_attempts SET created_at = $1`, [NOW]);
-    expect(await sweepDelegateAttempts(db, NOW)).toMatchObject({ retried: 0 });
-    expect(await used()).toBe(50);
-    await age(ambiguous.attemptId);
+  it('refunds an unknown attempt only against a retry reserved once it was old enough', async () => {
+    const early = await reserve(25, { externalId: 'ext_k1' });
+    const earlyRetry = await reserve(25, { externalId: 'ext_k1' });
+    const late = await reserve(25, { externalId: 'ext_k2' });
+    const lateRetry = await reserve(25, { externalId: 'ext_k2' });
+    if (!early.ok || !earlyRetry.ok || !late.ok || !lateRetry.ok) throw new Error('reserve');
+    for (const [ambiguous, retry, wf] of [
+      [early, earlyRetry, 'wf_k1'],
+      [late, lateRetry, 'wf_k2'],
+    ] as const) {
+      await transitionDelegateAttempt(db, ambiguous.attemptId, 'reserved', 'unknown');
+      await transitionDelegateAttempt(db, retry.attemptId, 'reserved', 'submitted', {
+        workflowId: wf,
+      });
+      await reservedAgo(ambiguous.attemptId, 11);
+    }
+    // Retried 5 minutes after the ambiguous attempt: its submit may still have been in flight, so
+    // the retry may be a second workflow. Both keep counting, however old they get.
+    await reservedAgo(earlyRetry.attemptId, 6);
+    await reservedAgo(lateRetry.attemptId, 0);
     expect(await sweepDelegateAttempts(db, NOW)).toMatchObject({ retried: 1 });
-    expect((await rowOf(ambiguous.attemptId)).state).toBe('refunded');
-    expect(await used()).toBe(25);
+    expect((await rowOf(early.attemptId)).state).toBe('unknown');
+    expect((await rowOf(late.attemptId)).state).toBe('refunded');
+    expect(await used()).toBe(75);
   });
 
   it('leaves a fresh reserved row alone', async () => {

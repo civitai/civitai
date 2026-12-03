@@ -81,6 +81,23 @@ export async function reserveDelegateAttempt(
   });
   if (!Number.isSafeInteger(input.amount) || input.amount <= 0) return refuse('cap');
   const reserved = await withConsentLock(db, input.userId, input.clientId, async (trx) => {
+    // A retry of an ambiguous submit (same key, so the same orchestrator workflow) replaces the
+    // `unknown` attempt it left: that reservation is the retry's, not new spend. Only an attempt
+    // still inside the cap's period counts in `capUsed`, so only that one is credited.
+    const externalId = input.externalId;
+    const credit = externalId
+      ? async (since: Date) => {
+          const { rows } = await sql<{ held: string | number | null }>`
+            SELECT COALESCE(SUM(reserved_amount), 0) AS held FROM block_delegate_attempts
+            WHERE user_id = ${input.userId} AND delegate_client_id = ${input.clientId}
+              AND external_id = ${externalId} AND state = 'unknown'
+              AND created_at >= ${since}
+              AND created_at < ${new Date(
+                input.now.getTime() - DELEGATE_RETRY_SETTLED_MS
+              )}`.execute(trx);
+          return Number(rows[0]?.held ?? 0);
+        }
+      : undefined;
     const decision = await decideDelegateMint(
       {
         userId: input.userId,
@@ -88,24 +105,13 @@ export async function reserveDelegateAttempt(
         // The block token was minted for a delegate-scoped credential; that is what it re-checks.
         tokenScope: DELEGATE_TOKEN_SCOPE,
         now: input.now,
+        credit,
       },
       delegateGrantReads(trx)
     );
     if (!decision.ok) return decision;
     if (decision.grant.appBlock.id !== input.appBlockId) return refuse('app_mismatch');
-    // A retry of an ambiguous submit (same key, so the same orchestrator workflow) replaces the
-    // `unknown` attempt it left: that reservation is the retry's, not new spend.
-    const retried = input.externalId
-      ? await sql<{ held: string | number | null }>`
-          SELECT COALESCE(SUM(reserved_amount), 0) AS held FROM block_delegate_attempts
-          WHERE user_id = ${input.userId} AND delegate_client_id = ${input.clientId}
-            AND external_id = ${input.externalId} AND state = 'unknown'
-            AND created_at < ${new Date(input.now.getTime() - DELEGATE_RETRY_SETTLED_MS)}`.execute(
-          trx
-        )
-      : null;
-    const held = Number(retried?.rows[0]?.held ?? 0);
-    if (input.amount > decision.grant.headroom + held) return refuse('cap');
+    if (input.amount > decision.grant.headroom) return refuse('cap');
 
     const attemptId = `dat_${randomUUID()}`;
     await sql`
@@ -178,9 +184,10 @@ export async function releaseSupersededDelegateAttempts(
 }
 
 /**
- * The sweep's half of `releaseSupersededDelegateAttempts`: an `unknown` attempt whose same-key
- * retry was submitted before it was old enough to trust is refunded once it is, against the
- * retry's workflow. Returns how many were released.
+ * The sweep's backstop for `releaseSupersededDelegateAttempts` failing after a submit: an `unknown`
+ * attempt is refunded against a same-key retry only if that retry was reserved once the attempt was
+ * old enough to trust. A retry inside the window may be a second workflow, so both keep counting.
+ * Returns how many were released.
  */
 export async function releaseRetriedDelegateAttempts(
   db: Kysely<DB>,
@@ -194,8 +201,8 @@ export async function releaseRetriedDelegateAttempts(
       ON r.user_id = a.user_id AND r.delegate_client_id = a.delegate_client_id
      AND r.external_id = a.external_id AND r.attempt_id <> a.attempt_id
      AND r.state IN ('submitted', 'settled', 'failed') AND r.workflow_id IS NOT NULL
+     AND r.created_at >= a.created_at + ${`${DELEGATE_RETRY_SETTLED_MS} milliseconds`}::interval
     WHERE a.state = 'unknown' AND a.external_id IS NOT NULL
-      AND a.created_at < ${new Date(now.getTime() - DELEGATE_RETRY_SETTLED_MS)}
     ORDER BY a.attempt_id, r.created_at
     LIMIT ${limit}`.execute(db);
   let released = 0;

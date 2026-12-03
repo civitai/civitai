@@ -37,7 +37,7 @@ export interface DelegateGrant {
   appBlock: RunnerAppBlockRow;
   cap: number;
   capPeriod: SimpleBuzzLimit['period'];
-  /** What remains of the cap in its rolling period. */
+  /** What remains of the cap in its rolling period, plus any `credit`. */
   headroom: number;
 }
 
@@ -51,7 +51,14 @@ export type DelegateGrantDecision =
  * ledgers.
  */
 export async function decideDelegateMint(
-  input: { userId: number; clientId: string; tokenScope: bigint; now: Date },
+  input: {
+    userId: number;
+    clientId: string;
+    tokenScope: bigint;
+    now: Date;
+    /** Spend inside the cap's period that this request replaces, so it is not counted twice. */
+    credit?: (periodStart: Date) => Promise<number>;
+  },
   reads: DelegateGrantReads
 ): Promise<DelegateGrantDecision> {
   const refuse = (refusal: DelegateGrantRefusal): DelegateGrantDecision => ({
@@ -68,7 +75,9 @@ export async function decideDelegateMint(
   if (!base.ok) return refuse(base.refusal);
   const { appBlock, cap, capPeriod } = base;
 
-  const headroom = cap - (await reads.capUsed(userId, clientId, periodStart(capPeriod, now)));
+  const since = periodStart(capPeriod, now);
+  const credit = input.credit ? await input.credit(since) : 0;
+  const headroom = cap - (await reads.capUsed(userId, clientId, since)) + credit;
   if (!(headroom > 0)) return refuse('cap');
 
   return { ok: true, grant: { appBlock, cap, capPeriod, headroom } };

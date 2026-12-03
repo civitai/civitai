@@ -32,7 +32,8 @@ counting its full reservation against the cap (over-counting, never under-counti
 submit failure also leaves the attempt `unknown`, with its external id. The submit requires an
 idempotency key and the orchestrator dedupes on it, but that dedupe is not verified atomic against a
 first submit still in flight, so a same-key retry is trusted to be the same workflow only once the
-`unknown` attempt is ten minutes old. From then on, the retry may use the headroom that attempt holds,
-and when the retry is submitted (or at the next sweep) the `unknown` attempt is refunded, so the one
-workflow is counted once. Two attempts recorded with the same workflow id keep only the older. An
+`unknown` attempt is ten minutes old. A retry reserved from then on may use the headroom that attempt
+holds while it is still inside the cap's period, and once the retry is submitted the `unknown` attempt
+is refunded (by the sweep, if the submit could not), so the one workflow is counted once. A retry
+inside the ten minutes may be a second workflow, so both keep counting. Two attempts recorded with the same workflow id keep only the older. An
 `unknown` attempt nothing retries alarms once it is an hour old and every six hours after, and is resolved by hand.
