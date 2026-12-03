@@ -94,6 +94,8 @@ export type UsageLimitDef = UsageLimitValues & {
    * `/api/v1/me/limits` does not list it from a bucket.
    */
   countedBy?: 'owner';
+  /** Code-only: how far above its code values an override may go. Unset: `MAX_USAGE_LIMIT_SCALE`. */
+  maxScale?: number;
   message?: string | ((resolution: UsageLimitResolution) => string | undefined);
 };
 
@@ -631,12 +633,12 @@ function largestLimit(values: UsageLimitValues) {
 
 /**
  * Why `merged` may not be served for `def`, or undefined when it may. Every limit is an integer, at
- * least 1 (0 only in an entry whose code base is 0); none, scaled by a tier multiplier, exceeds 100x
- * the most the code gives any caller. Only a product limit can be disabled: an abuse cap holds.
+ * least 1 (0 only in an entry whose code base is 0); none, scaled by a tier multiplier, exceeds
+ * `maxScale` (default 100) times the most the code gives any caller. Only a product limit can be disabled: an abuse cap holds.
  */
 function boundsProblem(def: UsageLimitDef, merged: UsageLimitValues): string | undefined {
   if (merged.disabled && def.kind !== 'product') return 'only a product limit can be disabled';
-  const max = MAX_USAGE_LIMIT_SCALE * largestLimit(def);
+  const max = (def.maxScale ?? MAX_USAGE_LIMIT_SCALE) * largestLimit(def);
   const min = def.base === 0 ? 0 : 1;
   const limits = [
     merged.base,

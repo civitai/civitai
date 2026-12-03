@@ -84,6 +84,31 @@ describe('buildUsageLimitConfig', () => {
     expect(fallbacks).toEqual([{ id: 'reactions.daily', reason: expect.any(String) }]);
   });
 
+  // Moderator caps hand out value: an override may raise them at most 3x, never switch them off.
+  // Moderation Lead, civitai/civitai#11485.
+  describe.each([
+    ['moderation.creator-score-grants', 20],
+    ['moderation.membership-codes', 10],
+    ['moderation.comp-gifts', 10],
+  ])('%s', (id, base) => {
+    it('takes an override up to 3x', () => {
+      const { config, fallbacks } = buildUsageLimitConfig(row({ [id]: { base: 3 * base } }));
+      expect(fallbacks).toEqual([]);
+      expect(config.get(id)?.base).toBe(3 * base);
+    });
+
+    it.each([
+      ['disabled', { disabled: true }],
+      ['above 3x', { base: 3 * base + 1 }],
+      ['a non-integer', { base: base + 0.5 }],
+      ['an extra key', { base, window: { type: 'utc-day' } }],
+    ])('refuses %s', (_, override) => {
+      const { config, fallbacks } = buildUsageLimitConfig(row({ [id]: override }));
+      expect(config.get(id)).toEqual(defaultUsageLimitConfig.get(id));
+      expect(fallbacks).toEqual([{ id, reason: expect.any(String) }]);
+    });
+  });
+
   it('ignores overrides of a gate and of unknown ids', () => {
     const { config, fallbacks } = buildUsageLimitConfig(
       row({ 'articles.first-day': { base: 5 }, 'gifts.nope': { base: 5 } })
@@ -208,7 +233,9 @@ describe('usageLimits() and buckets', () => {
   });
 
   it('refuses entries that name different buckets, or one with a bucket and one without', () => {
-    expect(() => usageLimits('posts.planner', 'comments.mutes-hourly')).toThrow(/different buckets/);
+    expect(() => usageLimits('posts.planner', 'comments.mutes-hourly')).toThrow(
+      /different buckets/
+    );
     expect(() => usageLimits('posts.planner', 'search.semantic')).toThrow(/different buckets/);
   });
 });

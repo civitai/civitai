@@ -752,7 +752,8 @@ export const siteUsageLimitDefs = [
     message: 'Too many claim attempts. Please try again later.',
   },
   // ── Moderator daily caps: counted by each endpoint in the database, per moderator, under an
-  // advisory lock. Tunable like any other entry; the moderator app shows no copy of the numbers.
+  // advisory lock. They hand out value, so an override may raise them at most 3x; the moderator app
+  // shows no copy of the numbers.
   {
     id: 'moderation.creator-score-grants',
     area: 'moderation',
@@ -761,6 +762,7 @@ export const siteUsageLimitDefs = [
     window: rolling(DAY),
     base: 20,
     countedBy: 'owner',
+    maxScale: 3,
     reportsCounts: true,
   },
   {
@@ -771,6 +773,7 @@ export const siteUsageLimitDefs = [
     window: rolling(DAY),
     base: 10,
     countedBy: 'owner',
+    maxScale: 3,
     reportsCounts: true,
   },
   {
@@ -781,6 +784,7 @@ export const siteUsageLimitDefs = [
     window: rolling(DAY),
     base: 10,
     countedBy: 'owner',
+    maxScale: 3,
     reportsCounts: true,
   },
 ] as const satisfies readonly UsageLimitDef[];

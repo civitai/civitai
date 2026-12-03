@@ -92,6 +92,11 @@ export function resetUsageLimitConfigCache() {
   lastFallbackSignature = '';
 }
 
+/** Tests only: serve `config` as freshly loaded, past the registry's bounds checks. */
+export function setUsageLimitConfigForTests(config: UsageLimitConfig) {
+  current = { config, loadedAt: Date.now() };
+}
+
 export type ResolvedUsageLimit = UsageLimitResolution & { def: UsageLimitDef; applies: boolean };
 
 /** The caller's limit for `id` under the current config. */

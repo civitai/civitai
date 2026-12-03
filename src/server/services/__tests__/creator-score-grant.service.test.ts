@@ -32,7 +32,11 @@ import {
   grantCreatorScore,
   revokeCreatorScoreGrant,
 } from '~/server/services/creator-score-grant.service';
-import { resetUsageLimitConfigCache } from '~/server/services/usage-limit-config.service';
+import {
+  resetUsageLimitConfigCache,
+  setUsageLimitConfigForTests,
+} from '~/server/services/usage-limit-config.service';
+import { defaultUsageLimitConfig } from '~/shared/constants/usage-limits';
 import { rateLimitMetaOf } from '~/server/utils/rate-limit-error';
 
 const MODERATOR = 990000007;
@@ -214,6 +218,19 @@ describe('daily cap per moderator', () => {
     dbMock.dbRead.keyValue.findUnique.mockResolvedValue({
       value: { version: 1, limits: { 'moderation.creator-score-grants': { disabled: true } } },
     });
+    tx.creatorScoreGrant.count.mockResolvedValue(20);
+    await expect(grantCreatorScore(valid())).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+    expect(tx.creatorScoreGrant.create).not.toHaveBeenCalled();
+  });
+
+  // The service layer alone: a config that already says `disabled` still caps, because the service
+  // reads `limit`, never `applies`.
+  it('a disabled entry that got past the registry still caps', async () => {
+    const id = 'moderation.creator-score-grants';
+    const values = defaultUsageLimitConfig.get(id)!;
+    setUsageLimitConfigForTests(
+      new Map(defaultUsageLimitConfig).set(id, { ...values, disabled: true })
+    );
     tx.creatorScoreGrant.count.mockResolvedValue(20);
     await expect(grantCreatorScore(valid())).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
     expect(tx.creatorScoreGrant.create).not.toHaveBeenCalled();
