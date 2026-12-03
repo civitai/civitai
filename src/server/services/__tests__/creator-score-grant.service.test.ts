@@ -192,7 +192,10 @@ describe('daily cap per moderator', () => {
       createdAt: new Date(NOW.getTime() - 23 * 60 * 60 * 1000),
     });
     const error = await grantCreatorScore(valid()).catch((e: unknown) => e);
-    expect(error).toMatchObject({ code: 'TOO_MANY_REQUESTS', message: expect.stringMatching(/20/) });
+    expect(error).toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+      message: expect.stringMatching(/20/),
+    });
     expect(rateLimitMetaOf(error)).toMatchObject({
       id: 'moderation.creator-score-grants',
       retryAfterSeconds: 3600,
@@ -205,6 +208,17 @@ describe('daily cap per moderator', () => {
 
   // Justin, 2026-12-03 (site limiters PR1): the moderator caps are tunable like any other limit.
   // Before, the entry could be `configurable: false`; don't put that back without asking him.
+  // A moderator cap guards handing out value: no override may lift it. Two layers hold this: the
+  // registry refuses `disabled` on an abuse limit, and the service enforces `limit`, never `applies`.
+  it('an override cannot disable the cap', async () => {
+    dbMock.dbRead.keyValue.findUnique.mockResolvedValue({
+      value: { version: 1, limits: { 'moderation.creator-score-grants': { disabled: true } } },
+    });
+    tx.creatorScoreGrant.count.mockResolvedValue(20);
+    await expect(grantCreatorScore(valid())).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+    expect(tx.creatorScoreGrant.create).not.toHaveBeenCalled();
+  });
+
   it('a usage-limits override moves the cap', async () => {
     dbMock.dbRead.keyValue.findUnique.mockResolvedValue({
       value: { version: 1, limits: { 'moderation.creator-score-grants': { base: 30 } } },
