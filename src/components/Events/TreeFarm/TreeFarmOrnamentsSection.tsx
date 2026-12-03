@@ -213,7 +213,9 @@ export function StarterPickerView({
                     style={{ height: 32, width: 'auto' }}
                   />
                 )}
-                <span className="text-[10px] font-bold capitalize">{label(sh)}</span>
+                <span className="text-[10px] font-bold capitalize @sm:whitespace-nowrap">
+                  {label(sh)}
+                </span>
               </button>
             );
           })}
