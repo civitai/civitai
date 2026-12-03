@@ -3,8 +3,11 @@ import {
   buildUsageLimitConfig,
   defaultUsageLimitConfig,
   isBucketCountable,
+  getUsageLimitDef,
   resolveUsageLimitValues,
+  usageLimitApplies,
   usageLimitDefs,
+  usageLimits,
   type UsageLimitDef,
   type UsageLimitValues,
 } from '~/shared/constants/usage-limits';
@@ -79,6 +82,31 @@ describe('buildUsageLimitConfig', () => {
     expect(config.get('comments.daily')?.disabled).toBe(true);
     expect(config.get('reactions.daily')).toEqual(defaultUsageLimitConfig.get('reactions.daily'));
     expect(fallbacks).toEqual([{ id: 'reactions.daily', reason: expect.any(String) }]);
+  });
+
+  // Moderator caps hand out value: an override may raise them at most 3x, never switch them off.
+  // Moderation Lead, civitai/civitai#11485.
+  describe.each([
+    ['moderation.creator-score-grants', 20],
+    ['moderation.membership-codes', 10],
+    ['moderation.comp-gifts', 10],
+  ])('%s', (id, base) => {
+    it('takes an override up to 3x', () => {
+      const { config, fallbacks } = buildUsageLimitConfig(row({ [id]: { base: 3 * base } }));
+      expect(fallbacks).toEqual([]);
+      expect(config.get(id)?.base).toBe(3 * base);
+    });
+
+    it.each([
+      ['disabled', { disabled: true }],
+      ['above 3x', { base: 3 * base + 1 }],
+      ['a non-integer', { base: base + 0.5 }],
+      ['an extra key', { base, window: { type: 'utc-day' } }],
+    ])('refuses %s', (_, override) => {
+      const { config, fallbacks } = buildUsageLimitConfig(row({ [id]: override }));
+      expect(config.get(id)).toEqual(defaultUsageLimitConfig.get(id));
+      expect(fallbacks).toEqual([{ id, reason: expect.any(String) }]);
+    });
   });
 
   it('ignores overrides of a gate and of unknown ids', () => {
@@ -175,5 +203,39 @@ describe('a per-tier calendar-month entry', () => {
     expect(isBucketCountable({ type: 'utc-day' })).toBe(false);
     expect(isBucketCountable({ type: 'rolling', seconds: 2 * 24 * 60 * 60 })).toBe(false);
     expect(isBucketCountable({ type: 'rolling', seconds: 24 * 60 * 60 })).toBe(true);
+  });
+});
+
+describe('semantic search per minute', () => {
+  const signedOut = getUsageLimitDef('search.semantic-signed-out');
+  const signedIn = getUsageLimitDef('search.semantic');
+  const limitFor = (caller: { id?: number }) =>
+    Math.min(
+      ...[signedOut, signedIn]
+        .filter((def) => usageLimitApplies(def, def, caller))
+        .map((def) => resolveUsageLimitValues(def, caller).limit)
+    );
+
+  // Before the registry, one fixed rule list did this per period: 20 signed out, 60 signed in.
+  it('holds a signed-out caller to 20 and a signed-in one to 60', () => {
+    expect(limitFor({})).toBe(20);
+    expect(limitFor({ id: 1 })).toBe(60);
+    expect(limitFor({ id: 0 })).toBe(60);
+  });
+});
+
+describe('usageLimits() and buckets', () => {
+  it('names the bucket of entries that share one', () => {
+    expect(usageLimits('comments.mutes-hourly', 'comments.mutes-daily').bucketKey).toBe(
+      'commentv3:mute'
+    );
+    expect(usageLimits('search.semantic').bucketKey).toBeUndefined();
+  });
+
+  it('refuses entries that name different buckets, or one with a bucket and one without', () => {
+    expect(() => usageLimits('posts.planner', 'comments.mutes-hourly')).toThrow(
+      /different buckets/
+    );
+    expect(() => usageLimits('posts.planner', 'search.semantic')).toThrow(/different buckets/);
   });
 });

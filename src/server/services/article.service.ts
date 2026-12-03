@@ -1,3 +1,4 @@
+import { rateLimitMetaUntil, throwRateLimited } from '~/server/utils/rate-limit-error';
 import { queueImageDeletes } from '@civitai/db-queries/content-deletion';
 import { ownerMediaAllowed, ownerVisibleBlockedFor } from '~/server/common/image-block-marker';
 import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
@@ -3781,6 +3782,8 @@ export async function resolveArticleImageScan({
 
 const RESCAN_LIMIT = 3;
 const RESCAN_WINDOW_SECONDS = CacheTTL.day; // 24 hours
+/** When the oldest of `attempts` (epoch ms) leaves the window and frees a rescan. */
+const rescanFreesAt = (attempts: number[]) => Math.min(...attempts) + RESCAN_WINDOW_SECONDS * 1000;
 
 const rescanImageSelect = {
   id: true,
@@ -3987,12 +3990,11 @@ export async function rescanArticle({
     const cutoff = Date.now() - RESCAN_WINDOW_SECONDS * 1000;
     const recentAttempts = attempts.filter((t) => t > cutoff);
 
-    if (recentAttempts.length >= RESCAN_LIMIT) {
-      throw new TRPCError({
-        code: 'TOO_MANY_REQUESTS',
-        message: `This article can only be rescanned ${RESCAN_LIMIT} times per day. Please try again later.`,
-      });
-    }
+    if (recentAttempts.length >= RESCAN_LIMIT)
+      throwRateLimited(
+        rateLimitMetaUntil(rescanFreesAt(recentAttempts)),
+        `This article can only be rescanned ${RESCAN_LIMIT} times per day. Please try again later.`
+      );
   }
 
   // --- Fetch article ---
@@ -4163,12 +4165,12 @@ export async function rescanArticleImage({
   if (!isModerator) {
     const attempts = (await redis.packed.get<number[]>(cacheKey)) ?? [];
     const cutoff = Date.now() - RESCAN_WINDOW_SECONDS * 1000;
-    if (attempts.filter((t) => t > cutoff).length >= RESCAN_LIMIT) {
-      throw new TRPCError({
-        code: 'TOO_MANY_REQUESTS',
-        message: `This image can only be rescanned ${RESCAN_LIMIT} times per day. Please try again later.`,
-      });
-    }
+    const recentAttempts = attempts.filter((t) => t > cutoff);
+    if (recentAttempts.length >= RESCAN_LIMIT)
+      throwRateLimited(
+        rateLimitMetaUntil(rescanFreesAt(recentAttempts)),
+        `This image can only be rescanned ${RESCAN_LIMIT} times per day. Please try again later.`
+      );
   }
 
   const image = await dbWrite.image.findUnique({

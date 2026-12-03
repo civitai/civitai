@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { timeSemanticSearch } from '~/server/metrics/semantic-search.metrics';
 import { rateLimit } from '~/server/middleware.trpc';
 import { semanticModel3DSearchSchema } from '~/server/schema/semantic-model3d-search.schema';
@@ -10,12 +11,7 @@ export const semanticModel3DSearchRouter = router({
     .use(timeSemanticSearch('models3d'))
     .use(isFlagProtected('semanticModel3DSearch'))
     // Signed-out visitors share an IP bucket, so theirs is lower.
-    .use(
-      rateLimit([
-        { limit: 20, period: 60 },
-        { limit: 60, period: 60, userReq: () => true },
-      ])
-    )
+    .use(rateLimit(usageLimits('search.semantic-signed-out', 'search.semantic')))
     .input(semanticModel3DSearchSchema)
     .use(refuseProfaneSearch)
     .query(async ({ input, ctx }) => {

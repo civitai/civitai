@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { TRPCError } from '@trpc/server';
 import {
   credentialViews,
@@ -330,13 +331,13 @@ export const imageRouter = router({
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getSongCoversSchema)
     // Chunks of 100 ids: one read per chunk plus one per player song.
-    .use(rateLimit({ limit: 120, period: CacheTTL.xs }))
+    .use(rateLimit(usageLimits('music.reads')))
     .query(({ input, ctx }) => getSongCoversForPlayer({ ...input, ctx })),
   // Per viewer (visibility and the music flag), so no edgeCacheIt.
   getSongPlays: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getSongCoversSchema)
-    .use(rateLimit({ limit: 120, period: CacheTTL.xs }))
+    .use(rateLimit(usageLimits('music.reads')))
     .query(({ input, ctx }) =>
       getSongPlayCounts({
         ids: input.ids,
@@ -349,7 +350,7 @@ export const imageRouter = router({
   getSongPeaks: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)
-    .use(rateLimit({ limit: 120, period: CacheTTL.xs }))
+    .use(rateLimit(usageLimits('music.reads')))
     .query(({ input, ctx }) =>
       getSongPeaks({
         id: input.id,
@@ -359,7 +360,7 @@ export const imageRouter = router({
   // Per viewer (visibility and the music flag), so no edgeCacheIt.
   getRisingSongs: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
-    .use(rateLimit({ limit: 120, period: CacheTTL.xs }))
+    .use(rateLimit(usageLimits('music.reads')))
     .query(({ ctx }) =>
       getRisingSongIds({
         features: ctx.features,
@@ -371,7 +372,7 @@ export const imageRouter = router({
   searchSongs: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(searchSongsSchema)
-    .use(rateLimit({ limit: 60, period: CacheTTL.xs }))
+    .use(rateLimit(usageLimits('music.search')))
     .query(({ input, ctx }) =>
       searchSongs({
         input,
@@ -391,7 +392,7 @@ export const imageRouter = router({
   getSongLyrics: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)
-    .use(rateLimit({ limit: 120, period: CacheTTL.xs }))
+    .use(rateLimit(usageLimits('music.reads')))
     .query(({ input, ctx }) => getSongLyrics({ id: input.id, ctx })),
 
   updateAccetableMinor: protectedProcedure

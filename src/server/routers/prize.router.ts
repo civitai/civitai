@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { rateLimit } from '~/server/middleware.trpc';
 import { claimPrizeSchema, getMyPrizesSchema, getPrizeSchema } from '~/server/schema/prize.schema';
 import {
@@ -21,7 +22,7 @@ export const prizeRouter = router({
       getPrize({ id: input.id, userId: ctx.user.id, choices: getRequestPrizeBuzzChoices(ctx.req) })
     ),
   claim: protectedProcedure
-    .use(rateLimit({ limit: 30, period: 60 }))
+    .use(rateLimit(usageLimits('prizes.claims')))
     .input(claimPrizeSchema)
     .mutation(({ ctx, input }) =>
       claimPrize({

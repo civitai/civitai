@@ -1,4 +1,4 @@
-import { CacheTTL } from '~/server/common/constants';
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { rateLimit } from '~/server/middleware.trpc';
 import { COMMENT_V3_RATE_LIMIT_KEY, commentRateLimits } from '~/server/schema/commentv3.schema';
 import {
@@ -34,14 +34,14 @@ export const featurePagesRouter = router({
     .meta({ blockApiKeys: true })
     .use(isFlagProtected('featurePages'))
     .input(featurePageVoteSchema)
-    .use(rateLimit({ limit: 30, period: 60 }))
+    .use(rateLimit(usageLimits('feedback.feature-votes')))
     .mutation(({ ctx, input }) => castFeaturePageVote(ctx.user.id, input)),
 
   mine: protectedProcedure
     .meta({ blockApiKeys: true })
     .use(isFlagProtected('featurePages'))
     .input(featurePageMineSchema)
-    .use(rateLimit({ limit: 30, period: 60 }))
+    .use(rateLimit(usageLimits('feedback.feature-vote-reads')))
     .query(({ ctx, input }) => getMyFeaturePageVotes(ctx.user.id, input)),
 
   comment: guardedProcedure
@@ -68,6 +68,6 @@ export const featurePagesRouter = router({
     .meta({ blockApiKeys: true })
     .use(isFlagProtected('featurePagesDiscussion'))
     .input(featurePageCommentReportSchema)
-    .use(rateLimit({ limit: 5, period: CacheTTL.day }, undefined, { onlyCountSuccess: true }))
+    .use(rateLimit(usageLimits('reports.feature-requests'), undefined, { onlyCountSuccess: true }))
     .mutation(({ ctx, input }) => reportFeaturePageComment(ctx, input)),
 });
