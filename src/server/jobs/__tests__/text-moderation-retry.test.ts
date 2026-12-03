@@ -98,8 +98,9 @@ describe('retryFailedTextModeration', () => {
   });
 
   // A scan still waiting in a slow queue is not stuck: resubmitting it at 30 minutes started a
-  // second workflow per row and fed the queue it was waiting in. Keep this past the queue's backlog.
-  it('leaves a Pending row 2 hours old alone and resends one over 3 hours old', async () => {
+  // second workflow per row and fed the queue it was waiting in. A row with no workflow has nothing
+  // in flight and nothing else will clear it, so it is resent at 30 minutes.
+  it('resends a Pending row with a workflow after 3 hours, and one without after 30 minutes', async () => {
     const now = new Date('2026-12-03T12:00:00Z');
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(now);
@@ -108,17 +109,31 @@ describe('retryFailedTextModeration', () => {
     } finally {
       vi.useRealTimers();
     }
+    type Branch = { status: unknown; workflowId?: unknown; updatedAt: { lte: Date } };
     const [{ where }] = dbMock.dbRead.entityModeration.findMany.mock.calls[0] as unknown as [
-      { where: { OR: Array<{ status: unknown; updatedAt: { lte: Date } }> } }
+      { where: { OR: Branch[] } }
     ];
-    const pending = where.OR.find((branch) => branch.status === 'Pending')!;
-    const hoursAgo = (hours: number) => new Date(now.getTime() - hours * 3_600_000);
-    const selected = (updatedAt: Date) => updatedAt <= pending.updatedAt.lte;
+    const minutesAgo = (minutes: number) => new Date(now.getTime() - minutes * 60_000);
+    const selected = (row: { workflowId: string | null; updatedAt: Date }) =>
+      where.OR.some(
+        (branch) =>
+          branch.status === 'Pending' &&
+          (branch.workflowId === undefined ||
+            (branch.workflowId === null ? row.workflowId === null : row.workflowId !== null)) &&
+          row.updatedAt <= branch.updatedAt.lte
+      );
 
     expect({
-      twoHoursOld: selected(hoursAgo(2)),
-      overThreeHoursOld: selected(hoursAgo(3.1)),
-    }).toEqual({ twoHoursOld: false, overThreeHoursOld: true });
+      queuedTwoHours: selected({ workflowId: 'wf', updatedAt: minutesAgo(120) }),
+      queuedOverThreeHours: selected({ workflowId: 'wf', updatedAt: minutesAgo(181) }),
+      unsentTwentyMinutes: selected({ workflowId: null, updatedAt: minutesAgo(20) }),
+      unsentOverThirtyMinutes: selected({ workflowId: null, updatedAt: minutesAgo(31) }),
+    }).toEqual({
+      queuedTwoHours: false,
+      queuedOverThreeHours: true,
+      unsentTwentyMinutes: false,
+      unsentOverThirtyMinutes: true,
+    });
   });
 });
 
