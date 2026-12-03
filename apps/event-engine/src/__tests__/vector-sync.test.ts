@@ -57,6 +57,7 @@ function imageRow(id: number, patch: Partial<ImageRow> = {}): ImageRow {
     blockedFor: null,
     needsReview: null,
     minor: false,
+    acceptableMinor: false,
     poi: false,
     sizeKB: 100,
     width: 1024,
@@ -233,6 +234,7 @@ describe('eligibility', () => {
     ['no post', { postId: null }],
     ['needs review', { needsReview: 'poi' }],
     ['minor', { minor: true }],
+    ['acceptable minor', { acceptableMinor: true }],
     ['poi', { poi: true }],
     ['rated Blocked', { nsfwLevel: 32 }],
     ['rated Blocked among other levels', { nsfwLevel: 36 }],
@@ -247,9 +249,18 @@ describe('eligibility', () => {
     expect(isEligible(imageRow(1, patch))).toBe(false);
   });
 
+  test('the row query selects every column a rule reads', () => {
+    // A rule column missing from IMAGE_ROW_COLUMNS reads undefined, and every row fails it.
+    const ruleColumns = [...eligibleSql('i').matchAll(/i\."(\w+)"/g)].map((m) => m[1]);
+    const missing = ruleColumns.filter(
+      (c) => !IMAGE_ROW_COLUMNS.includes(`i."${c}"`) && !IMAGE_ROW_COLUMNS.includes(`i.${c},`)
+    );
+    expect(missing).toEqual([]);
+  });
+
   test('the SQL predicate names every rule the row check applies', () => {
     expect(eligibleSql('i')).toBe(
-      `i."ingestion" = 'Scanned' AND i."tosViolation" = false AND i."blockedFor" IS NULL AND i."postId" IS NOT NULL AND i."needsReview" IS NULL AND i."minor" = false AND i."poi" = false AND (i."nsfwLevel" & 32) = 0`
+      `i."ingestion" = 'Scanned' AND i."tosViolation" = false AND i."blockedFor" IS NULL AND i."postId" IS NOT NULL AND i."needsReview" IS NULL AND i."minor" = false AND i."acceptableMinor" = false AND i."poi" = false AND (i."nsfwLevel" & 32) = 0`
     );
   });
 });
@@ -1576,6 +1587,29 @@ describe('reconcile', () => {
     const result = await reconcile({ from: 0, to: 10, bucket: 5 }, deps(pg, store));
     expect([...store.points.keys()].sort()).toEqual([1, 2]);
     expect(result).toMatchObject({ buckets: 2, drifted: 1, missing: 1, extra: 1 });
+  });
+
+  test('deletes an existing point whose row was flagged acceptableMinor after it was embedded', async () => {
+    const pg = new FakePg().put(imageRow(1), imageRow(2, { acceptableMinor: true }));
+    const base = pg.query;
+    pg.query = (async (sql: string, params: unknown[]) => {
+      if (sql.startsWith('SELECT i.id FROM "Image" i WHERE i.id >= $1')) {
+        const [lo, hi] = params as number[];
+        return {
+          rows: [...pg.images.values()]
+            .filter((r) => r.id >= lo && r.id < hi && isEligible(r))
+            .map((r) => ({ id: r.id })),
+        };
+      }
+      return base(sql, params);
+    }) as FakePg['query'];
+    const store = new FakeStore();
+    store.points.set(1, { vector: [1], payload: {} as ImagePayload });
+    store.points.set(2, { vector: [2], payload: {} as ImagePayload });
+
+    const result = await reconcile({ from: 0, to: 10, bucket: 10 }, deps(pg, store));
+    expect([...store.points.keys()]).toEqual([1]);
+    expect(result).toMatchObject({ missing: 0, extra: 1 });
   });
 });
 
