@@ -230,7 +230,9 @@
     <ErrorAlert message={`Could not load ${what}.`} />
   {/snippet}
 
-  {#if data.options === null}
+  {#if !data.canBrowse}
+    <p class="text-sm text-dark-2">Browsing needs the V3 Lab run grant.</p>
+  {:else if data.options === null}
     {@render failed('the V3 predictions')}
   {:else if !data.options.ref}
     <p class="text-sm text-dark-2">No V3 predictions in this window.</p>

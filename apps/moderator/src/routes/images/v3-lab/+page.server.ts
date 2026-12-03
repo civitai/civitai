@@ -7,7 +7,7 @@ import { getAgreement, getBrowseOptions, getDaily } from '$lib/server/v3-lab/bro
 import { loadLabHead, producerHeadSha } from '$lib/server/v3-lab/head';
 import { labDb, resetBreaker, trippedRuns } from '$lib/server/v3-lab/runs';
 import { labEnabled, runLab, type LabRefusal } from '$lib/server/v3-lab/service';
-import { V3_LAB_LIMITS, browseSchema } from '$lib/v3-lab';
+import { V3_LAB_LIMITS, V3_LAB_RUN, browseSchema } from '$lib/v3-lab';
 
 // Reads only the keys these panels use, so paging the disagreement list (its own endpoint, `./list`)
 // does not rerun them.
@@ -30,6 +30,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
     headError = true;
   }
   const browse = parseQueryKeys(url, panelFilters);
+  const canBrowse = !!locals.grants[V3_LAB_RUN];
   const [producer, tripped, options] = await Promise.all([
     producerHeadSha().catch((e) => {
       console.error('[v3-lab] producer sha read failed', e);
@@ -39,10 +40,12 @@ export const load: PageServerLoad = async ({ locals, url }) => {
       console.error('[v3-lab] breaker read failed', e);
       return null;
     }),
-    getBrowseOptions(browse).catch((e) => {
-      console.error('[v3-lab] browse options read failed', e);
-      return null;
-    }),
+    canBrowse
+      ? getBrowseOptions(browse).catch((e) => {
+          console.error('[v3-lab] browse options read failed', e);
+          return null;
+        })
+      : null,
   ]);
   const scope = options?.ref ? { ...browse, ref: options.ref, surface: options.surface } : null;
   const admin = isSuper(locals.user);
@@ -56,6 +59,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
     tripped: admin ? tripped : null,
     canReset: admin,
     enabled: labEnabled(),
+    canBrowse,
     limits: V3_LAB_LIMITS,
     options,
     // Streamed: each panel renders its own pending and failure state.
@@ -87,7 +91,7 @@ const REFUSAL: Record<LabRefusal, string> = {
 };
 
 export const actions: Actions = {
-  run: requiresGrant('image.v3Lab.run', async ({ request, locals }) => {
+  run: requiresGrant(V3_LAB_RUN, async ({ request, locals }) => {
     const input = parseForm(runSchema, await request.formData());
     if (typeof input === 'string') return fail(400, { error: input });
     const ids = parseIdPaste(input.ids, V3_LAB_LIMITS.perRun);

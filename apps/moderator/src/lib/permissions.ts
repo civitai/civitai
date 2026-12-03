@@ -180,7 +180,10 @@ export const PERMISSIONS = [
   // Submits a real scan with the site's system account; the page shows signals only.
   { id: 'image.scanProbe.run', label: 'Run the image scanner on chosen images (signals only)' },
   // Submits a paid embedding as the site's system account and shows the V3 rater's scores.
-  { id: 'image.v3Lab.run', label: 'Score chosen images with the V3 rater (V3 Lab)' },
+  {
+    id: 'image.v3Lab.run',
+    label: 'Score chosen images with the V3 rater and browse its predictions (V3 Lab)',
+  },
   // Moves held Buzz: a Refund returns it to the buyer, a Release pays the seller. Checked again by the
   // main app's `/api/mod/creator-services/resolve-dispute` by this literal (`ModeratorGrantId`), so
   // rename the two together. Reading the queue is the page grant.

@@ -29,6 +29,8 @@ const h = vi.hoisted(() => ({
   producerRefs: [] as { question: string; latestRef: string }[],
   /** Rows the fake ClickHouse returns for the disagreement list. */
   listRows: [] as Record<string, unknown>[],
+  /** Every ClickHouse query text, in order. */
+  queries: [] as string[],
 }));
 
 vi.mock('../db', () => ({
@@ -47,10 +49,22 @@ vi.mock('../orchestrator', () => ({
 }));
 vi.mock('../clickhouse', () => ({
   getClickhouse: () => ({
-    query: async ({ query }: { query: string }) => ({
-      json: async () =>
-        query.includes('ORDER BY createdAt DESC, subjectId') ? h.listRows : h.producerRefs,
-    }),
+    query: async ({
+      query,
+      query_params: p,
+    }: {
+      query: string;
+      query_params: { limit?: number; offset?: number };
+    }) => {
+      h.queries.push(query);
+      const list = query.includes('ORDER BY createdAt DESC, subjectId');
+      return {
+        json: async () =>
+          list
+            ? h.listRows.slice(p.offset ?? 0, (p.offset ?? 0) + (p.limit ?? Infinity))
+            : h.producerRefs,
+      };
+    },
   }),
 }));
 let wf = 0;
@@ -91,6 +105,8 @@ const SHA = ratingHeadSha(parseRatingHead(JSON.parse(HEAD_JSON)));
 
 const { runLab } = await import('../v3-lab/service');
 const { getDisagreements } = await import('../v3-lab/browse');
+const labPage = await import('../../../routes/images/v3-lab/+page.server');
+const labList = await import('../../../routes/images/v3-lab/list/+server');
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const LAB_DDL = executableSchemaSql(
@@ -132,6 +148,8 @@ beforeEach(async () => {
   );
   await labPg.exec('TRUNCATE v3_lab_run RESTART IDENTITY');
   h.submits = [];
+  h.queries = [];
+  h.listRows = [];
   h.nextSubmit = [];
   h.onSubmit = null;
   h.configured = true;
@@ -380,9 +398,61 @@ describe('getDisagreements', () => {
     expect(rows.map((r) => r.imageId)).toEqual([1, 2]);
   });
 
+  // A page holds 50 allowed rows whenever 50 exist, so its size and `more` say nothing about how
+  // many were left out.
+  it('reads ahead to fill the page with allowed rows', async () => {
+    const allowed = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ ...row('1'), question: `v3.s${i}.rating` }));
+    const held = Array.from({ length: 10 }, (_, i) => ({
+      ...row(String(MINOR)),
+      question: `v3.h${i}.rating`,
+    }));
+    h.listRows = [...held, ...allowed(50)];
+    expect(await getDisagreements(filters)).toMatchObject({ rows: { length: 50 }, more: false });
+
+    h.listRows = [...held, ...allowed(250)];
+    expect(await getDisagreements(filters)).toMatchObject({ rows: { length: 50 }, more: true });
+    const last = await getDisagreements({ ...filters, page: 5 });
+    expect(last).toMatchObject({ rows: { length: 50 }, more: false });
+  });
+
   it('shows nothing while the allow-list routine does not exist', async () => {
     await mainPg.exec('DROP FUNCTION label_store.v3_allowed(integer)');
     h.listRows = [row('1')];
     expect((await getDisagreements(filters)).rows).toEqual([]);
+  });
+});
+
+// Decision (civitai/civitai#11520): browsing is gated on the run grant, not the page path alone.
+describe('browse access', () => {
+  const event = (grants: Record<string, true>, search = '') =>
+    ({
+      locals: { user: { id: MODERATOR, roles: [] }, grants },
+      url: new URL(`http://x/images/v3-lab/list?ref=rating@${SHA}${search}`),
+    } as never);
+  const status = async (p: Promise<unknown>) =>
+    p.then(
+      (r) => (r as Response).status,
+      (e: { status?: number }) => e.status
+    );
+
+  it('refuses the list without the run grant, and reads nothing', async () => {
+    expect(await status(labList.GET(event({})) as Promise<unknown>)).toBe(403);
+    expect(h.queries).toEqual([]);
+    expect(await status(labList.GET(event({ 'image.v3Lab.run': true })) as Promise<unknown>)).toBe(
+      200
+    );
+  });
+
+  it('loads no panel without the run grant', async () => {
+    const data = (await labPage.load(event({}))) as Record<string, unknown>;
+    expect(data).toMatchObject({ canBrowse: false, options: null, daily: null, agreement: null });
+    expect(h.queries.filter((q) => q.includes('groupUniqArray'))).toEqual([]);
+    const granted = (await labPage.load(event({ 'image.v3Lab.run': true }))) as Record<
+      string,
+      unknown
+    >;
+    expect(granted).toMatchObject({ canBrowse: true });
+    expect(h.queries.filter((q) => q.includes('groupUniqArray'))).toHaveLength(1);
   });
 });

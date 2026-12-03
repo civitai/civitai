@@ -81,31 +81,47 @@ export async function getAgreement(filters: Scoped): Promise<AgreementCell[]> {
   return rows.map((r) => ({ v1: String(r.v1), v3: String(r.v3), count: Number(r.count) }));
 }
 
-/** One page of predictions that disagree with V1, newest first, each id re-checked against `v3_allowed`. */
+/** Rows read from ClickHouse per round trip while filling a page. */
+const CHUNK = 200;
+/** Stop reading after this many rows; past it the list says only that more may exist.
+ *  shortcut: offset paging re-reads earlier pages; switch to a keyset cursor if deep pages matter. */
+const MAX_SCAN = 5_000;
+
+/**
+ * One page of predictions that disagree with V1, newest first, counting only rows whose image
+ * `v3_allowed` passes now. It reads ahead until the page is full, so a page's size and `more` depend
+ * only on the rows it shows.
+ */
 export async function getDisagreements(
   filters: Scoped & Pick<Browse, 'page'>
 ): Promise<{ rows: DisagreementRow[]; more: boolean }> {
   const { from, params } = scoped(filters);
-  const rows = await run({
-    query: `SELECT subjectId, question, surface, v1Value, value, confidence, createdAt
-      FROM ${from} AND v1Value != '' AND value != v1Value
-      ORDER BY createdAt DESC, subjectId DESC, question LIMIT {limit:UInt32} OFFSET {offset:UInt32}`,
-    query_params: { ...params, limit: PAGE_SIZE, offset: (filters.page - 1) * PAGE_SIZE },
-  });
-  const parsed = rows
-    .map((r) => ({
-      imageId: Number(r.subjectId),
-      question: String(r.question),
-      surface: String(r.surface),
-      v1: String(r.v1Value),
-      v3: String(r.value),
-      confidence: Number(r.confidence),
-      createdAt: clickhouseDate(String(r.createdAt)),
-    }))
-    .filter((r) => Number.isSafeInteger(r.imageId) && r.imageId > 0);
-  const allowed = await v3AllowedIds([...new Set(parsed.map((r) => r.imageId))]);
-  return {
-    rows: parsed.filter((r) => allowed.has(r.imageId)),
-    more: rows.length === PAGE_SIZE,
-  };
+  const skip = (filters.page - 1) * PAGE_SIZE;
+  const shown: DisagreementRow[] = [];
+  for (let offset = 0; offset < MAX_SCAN; offset += CHUNK) {
+    const rows = await run({
+      query: `SELECT subjectId, question, surface, v1Value, value, confidence, createdAt
+        FROM ${from} AND v1Value != '' AND value != v1Value
+        ORDER BY createdAt DESC, subjectId DESC, question LIMIT {limit:UInt32} OFFSET {offset:UInt32}`,
+      query_params: { ...params, limit: CHUNK, offset },
+    });
+    const parsed = rows
+      .map((r) => ({
+        imageId: Number(r.subjectId),
+        question: String(r.question),
+        surface: String(r.surface),
+        v1: String(r.v1Value),
+        v3: String(r.value),
+        confidence: Number(r.confidence),
+        createdAt: clickhouseDate(String(r.createdAt)),
+      }))
+      .filter((r) => Number.isSafeInteger(r.imageId) && r.imageId > 0);
+    const allowed = await v3AllowedIds([...new Set(parsed.map((r) => r.imageId))]);
+    shown.push(...parsed.filter((r) => allowed.has(r.imageId)));
+    // One row past the page answers `more`.
+    if (shown.length > skip + PAGE_SIZE)
+      return { rows: shown.slice(skip, skip + PAGE_SIZE), more: true };
+    if (rows.length < CHUNK) return { rows: shown.slice(skip, skip + PAGE_SIZE), more: false };
+  }
+  return { rows: shown.slice(skip, skip + PAGE_SIZE), more: true };
 }

@@ -30,6 +30,8 @@ export type LabScore =
   | { imageId: number; state: 'skipped' };
 
 export const V3_LAB_PATH = '/images/v3-lab';
+/** Running AND browsing: the page path alone reaches neither. */
+export const V3_LAB_RUN = 'image.v3Lab.run';
 export const DAY_OPTIONS = [7, 14, 30, 90] as const;
 export const DEFAULT_DAYS = 14;
 export const PAGE_SIZE = 50;
