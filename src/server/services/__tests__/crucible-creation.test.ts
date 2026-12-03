@@ -21,6 +21,7 @@ import type * as NotificationService from '~/server/services/notification.servic
 import { dbMock, loggingMock } from '~/__tests__/mocks';
 import { CrucibleSort, NotificationCategory } from '~/server/common/enums';
 import { imageNotRestrictedWhere } from '~/server/common/image-visibility';
+import { createCrucibleInputSchema } from '~/server/schema/crucible.schema';
 
 // `~/server/db/client` and `~/server/redis/client` are registered globally by the setup file
 // and reset per test file — see docs/testing/shared-module-mocks.md.
@@ -476,6 +477,30 @@ describe('createCrucible — resource requirements', () => {
     );
 
     expect(crucibleCreate).toHaveBeenCalled();
+  });
+
+  it('lets a video crucible require YuE2 and a YuE2 checkpoint', async () => {
+    modelVersionFindMany.mockResolvedValue([{ baseModel: 'YuE2' }]);
+    expect(createCrucibleInputSchema.shape.allowedBaseModels.safeParse(['YuE2']).success).toBe(
+      true
+    );
+
+    await createCrucible(
+      input({
+        contentType: MediaType.video,
+        allowedResources: [3337846],
+        allowedBaseModels: ['YuE2'],
+      })
+    );
+
+    expect(crucibleCreate).toHaveBeenCalled();
+  });
+
+  it('refuses YuE2 on an image crucible', async () => {
+    await expect(createCrucible(input({ allowedBaseModels: ['YuE2'] }))).rejects.toThrow(
+      /allowed base model must make images/
+    );
+    expect(crucibleCreate).not.toHaveBeenCalled();
   });
 
   it('still refuses a music model on an image crucible', async () => {

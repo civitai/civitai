@@ -109,6 +109,9 @@ export type RunModelSearchContext = {
   ownerUserId?: number;
   /** Keep only Public-availability versions on every path (see getModelsRaw). */
   publicVersionsOnly?: boolean;
+  /** `getModelsRaw`'s `ownerView`: whether `user` reads their own POI and taken-down models as
+   *  their owner (`isSessionOrFullUserKey`). Absent => true, as in `getModelsRaw`. */
+  ownerView?: boolean;
 };
 
 const modelTypeValues = new Set<string>(Object.values(ModelType));
@@ -275,6 +278,7 @@ export async function runModelSearch(
     redCapable = false,
     ownerUserId,
     publicVersionsOnly,
+    ownerView,
   } = ctx;
   const {
     limit,
@@ -316,6 +320,7 @@ export async function runModelSearch(
       disablePoi: true,
     } as Parameters<typeof getModelsWithVersions>[0]['input'],
     user,
+    ownerView,
     ownerUserId,
     publicVersionsOnly,
   });

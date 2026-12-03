@@ -322,7 +322,8 @@ describe('Creator Studio "Who reacted" and "Who collected" avatars', () => {
     [300, 'csam', null, null],
     [301, 'minor', null, null],
     [302, null, null, 'av302.jpg'],
-    [303, 'poi', null, 'av303.jpg'],
+    // Any hold: these lists show other users' avatars.
+    [303, 'poi', null, null],
     // A rescan moves ingestion back to Scanned but leaves the block reason.
     [304, null, 'moderated', null],
   ];
@@ -346,7 +347,7 @@ describe('Creator Studio "Who reacted" and "Who collected" avatars', () => {
     `);
   });
 
-  it('"Who reacted" hides an avatar held csam or minor or carrying a block reason, and keeps the rest', async () => {
+  it('"Who reacted" hides an avatar under any review hold or carrying a block reason, and keeps the rest', async () => {
     const page = await getReactors(holder.db as never, OWNER, 'image', AV_IMAGE, {
       reaction: 'Like',
       cursor: null,
@@ -354,7 +355,7 @@ describe('Creator Studio "Who reacted" and "Who collected" avatars', () => {
     expect(avatars(page?.reactors)).toEqual(expected);
   });
 
-  it('"Who collected" hides an avatar held csam or minor or carrying a block reason, and keeps the rest', async () => {
+  it('"Who collected" hides an avatar under any review hold or carrying a block reason, and keeps the rest', async () => {
     const page = await getCollectors(holder.db as never, OWNER, 'image', AV_IMAGE, null);
     expect(avatars(page?.collectors)).toEqual(expected);
   });

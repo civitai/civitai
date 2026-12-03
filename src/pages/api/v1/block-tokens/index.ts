@@ -90,6 +90,7 @@ import {
   type BlockViewerImage,
 } from '~/server/services/blocks/block-viewer-image';
 import { appRateLimitMeta, sendAppRateLimited } from '~/server/utils/app-rate-limit';
+import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
 
 /**
  * `BLOCK_INIT.viewer.image` for this mint, as `{ viewerImage }` — or `{}` (the key ABSENT)
@@ -1189,7 +1190,10 @@ async function tryPrivateRunMint(args: {
   return 'handled';
 }
 
-export default withAxiom(async function handler(req: NextApiRequest, res: NextApiResponse) {
+const blockTokensHandler = withAxiom(async function handler(
+  req: NextApiRequest,
+  res: NextApiResponse
+) {
   const cors = setSameOriginCors(req, res);
   if (cors === 'handled') return;
 
@@ -1953,3 +1957,5 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     ...appDataInit,
   });
 });
+
+export default withPreviewApiGate(blockTokensHandler);

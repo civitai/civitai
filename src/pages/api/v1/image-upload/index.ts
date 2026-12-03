@@ -12,11 +12,12 @@ import {
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { isUploadMediaMimeType } from '~/shared/constants/mime-types';
 import { logUploadContentType, mimeTypeFromFilename } from '~/server/utils/upload-content-type';
+import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
 
 /** Seconds the presigned PUT stays valid. */
 export const IMAGE_UPLOAD_PUT_EXPIRES_IN = 60 * 60;
 
-export default async function imageUpload(req: NextApiRequest, res: NextApiResponse) {
+async function imageUpload(req: NextApiRequest, res: NextApiResponse) {
   // 5xx attribution: bypasses the endpoint wrappers, so its 500s were
   // counter-blind. Listener-only (res.once('finish')); no behavior change.
   instrumentApiResponse(req, res);
@@ -66,3 +67,5 @@ export default async function imageUpload(req: NextApiRequest, res: NextApiRespo
     uploadURL: result.url,
   });
 }
+
+export default withPreviewApiGate(imageUpload);

@@ -107,6 +107,8 @@ export interface AccessTokenJwtClaims {
    * `civitai_viewer_browsing_level` ({@link BLOCK_EXCHANGE_TOKEN_KIND}). Absent, none is.
    */
   block?: BlockExchangeBinding;
+  /** A session-exchange token's one image: the resource acts on this image only. */
+  image_id?: number;
 }
 
 /** What a block-exchange token carries of the App Block token it was exchanged from. */
@@ -228,6 +230,7 @@ export function createSessionSigner(config: SessionSignerConfig = {}): SessionSi
             civitai_viewer_browsing_level: claims.block.viewerBrowsingLevel,
           }
         : {}),
+      ...(claims.image_id !== undefined ? { image_id: claims.image_id } : {}),
     })
       .setProtectedHeader({ alg: ALG, kid: cfg.kid, typ: ACCESS_TOKEN_JWT_TYP })
       .setIssuer(claims.iss)

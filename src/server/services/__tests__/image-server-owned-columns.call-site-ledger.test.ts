@@ -343,7 +343,7 @@ const COVER_RESOLVER_CALLER_LEDGER: Record<
 > = {
   // The cover and the banner.
   'src/server/services/article.service.ts#upsertArticle': { calls: 2, decision: 'assertOwnership' },
-  'src/server/services/creator-announcement.service.ts#upsertCreatorAnnouncement': {
+  'src/server/services/creator-announcement.service.ts#upsertCreatorAnnouncementRow': {
     calls: 1,
     decision: 'assertOwnership',
   },

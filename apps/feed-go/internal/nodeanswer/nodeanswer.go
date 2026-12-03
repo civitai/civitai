@@ -160,6 +160,10 @@ const (
 	// nor MediaRead (enforceTokenScope, the procedure's `requiredScope`), the app's own message.
 	// FEED_GO_INFINITE_SERVE_CREDENTIAL.
 	InfiniteKeyScope Kind = "infinite-key-scope"
+	// GetAllKeyScope: model.getAll's 403 FORBIDDEN to an API key that holds neither TokenScope.Full nor
+	// ModelsRead (enforceTokenScope, the procedure's `requiredScope`), the app's own message.
+	// FEED_GO_GETALL_SERVE_CREDENTIAL.
+	GetAllKeyScope Kind = "getall-key-scope"
 )
 
 // The JSON bodies the REST handlers write with these answers (res.json over the literal object).

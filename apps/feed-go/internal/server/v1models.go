@@ -741,6 +741,8 @@ func (s *Server) scopedOwnList(ctx context.Context, r *http.Request, key auth.Li
 	if err != nil {
 		return ctx, err
 	}
+	// The route's `ownerView`: a scoped key is no full user credential (isSessionOrFullUserKey).
+	viewer.NoOwnerView = true
 	return withScopedOwnList(withOwnList(withListViewer(ctx, viewer), true)), nil
 }
 

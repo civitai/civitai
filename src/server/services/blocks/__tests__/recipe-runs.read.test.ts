@@ -44,6 +44,17 @@ describe('parseSubscribeStream', () => {
     expect(read.parseSubscribeStream('event: live\ndata: {}').done).toBeNull();
   });
 
+  it('reads a stream split mid-frame the same as whole, carrying only the partial tail', () => {
+    const text = upsert(`${RUN}a`, { status: 'requested' }) + 'event: live\ndata: {}\n\n';
+    const cut = text.indexOf('data:') + 10;
+    const first = read.parseSubscribeStream(text.slice(0, cut));
+    expect(first.done).toBeNull();
+    expect(first.records.size).toBe(0);
+    const second = read.parseSubscribeStream(first.rest + text.slice(cut), first.records);
+    expect(second.done).toBe('live');
+    expect([...second.records]).toEqual([[`${RUN}a`, { status: 'requested' }]]);
+  });
+
   it('reads end and error as done but not live', () => {
     expect(read.parseSubscribeStream('event: end\ndata: {}\n\n').done).toBe('ended');
     expect(read.parseSubscribeStream('event: error\ndata: {}\n\n').done).toBe('ended');

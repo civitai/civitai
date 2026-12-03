@@ -24,7 +24,6 @@ import type { UserWithCosmetics } from '~/server/selectors/user.selector';
 import { getInitials } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
 import { EdgeMedia } from '../EdgeMedia/EdgeMedia';
-import type { ContentDecorationCosmetic } from '~/server/selectors/cosmetic.selector';
 import {
   hasPublicBrowsingLevel,
   hasSafeBrowsingLevel,
@@ -33,7 +32,10 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { useViewerBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { decorationFrameStyle } from '~/components/UserAvatar/decoration-frame.util';
+import {
+  decorationFrameStyle,
+  shownDecorationFrame,
+} from '~/components/UserAvatar/decoration-frame.util';
 import { isBlobUrl } from '~/utils/type-guards';
 import { Flags } from '~/shared/utils/flags';
 import type { AvatarShowcaseHat } from '~/components/Cosmetics/EventDecoration/AvatarHat';
@@ -155,11 +157,7 @@ export function UserAvatarBase({
   // A stored `blob:` url is a dead client-only handle (legacy upload bug); treat it
   // as no picture so we fall back to user.image below instead of rendering a broken img.
   const hasValidProfilePicture = !!image?.id && !isBlobUrl(image?.url);
-  const decoration =
-    withDecorations && avatarUser && !avatarUser.deletedAt
-      ? (avatarUser.cosmetics?.find((c) => c.cosmetic?.type === 'ProfileDecoration')
-          ?.cosmetic as Omit<ContentDecorationCosmetic, 'description' | 'obtainedAt' | 'name'>)
-      : undefined;
+  const decoration = withDecorations ? shownDecorationFrame(avatarUser) : undefined;
 
   const showcaseHat =
     withShowcaseHat && !userDeleted ? (avatarUser as ShowcaseUser).showcaseHat : undefined;
@@ -190,15 +188,15 @@ export function UserAvatarBase({
             disabled={!indicatorProps}
             withBorder
           >
-            {decoration && decoration.data.url && (
+            {decoration && (
               <EdgeMedia
-                src={decoration.data.url}
+                src={decoration.url}
                 type="image"
                 name="user avatar decoration"
                 alt=""
                 width={imageSize * 2}
                 original={false}
-                style={{ ...decorationFrameStyle(decoration.data), zIndex: 1 }}
+                style={{ ...decorationFrameStyle(decoration), zIndex: 1 }}
                 optimized
               />
             )}

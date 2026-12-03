@@ -56,10 +56,20 @@ export function promotedFromResource(resource: {
   return { id: resource.id, model: resource.model.name, version: resource.name };
 }
 
+/** As few posts as `perPost` allows, with the images spread evenly over them in order: 22 at 10
+ *  per post is 8, 7, 7 rather than 10, 10, 2. */
 export function groupIntoPosts<T>(items: T[], perPost: number): T[][] {
   const size = Math.max(1, Math.floor(perPost));
+  const count = Math.ceil(items.length / size);
+  const base = Math.floor(items.length / count);
+  const larger = items.length % count;
   const groups: T[][] = [];
-  for (let i = 0; i < items.length; i += size) groups.push(items.slice(i, i + size));
+  let start = 0;
+  for (let i = 0; i < count; i++) {
+    const end = start + base + (i < larger ? 1 : 0);
+    groups.push(items.slice(start, end));
+    start = end;
+  }
   return groups;
 }
 

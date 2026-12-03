@@ -170,12 +170,11 @@ describe('getReactors page', () => {
     expect(page?.reactors[1]).toMatchObject({ deleted: false, banned: true, username: 'u2' });
   });
 
-  it('binds the owner-hidden review list as one text[] parameter, never an array literal', async () => {
+  it('serves no avatar under any review hold, binding no review list', async () => {
     await getReactors({} as never, OWNER, 'image', IMAGE, firstPage);
     const q = pageQuery();
-    expect(q?.text).toContain('"needsReview" <> ALL($1::text[])');
-    expect(q?.params[0]).toEqual([...OWNER_HIDDEN_REVIEWS]);
-    expect(q?.text).not.toContain("'{");
+    expect(q?.text).toContain('"needsReview" IS NULL THEN');
+    expect(q?.params).not.toContainEqual([...OWNER_HIDDEN_REVIEWS]);
   });
 
   it('pages older accounts with userId < cursor, descending', async () => {
@@ -184,9 +183,8 @@ describe('getReactors page', () => {
       cursor: { dir: 'after', userId: 500 },
     });
     const q = pageQuery();
-    expect(q?.text).toContain('AND "userId" < $8 ORDER BY "userId" DESC LIMIT $9');
+    expect(q?.text).toContain('AND "userId" < $7 ORDER BY "userId" DESC LIMIT $8');
     expect(q?.params).toEqual([
-      [...OWNER_HIDDEN_REVIEWS],
       IMAGE,
       'Like',
       OWNER,
@@ -204,7 +202,7 @@ describe('getReactors page', () => {
       reaction: 'Like',
       cursor: { dir: 'before', userId: 500 },
     });
-    expect(pageQuery()?.text).toContain('AND "userId" > $8 ORDER BY "userId" ASC LIMIT $9');
+    expect(pageQuery()?.text).toContain('AND "userId" > $7 ORDER BY "userId" ASC LIMIT $8');
     expect(page?.reactors.map((r) => r.userId)).toEqual([502, 501]);
   });
 

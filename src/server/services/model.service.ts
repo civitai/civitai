@@ -874,8 +874,8 @@ export const getModelsRaw = async ({
   }
   if (disableMinor) {
     AND.push(
-      userId
-        ? Prisma.sql`(${pSql}."minor" = false OR mm."userId" = ${userId})`
+      moderationOwnerId
+        ? Prisma.sql`(${pSql}."minor" = false OR mm."userId" = ${moderationOwnerId})`
         : Prisma.sql`${pSql}."minor" = false`
     );
   }
@@ -1060,15 +1060,26 @@ export const getModelsRaw = async ({
 
   // Filter by model permissions
   if (allowCommercialUse && allowCommercialUse.length > 0) {
-    // getEffectiveCommercialUse: a model whose latest published version is on a non-commercial base
-    // allows [None] whatever it stores. Keep in sync with feed-go modelfeed/query.go and v1models/raw.go.
+    // getEffectiveCommercialUse: a model whose card version is on a non-commercial base allows [None]
+    // whatever it stores. The card shows the first published version the version filters below keep
+    // (Public only, baseModels, modelVersionIds). Keep in sync with feed-go modelfeed/query.go and
+    // v1models/raw.go.
     const stored = Prisma.sql`m."allowCommercialUse" && ARRAY[${Prisma.join(
       allowCommercialUse,
       ','
     )}]::"CommercialUse"[]`;
+    const shownVersion = [
+      Prisma.sql`lv."modelId" = m.id AND lv.status = 'Published'::"ModelStatus"`,
+    ];
+    if (hidePrivateModels || publicVersionsOnly)
+      shownVersion.push(Prisma.sql`lv.availability = 'Public'::"Availability"`);
+    if (baseModels?.length)
+      shownVersion.push(Prisma.sql`lv."baseModel" IN (${Prisma.join(baseModels, ',')})`);
+    if (modelVersionIds?.length)
+      shownVersion.push(Prisma.sql`lv.id IN (${Prisma.join(modelVersionIds, ',')})`);
     const nonCommercialBase = Prisma.sql`COALESCE((
         SELECT lv."baseModel" FROM "ModelVersion" lv
-        WHERE lv."modelId" = m.id AND lv.status = 'Published'::"ModelStatus"
+        WHERE ${Prisma.join(shownVersion, ' AND ')}
         ORDER BY lv.index LIMIT 1
       ) = ANY(ARRAY[${Prisma.join(nonCommercialBaseModels, ',')}]::text[]), false)`;
     AND.push(
@@ -1593,21 +1604,12 @@ export const getModelsRaw = async ({
 
           // Visibility filters first, so the badge's base-model list reflects only
           // versions the viewer can actually see (no Private/license-restricted leaks).
-          if (!sessionUser?.isModerator || !status?.length) {
-            modelVersions = modelVersions.filter((mv) => mv.status === ModelStatus.Published);
-          }
-
-          modelVersions = modelVersions.filter(
-            (mv) =>
-              !(
-                (mv.nsfwLevel & nsfwBrowsingLevelsFlag) !== 0 &&
-                isMatureRestricted(mv.baseModel, 'models')
-              )
+          modelVersions = modelVersions.filter((mv) =>
+            isCardVisibleVersion(mv, {
+              anyStatus: !!sessionUser?.isModerator && !!status?.length,
+              publicOnly: !!(hidePrivateModels || publicVersionsOnly),
+            })
           );
-
-          if (hidePrivateModels || publicVersionsOnly) {
-            modelVersions = modelVersions.filter((mv) => mv.availability === 'Public');
-          }
 
           if (hidePaid) {
             const gatedVersionIds = paidAccessGates.get(model.id)?.versionIds ?? [];
@@ -2020,6 +2022,71 @@ async function holdCovers<I extends { nsfwLevel: number }>(
   return result;
 }
 
+/**
+ * A version a model card may show: published unless `anyStatus`, public when `publicOnly`, and not
+ * a mature version on a base model restricted for models.
+ */
+function isCardVisibleVersion(
+  version: { status: string; availability: string; nsfwLevel: number; baseModel: string },
+  { anyStatus, publicOnly }: { anyStatus: boolean; publicOnly: boolean }
+) {
+  if (!anyStatus && version.status !== ModelStatus.Published) return false;
+  if (publicOnly && version.availability !== Availability.Public) return false;
+  return !(
+    (version.nsfwLevel & nsfwBrowsingLevelsFlag) !== 0 &&
+    isMatureRestricted(version.baseModel, 'models')
+  );
+}
+
+// Bounds the read for a creator-controlled version count.
+const OTHER_VERSIONS_READ_LIMIT = 5;
+
+/**
+ * For each model whose shown version has no image within `level`, its images within `level` from
+ * the model's newest few other published public versions, newest version first: the same cached creator-only
+ * read as the shown version's, held the same way.
+ */
+async function getOtherVersionImagesWithin(
+  models: Parameters<typeof holdForViewer>[1],
+  byVersion: Record<number, { images: ImagesForModelVersions[] }>,
+  level: number,
+  viewer?: SessionUser,
+  holdExempt?: SessionUser
+) {
+  const within = (image: { nsfwLevel: number }) =>
+    image.nsfwLevel !== 0 && Flags.hasFlag(level, image.nsfwLevel);
+  const result = new Map<number, ImagesForModelVersions[]>();
+  const lacking = models.filter((model) => {
+    const shown = model.modelVersions[0]?.id;
+    return shown && !(byVersion[shown]?.images ?? []).some(within);
+  });
+  if (!lacking.length) return result;
+
+  const data = await dataForModelsCache.fetch(lacking.map((model) => model.id));
+  const others = lacking.map((model) => ({
+    ...model,
+    modelVersions: (data[model.id]?.versions ?? [])
+      .filter(
+        (version) =>
+          version.id !== model.modelVersions[0].id &&
+          isCardVisibleVersion(version, { anyStatus: false, publicOnly: true })
+      )
+      .slice(0, OTHER_VERSIONS_READ_LIMIT),
+  }));
+  const versionIds = others.flatMap((model) => model.modelVersions.map((version) => version.id));
+  if (!versionIds.length) return result;
+
+  let images = await getImagesForModelVersionCache(versionIds, viewer);
+  if (!holdExempt?.isModerator) images = await holdForViewer(images, others, holdExempt);
+  for (const model of others) {
+    const found = model.modelVersions.flatMap(
+      (version) => images[version.id]?.images.filter(within) ?? []
+    );
+    if (found.length) result.set(model.id, found);
+  }
+  return result;
+}
+
 export const getModelsWithImagesAndModelVersions = async ({
   input,
   user,
@@ -2045,6 +2112,7 @@ export const getModelsWithImagesAndModelVersions = async ({
   coverage,
   heldViewer,
   ownerView = heldViewer ?? true,
+  otherVersionImagesLevel,
 }: {
   input: GetAllModelsOutput;
   user?: SessionUser;
@@ -2069,6 +2137,12 @@ export const getModelsWithImagesAndModelVersions = async ({
   excludeModelIds?: number[];
   /** See `getModelsRaw`. */
   coverage?: CoverageAudience;
+  /**
+   * When the shown version has no image within this level, show the model's images within it from
+   * its other versions instead of dropping the model for having none. Off under a base-model filter
+   * or Hide Paid, where the card keeps to the shown version.
+   */
+  otherVersionImagesLevel?: number;
 }) => {
   input.limit = input.limit ?? 100;
 
@@ -2107,6 +2181,9 @@ export const getModelsWithImagesAndModelVersions = async ({
     .map((m) => m.id);
 
   const holdExempt = heldViewer ? user : undefined;
+  // Under a base-model filter or Hide Paid the card shows a chosen version, so an image from another
+  // (under Hide Paid, possibly a paid one) is not shown.
+  const sameVersionOnly = !!input.baseModels?.length || !!input.hidePaid;
   let modelVersionImages: Record<
     number,
     { modelVersionId: number; images: ImagesForModelVersions[] }
@@ -2120,6 +2197,9 @@ export const getModelsWithImagesAndModelVersions = async ({
         modelVersionIds,
         imagesPerVersion: 20,
         pending: input.pending,
+        // Mirrors `actsAsModerator(ctx)`: heldViewer is `isSessionOrFullUserKey(ctx)`.
+        ownerSeesHeld: !!heldViewer,
+        asModerator: !!heldViewer && !!user?.isModerator,
         browsingLevel: input.browsingLevel,
         user,
         include: excludedTagIds ? ['tags'] : undefined,
@@ -2137,6 +2217,22 @@ export const getModelsWithImagesAndModelVersions = async ({
     }
     if (!holdExempt?.isModerator)
       modelVersionImages = await holdForViewer(modelVersionImages, items, holdExempt);
+    if (otherVersionImagesLevel && !sameVersionOnly) {
+      const fallback = await getOtherVersionImagesWithin(
+        items.filter((model) => !isModelWithheld(model)),
+        modelVersionImages,
+        otherVersionImagesLevel,
+        user,
+        holdExempt
+      );
+      for (const [modelId, images] of fallback) {
+        const shown = items.find((model) => model.id === modelId)!.modelVersions[0].id;
+        modelVersionImages[shown] = {
+          modelVersionId: shown,
+          images: [...(modelVersionImages[shown]?.images ?? []), ...images],
+        };
+      }
+    }
   }
 
   const showSfwFace = showsSfwFace(faceBrowsingLevel ?? input.browsingLevel);
@@ -2149,9 +2245,7 @@ export const getModelsWithImagesAndModelVersions = async ({
       site: siteForCoverId(model, pickCoverImageId(model, showSfwFace)),
     })),
     modelVersionImages,
-    // Under a base-model filter or Hide Paid the card shows a chosen version, so a cover from another
-    // (under Hide Paid, possibly a paid one) stays put.
-    sameVersionOnly: !!input.baseModels?.length || !!input.hidePaid,
+    sameVersionOnly,
   });
   // A cover found outside the held images is read unheld, so it is held here too.
   const coverImages = holdExempt?.isModerator
@@ -7485,6 +7579,7 @@ export async function getModelsWithVersions({
   publicVersionsOnly,
   curate,
   includeWithheld,
+  ownerView,
 }: {
   input: GetAllModelsOutput & { take?: number; skip?: number };
   user?: {
@@ -7503,10 +7598,13 @@ export async function getModelsWithVersions({
   curate?: typeof withCuratedShowcases;
   /** See `getModelsRaw`. */
   includeWithheld?: boolean;
+  /** See `getModelsRaw`. */
+  ownerView?: boolean;
 }) {
   const { items, nextCursor } = await getModelsRaw({
     input,
     user,
+    ownerView,
     include: ['details'],
     ignoreBrowsingAddons,
     ownerUserId,
