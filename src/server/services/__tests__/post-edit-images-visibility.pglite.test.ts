@@ -110,17 +110,12 @@ afterAll(() => harness.stop());
 const editorIds = async (
   user: SessionUser,
   servableLevels = allBrowsingLevelsFlag,
-  ownerSeesHeld = true
+  ownerSeesHeld = true,
+  asModerator = !!user.isModerator
 ) =>
-  (
-    await getPostEditImages({
-      id: POST,
-      user,
-      servableLevels,
-      ownerSeesHeld,
-      asModerator: !!user.isModerator,
-    })
-  ).map((i) => i.id);
+  (await getPostEditImages({ id: POST, user, servableLevels, ownerSeesHeld, asModerator })).map(
+    (i) => i.id
+  );
 
 describe('getPostEditImages: images held for review', () => {
   it('shows the owner their own held images, and leaves out a held image of another user', async () => {
@@ -158,17 +153,25 @@ describe('getPostEditImages: images held for review', () => {
     ]);
   });
 
-  it('keeps them for a moderator', async () => {
+  it('keeps a minor hold for a moderator, never a csam hold', async () => {
     expect(await editorIds(moderator)).toEqual([
       CLEAN,
-      HELD_CSAM,
       HELD_MINOR,
       OTHER_REVIEW,
       MATURE,
       UNRATED,
       OTHER_UNRATED,
-      HELD_UNRATED,
       OTHERS_HELD,
+    ]);
+  });
+
+  it('keeps no held image for a moderator on an app token', async () => {
+    expect(await editorIds(moderator, allBrowsingLevelsFlag, false, false)).toEqual([
+      CLEAN,
+      OTHER_REVIEW,
+      MATURE,
+      UNRATED,
+      OTHER_UNRATED,
     ]);
   });
 });
@@ -188,7 +191,6 @@ describe('getPostEditImages: the request level cap', () => {
   it('holds a moderator to the cap as well, unrated images of others included', async () => {
     expect(await editorIds(moderator, sfwBrowsingLevelsFlag)).toEqual([
       CLEAN,
-      HELD_CSAM,
       HELD_MINOR,
       OTHER_REVIEW,
       OTHERS_HELD,
