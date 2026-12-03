@@ -200,7 +200,11 @@ describe('reviewHostSandbox', () => {
 });
 
 describe('runReviewBootCheck', () => {
-  const target = async () => ({ slug: 'from-row', sandbox: 'allow-scripts allow-forms' });
+  const target = async () => ({
+    slug: 'from-row',
+    version: '1.0.0',
+    sandbox: 'allow-scripts allow-forms',
+  });
   const input = { publishRequestId: 'pubreq_1', slug: 'my-app', host: HOST, url: URL_ };
 
   function deps(responses: Array<Response>) {
@@ -297,7 +301,7 @@ describe('decideBootCheckSettle', () => {
     firstError: result === 'failed' ? 'SyntaxError: bad' : null,
   });
 
-  it('enforce + failed → failed, with the author-actionable error', () => {
+  it('enforce + failed → not live (the watcher routes it to the author)', () => {
     expect(decideBootCheckSettle('enforce', attempt('failed'), AT)).toEqual({
       live: false,
       bootCheck: {
@@ -308,8 +312,6 @@ describe('decideBootCheckSettle', () => {
         checkedAt: '2026-11-24T12:00:00.000Z',
         mode: 'enforce',
       },
-      error:
-        'Boot check: the app loaded but never sent BLOCK_READY within 10s. First error: SyntaxError: bad. Fix and resubmit.',
     });
   });
 
@@ -322,7 +324,6 @@ describe('decideBootCheckSettle', () => {
   ] as const)('%s + %s → live, recorded', (mode, result) => {
     const d = decideBootCheckSettle(mode, attempt(result), AT);
     expect(d.live).toBe(true);
-    expect(d.error).toBeUndefined();
     expect(d.bootCheck.mode).toBe(mode);
     expect(d.bootCheck.result).toBe(result);
   });

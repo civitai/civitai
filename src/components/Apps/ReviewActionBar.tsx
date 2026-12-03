@@ -177,11 +177,20 @@ export function ReviewActionBar({
   // reason shown, rather than offered and refused.
   const floorMissing = request.approveFloorMissing ?? [];
   const floorBlocked = floorMissing.length > 0;
-  // The review boot check: unavailable or not run only add a notice; a failure gates Approve via
-  // holdBlocked / bootOverrideMissing below.
-  const bootFailed = bootCheckFailed(request.previewBootCheck);
-  const bootUnavailable = !bootFailed && bootCheckUnavailable(request.previewBootCheck);
-  const bootNotRun = !bootFailed && !bootUnavailable && request.previewBootCheckUnverified === true;
+  // THE BUILD GATE: a pending version whose review build has not passed cannot be approved (the
+  // server refuses it too: `assertReviewBuildVerified`). A payload without the field (an older
+  // server) leaves it to the server.
+  const buildGate = mode === 'pending' ? request.buildGate ?? null : null;
+  const buildBlocked = buildGate != null && buildGate !== 'verified';
+  // The review boot check speaks only about a build the gate passed: an enforced failure is the
+  // gate's `build-failed` (its refusal says why), and an unverified build has nothing to boot.
+  // Unavailable or not run only add a notice; a failure recorded before the gate took it over
+  // gates Approve via holdBlocked / bootOverrideMissing below.
+  const bootFailed = !buildBlocked && bootCheckFailed(request.previewBootCheck);
+  const bootUnavailable =
+    !buildBlocked && !bootFailed && bootCheckUnavailable(request.previewBootCheck);
+  const bootNotRun =
+    !buildBlocked && !bootFailed && !bootUnavailable && request.previewBootCheckUnverified === true;
   const mediaSplitDecision =
     request.approveRating && mediaSplit && mediaSplit !== MEDIA_SPLIT_NO_DECISION
       ? mediaSplit
@@ -191,15 +200,8 @@ export function ReviewActionBar({
   const holdBlocked = !holdOverrideSatisfied(openHolds.length, holdOverrideReason);
   // The recorded enforced failure: the SAME predicate the server refuses on. One written override
   // reason passes both this and the holds (never a hard block).
-  const bootOverrideMissing = bootCheckOverrideMissing(
-    request.previewBootCheck,
-    holdOverrideReason
-  );
-  // THE BUILD GATE: a pending version whose review build has not passed cannot be approved (the
-  // server refuses it too: `assertReviewBuildVerified`). A payload without the field (an older
-  // server) leaves it to the server.
-  const buildGate = mode === 'pending' ? request.buildGate ?? null : null;
-  const buildBlocked = buildGate != null && buildGate !== 'verified';
+  const bootOverrideMissing =
+    !buildBlocked && bootCheckOverrideMissing(request.previewBootCheck, holdOverrideReason);
   const approveGated =
     splitStateUnknown || floorBlocked || holdBlocked || bootOverrideMissing || buildBlocked;
 
