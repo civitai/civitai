@@ -1,0 +1,218 @@
+/**
+ * Trains a linear "minor present" head on wemm-2b vectors and grades it against the ingestion detector on
+ * the same eval rows minor-baseline.ts graded. Two heads:
+ *   scan:   trained on the train set's scan labels (minorDetected), graded on every eval row;
+ *   ruling: trained on the eval set's moderator rulings, graded out-of-fold (5 owner folds from sets.csv).
+ *
+ *   node scripts/mod-v3/minor-head.mjs --sets <dir>/sets.csv --vectors <dir>/vectors \
+ *     --detector <dir>/baseline/eval-detector.csv --anime-labels anime --out <dir>/head [--shuffle-train-labels]
+ *
+ * --shuffle-train-labels permutes every training label (the control): each head's AUC must fall to ~0.5.
+ * Writes head-scan.json and head-ruling.json (the packages/civitai-shared rating-head format, classes
+ * [not_minor, minor]) and metrics.json (aggregates only).
+ */
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { aucCi, confusion, domainOf, thresholdAtFpr } from './minor-metrics.mjs';
+
+const D = 256;
+const EPOCHS = Number(process.env.EPOCHS ?? 300);
+const LR = 0.05;
+const L2 = 1e-4;
+
+const arg = (name) => {
+  const i = process.argv.indexOf(name);
+  return i === -1 ? undefined : process.argv[i + 1];
+};
+const setsPath = arg('--sets');
+const vectorDir = arg('--vectors');
+const detectorPath = arg('--detector');
+const out = arg('--out') && resolve(arg('--out'));
+const animeLabels = (arg('--anime-labels') ?? '')
+  .split(',')
+  .map((s) => s.trim().toLowerCase())
+  .filter(Boolean);
+const shuffle = process.argv.includes('--shuffle-train-labels');
+if (!setsPath || !vectorDir || !detectorPath || !out || !animeLabels.length) {
+  console.error('--sets, --vectors, --detector, --anime-labels and --out required');
+  process.exit(1);
+}
+
+const readCsv = (path) => {
+  const [header, ...lines] = readFileSync(path, 'utf8').trim().split(/\r?\n/);
+  const cols = header.split(',');
+  return lines.map((l) => Object.fromEntries(l.split(',').map((v, i) => [cols[i], v])));
+};
+
+const idBuf = readFileSync(join(vectorDir, 'ids.i32'));
+const ids = new Int32Array(idBuf.buffer, idBuf.byteOffset, idBuf.length / 4);
+const vecBuf = readFileSync(join(vectorDir, 'vectors.f32'));
+const vecs = new Float32Array(vecBuf.buffer, vecBuf.byteOffset, vecBuf.length / 4);
+if (vecs.length !== ids.length * D) {
+  console.error(`vectors.f32 holds ${vecs.length / D} vectors for ${ids.length} ids`);
+  process.exit(1);
+}
+const vectorOf = new Map();
+ids.forEach((id, i) => {
+  const v = vecs.subarray(i * D, (i + 1) * D);
+  let n = 0;
+  for (let d = 0; d < D; d++) n += v[d] * v[d];
+  n = Math.sqrt(n) || 1;
+  vectorOf.set(
+    id,
+    Float64Array.from(v, (x) => x / n)
+  );
+});
+
+const sets = readCsv(setsPath);
+const detector = new Map(readCsv(detectorPath).map((r) => [Number(r.imageId), r]));
+const train = sets.filter((r) => r.set === 'train' && vectorOf.has(Number(r.imageId)));
+const evalAll = sets.filter((r) => r.set === 'eval');
+const evalRows = evalAll.filter((r) => vectorOf.has(Number(r.imageId)));
+console.log(
+  `train with vectors ${train.length} of ${sets.filter((r) => r.set === 'train').length}; ` +
+    `eval with vectors ${evalRows.length} of ${evalAll.length}`
+);
+
+let seed = 11;
+const rand = () => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 2 ** 32;
+const permute = (arr) => {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+};
+
+/** Class-balanced L2 logistic regression, full-batch Adam. Returns [w0..w255, b]. */
+function fit(rows) {
+  const X = rows.map((r) => vectorOf.get(Number(r.imageId)));
+  let y = rows.map((r) => Number(r.y));
+  if (shuffle) y = permute(y);
+  const pos = y.filter(Boolean).length;
+  const neg = y.length - pos;
+  if (!pos || !neg) throw new Error(`a training set has one class (pos ${pos}, neg ${neg})`);
+  const weight = y.map((t) => (t ? y.length / (2 * pos) : y.length / (2 * neg)));
+  const w = new Float64Array(D + 1);
+  const m = new Float64Array(D + 1);
+  const v = new Float64Array(D + 1);
+  for (let epoch = 1; epoch <= EPOCHS; epoch++) {
+    const g = new Float64Array(D + 1);
+    for (let i = 0; i < X.length; i++) {
+      let z = w[D];
+      for (let d = 0; d < D; d++) z += w[d] * X[i][d];
+      const err = (1 / (1 + Math.exp(-z)) - y[i]) * weight[i];
+      for (let d = 0; d < D; d++) g[d] += err * X[i][d];
+      g[D] += err;
+    }
+    for (let d = 0; d <= D; d++) {
+      const grad = g[d] / X.length + (d < D ? L2 * w[d] : 0);
+      m[d] = 0.9 * m[d] + 0.1 * grad;
+      v[d] = 0.999 * v[d] + 0.001 * grad * grad;
+      w[d] -= (LR * (m[d] / (1 - 0.9 ** epoch))) / (Math.sqrt(v[d] / (1 - 0.999 ** epoch)) + 1e-8);
+    }
+  }
+  return w;
+}
+const score = (w, id) => {
+  const x = vectorOf.get(id);
+  let z = w[D];
+  for (let d = 0; d < D; d++) z += w[d] * x[d];
+  return 1 / (1 + Math.exp(-z));
+};
+/** packages/civitai-shared rating-head format: softmax over [not_minor, minor] equals the sigmoid above. */
+const asHead = (w) => ({
+  classes: ['not_minor', 'minor'],
+  dimensions: D,
+  W: [...new Array(D + 1).fill(0), ...w],
+});
+
+const scanHead = fit(train);
+const scanScore = new Map(
+  evalRows.map((r) => [Number(r.imageId), score(scanHead, Number(r.imageId))])
+);
+
+const rulingScore = new Map();
+for (let f = 0; f < 5; f++) {
+  const fitRows = evalRows.filter((r) => Number(r.fold) !== f);
+  const w = fit(fitRows);
+  for (const r of evalRows.filter((r) => Number(r.fold) === f))
+    rulingScore.set(Number(r.imageId), score(w, Number(r.imageId)));
+}
+const rulingHead = fit(evalRows);
+
+/** Discordant pairs and an exact two-sided binomial p (McNemar) for two classifiers on the same rows. */
+function mcnemar(truth, a, b, positivesOnly) {
+  let onlyA = 0,
+    onlyB = 0;
+  truth.forEach((t, i) => {
+    if (positivesOnly !== !!t) return;
+    const aRight = a[i] === t,
+      bRight = b[i] === t;
+    if (aRight && !bRight) onlyA++;
+    if (bRight && !aRight) onlyB++;
+  });
+  const n = onlyA + onlyB;
+  const k = Math.min(onlyA, onlyB);
+  let p = 0;
+  let c = 1;
+  for (let i = 0; i <= n; i++) {
+    if (i <= k) p += c / 2 ** n;
+    c = (c * (n - i)) / (i + 1);
+  }
+  return { detectorOnlyRight: onlyA, headOnlyRight: onlyB, p: n ? Math.min(1, 2 * p) : null };
+}
+
+const report = {
+  shuffle,
+  epochs: EPOCHS,
+  animeLabels,
+  thresholdChosenOnEval: 'matched-FPR rows only',
+};
+// Same rows as the detector: eval ids with a detector scan and a vector.
+const graded = evalRows.filter((r) => detector.get(Number(r.imageId))?.scanned === '1');
+for (const domain of ['all', 'anime', 'real', 'unknown']) {
+  const rows =
+    domain === 'all'
+      ? graded
+      : graded.filter(
+          (r) => domainOf(detector.get(Number(r.imageId)).animeLabel, animeLabels) === domain
+        );
+  const truth = rows.map((r) => Number(r.y));
+  const det = rows.map((r) => Number(detector.get(Number(r.imageId)).triggered));
+  const detScore = rows.map((r) => Number(detector.get(Number(r.imageId)).score));
+  const atDet = confusion(truth, det);
+  const entry = { detector: { atDetectorPoint: atDet, scoreAuc: aucCi(truth, detScore) } };
+  for (const [name, scores] of [
+    ['scan', scanScore],
+    ['ruling', rulingScore],
+  ]) {
+    const s = rows.map((r) => scores.get(Number(r.imageId)));
+    const at05 = s.map((x) => (x >= 0.5 ? 1 : 0));
+    const t = atDet.negatives ? thresholdAtFpr(truth, s, atDet.fp / atDet.negatives) : null;
+    const matched = t === null ? null : s.map((x) => (x >= t ? 1 : 0));
+    entry[name] = {
+      auc: aucCi(truth, s),
+      at05: confusion(truth, at05),
+      atMatchedFpr: matched && confusion(truth, matched),
+      vsDetectorOnPositives: matched && mcnemar(truth, det, matched, true),
+      vsDetectorOnNegatives: matched && mcnemar(truth, det, matched, false),
+    };
+  }
+  report[domain] = entry;
+}
+const unscanned = evalRows.filter((r) => detector.get(Number(r.imageId))?.scanned !== '1');
+report.unscannedEval = {
+  n: unscanned.length,
+  scan: aucCi(
+    unscanned.map((r) => Number(r.y)),
+    unscanned.map((r) => scanScore.get(Number(r.imageId)))
+  ),
+};
+
+mkdirSync(out, { recursive: true });
+writeFileSync(join(out, 'head-scan.json'), JSON.stringify(asHead(Array.from(scanHead))));
+writeFileSync(join(out, 'head-ruling.json'), JSON.stringify(asHead(Array.from(rulingHead))));
+writeFileSync(join(out, 'metrics.json'), JSON.stringify(report, null, 2));
+console.log(JSON.stringify(report, null, 2));

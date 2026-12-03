@@ -1,0 +1,252 @@
+/**
+ * Embeds the sets.csv images with wemm-2b through ephemeral orchestrator workflows (multimodalEmbedding, the
+ * vector-sync step shape) and keeps only image id + vector. Media urls are built in memory per batch and go
+ * only into the submit body: never written, printed or logged (errors are printed with urls replaced).
+ *
+ *   DATABASE_URL=<replica> ORCHESTRATOR_ENDPOINT=<url> NEXT_PUBLIC_IMAGE_LOCATION=<edge base> \
+ *   pnpm exec tsx scripts/mod-v3/minor-embed.ts --sets <dir>/sets.csv --out <dir>/vectors --token-env <NAME> \
+ *     --max-steps N [--steps 32] [--sleep-ms 1000] [--wait-s 60] [--dry-run]
+ *
+ * --max-steps is the cost cap for this run: reaching it stops with exit 5. A later run resumes from ids.i32.
+ * The first workflow's currencies, transactions and callbacks are printed; any non-empty one stops (exit 4).
+ * Any non-2xx stops (exit 1). Writes ids.i32 + vectors.f32 (float32, 256 per id, same order), failed.csv
+ * (imageId, step status) and manifest.json.
+ */
+import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import pg from 'pg';
+
+const DIMENSIONS = 256;
+const MODEL = 'wemm-2b';
+/** The image variant vector-sync embeds (apps/event-engine/src/vector-sync/embedder.ts), so vectors match the index's. */
+const IMAGE_PARAMS = 'anim=false,width=800,optimized=true';
+const TERMINAL = new Set(['succeeded', 'failed', 'expired', 'canceled']);
+
+const arg = (name: string, fallback?: string) => {
+  const i = process.argv.indexOf(name);
+  return i === -1 ? fallback : process.argv[i + 1];
+};
+const num = (name: string, fallback?: number) => {
+  const v = Number(arg(name) ?? fallback);
+  if (!Number.isInteger(v) || v < 0) throw new Error(`Bad ${name}`);
+  return v;
+};
+export const redact = (value: unknown) =>
+  (typeof value === 'string' ? value : JSON.stringify(value) ?? String(value))
+    .replace(/https?:\/\/[^\s"'\\]+/g, '<url>')
+    .slice(0, 2000);
+
+export function imageUrl(base: string, key: string) {
+  const name = key.replaceAll('%', '').replace(/\.[^./]*$/, '');
+  return `${base}/${key}/${IMAGE_PARAMS}/${name}.jpeg`;
+}
+
+export function workflowBody(items: { imageId: number; url: string }[]) {
+  return {
+    steps: items.map((it) => ({
+      $type: 'multimodalEmbedding',
+      name: String(it.imageId),
+      timeout: '00:30:00',
+      input: { model: MODEL, dimensions: DIMENSIONS, precision: 'float32', imageUrl: it.url },
+    })),
+    currencies: [],
+    allowMatureContent: true,
+    ephemeral: true,
+    tags: ['mod-v3-offline-embed'],
+  };
+}
+
+type Step = {
+  name?: string;
+  status?: string;
+  output?: { embedding?: number[]; precision?: string };
+};
+type Workflow = {
+  id?: string;
+  status?: string;
+  steps?: Step[];
+  currencies?: unknown[];
+  transactions?: unknown;
+  callbacks?: unknown[];
+};
+
+async function main() {
+  const setsPath = arg('--sets');
+  const out = arg('--out') && resolve(arg('--out')!);
+  const tokenEnv = arg('--token-env');
+  const steps = num('--steps', 32) || 1;
+  const maxSteps = num('--max-steps');
+  const sleepMs = num('--sleep-ms', 1000);
+  const waitS = num('--wait-s', 60);
+  const dryRun = process.argv.includes('--dry-run');
+  const endpoint = process.env.ORCHESTRATOR_ENDPOINT;
+  const base = process.env.NEXT_PUBLIC_IMAGE_LOCATION?.replace(/\/$/, '');
+  if (!setsPath || !out || !process.env.DATABASE_URL || !base?.startsWith('https://'))
+    throw new Error('--sets, --out, DATABASE_URL and an https NEXT_PUBLIC_IMAGE_LOCATION required');
+  if (!dryRun && (!tokenEnv || !process.env[tokenEnv] || !endpoint))
+    throw new Error('--token-env naming a set variable, and ORCHESTRATOR_ENDPOINT, required');
+
+  const [header, ...lines] = readFileSync(setsPath, 'utf8').trim().split(/\r?\n/);
+  const idCol = header.split(',').indexOf('imageId');
+  const ids = [...new Set(lines.map((l) => Number(l.split(',')[idCol])))].sort((a, b) => a - b);
+
+  mkdirSync(out, { recursive: true });
+  const idPath = join(out, 'ids.i32');
+  const vecPath = join(out, 'vectors.f32');
+  const failPath = join(out, 'failed.csv');
+  if (!existsSync(failPath)) writeFileSync(failPath, 'imageId,status\n');
+  const readIds = () => {
+    const buf = readFileSync(idPath);
+    return new Int32Array(buf.buffer, buf.byteOffset, buf.length / 4);
+  };
+  const done = new Set<number>(existsSync(idPath) ? Array.from(readIds()) : []);
+  for (const l of readFileSync(failPath, 'utf8').trim().split(/\r?\n/).slice(1))
+    done.add(Number(l.split(',')[0]));
+  const todo = ids.filter((id) => !done.has(id));
+  console.error(
+    `${ids.length} ids, ${done.size} done or failed, ${todo.length} to go, cap ${maxSteps} steps`
+  );
+
+  const db = new pg.Client({
+    connectionString: process.env.DATABASE_URL,
+    application_name: 'mod-v3-minor-embed',
+  });
+  await db.connect();
+  await db.query('SET statement_timeout = 30000; SET default_transaction_read_only = on');
+  const request = async (
+    method: 'GET' | 'POST',
+    path: string,
+    body?: unknown
+  ): Promise<Workflow> => {
+    const res = await fetch(`${endpoint}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${process.env[tokenEnv!]}`,
+        'Content-Type': 'application/json',
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      cache: 'no-store',
+    });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`HTTP ${res.status} ${method} ${redact(text)}`);
+    return JSON.parse(text) as Workflow;
+  };
+
+  let sent = 0;
+  let workflows = 0;
+  try {
+    for (let i = 0; i < todo.length; i += steps) {
+      const slice = todo.slice(i, i + steps);
+      if (sent + slice.length > maxSteps) {
+        console.error(
+          `cap reached: ${sent} steps sent, next batch would pass ${maxSteps}. STOPPED.`
+        );
+        process.exitCode = 5;
+        return;
+      }
+      const { rows } = await db.query(
+        `SELECT id, url FROM "Image" WHERE id = ANY($1::int[]) AND type = 'image'`,
+        [slice]
+      );
+      // External urls are skipped, as vector-sync skips them.
+      const items = rows
+        .filter((r) => !/^[a-z]+:/i.test(r.url))
+        .map((r) => ({ imageId: Number(r.id), url: imageUrl(base, r.url) }));
+      const skipped = slice.filter((id) => !items.some((it) => it.imageId === id));
+      if (!dryRun && skipped.length)
+        appendFileSync(failPath, skipped.map((id) => `${id},not_sent\n`).join(''));
+      const body = workflowBody(items);
+      if (dryRun) {
+        const shown = JSON.parse(JSON.stringify(body));
+        for (const s of shown.steps) s.input.imageUrl = '<redacted>';
+        console.log(JSON.stringify(shown, null, 2));
+        return;
+      }
+      let wf = await request('POST', `/v2/consumer/workflows?wait=${waitS}`, body);
+      sent += items.length;
+      workflows++;
+      console.error(`workflow ${wf.id} submitted (${items.length} steps, ${sent} total)`);
+      if (workflows === 1) {
+        const stored = {
+          currencies: wf.currencies ?? [],
+          transactions: wf.transactions ?? [],
+          callbacks: wf.callbacks ?? [],
+        };
+        console.error(`first workflow stored: ${redact(stored)}`);
+        const nonEmpty = (v: unknown) =>
+          Array.isArray(v)
+            ? v.length > 0
+            : !!v && Object.keys(v as object).length > 0 && JSON.stringify(v) !== '{"list":[]}';
+        if (
+          nonEmpty(stored.currencies) ||
+          nonEmpty(stored.transactions) ||
+          nonEmpty(stored.callbacks)
+        ) {
+          console.error('workflow carries currencies, transactions or callbacks: STOPPED');
+          process.exitCode = 4;
+          return;
+        }
+      }
+      while (!TERMINAL.has(String(wf.status))) {
+        wf = await request(
+          'GET',
+          `/v2/consumer/workflows/${encodeURIComponent(wf.id!)}?wait=${waitS}&until=completion`
+        );
+      }
+      const byName = new Map((wf.steps ?? []).map((s) => [s.name, s]));
+      const okIds: number[] = [];
+      const vecs: number[] = [];
+      let failed = '';
+      for (const { imageId: id } of items) {
+        const step = byName.get(String(id));
+        const emb = step?.output?.embedding;
+        if (
+          step?.status === 'succeeded' &&
+          emb?.length === DIMENSIONS &&
+          emb.every(Number.isFinite)
+        ) {
+          okIds.push(id);
+          vecs.push(...emb);
+        } else
+          failed += `${id},${
+            step?.status === 'succeeded' ? 'malformed' : step?.status ?? 'missing'
+          }\n`;
+      }
+      appendFileSync(idPath, Buffer.from(Int32Array.from(okIds).buffer));
+      appendFileSync(vecPath, Buffer.from(Float32Array.from(vecs).buffer));
+      if (failed) appendFileSync(failPath, failed);
+      console.error(`${Math.min(i + steps, todo.length)}/${todo.length}: ${okIds.length} ok`);
+      if (sleepMs) await new Promise((r) => setTimeout(r, sleepMs));
+    }
+  } catch (error) {
+    console.error(`STOPPED: ${redact(error instanceof Error ? error.message : error)}`);
+    process.exitCode = 1;
+  } finally {
+    await db.end();
+    if (!dryRun && existsSync(idPath)) {
+      const sha = (p: string) => createHash('sha256').update(readFileSync(p)).digest('hex');
+      const n = readIds().length;
+      writeFileSync(
+        join(out, 'manifest.json'),
+        JSON.stringify(
+          [
+            { path: idPath, sha256: sha(idPath), rows: n },
+            { path: vecPath, sha256: sha(vecPath), rows: n },
+            { path: failPath, sha256: sha(failPath), rows: null },
+            { path: out, sha256: null, rows: null },
+          ],
+          null,
+          2
+        )
+      );
+    }
+  }
+}
+
+if (process.argv[1]?.endsWith('minor-embed.ts')) {
+  main().catch((error) => {
+    console.error(redact(error instanceof Error ? error.stack ?? error.message : error));
+    process.exit(1);
+  });
+}
