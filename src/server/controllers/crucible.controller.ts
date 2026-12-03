@@ -200,6 +200,7 @@ export const getCrucibleEntriesHandler = async ({
     userId: ctx.user?.id,
     isGreen: !!ctx.features?.isGreen,
     isModerator: !!ctx.user?.isModerator,
+    seesEntrants: actsAsModerator(ctx),
     blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
   });
 };
