@@ -264,8 +264,18 @@ func TestIntegrationModelPageFilters(t *testing.T) {
 	onSDXL := base()
 	onSDXL.AllowCommercialUse, onSDXL.BaseModels = []string{"Image"}, []string{"SDXL 1.0"}
 	integWant(t, "commercial use, a commercial version on the filtered base", integIDs(integPage(t, pool, onSDXL)), []int{3101001})
-	integtest.Exec(t, pool, `UPDATE "ModelVersion" SET "baseModel" = 'Pony', index = NULL WHERE id = 3101601;
+	integtest.Exec(t, pool, `UPDATE "ModelVersion" SET "baseModel" = 'Pony', index = 1 WHERE id = 3101601;
 		DELETE FROM "ModelVersion" WHERE id IN (3101611, 3101612, 3101621)`)
+	// A feed that hides Private versions shows the first Public one, so a newer Private version on a
+	// non-commercial base counts only where Private versions show.
+	integtest.Exec(t, pool, `INSERT INTO "ModelVersion" (id, "modelId", "baseModel", status, index, availability) VALUES
+		  (3101622, 3101001, '`+nc+`', 'Published', 0, 'Private')`)
+	hidden := base()
+	hidden.AllowCommercialUse, hidden.HidePrivate = []string{"Image"}, true
+	integWant(t, "commercial use, a Private non-commercial version hidden", integIDs(integPage(t, pool, hidden)), []int{3101001})
+	integWant(t, "commercial use, a Private non-commercial version shown", commercial("Image"), []int{})
+	integtest.Exec(t, pool, `UPDATE "ModelVersion" SET index = NULL WHERE id = 3101601;
+		DELETE FROM "ModelVersion" WHERE id = 3101622`)
 	// The poi and minor switches, with the owner's carve-out.
 	integtest.Exec(t, pool, `UPDATE "ModelMetric" SET poi = true, minor = true WHERE "modelId" = 3101001`)
 	integWant(t, "poi", integIDs(integPage(t, pool, PageQuery{Take: 10, Sort: SortHighestRated, BrowsingLevel: 1, DisablePoi: true})), []int{3101002})

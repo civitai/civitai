@@ -1061,8 +1061,8 @@ export const getModelsRaw = async ({
   // Filter by model permissions
   if (allowCommercialUse && allowCommercialUse.length > 0) {
     // getEffectiveCommercialUse: a model whose card version is on a non-commercial base allows [None]
-    // whatever it stores. The card shows the first published version left by the selection below
-    // (the version filters after the query). Keep in sync with feed-go modelfeed/query.go and
+    // whatever it stores. The card shows the first published version the version filters below keep
+    // (Public only, baseModels, modelVersionIds). Keep in sync with feed-go modelfeed/query.go and
     // v1models/raw.go.
     const stored = Prisma.sql`m."allowCommercialUse" && ARRAY[${Prisma.join(
       allowCommercialUse,
