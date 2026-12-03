@@ -15,6 +15,7 @@ const {
   assertCanCreateUserChallenge,
   assertUnderActiveChallengeLimit,
 } = await import('~/server/services/challenge-eligibility.service');
+const { assertCanCreateCrucible } = await import('~/server/services/crucible-eligibility.service');
 const { resetUsageLimitConfigCache } = await import('~/server/services/usage-limit-config.service');
 const { rateLimitMetaOf } = await import('~/server/utils/rate-limit-error');
 const { getUsageLimitDef } = await import('~/shared/constants/usage-limits');
@@ -145,5 +146,42 @@ describe('assertUnderActiveChallengeLimit', () => {
       // The override's byTier replaces the code one whole: only silver has a rule now.
       'limit of 4 challenges running at once for your membership tier (Free and Founder and Bronze and Gold 1, Silver 4).'
     );
+  });
+});
+
+// Crucibles share the challenge limits, counted on their own rows.
+describe('assertCanCreateCrucible', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGoodStanding();
+  });
+
+  it('refuses at the daily limit with a 429 naming challenges.daily', async () => {
+    mockDbRead.crucible.count
+      .mockResolvedValueOnce(CHALLENGE_CREATE_DAILY_LIMIT)
+      .mockResolvedValue(0);
+    mockDbRead.crucible.findFirst.mockResolvedValue({ createdAt: new Date(Date.now() - 60_000) });
+    const error = await assertCanCreateCrucible(USER_ID).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+      message: expect.stringMatching(/at most 5 crucibles in any 24 hours/),
+    });
+    expect(rateLimitMetaOf(error)).toMatchObject({ id: 'challenges.daily', limit: 5, used: 5 });
+  });
+
+  it('refuses at the running-at-once limit with a 429 naming challenges.active', async () => {
+    mockGetHighestTierSubscription.mockResolvedValue({ tier: 'silver' });
+    mockDbRead.crucible.count.mockResolvedValueOnce(0).mockResolvedValue(3);
+    const error = await assertCanCreateCrucible(USER_ID).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+      message: expect.stringMatching(/limit of 3 crucibles running at once/),
+    });
+    expect(rateLimitMetaOf(error)).toMatchObject({ id: 'challenges.active', limit: 3, used: 3 });
+  });
+
+  it('control: under both limits it passes', async () => {
+    mockDbRead.crucible.count.mockResolvedValue(0);
+    await expect(assertCanCreateCrucible(USER_ID)).resolves.toBeUndefined();
   });
 });
