@@ -345,7 +345,10 @@ fallbacks; DESIGN.md §15.2.21), and a signed-in request with no `browsingLevel`
 viewer's saved level only behind `FEED_GO_GETALL_SERVE_LEVEL_ABSENT` (default off: the
 `model-level-absent` fallback; DESIGN.md §15.2.22). The price range (`priceMin` / `priceMax`) is
 computed only behind `FEED_GO_GETALL_SERVE_PRICE` (default off: the `input-priceMin` /
-`input-priceMax` fallbacks; DESIGN.md §15.2.23). `image.getInfinite`'s
+`input-priceMax` fallbacks; DESIGN.md §15.2.23). A `pending` page's showcase images are read with
+the app's review-hold rule only behind `FEED_GO_GETALL_SERVE_PENDING_HELD` (default off). With it off,
+`FEED_GO_GETALL_HANDBACK_PENDING_HELD` (default off) hands back a page that the rule changes
+(`model-getall-pending-held`; DESIGN.md §15.2.24). `image.getInfinite`'s
 `publishedOnly` input is computed only behind `FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY` (default
 off: the `input-publishedOnly` fallback; DESIGN.md §14.2.1), and its `postIds` input only behind `FEED_GO_INFINITE_SERVE_INPUT_POST_IDS`
 (default off: the `input-postIds` fallback; DESIGN.md §14.2.2), and its `hubId` input (a

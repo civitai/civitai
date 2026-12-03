@@ -1,19 +1,18 @@
 import { env } from '$env/dynamic/private';
 import { TokenScope } from '@civitai/auth/token-scope';
-import { db } from '$lib/server/db/db';
 import { logToAxiom } from '$lib/server/axiom';
-import { CLIENT_ID, getExchangeResources, resourceError } from './exchange-resources';
+import {
+  CLIENT_ID,
+  getExchangeResources,
+  resourceError,
+  resourceThatIsAClientId,
+} from './exchange-resources';
 
 // The resources a hub session token can be exchanged for (session-exchange.ts), from
-// OAUTH_SESSION_EXCHANGE_RESOURCES. A registry of its own, never read by the access-token exchange, so an
-// entry here cannot reach that registry's all-or-nothing parser, and a hub that predates this var ignores
-// it. Each entry has exactly four keys:
-//   resource    — the exact URL the token's `aud` names;
-//   scopes      — what the token may carry: names from SESSION_SCOPES only;
-//   sessionApps — the confidential clients that may exchange a session for it (non-empty);
-//   maxTtl      — the token's lifetime cap in seconds, an integer from 1 to 60.
-// Validation is all or nothing for this registry alone: one bad entry and no session resource is
-// registered, logged as `oauth-session-exchange-resources-invalid`.
+// OAUTH_SESSION_EXCHANGE_RESOURCES. A registry of its own, never read by the access-token exchange, so a
+// bad entry here cannot reach that registry's parser and unregister its resources.
+// Every session resource takes one `image_id`, which the exchange requires and the token carries. A
+// second session resource that does not act on one image must add a per-resource key for it here.
 
 export interface SessionExchangeResource {
   resource: string;
@@ -118,21 +117,12 @@ async function load(raw: string | undefined): Promise<SessionExchangeResource[]>
     });
     return [];
   }
-  // A resource string must never also be a client id: an `aud` names one or the other.
-  const collisions = await db
-    .selectFrom('OauthClient')
-    .select('id')
-    .where(
-      'id',
-      'in',
-      parsed.resources.map((r) => r.resource)
-    )
-    .execute();
-  if (collisions.length > 0) {
+  const clientId = await resourceThatIsAClientId(parsed.resources);
+  if (clientId) {
     void logToAxiom({
       type: 'error',
       name: 'oauth-session-exchange-resources-invalid',
-      message: `resource ${collisions[0].id} is also an OAuth client id`,
+      message: `resource ${clientId} is also an OAuth client id`,
     });
     return [];
   }

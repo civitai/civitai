@@ -152,6 +152,7 @@ const ISSUER = 'https://auth.test';
 const RESOURCE = `https://site.test${KNIGHTS_RATING_PATH}`;
 const OLD_RESOURCE = 'https://orchestration.test';
 const KNIGHTS = KNIGHTS_CLIENT_ID;
+const IMAGE_ID = '7';
 const OTHER = 'other-confidential';
 const WORKER = 'worker-client';
 const SECRET = 'client-secret-value';
@@ -246,16 +247,21 @@ async function sessionToken(over: Row = {}): Promise<string> {
 const basic = (id: string, secret = SECRET) =>
   `Basic ${Buffer.from(`${id}:${secret}`).toString('base64')}`;
 
-async function exchange(subject: string, opts: { caller?: string; params?: Row } = {}) {
+async function exchange(
+  subject: string,
+  opts: { caller?: string; params?: Row; extra?: [string, string][] } = {}
+) {
   const form = new URLSearchParams();
   const params: Row = {
     grant_type: TOKEN_EXCHANGE_GRANT,
     subject_token: subject,
     subject_token_type: SESSION_TOKEN_TYPE,
     resource: RESOURCE,
+    image_id: IMAGE_ID,
     ...opts.params,
   };
   for (const [k, v] of Object.entries(params)) if (v !== undefined) form.append(k, String(v));
+  for (const [k, v] of opts.extra ?? []) form.append(k, v);
   const request = new Request('https://auth.test/api/auth/oauth/token', {
     method: 'POST',
     body: form,
@@ -305,6 +311,7 @@ describe('session token exchange — issues', () => {
     expect(payload.aud).toBe(RESOURCE);
     expect(payload.scope).toBe(RATING);
     expect(payload.exp! - payload.iat!).toBe(60);
+    expect(payload.image_id).toBe(Number(IMAGE_ID));
     expect(payload.act).toBeUndefined();
     expect(payload.civitai_token_kind).toBeUndefined();
 
@@ -439,6 +446,43 @@ describe('session token exchange — the subject session', () => {
     expect(res.status).toBe(400);
     expect(res.body.error).toBe('invalid_grant');
     expect(lastReason()).toBe('not a moderator');
+  });
+});
+
+describe('session token exchange — the image', () => {
+  const MISS_KEY = 'oauth:token-exchange-miss:knights:203.0.113.7';
+
+  it('carries the largest image id', async () => {
+    const res = await exchange(await sessionToken(), { params: { image_id: '2147483647' } });
+    expect(res.status).toBe(200);
+    const { payload } = await verifyLikeTheSite(res.body.access_token as string);
+    expect(payload.image_id).toBe(2147483647);
+  });
+
+  it.each([
+    ['no image_id', undefined],
+    ['an id past int4', '2147483648'],
+    ['a leading zero', '07'],
+    ['a sign', '+7'],
+    ['a negative id', '-7'],
+    ['zero', '0'],
+    ['a decimal', '7.0'],
+    ['an empty value', ''],
+  ])('refuses %s, minting nothing and charging no subject miss', async (_label, image_id) => {
+    const res = await exchange(await sessionToken(), { params: { image_id } });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('invalid_request');
+    expect(lastReason()).toBe('exactly one valid image_id is required');
+    expect(records()).toEqual([]);
+    expect(issued()).toHaveLength(0);
+    expect(h.rate.has(MISS_KEY)).toBe(false);
+  });
+
+  it('refuses a repeated image_id, even when both name the same image', async () => {
+    const res = await exchange(await sessionToken(), { extra: [['image_id', IMAGE_ID]] });
+    expect(res.status).toBe(400);
+    expect(lastReason()).toBe('exactly one valid image_id is required');
+    expect(records()).toEqual([]);
   });
 });
 

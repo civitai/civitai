@@ -42,8 +42,8 @@ export type SpokeGuardResult =
       status: 'ok';
       user: SessionUser;
       setCookies: string[];
-      /** The cookie slot whose session signed the request in: relay that one, not a dead cookie in the other slot. */
-      slot?: CookieSlot;
+      /** The session token that signed the request in, exactly as verified (never a dead cookie in the other slot). */
+      sessionToken: string;
     }
   /** Sign-in needed (see `reason`) — redirect the browser to `redirect` (it returns to `returnUrl` after). */
   | { status: 'login'; redirect: string; reason: SpokeSignInReason }
@@ -199,7 +199,7 @@ export function createSpokeGuard(config: SpokeGuardConfig): SpokeGuard {
       rollSlot(read, mode) === 'host'
         ? await roll(read.value, jar, readDeviceId(jar, { host: null }))
         : [];
-    return { status: 'ok', user, setCookies, slot: read.slot };
+    return { status: 'ok', user, setCookies, sessionToken: read.value };
   }
 
   return { check };

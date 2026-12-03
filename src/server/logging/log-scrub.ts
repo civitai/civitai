@@ -17,11 +17,6 @@ function describeValue(value: unknown): string {
   return typeof value;
 }
 
-/**
- * The top-level shape of a procedure input, with no value in it: for an object, each key with its
- * value's type (`string(<length>)`, `array(<length>)`, `number`, `boolean`, `object`, `null`, …),
- * as JSON; for anything else, that one description. At most `SHAPE_MAX_KEYS` keys are listed.
- */
 /** describeInputShape for a log call: never throws (a hostile getter or Proxy trap yields a marker). */
 export function safeInputShape(input: unknown): string | undefined {
   try {
@@ -31,6 +26,11 @@ export function safeInputShape(input: unknown): string | undefined {
   }
 }
 
+/**
+ * The top-level shape of a procedure input, with no value in it: for an object, each key with its
+ * value's type (`string(<length>)`, `array(<length>)`, `number`, `boolean`, `object`, `null`, …),
+ * as JSON; for anything else, that one description. At most `SHAPE_MAX_KEYS` keys are listed.
+ */
 export function describeInputShape(input: unknown): string | undefined {
   if (input === undefined) return undefined;
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
