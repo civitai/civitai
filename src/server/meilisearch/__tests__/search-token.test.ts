@@ -218,6 +218,17 @@ describe('mintSearchToken', () => {
 });
 
 describe('mintSearchToken while the search keys are rotated', () => {
+  // Every probe request the stub saw, asserted here rather than inside the stub: the code under
+  // test catches errors thrown by fetch, which would swallow an assertion made in the stub.
+  let requests: { url: string; body: unknown }[] = [];
+  afterEach(() => {
+    for (const r of requests) {
+      expect(r.url).toBe(`${HOST}/indexes/${BROWSER_SEARCH_INDEXES[0]}/search`);
+      expect(r.body).toEqual({ limit: 0 });
+    }
+    requests = [];
+  });
+
   const HOST = 'http://search.test';
   const signedWith = (token: string, key: string) => {
     const [header, payload, signature] = token.split('.');
@@ -235,9 +246,8 @@ describe('mintSearchToken while the search keys are rotated', () => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       const key = new Headers(init?.headers).get('Authorization')?.replace('Bearer ', '') ?? '';
       probed.push(key);
+      requests.push({ url, body: JSON.parse(String(init?.body)) });
       await gate;
-      expect(url).toBe(`${HOST}/indexes/${BROWSER_SEARCH_INDEXES[0]}/search`);
-      expect(JSON.parse(String(init?.body))).toEqual({ limit: 0 });
       return accepted.includes(key)
         ? Response.json({ hits: [], estimatedTotalHits: 0 })
         : Response.json(

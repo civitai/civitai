@@ -112,8 +112,9 @@ export async function probeSearchTokenKey(key: string): Promise<SearchKeyProbeRe
 /**
  * `null` when no signing key is configured: the browser then searches through `/api/search`.
  * While the keys are rotated (SEARCH_TOKEN_API_KEY_NEXT), the token is signed with the key the
- * backend accepts, checked at most every 5 s before signing (`SearchKeyPair.verify`). `recheck`
- * (the browser asking again after the backend refused its token) shortens that to 1 s.
+ * backend accepts, checked at most once per SEARCH_KEY_VERIFY_INTERVAL_MS before signing
+ * (`SearchKeyPair.verify`). `recheck` (the browser asking again after the backend refused its
+ * token) forces a check at the shorter SEARCH_KEY_FORCED_VERIFY_INTERVAL_MS.
  */
 export async function mintSearchToken(
   viewer?: SearchTokenViewer,
