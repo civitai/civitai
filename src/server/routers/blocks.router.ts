@@ -2738,6 +2738,7 @@ export const blocksRouter = router({
     .use(enforceAppBlocksFlag)
     .input(z.object({ blockInstanceId: z.string().min(1).max(64) }))
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       const sub = await dbWrite.blockUserSubscription.findUnique({
         where: { blockInstanceId: input.blockInstanceId },
         select: { appBlockId: true, slotId: true, targetModelIds: true },
@@ -5143,6 +5144,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       const { revokeStorageImportGrant } = await import(
         '~/server/services/apps/storage-import-grant.service'
       );
@@ -5731,6 +5733,7 @@ export const blocksRouter = router({
     .use(enforceAppBlocksFlag)
     .input(z.object({ subscriptionId: z.string().min(1).max(64) }))
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       await BlockRegistry.deleteSubscription({
         subscriptionId: input.subscriptionId,
         userId: ctx.user!.id,

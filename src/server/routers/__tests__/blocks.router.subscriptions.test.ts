@@ -22,6 +22,7 @@ const {
   mockInstallOnModel,
   mockUpdateSettings,
   mockToggleEnabled,
+  mockUninstallFromModel,
   mockIsAppBlocksEnabled,
   mockGetUserBuzzAccounts,
 } = vi.hoisted(() => ({
@@ -32,6 +33,7 @@ const {
   mockInstallOnModel: vi.fn(),
   mockUpdateSettings: vi.fn(async () => undefined),
   mockToggleEnabled: vi.fn(async () => undefined),
+  mockUninstallFromModel: vi.fn(async () => undefined),
   mockIsAppBlocksEnabled: vi.fn(async () => true),
   mockGetUserBuzzAccounts: vi.fn(async () => ({ yellow: 0, blue: 0, green: 0 })),
 }));
@@ -42,7 +44,7 @@ vi.mock('~/server/services/block-registry.service', () => ({
     installOnModel: mockInstallOnModel,
     updateSettings: mockUpdateSettings,
     toggleEnabled: mockToggleEnabled,
-    uninstallFromModel: vi.fn(),
+    uninstallFromModel: mockUninstallFromModel,
     listUserSubscriptions: mockListUserSubscriptions,
     listAvailable: mockListAvailable,
     upsertSubscription: mockUpsertSubscription,
@@ -798,6 +800,7 @@ describe('install settings writes while impersonating', () => {
   const pinnedInstall = { appBlockId: 'ab_x', slotId: 'model.sidebar_top', targetModelIds: [7] };
   const mockDbReadSubscriptionFindUnique = dbMock.dbRead.blockUserSubscription.findUnique;
   const mockDbWriteSubscriptionUpdate = dbMock.dbWrite.blockUserSubscription.update;
+  const mockDbWriteQueryRaw = dbMock.dbWrite.$queryRaw;
 
   beforeEach(() => {
     mockDbWriteSubscriptionFindUnique.mockReset();
@@ -809,6 +812,9 @@ describe('install settings writes while impersonating', () => {
       userId: 100,
     } as never);
     mockDbWriteSubscriptionUpdate.mockReset();
+    mockUninstallFromModel.mockReset();
+    mockDbWriteQueryRaw.mockReset();
+    mockDbWriteQueryRaw.mockResolvedValue([] as never);
   });
 
   it.each([
@@ -832,6 +838,25 @@ describe('install settings writes while impersonating', () => {
         c.setSubscriptionPinnedVersion({ subscriptionId: 'sub_1', version: null }),
       firstRead: () => mockDbReadSubscriptionFindUnique,
       write: () => mockDbWriteSubscriptionUpdate,
+    },
+    {
+      name: 'uninstallFromModel',
+      call: (c: ReturnType<typeof as>) => c.uninstallFromModel({ blockInstanceId: 'bi_1' }),
+      firstRead: () => mockDbWriteSubscriptionFindUnique,
+      write: () => mockUninstallFromModel,
+    },
+    {
+      name: 'deleteSubscription',
+      call: (c: ReturnType<typeof as>) => c.deleteSubscription({ subscriptionId: 'sub_1' }),
+      firstRead: () => mockDeleteSubscription,
+      write: () => mockDeleteSubscription,
+    },
+    {
+      name: 'revokeStorageImport',
+      call: (c: ReturnType<typeof as>) =>
+        c.revokeStorageImport({ appBlockId: 'ab_x', sourceAppBlockId: 'ab_src' }),
+      firstRead: () => mockDbWriteQueryRaw,
+      write: () => mockDbWriteQueryRaw,
     },
   ])(
     '$name refuses before it reads anything; the own session writes',
