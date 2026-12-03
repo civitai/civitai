@@ -225,6 +225,27 @@ describe('MP3, which is never scanned', () => {
     expect(submitted).toHaveLength(0);
   });
 
+  it('reads past the tag when the server ignores Range and sends the whole file', async () => {
+    const bytes = audioBytes(FRAME);
+    routes.bytes = () => new Response(bytes, { status: 200 });
+    const check = await poll('mp3');
+    expect(await check.status()).toEqual({ status: 'pending' });
+    expect(submitted).toHaveLength(1);
+  });
+
+  it('refuses an ID3 tag too large to read past', async () => {
+    // Synchsafe 0x02 0x00 0x00 0x01: a body just over 4 MB, with an audio frame after it.
+    const tag = new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0, 0x02, 0x00, 0x00, 0x01]);
+    routes.bytes = (request) =>
+      new Response(
+        /bytes=0-/.test(request.headers.get('Range') ?? '') ? tag : new Uint8Array(FRAME),
+        { status: 206 }
+      );
+    const check = await poll('mp3');
+    expect(await check.status()).toEqual({ status: 'cannot_check' });
+    expect(submitted).toHaveLength(0);
+  });
+
   it('submits a real MP3: an ID3 tag, then an audio frame', async () => {
     routes.bytes = rangeResponse(audioBytes(FRAME));
     const check = await poll('mp3');

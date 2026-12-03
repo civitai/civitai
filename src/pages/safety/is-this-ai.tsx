@@ -1,6 +1,6 @@
 import { Alert, Container, Loader, Paper, Stack, Text, Title } from '@mantine/core';
 import { Dropzone } from '@mantine/dropzone';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Meta } from '~/components/Meta/Meta';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -67,6 +67,13 @@ export default function IsThisAiPage() {
   const [mark, setMark] = useState<MarkState>({ status: 'off' });
   const startMark = trpc.isThisAi.checkWatermark.useMutation();
   const checkId = mark.status === 'checking' ? mark.checkId : undefined;
+  // Polling stops at POLL_FOR_MS without a render of its own, so the timeout sets state.
+  const [expiredCheckId, setExpiredCheckId] = useState<string>();
+  useEffect(() => {
+    if (!checkId) return;
+    const timer = setTimeout(() => setExpiredCheckId(checkId), POLL_FOR_MS);
+    return () => clearTimeout(timer);
+  }, [checkId]);
   const markStatus = trpc.isThisAi.watermarkStatus.useQuery(
     { checkId: checkId ?? '' },
     {
@@ -111,9 +118,15 @@ export default function IsThisAiPage() {
       if (!blob.url) throw new Error();
       const { checkId } = await startMark.mutateAsync({ uploadUrl: blob.url });
       setMark({ status: 'checking', checkId, since: Date.now() });
-    } catch {
-      // Upload errors can carry the orchestrator's reason for refusing a file; none is shown.
-      setMark({ status: 'error', message: REFUSED });
+    } catch (error) {
+      // Upload errors can carry the orchestrator's reason for refusing a file; none is shown. Only
+      // our own rate limit, which says nothing about the file, gets its own line.
+      const rateLimited =
+        (error as { data?: { code?: string } } | undefined)?.data?.code === 'TOO_MANY_REQUESTS';
+      setMark({
+        status: 'error',
+        message: rateLimited ? 'Too many checks. Try again in a few minutes.' : REFUSED,
+      });
     }
   }
 
@@ -136,11 +149,16 @@ export default function IsThisAiPage() {
     mark.status === 'checking' ? markStatus.data : undefined;
   const timedOut =
     mark.status === 'checking' &&
-    markResult?.status === 'pending' &&
-    Date.now() - mark.since >= POLL_FOR_MS;
+    expiredCheckId === mark.checkId &&
+    (!markResult || markResult.status === 'pending');
+  // A failed poll is not retried, so it ends the check on screen.
+  const pollFailed = mark.status === 'checking' && !!markStatus.error;
   const markBusy =
     mark.status === 'uploading' ||
-    (mark.status === 'checking' && !timedOut && (!markResult || markResult.status === 'pending'));
+    (mark.status === 'checking' &&
+      !timedOut &&
+      !pollFailed &&
+      (!markResult || markResult.status === 'pending'));
 
   return (
     <>
@@ -193,6 +211,7 @@ export default function IsThisAiPage() {
               mark={mark}
               result={markResult}
               timedOut={timedOut}
+              pollFailed={pollFailed}
               credentials={c2pa?.status === 'done' ? c2pa.result.credentials : undefined}
               c2paSettled={
                 c2pa?.status === 'done' || c2pa?.status === 'skipped' || c2pa?.status === 'error'
@@ -214,16 +233,24 @@ function MarkResult({
   mark,
   result,
   timedOut,
+  pollFailed,
   credentials,
   c2paSettled,
 }: {
   mark: MarkState;
   result: WatermarkCheckStatus | undefined;
   timedOut: boolean;
+  pollFailed: boolean;
   credentials: ContentCredentialsResult['credentials'] | undefined;
   c2paSettled: boolean;
 }) {
   if (mark.status === 'error') return <Alert color="red">{mark.message}</Alert>;
+  if (pollFailed)
+    return (
+      <Alert color="yellow">
+        We couldn&apos;t finish the watermark check. Upload the file again to retry.
+      </Alert>
+    );
   if (timedOut)
     return <Alert color="yellow">The watermark check is taking too long. Try again later.</Alert>;
   if (!result || result.status === 'pending') return null;

@@ -145,11 +145,13 @@ type Gate = 'clear' | 'pending' | 'refused';
 async function scanGate(record: CheckRecord): Promise<Gate> {
   if (MP3_KEY.test(record.blobId)) return (await isMp3Audio(record.blobId)) ? 'clear' : 'refused';
   const blob = await readBlobState(record.blobId);
-  if (blob.blockedReason) return 'refused';
-  // `na` (or no level) means the scan never rated the blob: not a verdict, so it waits like one
-  // still being scanned.
-  const level = blob.verdict === 'rated' ? blob.nsfwLevel?.trim().toLowerCase() : undefined;
-  if (level && level !== 'na') return 'clear';
+  if (blob.verdict === 'rated') {
+    if (blob.blockedReason) return 'refused';
+    // `na` (or no level) means the scan never rated the blob: not a verdict, so it waits like one
+    // still being scanned.
+    const level = blob.nsfwLevel?.trim().toLowerCase();
+    if (level && level !== 'na') return 'clear';
+  }
   return Date.now() - record.createdAt > WATERMARK_CHECK_SCAN_TIMEOUT_MS ? 'refused' : 'pending';
 }
 

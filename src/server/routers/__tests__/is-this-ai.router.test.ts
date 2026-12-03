@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as FliptClient from '~/server/flipt/client';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { encodeOwnedToken } from '~/server/orchestrator/orchestrator-token-identity';
 import { isThisAiRouter } from '~/server/routers/is-this-ai.router';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -26,7 +28,6 @@ const caller = (flag: boolean, credential: object = {}) =>
     tokenScope: TokenScope.Full,
     ...credential,
     req: { headers: {} },
-    // Per request, as production evaluates it, so the flag here is the one the guard reads.
     features: { trpcFlagGuardPerRequest: true, isThisAiWatermark: flag },
     track: {},
   } as never);
@@ -35,9 +36,13 @@ beforeEach(() => {
   flipt.isFliptSync.mockReset().mockImplementation(() => null);
   redisMock.redis.packed.get.mockResolvedValue(null);
   redisMock.redis.packed.set.mockResolvedValue(undefined as never);
+  // The account standing and token lookup a status read makes before the service.
+  dbMock.dbWrite.user.findUnique.mockResolvedValue({ muted: false, bannedAt: null } as never);
+  redisMock.sysRedis.hGet.mockResolvedValue(encodeOwnedToken(USER.id, 'token') as never);
 });
 
 describe('isThisAi router', () => {
+  // Rollout: dark until Flipt turns the flag on (lead and moderation, plan D3).
   it('starts a check only with the flag on', async () => {
     await expect(caller(false).checkWatermark({ uploadUrl: UPLOAD })).rejects.toMatchObject({
       code: 'FORBIDDEN',
@@ -47,6 +52,18 @@ describe('isThisAi router', () => {
     });
   });
 
+  it('reads a check only with the flag on', async () => {
+    const checkId = '00000000-0000-4000-8000-000000000000';
+    await expect(caller(false).watermarkStatus({ checkId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    // Control: with the flag on the read reaches the service, which has no such check.
+    await expect(caller(true).watermarkStatus({ checkId })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+  });
+
+  // Access: session only, so files cannot be checked by script (plan D2).
   it('refuses even a full-access API key with the flag on, so files cannot be checked by script', async () => {
     // Full scope, so only blockApiKeys stands between this key and the check.
     await expect(
