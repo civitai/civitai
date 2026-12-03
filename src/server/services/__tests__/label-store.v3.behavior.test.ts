@@ -283,9 +283,9 @@ describe('subject_owner and the ownerHash submit_prediction stores', () => {
 
   it('refuses a V3 question on a subject the allow-list refuses, whoever calls it', async () => {
     await run(`INSERT INTO "Challenge" VALUES (6, NULL)`);
-    await expect(submit('challenge_text', '6')).rejects.toThrow(/V3 subject not allowed/);
+    await expect(submit('challenge_text', '6')).rejects.toThrow(/V3 subject is restricted/);
     await run(`UPDATE "Image" SET "poi" = true`);
-    await expect(submit('image', String(IMAGE))).rejects.toThrow(/V3 subject not allowed/);
+    await expect(submit('image', String(IMAGE))).rejects.toThrow(/V3 subject is restricted/);
     // The control: a non-V3 question on the same subject is still taken.
     await submit('image', String(IMAGE), 'image.sexual_prompt');
     const { rows } = await db.pg.query(`SELECT "question" FROM label_store.prediction`);
@@ -301,6 +301,7 @@ describe('grants', () => {
     'v3_allowed(integer)',
     'v3_text_held(text, text)',
     'v3_subject_allowed(text, text)',
+    'v3_route(text, text)',
     'delete_v3_predictions(bigint[])',
     'delete_predictions(text, integer)',
     'delete_v3_subject_predictions(text, text[])',
@@ -433,9 +434,9 @@ describe('submitV3Prediction', () => {
     ]);
   });
 
-  it('writes nothing and says refused once the allow-list says no', async () => {
+  it('writes nothing and says restricted once the subject routes away from general', async () => {
     await run(`UPDATE "Image" SET "poi" = true`);
-    expect(await write(String(IMAGE))).toEqual({ status: 'refused', error: null });
+    expect(await write(String(IMAGE))).toEqual({ status: 'restricted', error: null });
     expect(await stored()).toEqual([]);
   });
 });
@@ -558,5 +559,60 @@ describe('v3_text_held', () => {
     const reasons = MINOR_UNPUBLISH_REASONS.map((r) => `'${r}'`).join(', ');
     expect(migration).toContain(`IN (${reasons})`);
     expect(migration.split(liveCsamTextHoldText('h')).length - 1).toBe(2);
+  });
+});
+
+describe('v3_route', () => {
+  const route = async (subjectType: string, subjectId: string) =>
+    (
+      await db.pg.query<{ route: string }>(`SELECT label_store.v3_route($1, $2) AS route`, [
+        subjectType,
+        subjectId,
+      ])
+    ).rows[0].route;
+
+  it('routes an allowed subject to general, and a held, missing or unknown one to restricted', async () => {
+    expect(await route('image', String(IMAGE))).toBe('general');
+    expect(await route('image', '404')).toBe('restricted');
+    expect(await route('shop_pack', '5')).toBe('restricted');
+    await run(`UPDATE "Image" SET "poi" = true`);
+    expect(await route('image', String(IMAGE))).toBe('restricted');
+  });
+
+  it('writes nothing to general for a route value it does not know', async () => {
+    const write = () =>
+      submitV3Prediction(
+        pgliteKysely(() => db.pg),
+        {
+          subjectType: 'image',
+          subjectId: String(IMAGE),
+          contentHash: 'h',
+          question: 'v3.s1.head',
+          value: 'pg13',
+          modelRef: 'head',
+          sourceRef: 'head@abcdef012345',
+          predictedAt: new Date('2027-06-01T12:00:00Z'),
+          confidence: 0.9,
+          scores: { pg13: 0.9 },
+        }
+      );
+    await run('BEGIN');
+    try {
+      // A class a later migration might add: everything that is not 'general' must fail closed.
+      await run(`CREATE OR REPLACE FUNCTION label_store.v3_route(p_subject_type TEXT, p_subject_id TEXT)
+                 RETURNS TEXT LANGUAGE sql AS $$ SELECT 'restricted_x' $$`);
+      expect(await write()).toEqual({ status: 'restricted', error: null });
+      await expect(
+        db.pg.query(
+          `SELECT label_store.submit_prediction('image', $1, 'h', 'v3.s1.head', 'x', 'head@abc', 'r1')`,
+          [String(IMAGE)]
+        )
+      ).rejects.toThrow(/V3 subject is restricted/);
+    } finally {
+      await run('ROLLBACK');
+    }
+    expect((await db.pg.query(`SELECT 1 FROM label_store.prediction`)).rows).toEqual([]);
+    // The control: the real router sends it to general.
+    expect(await write()).toEqual({ status: 'recorded', error: null });
   });
 });

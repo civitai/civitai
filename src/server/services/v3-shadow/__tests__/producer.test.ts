@@ -32,7 +32,7 @@ function fakes(over: Partial<V3ProducerDeps> = {}) {
     storeReady: async () => true,
     brakeReleased: async () => true,
     readConfig: async () => CONFIG,
-    subjectAllowed: async () => true,
+    subjectRoute: async () => 'general',
     evalScript: async (_script, keys, args) => {
       calls.eval.push([...keys, ...args]);
       return 0;
@@ -74,7 +74,9 @@ describe('admit', () => {
     ['cap_unset', { readConfig: async () => undefined }],
     ['cap_unset', { readConfig: async () => ({ ...CONFIG, dailySpendCap: undefined }) }],
     ['sampled_out', { readConfig: async () => ({ ...CONFIG, samplePercent: 0 }) }],
-    ['not_allowed', { subjectAllowed: async () => false }],
+    ['restricted', { subjectRoute: async () => 'restricted' }],
+    // A route added later is restricted until this code knows it.
+    ['restricted', { subjectRoute: async () => 'restricted_x' }],
     [
       'store_not_ready',
       {
@@ -84,9 +86,9 @@ describe('admit', () => {
       },
     ],
     [
-      'not_allowed',
+      'restricted',
       {
-        subjectAllowed: async () => {
+        subjectRoute: async () => {
           throw new Error('db down');
         },
       },
@@ -187,9 +189,9 @@ describe('write', () => {
     expect(calls.insert).toEqual([]);
   });
 
-  it('writes no ClickHouse row when the allow-list refuses the label_store write', async () => {
-    const { deps, calls } = fakes({ submit: async () => ({ status: 'refused', error: null }) });
-    expect(await defineV3Producer(DEF, deps).write(ROW)).toBe('refused');
+  it('writes no ClickHouse row when the router restricts the label_store write', async () => {
+    const { deps, calls } = fakes({ submit: async () => ({ status: 'restricted', error: null }) });
+    expect(await defineV3Producer(DEF, deps).write(ROW)).toBe('restricted');
     expect(calls.insert).toEqual([]);
   });
 });

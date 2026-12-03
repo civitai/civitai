@@ -1,9 +1,10 @@
 -- Mod v3 shadow producers: what they need from the label store before the first one writes.
 --
--- - label_store.v3_allowed(image), v3_allowed_owner(user) and v3_subject_allowed(type, id): the one allow-list every
---   V3 producer, the sweep and the moderator Lab call. False, never NULL, when any leg is unknown. Images are judged
---   by the site's held-media rule through the views label_store.v3_image_held and v3_image_allowed, which no role but
---   their owner may read: grant nothing on them.
+-- - label_store.v3_route(type, id): 'general' or 'restricted', the one router every V3 producer, the sweep and the
+--   moderator Lab call. Only 'general' is written; anything else, unknown or NULL included, is restricted. Its legs
+--   are v3_allowed(image), v3_allowed_owner(user), v3_text_held(type, id) and v3_subject_allowed(type, id). Images
+--   are judged by the site's held-media rule through the views label_store.v3_image_held and v3_image_allowed, which
+--   no role but their owner may read: grant nothing on them.
 -- - label_store.subject_owner(type, id): the owner of every subject type V3 writes, so submit_prediction stores an
 --   ownerHash for each and erase_owner reaches them.
 -- - label_store.delete_predictions(sourceRef, limit) and delete_v3_subject_predictions(type, ids): delete V3
@@ -13,11 +14,11 @@
 -- Apply MANUALLY, per environment, as the owner of the label_store schema, after 20271231210400. Re-runnable.
 -- CREATE OR REPLACE keeps the owner and grants of submit_prediction and of the two views. The new routines are
 -- revoked from PUBLIC below and granted by the apply package, per environment: to the main app's role, EXECUTE on
--- v3_subject_allowed, delete_v3_subject_predictions, v3_subject_page, delete_expired_v3_predictions and
--- v3_erased_page (the producers and the nightly sweep); to the moderator app's role, EXECUTE on v3_allowed.
+-- v3_route, delete_v3_subject_predictions, v3_subject_page, delete_expired_v3_predictions and v3_erased_page (the
+-- producers and the nightly sweep); to the moderator app's role, EXECUTE on v3_route.
 -- delete_predictions is for an operator running the undo.
 --
--- The two indexes at the end are CONCURRENTLY: run them outside a transaction, after the rest.
+-- The three indexes at the end are CONCURRENTLY: run them outside a transaction, after the rest.
 
 -- An integer id from a text subject id, or NULL when it is not one.
 CREATE OR REPLACE FUNCTION label_store.int_id(p_text TEXT)
@@ -415,6 +416,20 @@ AS $$
   END, false)
 $$;
 
+-- Where V3 may put a subject's scores: 'general' (label_store and the V3 ClickHouse table) or 'restricted'. In F,
+-- restricted means not written at all. Callers treat any value but 'general' as restricted, so a class added later
+-- fails closed. Unknown, missing or NULL is restricted.
+CREATE OR REPLACE FUNCTION label_store.v3_route(p_subject_type TEXT, p_subject_id TEXT)
+RETURNS TEXT
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = label_store, pg_temp
+AS $$
+  SELECT CASE WHEN label_store.v3_subject_allowed(p_subject_type, p_subject_id) IS TRUE
+    THEN 'general' ELSE 'restricted' END
+$$;
+
 -- Deletes the V3 predictions among p_ids (at most 5000), their change rows, and re-runs consensus for each subject
 -- and question they touched. Returns the number deleted.
 CREATE OR REPLACE FUNCTION label_store.delete_v3_predictions(p_ids BIGINT[])
@@ -500,19 +515,19 @@ $$;
 
 -- The nightly sweep's reads, as routines so the app's role needs no SELECT on prediction or erased_subject.
 
--- One page of subjects holding V3 predictions, by id after p_after, with whether each is still allowed.
+-- One page of subjects holding V3 predictions, by id after p_after, with each one's route now.
 CREATE OR REPLACE FUNCTION label_store.v3_subject_page(p_after BIGINT, p_limit INTEGER)
-RETURNS TABLE ("id" BIGINT, "subjectType" TEXT, "subjectId" TEXT, "allowed" BOOLEAN)
+RETURNS TABLE ("id" BIGINT, "subjectType" TEXT, "subjectId" TEXT, "route" TEXT)
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
 SET search_path = label_store, pg_temp
 AS $$
   SELECT s."id", s."subjectType", s."subjectId",
-    CASE WHEN s."subjectType" = 'image' THEN COALESCE(a."allowed", false)
-      ELSE label_store.v3_subject_allowed(s."subjectType", s."subjectId") END
+    CASE WHEN s."subjectType" <> 'image' THEN label_store.v3_route(s."subjectType", s."subjectId")
+      WHEN a."allowed" IS TRUE THEN 'general' ELSE 'restricted' END
   FROM label_store.subject s
-  -- The same rule as v3_allowed, joined so a page of images is one statement.
+  -- The same rule as v3_route, joined so a page of images is one statement.
   LEFT JOIN label_store.v3_image_allowed a
     ON s."subjectType" = 'image' AND a."imageId" = label_store.int_id(s."subjectId")
   WHERE s."id" IN (
@@ -556,7 +571,7 @@ AS $$
 $$;
 
 -- Same as 20261103120000, with the owner taken from subject_owner for every type V3 writes (it was images only), and
--- a V3 question refused on a subject the allow-list refuses, whoever the caller.
+-- a V3 question refused on a subject v3_route does not send to 'general', whoever the caller.
 CREATE OR REPLACE FUNCTION label_store.submit_prediction(
   p_subject_type     TEXT,
   p_subject_id       TEXT,
@@ -585,8 +600,8 @@ BEGIN
      OR p_value IS NULL OR p_model_ref IS NULL OR p_source_ref IS NULL THEN
     RAISE EXCEPTION 'submit_prediction: subject type, subject id, content hash, question, value, model ref and source ref are required';
   END IF;
-  IF p_question LIKE 'v3.%' AND NOT label_store.v3_subject_allowed(p_subject_type, p_subject_id) THEN
-    RAISE EXCEPTION 'submit_prediction: V3 subject not allowed';
+  IF p_question LIKE 'v3.%' AND label_store.v3_route(p_subject_type, p_subject_id) IS DISTINCT FROM 'general' THEN
+    RAISE EXCEPTION 'submit_prediction: V3 subject is restricted';
   END IF;
   v_id := label_store.put_prediction(
     label_store.upsert_subject(
@@ -632,6 +647,7 @@ REVOKE EXECUTE ON FUNCTION
   label_store.v3_allowed(INTEGER),
   label_store.v3_text_held(TEXT, TEXT),
   label_store.v3_subject_allowed(TEXT, TEXT),
+  label_store.v3_route(TEXT, TEXT),
   label_store.delete_v3_predictions(BIGINT[]),
   label_store.delete_predictions(TEXT, INTEGER),
   label_store.delete_v3_subject_predictions(TEXT, TEXT[]),

@@ -88,7 +88,7 @@ beforeEach(async () => {
 
 describe('sweepV3Shadow', () => {
   it('deletes nothing while every subject is allowed (the control)', async () => {
-    expect(await sweepV3Shadow(deps())).toEqual({ disallowed: 0, expired: 0, erased: 0 });
+    expect(await sweepV3Shadow(deps())).toEqual({ restricted: 0, expired: 0, erased: 0 });
     expect(clickhouseDeletes).toEqual([]);
     expect(await questionsOn(501)).toEqual(['image.sexual_prompt', 'v3.s2.head']);
     expect(successes).toEqual([NOW]);
@@ -96,7 +96,7 @@ describe('sweepV3Shadow', () => {
 
   it('deletes a subject that now fails the allow-list, in both stores, and only its V3 rows', async () => {
     await run(`UPDATE "Image" SET "poi" = true WHERE "id" = 501`);
-    expect(await sweepV3Shadow(deps())).toMatchObject({ disallowed: 1 });
+    expect(await sweepV3Shadow(deps())).toMatchObject({ restricted: 1 });
     expect(clickhouseDeletes).toEqual([[{ subjectType: 'image', subjectId: '501' }]]);
     expect(await questionsOn(501)).toEqual(['image.sexual_prompt']);
     expect(await questionsOn(502)).toEqual(['image.sexual_prompt', 'v3.s2.head']);
@@ -122,7 +122,7 @@ describe('sweepV3Shadow', () => {
     // Same id as image 501, another type and owner: still allowed when the image is not.
     await submit(501, 'v3.s2.head', NOW, 'article_text');
     await run(`UPDATE "Image" SET "poi" = true WHERE "id" IN (501, 503)`);
-    expect(await sweepV3Shadow(deps(null, { pageSize: 1 }))).toMatchObject({ disallowed: 2 });
+    expect(await sweepV3Shadow(deps(null, { pageSize: 1 }))).toMatchObject({ restricted: 2 });
     expect(clickhouseDeletes).toEqual([
       [{ subjectType: 'image', subjectId: '501' }],
       [{ subjectType: 'image', subjectId: '503' }],
@@ -133,6 +133,20 @@ describe('sweepV3Shadow', () => {
       'image:502:image.sexual_prompt',
       'image:502:v3.s2.head',
     ]);
+  });
+
+  it('deletes a subject on a route it does not know, as restricted', async () => {
+    await run(`INSERT INTO "Article" VALUES (7, ${OWNER})`);
+    await submit(7, 'v3.s2.head', NOW, 'article_text');
+    await run('BEGIN');
+    try {
+      await run(`CREATE OR REPLACE FUNCTION label_store.v3_route(p_subject_type TEXT, p_subject_id TEXT)
+                 RETURNS TEXT LANGUAGE sql AS $$ SELECT 'restricted_x' $$`);
+      expect(await sweepV3Shadow(deps())).toMatchObject({ restricted: 1 });
+      expect(clickhouseDeletes).toEqual([[{ subjectType: 'article_text', subjectId: '7' }]]);
+    } finally {
+      await run('ROLLBACK');
+    }
   });
 
   it('keeps the label_store rows when the ClickHouse delete fails, so the next run retries', async () => {

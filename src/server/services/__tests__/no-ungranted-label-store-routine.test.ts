@@ -18,10 +18,9 @@ const APP_EXECUTABLE = new Set([
   'record_label',
   'submit_predictions',
   'text_hash',
-  // The moderator app's V3 Lab; granted to the moderator app's role by the same apply package.
-  'v3_allowed',
   'v3_erased_page',
-  'v3_subject_allowed',
+  // Also the moderator app's V3 Lab; granted to its role by the same apply package.
+  'v3_route',
   'v3_subject_page',
 ]);
 

@@ -3,7 +3,7 @@ import {
   submitV3Prediction,
   V3_CLICKHOUSE_TABLE,
   v3ProducerCanWrite,
-  v3SubjectAllowed,
+  v3SubjectRoute,
   type V3Prediction,
   type V3SubjectType,
 } from '@civitai/db-queries/v3-shadow';
@@ -44,7 +44,7 @@ export type V3Refusal =
   | 'brake'
   | 'cap_unset'
   | 'sampled_out'
-  | 'not_allowed'
+  | 'restricted'
   | 'row_cap'
   | 'spend_cap'
   | 'budget_unavailable';
@@ -101,7 +101,8 @@ export type V3ProducerDeps = {
   storeReady: () => Promise<boolean>;
   brakeReleased: (flag: FLIPT_FEATURE_FLAGS) => Promise<boolean>;
   readConfig: (key: string) => Promise<unknown>;
-  subjectAllowed: (subjectType: string, subjectId: string) => Promise<boolean>;
+  /** v3_route: anything but 'general' is restricted, and F writes nothing restricted. */
+  subjectRoute: (subjectType: string, subjectId: string) => Promise<string>;
   evalScript: (script: string, keys: string[], args: string[]) => Promise<unknown>;
   submit: (p: V3Prediction) => ReturnType<typeof submitV3Prediction>;
   insertRow: (row: V3ClickHouseRow) => Promise<void>;
@@ -129,8 +130,8 @@ const defaultDeps: V3ProducerDeps = {
   storeReady: storeReadyMemo,
   brakeReleased: (flag) => isFlipt(flag),
   readConfig: (key) => dbKV.get(key),
-  // primary: the allow-list must see a hold the moment it lands.
-  subjectAllowed: (subjectType, subjectId) => v3SubjectAllowed(kyselyWrite, subjectType, subjectId),
+  // primary: the router must see a hold the moment it lands.
+  subjectRoute: (subjectType, subjectId) => v3SubjectRoute(kyselyWrite, subjectType, subjectId),
   evalScript: (script, keys, args) => redis.eval(script, { keys, arguments: args }),
   submit: (p) => submitV3Prediction(kyselyWrite, p),
   insertRow: async (row) => {
@@ -219,8 +220,10 @@ export function defineV3Producer(def: V3ProducerDef, deps: V3ProducerDeps = defa
     if (!cfg) return refuse('cap_unset');
     if (!inV3Sample(def.name, `${args.subjectType}:${args.subjectId}`, cfg.samplePercent))
       return refuse('sampled_out');
-    if (!(await deps.subjectAllowed(args.subjectType, args.subjectId).catch(() => false)))
-      return refuse('not_allowed');
+    const route = await deps
+      .subjectRoute(args.subjectType, args.subjectId)
+      .catch(() => 'restricted');
+    if (route !== 'general') return refuse('restricted');
 
     const day = deps.now().toISOString().slice(0, 10);
     let code: unknown;
@@ -298,7 +301,7 @@ export function defineV3Producer(def: V3ProducerDef, deps: V3ProducerDeps = defa
       detail: { workflowId: row.workflowId },
     });
     if (status !== 'recorded') {
-      count('write', status === 'refused' ? 'not_allowed' : status);
+      count('write', status);
       if (status === 'rejected')
         logToAxiom({
           type: 'error',

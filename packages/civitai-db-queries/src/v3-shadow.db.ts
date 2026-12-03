@@ -37,8 +37,9 @@ const V3_ROUTINES = [
   'v3_allowed(integer)',
   'v3_allowed_owner(integer)',
   'v3_subject_allowed(text, text)',
+  'v3_route(text, text)',
 ];
-const PRODUCER_ROUTINES = ['v3_subject_allowed(text, text)', 'submit_predictions(jsonb)'];
+const PRODUCER_ROUTINES = ['v3_route(text, text)', 'submit_predictions(jsonb)'];
 
 /** Whether the migration is applied. The sweep does nothing until it is. */
 export async function v3StoreApplied(db: Kysely<DB>) {
@@ -59,11 +60,12 @@ export async function v3ProducerCanWrite(db: Kysely<DB>) {
   return rows[0]?.ready === true;
 }
 
-export async function v3SubjectAllowed(db: Kysely<DB>, subjectType: string, subjectId: string) {
-  const { rows } = await sql<{ ok: boolean }>`
-    SELECT label_store.v3_subject_allowed(${subjectType}, ${subjectId}) AS ok
+/** Where V3 may put this subject's scores. Treat anything but 'general' as restricted: F writes only 'general'. */
+export async function v3SubjectRoute(db: Kysely<DB>, subjectType: string, subjectId: string) {
+  const { rows } = await sql<{ route: string | null }>`
+    SELECT label_store.v3_route(${subjectType}, ${subjectId}) AS route
   `.execute(db);
-  return rows[0]?.ok === true;
+  return rows[0]?.route ?? 'restricted';
 }
 
 export type V3Prediction = {
@@ -81,11 +83,11 @@ export type V3Prediction = {
 };
 
 /**
- * Records one prediction through `submit_predictions`, only while the subject is allowed. 'refused' = the
- * allow-list said no and nothing was written.
+ * Records one prediction through `submit_predictions`, only while the subject routes to 'general'. 'restricted' =
+ * it routes anywhere else and nothing was written.
  */
 export type V3SubmitResult = {
-  status: 'recorded' | 'duplicate' | 'rejected' | 'refused';
+  status: 'recorded' | 'duplicate' | 'rejected' | 'restricted';
   error: string | null;
 };
 
@@ -96,11 +98,11 @@ export async function submitV3Prediction(db: Kysely<DB>, p: V3Prediction): Promi
     error: string | null;
   }>`
     SELECT s.status, s.error FROM label_store.submit_predictions(
-      CASE WHEN label_store.v3_subject_allowed(${p.subjectType}, ${p.subjectId})
+      CASE WHEN label_store.v3_route(${p.subjectType}, ${p.subjectId}) = 'general'
         THEN jsonb_build_array(${item}::jsonb) ELSE '[]'::jsonb END
     ) s
   `.execute(db);
-  return rows[0] ?? { status: 'refused', error: null };
+  return rows[0] ?? { status: 'restricted', error: null };
 }
 
 /** Deletes V3 predictions on these subjects, at most V3_DELETE_BATCH per call; loop until it returns 0. */
@@ -115,15 +117,15 @@ export async function deleteV3SubjectBatch(
   return rows[0].n;
 }
 
-/** One page of subjects holding V3 predictions, after `afterId`, with whether each is still allowed. */
+/** One page of subjects holding V3 predictions, after `afterId`, with each one's route now. */
 export async function v3SubjectPage(db: Kysely<DB>, afterId: string, limit: number) {
   const { rows } = await sql<{
     id: string;
     subjectType: string;
     subjectId: string;
-    allowed: boolean;
+    route: string | null;
   }>`
-    SELECT p."id"::text AS "id", p."subjectType", p."subjectId", p."allowed"
+    SELECT p."id"::text AS "id", p."subjectType", p."subjectId", p."route"
     FROM label_store.v3_subject_page(${afterId}::bigint, ${limit}::int) p
   `.execute(db);
   return rows;

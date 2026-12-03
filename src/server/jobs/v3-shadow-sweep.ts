@@ -34,7 +34,7 @@ export type V3SweepDeps = {
 };
 
 /**
- * Deletes V3 shadow predictions, in label_store and ClickHouse, for subjects that now fail the allow-list or were
+ * Deletes V3 shadow predictions, in label_store and ClickHouse, for subjects no longer routed to general or
  * erased with their owner, and label_store rows past retention. Every statement is bounded; each loop runs until
  * its pages are empty. Throws, after doing the work, when the previous success is too old for the erasure window
  * to have covered the gap.
@@ -42,19 +42,20 @@ export type V3SweepDeps = {
 export async function sweepV3Shadow(deps: V3SweepDeps) {
   const { db, pageSize = ALLOW_PAGE } = deps;
   // Applied but not granted to this role fails loudly on the first call, as it should.
-  if (!(await v3StoreApplied(db))) return { disallowed: 0, expired: 0, erased: 0 };
+  if (!(await v3StoreApplied(db))) return { restricted: 0, expired: 0, erased: 0 };
   const now = deps.now();
   // With no success yet, the gap runs from the first attempt: a sweep that failed from the start still
   // reaches back over every erasure since producers could write.
   const last = (await deps.lastSuccess()) ?? (await deps.firstRun(now));
 
-  let disallowed = 0;
+  let restricted = 0;
   for (let after = '0'; ; ) {
     const page = await v3SubjectPage(db, after, pageSize);
     if (!page.length) break;
     after = page[page.length - 1].id;
+    // Anything but 'general', unknown values included, leaves the general store.
     const refused = page
-      .filter((s) => !s.allowed)
+      .filter((s) => s.route !== 'general')
       .map(({ subjectType, subjectId }) => ({ subjectType, subjectId }));
     if (!refused.length) continue;
     // ClickHouse first: until label_store lets go, the next run finds the subject again.
@@ -62,7 +63,7 @@ export async function sweepV3Shadow(deps: V3SweepDeps) {
     for (const [subjectType, ids] of groupIds(refused))
       while (true) {
         const n = await deleteV3SubjectBatch(db, subjectType, ids);
-        disallowed += n;
+        restricted += n;
         if (n === 0) break;
       }
   }
@@ -92,7 +93,7 @@ export async function sweepV3Shadow(deps: V3SweepDeps) {
     throw new Error(
       `V3 shadow sweep: last success (or first attempt) ${last.toISOString()} is over ${V3_MAX_GAP_HOURS}h ago; erasures were swept from ${since.toISOString()}`
     );
-  return { disallowed, expired, erased };
+  return { restricted, expired, erased };
 }
 
 function groupIds(subjects: V3Subject[]) {

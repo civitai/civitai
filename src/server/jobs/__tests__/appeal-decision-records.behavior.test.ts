@@ -840,7 +840,7 @@ describe('the nightly run', () => {
       expired: 0,
       objects: 0,
       storeExcluded: 1,
-      v3: { disallowed: 0, expired: 0, erased: 0 },
+      v3: { restricted: 0, expired: 0, erased: 0 },
       labelled: 1,
       restored: 1,
       corrected: 1,
