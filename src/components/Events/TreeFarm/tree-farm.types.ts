@@ -78,7 +78,7 @@ export type SkyBlend = { from: SkyBand; to: SkyBand; blend: number };
 export const TREE_FARM_ART = {
   hero: 'bcbf8217-9cd7-4961-8067-30c7ce91f6bb',
   home: 'ad87f140-179c-4771-914c-89fcfae4bc47',
-  /** The home page slice's square scene, made for it; not part of the sky crossfade. */
+  /** Home slice scene; not a sky band, so it stays out of the crossfade. */
   homeSlice: '0f51c61f-8fdd-4b5f-8766-af13851b89b9',
   og: '12edfa87-5b44-401d-99ac-e510d2878c9f',
   starter: '3c8af7c3-d271-4257-954a-005285b98ff4',
