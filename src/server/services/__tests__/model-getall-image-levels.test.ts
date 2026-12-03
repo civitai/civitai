@@ -86,11 +86,14 @@ async function cardImages(
   return items.find((m) => m.id === MODEL)?.images.map((i) => i.id) ?? [];
 }
 
+beforeEach(() => {
+  resetModelRow();
+  redisMock.redis.get.mockResolvedValue(null);
+  vi.mocked(getCoverImages).mockResolvedValue(new Map());
+});
+
 describe('getModelsWithImagesAndModelVersions card images', () => {
   beforeEach(() => {
-    resetModelRow();
-    redisMock.redis.get.mockResolvedValue(null);
-    vi.mocked(getCoverImages).mockResolvedValue(new Map());
     vi.mocked(getImagesForModelVersionCache).mockResolvedValue({
       [VERSION]: {
         modelVersionId: VERSION,
@@ -290,11 +293,8 @@ async function fallbackCardImages(
 
 describe('getModelsWithImagesAndModelVersions otherVersionImagesLevel', () => {
   beforeEach(() => {
-    resetModelRow();
     vi.mocked(enforceBlockedBrowsingTagsForModels).mockResolvedValue({ emptyResult: false });
     vi.mocked(getImagesForModelVersionCache).mockClear();
-    vi.mocked(getCoverImages).mockResolvedValue(new Map());
-    redisMock.redis.get.mockResolvedValue(null);
     withVersions([version(VERSION), version(OLDER), version(OLDEST)]);
   });
 
