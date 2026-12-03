@@ -170,7 +170,7 @@ describe('AUDIT_SLOW_LOG_RAW gate + truncation', () => {
     process.env.AUDIT_SLOW_LOG_RAW = 'false';
     fire('the raw triggering prompt');
     await flush();
-    const payload = logToAxiom.mock.calls[0][0] as Record<string, unknown>;
+    const payload = (logToAxiom.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
     expect(payload.rawPrompt).toBeUndefined();
     // Fingerprint still present so the input is characterized without the raw text.
     expect(payload.longestNonAlnumRun).toBeDefined();
@@ -182,7 +182,7 @@ describe('AUDIT_SLOW_LOG_RAW gate + truncation', () => {
     const long = 'A'.repeat(50) + 'B'.repeat(50);
     fire(long);
     await flush();
-    const payload = logToAxiom.mock.calls[0][0] as Record<string, unknown>;
+    const payload = (logToAxiom.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
     const raw = payload.rawPrompt as string;
     expect(raw).toContain('truncated');
     expect(raw.length).toBeLessThan(long.length);
