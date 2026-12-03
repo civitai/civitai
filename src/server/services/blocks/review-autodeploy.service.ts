@@ -1054,7 +1054,10 @@ function warn(fn: string, what: string, err: unknown): void {
  * |-------------------|------------------------|--------------------|----------------------|
  * | the app's fault   | `preview-build-failed` | sees the error     | not in the queue     |
  * | retry             | `preview-retrying`     | "checking build"   | not in the queue     |
- * | not checked       | `preview-failed`       | "checking build"   | in the queue, alerted|
+ * | not checked       | `preview-failed`       | "checking build"   | in the queue (*)     |
+ *
+ * (*) Alerted, unless the request was already verified (it was in the queue and alerted then) or
+ * the build was a moderator's own (that moderator is looking at it).
  *
  * A request whose build already passed (`verifiedSha`) stays verified whatever a later rebuild
  * does: the gate reads the passed build first.

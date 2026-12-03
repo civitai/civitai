@@ -192,8 +192,9 @@ function escapeRegExp(value: string): string {
 }
 
 /**
- * The build-failure excerpt as it may be STORED and SHOWN — to the author, to moderators, to the
- * CLI and to App Assistant: {@link sanitizeBuildFailureReason}'s printable-text guarantees, then
+ * The build-failure excerpt as it may be STORED and SHOWN — to the app's own team, the CLI and
+ * App Assistant, never to moderators: {@link sanitizeBuildFailureReason}'s printable-text
+ * guarantees, then
  * credential-shaped text removed (`redactSecrets`, the one shape rule the preview-error store uses
  * too), then internal host names and addresses replaced, plus any `hosts` the caller names (the
  * platform's own service hosts). Pure and total; `undefined` when nothing usable is left.
