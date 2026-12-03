@@ -48,7 +48,7 @@ beforeAll(async () => {
 afterAll(async () => db?.close());
 
 describe('the moderation board', () => {
-  // An owner's own minor flag (hub:request:2026-12-03-210003-f2e708d4) is not moderator work.
+  // An owner's own minor flag is not moderator work.
   it('leaves preserved-file rows and owner-logged rows out of recent activity', async () => {
     const rows = await getRecentModActivity();
     expect(rows.map((r) => r.moderator)).toEqual(['other-mod']);

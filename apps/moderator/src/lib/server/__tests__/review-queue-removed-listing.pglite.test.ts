@@ -117,7 +117,7 @@ describe('every other review queue', () => {
   });
 });
 
-// An owner's review request on a minor-flagged image (hub:request:2026-12-03-210003-f2e708d4).
+// An owner's review request on a minor-flagged image.
 describe('the "Owner asked for review" chip on the minor queue', () => {
   const asked = async () =>
     (

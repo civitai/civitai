@@ -10,8 +10,8 @@ import { refreshProfilePicturesForImagesLazy } from '~/server/services/refresh-p
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 import { isDefined } from '~/utils/type-guards';
 
-// An image's owner may flag it as showing a minor, and may ask a moderator to review the flag
-// (hub:request:2026-12-03-210003-f2e708d4). The owner can only tighten: nothing here clears `minor`.
+// An image's owner may flag it as showing a minor, and may ask a moderator to review the flag.
+// The owner can only tighten: nothing here clears `minor`.
 
 export const OWNER_MINOR_FLAG_ACTIVITY = 'minor:true';
 export const OWNER_MINOR_REVIEW_ACTIVITY = 'requestMinorReview';

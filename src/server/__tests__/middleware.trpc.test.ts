@@ -100,6 +100,7 @@ vi.mock('~/env/client', () => ({
 
 import { rateLimit } from '../middleware.trpc';
 import {
+  ownerFlagMinorRateLimits,
   requestMinorReviewRateLimits,
   updateImageAcceptableMinorRateLimits,
 } from '~/server/schema/image.schema';
@@ -341,7 +342,6 @@ describe("rateLimit — an image's acceptable-minor flag changes", () => {
   });
 });
 
-// The daily cap on an owner's minor-flag review requests (hub:request:2026-12-03-210003-f2e708d4).
 describe("rateLimit — an owner's minor-flag review requests", () => {
   const rule = { limit: getUsageLimitDef('images.minor-review-requests').base };
   const attempts = (n: number) => Array.from({ length: n }, (_, i) => Date.now() - 1000 * (i + 1));
@@ -358,11 +358,40 @@ describe("rateLimit — an owner's minor-flag review requests", () => {
     const refused = await request(rule.limit).catch((e: unknown) => e);
     expect((refused as TRPCError).code).toBe('TOO_MANY_REQUESTS');
   });
+});
 
-  it('is applied to image.requestMinorReview', () => {
-    const router = readFileSync(join(process.cwd(), 'src/server/routers/image.router.ts'), 'utf8');
-    const procedure = router.slice(router.indexOf('requestMinorReview:')).split('.mutation(')[0];
-    expect(procedure).toContain('.use(rateLimit(requestMinorReviewRateLimits');
+describe("rateLimit — an owner's own-image minor flags", () => {
+  const rule = { limit: getUsageLimitDef('images.owner-minor-flags').base };
+  const attempts = (n: number) => Array.from({ length: n }, (_, i) => Date.now() - 1000 * (i + 1));
+  const flag = (prior: number) => {
+    rateLimit(ownerFlagMinorRateLimits, undefined, { onlyCountSuccess: true });
+    mockHGet.mockResolvedValue(attempts(prior));
+    const next = vi.fn(async () => ({ ok: true }));
+    const ctx = { ...baseCtx, user: { id: 42, isModerator: false } };
+    return capturedHandler.handler!({ ...baseArg, ctx, path: 'image.ownerFlagMinor', next });
+  };
+
+  it('admits an owner up to the hourly limit and refuses the next', async () => {
+    await expect(flag(rule.limit - 1)).resolves.toEqual({ ok: true });
+    const refused = await flag(rule.limit).catch((e: unknown) => e);
+    expect((refused as TRPCError).code).toBe('TOO_MANY_REQUESTS');
+  });
+});
+
+// A built procedure's middlewares carry no identity to find a limit by, so the wiring is read from
+// the router source.
+describe('the owner minor procedures are rate limited', () => {
+  const router = () =>
+    readFileSync(join(process.cwd(), 'src/server/routers/image.router.ts'), 'utf8');
+  it.each([
+    ['ownerFlagMinor', 'ownerFlagMinorRateLimits'],
+    ['requestMinorReview', 'requestMinorReviewRateLimits'],
+  ])('image.%s uses %s, counting only successes', (name, limits) => {
+    const source = router();
+    const procedure = source.slice(source.indexOf(`${name}:`)).split('.mutation(')[0];
+    expect(procedure).toContain(
+      `.use(rateLimit(${limits}, undefined, { onlyCountSuccess: true }))`
+    );
   });
 });
 

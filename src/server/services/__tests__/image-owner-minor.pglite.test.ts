@@ -7,7 +7,7 @@ import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 
 // Policy: an owner may flag their own image as showing a minor and ask a moderator to review the
-// flag; only a moderator clears it (hub:request:2026-12-03-210003-f2e708d4, "go"). A flag on an image
+// flag; only a moderator clears it. A flag on an image
 // rated above PG-13 also sends it to the minor review queue (the minor = S0 rule).
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
@@ -128,15 +128,33 @@ describe('owner flags their image as minor', () => {
     expect((await image()).minor).toBe(false);
   });
 
-  it('flags without queueing again within 7 days of a moderator clearing the flag', async () => {
+  const ruled = (activity: string, daysAgo: number) =>
+    holder.db
+      .exec(`INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", "createdAt")
+      VALUES (5, 'image', '${activity}', ${IMAGE}, now() - interval '${daysAgo} days')`);
+
+  it.each(['minorQueueAccept', 'clearMinor'])(
+    'flags without queueing again within 7 days of a moderator %s',
+    async (activity) => {
+      await seed({ nsfwLevel: 8 });
+      await ruled(activity, 1);
+      await expect(ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER })).resolves.toEqual({
+        flagged: true,
+        queued: false,
+      });
+      expect(await image()).toEqual({ minor: true, needsReview: null });
+    }
+  );
+
+  it('queues again once the moderator ruling is older than 7 days', async () => {
     await seed({ nsfwLevel: 8 });
-    await holder.db.exec(`INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId")
-      VALUES (5, 'image', 'clearMinor', ${IMAGE})`);
+    await ruled('minorQueueAccept', 8);
+    await ruled('clearMinor', 8);
     await expect(ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER })).resolves.toEqual({
       flagged: true,
-      queued: false,
+      queued: true,
     });
-    expect(await image()).toEqual({ minor: true, needsReview: null });
+    expect(await image()).toEqual({ minor: true, needsReview: 'minor' });
   });
 
   it('never replaces a review another queue set', async () => {
