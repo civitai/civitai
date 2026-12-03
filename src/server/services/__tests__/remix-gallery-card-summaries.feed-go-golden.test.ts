@@ -95,21 +95,25 @@ const { getRemixGalleryCardSummaries } = await import('~/server/services/remix-g
 beforeEach(() => {
   state.used = {};
   state.failures = [];
-  kysely.read.mockReset().mockImplementation(async (strings: readonly string[], ...values: unknown[]) => {
-    const sql = strings.reduce((acc, piece, i) => acc + (i ? `$${i}` : '') + piece, '');
-    const st = state.fixture.expect.statements.find((s) => normalize(s.sql) === normalize(sql));
-    if (!st) {
-      state.failures.push(`a statement the fixture does not hold:\n${sql}`);
-      return [];
-    }
-    state.used[st.name] = (state.used[st.name] ?? 0) + 1;
-    if (JSON.stringify(values) !== JSON.stringify(st.args))
-      state.failures.push(`${st.name} args ${JSON.stringify(values)}, fixture ${JSON.stringify(st.args)}`);
-    // As the Kysely pools hand rows back: int8 parsed to a number, jsonb parsed.
-    return st.rows.map((row) =>
-      st.name === 'storylines' ? { ...row, previews: JSON.parse(row.previews as string) } : row
-    );
-  });
+  kysely.read
+    .mockReset()
+    .mockImplementation(async (strings: readonly string[], ...values: unknown[]) => {
+      const sql = strings.reduce((acc, piece, i) => acc + (i ? `$${i}` : '') + piece, '');
+      const st = state.fixture.expect.statements.find((s) => normalize(s.sql) === normalize(sql));
+      if (!st) {
+        state.failures.push(`a statement the fixture does not hold:\n${sql}`);
+        return [];
+      }
+      state.used[st.name] = (state.used[st.name] ?? 0) + 1;
+      if (JSON.stringify(values) !== JSON.stringify(st.args))
+        state.failures.push(
+          `${st.name} args ${JSON.stringify(values)}, fixture ${JSON.stringify(st.args)}`
+        );
+      // As the Kysely pools hand rows back: int8 parsed to a number, jsonb parsed.
+      return st.rows.map((row) =>
+        st.name === 'storylines' ? { ...row, previews: JSON.parse(row.previews as string) } : row
+      );
+    });
 });
 
 describe('feed-go remix-gallery golden: the service over each fixture', () => {

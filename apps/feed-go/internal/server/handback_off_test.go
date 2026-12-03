@@ -139,8 +139,8 @@ func TestHandBackOffCoversEveryPublicRoute(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	s, up := handBackServer(reg)
 	routes := publicRoutes(s)
-	if len(routes) != 8 {
-		t.Fatalf("%d public routes, want 8 (update handBackCases)", len(routes))
+	if len(routes) != 9 {
+		t.Fatalf("%d public routes, want 9 (update handBackCases)", len(routes))
 	}
 	s.HandBackOff = map[string]bool{}
 	for _, e := range ServedEndpoints {

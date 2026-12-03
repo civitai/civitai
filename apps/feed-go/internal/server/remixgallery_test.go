@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"net/http/httptest"
 	"testing"
 
@@ -93,7 +95,7 @@ func TestRemixCardsViewerHandBacks(t *testing.T) {
 
 // The input's own refusals are handed back with their reason, and nothing is read.
 func TestRemixCardsInputHandBacks(t *testing.T) {
-	fx := remixFixtureNamed(t, "signed-out-mixed-cache")
+	fx := remixFixtureNamed(t, "signed-in-blue")
 	for input, reason := range map[string]string{
 		`{"json":{"imageIds":[1],"cursor":2}}`: "input-unknown-key",
 		`{"json":{"imageIds":[]}}`:             "input-invalid",
@@ -107,6 +109,55 @@ func TestRemixCardsInputHandBacks(t *testing.T) {
 		}
 		if len(db.used) != 0 {
 			t.Errorf("%s: statements sent %v", input, db.used)
+		}
+	}
+}
+
+// The storylines are listed only when both flags are on for the viewer, each read with the entity id
+// and context Node's flags use (the user id and buildFliptContext signed in, `anonymous` signed out);
+// the second is not read once the first is off; a reader missing or failing hands the request back.
+func TestRemixCardsStorylinesFlags(t *testing.T) {
+	fx := remixFixtureNamed(t, "signed-out-mixed-cache")
+	for _, c := range []struct {
+		name          string
+		storylines    UserFlagReader
+		gallery       UserFlagReader
+		user          *auth.SessionUser
+		want          bool
+		reason        string
+		galleryAsked  int
+		wantEntityIDs string
+	}{
+		{"both on, signed out", &stubUserFlag{on: true}, &stubUserFlag{on: true}, nil, true, "", 1, "anonymous"},
+		{"both on, signed in", &stubUserFlag{on: true}, &stubUserFlag{on: true}, &auth.SessionUser{ID: 1001}, true, "", 1, "1001"},
+		{"storylines off: remix-gallery not read", &stubUserFlag{on: false}, &stubUserFlag{on: true}, nil, false, "", 0, "anonymous"},
+		{"remix-gallery off", &stubUserFlag{on: true}, &stubUserFlag{on: false}, nil, false, "", 1, "anonymous"},
+		{"storylines unreadable", &stubUserFlag{err: errors.New("flipt down")}, &stubUserFlag{on: true}, nil, false, ReasonRemixFlagUnknown, 0, "anonymous"},
+		{"remix-gallery unreadable", &stubUserFlag{on: true}, &stubUserFlag{err: errors.New("flipt down")}, nil, false, ReasonRemixFlagUnknown, 1, "anonymous"},
+		{"no storylines reader", nil, &stubUserFlag{on: true}, nil, false, ReasonRemixFlagUnknown, 0, ""},
+	} {
+		s, _, _, _ := remixServer(t, prometheus.NewRegistry(), fx)
+		s.StorylinesReader, s.RemixGalleryReader = c.storylines, c.gallery
+		got, err := s.remixStorylines(context.Background(), c.user)
+		if fallback.Reason(err) != c.reason || (c.reason == "" && err != nil) {
+			t.Errorf("%s: err %v, want reason %q", c.name, err, c.reason)
+			continue
+		}
+		if got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+		if g, ok := c.gallery.(*stubUserFlag); ok && len(g.asked()) != c.galleryAsked {
+			t.Errorf("%s: remix-gallery read %d times, want %d", c.name, len(g.asked()), c.galleryAsked)
+		}
+		if st, ok := c.storylines.(*stubUserFlag); ok {
+			asked := st.asked()
+			if len(asked) != 1 || asked[0].entityID != c.wantEntityIDs {
+				t.Errorf("%s: storylines asked %v, want once for %q", c.name, asked, c.wantEntityIDs)
+			} else if want := map[string]string{"isLoggedIn": "false"}; c.user == nil && !maps.Equal(asked[0].ctx, want) {
+				t.Errorf("%s: anonymous context %v, want %v", c.name, asked[0].ctx, want)
+			} else if c.user != nil && asked[0].ctx["userId"] != "1001" {
+				t.Errorf("%s: user context %v, want the user's", c.name, asked[0].ctx)
+			}
 		}
 	}
 }

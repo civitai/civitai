@@ -114,20 +114,6 @@ func TestCardsLevel(t *testing.T) {
 	}
 }
 
-func TestParseAudience(t *testing.T) {
-	for in, want := range map[string]Audience{"": AudienceUnknown, " ": AudienceUnknown, "everyone": AudienceEveryone, "none": AudienceNone} {
-		got, err := ParseAudience(in)
-		if err != nil || got != want {
-			t.Errorf("%q: %v %v, want %v", in, got, err, want)
-		}
-	}
-	for _, in := range []string{"true", "Everyone", "mods"} {
-		if _, err := ParseAudience(in); err == nil {
-			t.Errorf("%q accepted", in)
-		}
-	}
-}
-
 // hostsEntry packs a hosts-cache entry as Node's createCachedObject writes it.
 func hostsEntry(id int, notFound bool) []byte {
 	if notFound {
@@ -191,12 +177,12 @@ func (h *fakeHidden) HiddenUserIDs(context.Context, int) ([]int, bool, error) {
 	return h.ids, h.ok, h.err
 }
 
-func deps(rdb *testkit.Redis, f *fakeDB, hidden HiddenPrefs, a Audience) *Deps {
-	return &Deps{Replica: f.db(), Hosts: &hydrate.PackedReader{Redis: rdb}, Hidden: hidden, Storylines: a}
+func deps(rdb *testkit.Redis, f *fakeDB, hidden HiddenPrefs) *Deps {
+	return &Deps{Replica: f.db(), Hosts: &hydrate.PackedReader{Redis: rdb}, Hidden: hidden}
 }
 
 func keysOf(o superjson.Object) []string {
-	var out []string
+	out := make([]string, 0, len(o))
 	for _, f := range o {
 		out = append(out, f.Key)
 	}
@@ -220,7 +206,7 @@ func TestServeCardsHostsCacheAndOrder(t *testing.T) {
 		},
 	}
 	before := rdb.AllKeys()
-	v, err := ServeCards(context.Background(), deps(rdb, f, nil, AudienceNone), CardsRequest{
+	v, err := ServeCards(context.Background(), deps(rdb, f, nil), CardsRequest{
 		Input: CardsInput{IDs: []int{300, 100, 200, 400, 100, 3000000000}}, Level: 1,
 	})
 	if err != nil {
@@ -236,7 +222,7 @@ func TestServeCardsHostsCacheAndOrder(t *testing.T) {
 		t.Errorf("entries statement %v, want the hosts with a placement in request order, 300 then 100", got)
 	}
 	if len(f.calls["storylines"]) != 0 {
-		t.Errorf("storylines read with the audience none")
+		t.Errorf("storylines read with the storylines flags off")
 	}
 	if after := rdb.AllKeys(); !slices.Equal(slices.Sorted(slices.Values(after)), slices.Sorted(slices.Values(before))) {
 		t.Errorf("the cache was written: %v -> %v", before, after)
@@ -253,7 +239,7 @@ func TestServeCardsNothingCached(t *testing.T) {
 	rdb := testkit.NewRedis()
 	rdb.SetString(HostsKey+":1", hostsEntry(1, true))
 	f := &fakeDB{}
-	v, err := ServeCards(context.Background(), deps(rdb, f, nil, AudienceNone), CardsRequest{Input: CardsInput{IDs: []int{1}}, Level: 1})
+	v, err := ServeCards(context.Background(), deps(rdb, f, nil), CardsRequest{Input: CardsInput{IDs: []int{1}}, Level: 1})
 	if err != nil || len(v) != 0 || len(f.calls["entries"]) != 0 || len(f.calls["hosts"]) != 0 {
 		t.Fatalf("v=%v err=%v calls=%v; want {} with no statement", v, err, f.calls)
 	}
@@ -277,8 +263,8 @@ func TestServeCardsStorylines(t *testing.T) {
 		rdb.SetString(HostsKey+":10", hostsEntry(10, true))
 		rdb.SetString(HostsKey+":11", hostsEntry(11, true))
 		f := &fakeDB{storylines: [][]any{{71, "T", 11, nil, int64(4), previews}}}
-		v, err := ServeCards(context.Background(), deps(rdb, f, c.hidden, AudienceEveryone), CardsRequest{
-			Input: CardsInput{IDs: []int{11, 10, 3000000000}}, Level: 1, ViewerID: c.viewer,
+		v, err := ServeCards(context.Background(), deps(rdb, f, c.hidden), CardsRequest{
+			Input: CardsInput{IDs: []int{11, 10, 3000000000}}, Level: 1, ViewerID: c.viewer, Storylines: true,
 		})
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
@@ -314,30 +300,28 @@ func TestServeCardsHandsBack(t *testing.T) {
 	}
 	okPreviews := `[{"url": "p", "type": "image", "nsfwLevel": 1}]`
 	cases := []struct {
-		name     string
-		audience Audience
-		viewer   int
-		hidden   HiddenPrefs
-		f        *fakeDB
-		reason   string
+		name   string
+		viewer int
+		hidden HiddenPrefs
+		f      *fakeDB
+		reason string
 	}{
-		{"storylines audience unknown", AudienceUnknown, 0, nil, &fakeDB{}, "remix-gallery-storylines-unknown"},
-		{"hidden preferences not cached", AudienceEveryone, 7, &fakeHidden{ok: false}, &fakeDB{}, "remix-gallery-hidden-prefs-miss"},
-		{"no hidden-preferences reader", AudienceEveryone, 7, nil, &fakeDB{}, "remix-gallery-hidden-prefs-miss"},
-		{"hidden preferences unreadable", AudienceEveryone, 7, &fakeHidden{err: errors.New("down")}, &fakeDB{}, "remix-gallery-hidden-prefs-failed"},
-		{"past the excluded cap", AudienceEveryone, 7, &fakeHidden{ok: true, ids: make([]int, maxExcluded+1)}, &fakeDB{}, "remix-gallery-excluded-cap"},
-		{"previews not an array", AudienceEveryone, 0, nil, &fakeDB{storylines: storylineRow(`{}`, "T")}, "remix-gallery-previews"},
-		{"previews member missing", AudienceEveryone, 0, nil, &fakeDB{storylines: storylineRow(`[{"url": "p", "type": "image"}]`, "T")}, "remix-gallery-previews"},
-		{"previews extra member", AudienceEveryone, 0, nil, &fakeDB{storylines: storylineRow(`[{"x": 1, "url": "p", "type": "image", "nsfwLevel": 1}]`, "T")}, "remix-gallery-previews"},
-		{"previews level not an integer", AudienceEveryone, 0, nil, &fakeDB{storylines: storylineRow(`[{"url": "p", "type": "image", "nsfwLevel": 1.5}]`, "T")}, "remix-gallery-previews"},
-		{"title with U+2028", AudienceEveryone, 0, nil, &fakeDB{storylines: storylineRow(okPreviews, "a\u2028b")}, "remix-gallery-value"},
-		{"preview url with U+2029", AudienceEveryone, 0, nil, &fakeDB{storylines: storylineRow(`[{"url": "a\u2029b", "type": "image", "nsfwLevel": 1}]`, "T")}, "remix-gallery-value"},
+		{"hidden preferences not cached", 7, &fakeHidden{ok: false}, &fakeDB{}, "remix-gallery-hidden-prefs-miss"},
+		{"no hidden-preferences reader", 7, nil, &fakeDB{}, "remix-gallery-hidden-prefs-miss"},
+		{"hidden preferences unreadable", 7, &fakeHidden{err: errors.New("down")}, &fakeDB{}, "remix-gallery-hidden-prefs-failed"},
+		{"past the excluded cap", 7, &fakeHidden{ok: true, ids: make([]int, maxExcluded+1)}, &fakeDB{}, "remix-gallery-excluded-cap"},
+		{"previews not an array", 0, nil, &fakeDB{storylines: storylineRow(`{}`, "T")}, "remix-gallery-previews"},
+		{"previews member missing", 0, nil, &fakeDB{storylines: storylineRow(`[{"url": "p", "type": "image"}]`, "T")}, "remix-gallery-previews"},
+		{"previews extra member", 0, nil, &fakeDB{storylines: storylineRow(`[{"x": 1, "url": "p", "type": "image", "nsfwLevel": 1}]`, "T")}, "remix-gallery-previews"},
+		{"previews level not an integer", 0, nil, &fakeDB{storylines: storylineRow(`[{"url": "p", "type": "image", "nsfwLevel": 1.5}]`, "T")}, "remix-gallery-previews"},
+		{"title with U+2028", 0, nil, &fakeDB{storylines: storylineRow(okPreviews, "a\u2028b")}, "remix-gallery-value"},
+		{"preview url with U+2029", 0, nil, &fakeDB{storylines: storylineRow(`[{"url": "a\u2029b", "type": "image", "nsfwLevel": 1}]`, "T")}, "remix-gallery-value"},
 	}
 	for _, c := range cases {
 		rdb := testkit.NewRedis()
 		rdb.SetString(HostsKey+":11", hostsEntry(11, true))
-		_, err := ServeCards(context.Background(), deps(rdb, c.f, c.hidden, c.audience), CardsRequest{
-			Input: CardsInput{IDs: []int{11}}, Level: 1, ViewerID: c.viewer,
+		_, err := ServeCards(context.Background(), deps(rdb, c.f, c.hidden), CardsRequest{
+			Input: CardsInput{IDs: []int{11}}, Level: 1, ViewerID: c.viewer, Storylines: true,
 		})
 		if got := fallback.Reason(err); got != c.reason {
 			t.Errorf("%s: reason %q (%v), want %q", c.name, got, err, c.reason)
@@ -347,12 +331,12 @@ func TestServeCardsHandsBack(t *testing.T) {
 	rdb := testkit.NewRedis()
 	rdb.SetString(HostsKey+":11", hostsEntry(11, false))
 	f := &fakeDB{entries: [][]any{{11, 1, "u", "image", 1, "x\u2028", int64(1)}}}
-	if _, err := ServeCards(context.Background(), deps(rdb, f, nil, AudienceNone), CardsRequest{Input: CardsInput{IDs: []int{11}}, Level: 1}); fallback.Reason(err) != "remix-gallery-value" {
+	if _, err := ServeCards(context.Background(), deps(rdb, f, nil), CardsRequest{Input: CardsInput{IDs: []int{11}}, Level: 1}); fallback.Reason(err) != "remix-gallery-value" {
 		t.Errorf("entry username with U+2028: %v, want remix-gallery-value", err)
 	}
 	// A failed statement is an error, not a fallback reason.
 	f = &fakeDB{fail: errors.New("replica down")}
-	if _, err := ServeCards(context.Background(), deps(rdb, f, nil, AudienceNone), CardsRequest{Input: CardsInput{IDs: []int{11}}, Level: 1}); err == nil || fallback.Reason(err) != "" {
+	if _, err := ServeCards(context.Background(), deps(rdb, f, nil), CardsRequest{Input: CardsInput{IDs: []int{11}}, Level: 1}); err == nil || fallback.Reason(err) != "" {
 		t.Errorf("failed statement: %v, want a plain error", err)
 	}
 }

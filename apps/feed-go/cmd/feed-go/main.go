@@ -386,6 +386,20 @@ func userHubsReader(cfg *config.Config) (server.UserFlagReader, error) {
 	return flipt.NewUserFlag(fc, server.UserHubsFlag), nil
 }
 
+// flagReader reads one per-viewer Flipt flag from FLIPT_URL (nil without it). Answers are cached per
+// viewer (fliptuser.UserFlag); a read is bounded as the personal hot lead's is.
+func flagReader(cfg *config.Config, key string) (server.UserFlagReader, error) {
+	if cfg.FliptURL == "" {
+		return nil, nil
+	}
+	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment,
+		Timeout: personalHotLeadTimeout})
+	if err != nil {
+		return nil, err
+	}
+	return flipt.NewUserFlag(fc, key), nil
+}
+
 // musicReader reads server.MusicFlag per viewer from FLIPT_URL for the image reads' song rule (nil
 // without it: only moderators see other users' songs, as Node answers when Flipt cannot). Answers are
 // cached per viewer (fliptuser.UserFlag); a read is bounded as the personal hot lead's is.
@@ -1095,7 +1109,11 @@ func run(log *slog.Logger) error {
 		log.Warn("hand-back off: these public routes answer a request they do not compute with a 503, never the Node app",
 			"FEED_GO_HANDBACK_OFF", cfg.HandBackOff)
 	}
-	remixStorylines, err := remixgallery.ParseAudience(cfg.RemixGalleryStorylines)
+	storylinesFlag, err := flagReader(cfg, server.StorylinesFlag)
+	if err != nil {
+		return err
+	}
+	remixGalleryFlag, err := flagReader(cfg, server.RemixGalleryFlag)
 	if err != nil {
 		return err
 	}
@@ -1111,13 +1129,16 @@ func run(log *slog.Logger) error {
 		// placement.getRemixGalleryCardSummaries reads the replica and the cache cluster, never writes
 		// either (the hosts negative cache and the viewer's hidden-preferences hash, read only).
 		RemixGallery: &remixgallery.Deps{
-			Replica:    pool,
-			Hosts:      packed,
-			Hidden:     &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
-			Storylines: remixStorylines,
+			Replica: pool,
+			Hosts:   packed,
+			Hidden:  &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 		},
 		ServeRemixCards: cfg.RemixGalleryServeCards,
-		PersonalHotLead: personalHotLead,
+		// The `storylines` and `remix-gallery` flags, per viewer (nil without FLIPT_URL: every
+		// card-summaries request is handed back).
+		StorylinesReader:   storylinesFlag,
+		RemixGalleryReader: remixGalleryFlag,
+		PersonalHotLead:    personalHotLead,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR: a flagged viewer's later Hot pages, lead excluded.
 		ServePersonalLeadCursor: cfg.GetAllServePersonalLeadCursor,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1: a flagged viewer's Hot page 1, led by their lead.
@@ -1376,8 +1397,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GALLERY_SERVE_FILTER_KEYS", cfg.GalleryServeFilterKeys,
 		"FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS", cfg.GalleryAnswerUnmappedSorts)
 	log.Info("public homeBlock.getHomeBlock", "FEED_GO_SERVE_HOME_BLOCK", cfg.ServeHomeBlock)
-	log.Info("public placement.getRemixGalleryCardSummaries", "FEED_GO_REMIX_GALLERY_SERVE_CARDS", cfg.RemixGalleryServeCards,
-		"FEED_GO_REMIX_GALLERY_STORYLINES", cfg.RemixGalleryStorylines)
+	log.Info("public placement.getRemixGalleryCardSummaries", "FEED_GO_REMIX_GALLERY_SERVE_CARDS", cfg.RemixGalleryServeCards)
 	log.Info("public model.getAll", "FEED_GO_SERVE_MODEL_GETALL", cfg.ServeModelGetAll,
 		"FEED_GO_GETALL_SERVE_INPUT_IDS", cfg.GetAllServeInputIDs, "FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", cfg.GetAllServeInputFollowed,
 		"FEED_GO_GETALL_SERVE_HIDE_PAID", cfg.GetAllServeHidePaid,

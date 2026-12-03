@@ -90,7 +90,7 @@ func TestIntegrationCardSummaries(t *testing.T) {
 		  (4101703, 4101503, 4101405, 4101004, 0);`)
 
 	hidden := &fakeHidden{ok: true}
-	d := &Deps{Replica: pool, Hosts: &hydrate.PackedReader{}, Hidden: hidden, Storylines: AudienceEveryone}
+	d := &Deps{Replica: pool, Hosts: &hydrate.PackedReader{}, Hidden: hidden}
 	ids := []int{4101101, 4101102, 4101103, 4101104, 4101199}
 	story := `"storylines":{"count":1,"entries":[{"storylineId":4101501,"title":"A story","username":"integ-rg-starter","previews":[{"url":"integ-rg-309","type":"image","nsfwLevel":1}]}]}`
 	entry := func(id int, url, typ string, level int) string {
@@ -115,7 +115,7 @@ func TestIntegrationCardSummaries(t *testing.T) {
 			`"4101102":{"count":1,"entries":[` + entry(4101307, "integ-rg-307", "image", 1) + `]}}}`},
 	} {
 		hidden.ids = c.excluded
-		v, err := ServeCards(integtest.Ctx(t), d, CardsRequest{Input: CardsInput{IDs: ids}, Level: c.level, ViewerID: c.viewer})
+		v, err := ServeCards(integtest.Ctx(t), d, CardsRequest{Input: CardsInput{IDs: ids}, Level: c.level, ViewerID: c.viewer, Storylines: true})
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}

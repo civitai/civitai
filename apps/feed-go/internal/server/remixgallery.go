@@ -3,9 +3,12 @@ package server
 import (
 	"context"
 	"net/http"
+	"strconv"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/fliptuser"
 	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
 	"github.com/civitai/civitai/apps/feed-go/internal/trpc"
 )
@@ -16,6 +19,18 @@ const ProcedureRemixCards = "placement.getRemixGalleryCardSummaries"
 
 // EndpointRemixCards is its feed_endpoint label.
 const EndpointRemixCards = "remix-gallery-cards"
+
+// StorylinesFlag and RemixGalleryFlag are the Flipt keys of the Node app's `storylines` and
+// `remixGallery` features (feature-flags.service.ts): the router lists the spark storylines when both
+// are on for the viewer.
+const (
+	StorylinesFlag   = "storylines"
+	RemixGalleryFlag = "remix-gallery"
+)
+
+// ReasonRemixFlagUnknown is a request whose storylines flags could not be read (no Flipt configured, or
+// a failed read): Node evaluates them itself.
+const ReasonRemixFlagUnknown = "remix-gallery-flag-unknown"
 
 // errRemixCardsOff is the `remix-gallery-cards-off` fallback: the public route with ServeRemixCards off.
 var errRemixCardsOff = fallback.New("remix-gallery-cards-off")
@@ -44,6 +59,10 @@ func (s *Server) ServeRemixCardsHTTP(w http.ResponseWriter, r *http.Request) {
 // resolver decides). Served: signed out, and a signed-in session that is neither a moderator, an API
 // key's user nor banned. Handed back: `verified-bot` (a verified crawler's domain cap and cache policy
 // are not modelled here), `remix-gallery-moderator`, `remix-gallery-api-key`, `remix-gallery-banned`.
+//
+// Whether the spark storylines are listed is the router's `features.storylines &&
+// features.remixGallery`, read per viewer from Flipt with the entity id and context Node's flags use
+// (remixStorylines); a flag that cannot be read is `remix-gallery-flag-unknown`.
 //
 // The level is the router's: applyDomainFeature on the raw input (the cap of the request's domain:
 // signed out PG, signed in where NSFW is not viewable PG/PG13), the schema's PG default, then
@@ -85,12 +104,17 @@ func (s *Server) computeRemixCards(ctx context.Context, r *http.Request) (*compu
 		}
 		viewerID = user.ID
 	}
+	storylines, err := s.remixStorylines(ctx, user)
+	if err != nil {
+		return nil, err
+	}
 	color := s.Hosts.ColorOf(r.Host)
 	domainCap := browsing.DomainCap(user != nil, browsing.CanViewNsfw(color, regionMatches(s.RegionRules, r), false))
 	v, err := remixgallery.ServeCards(ctx, s.RemixGallery, remixgallery.CardsRequest{
-		Input:    in,
-		Level:    in.CardsLevel(domainCap, color == "green"),
-		ViewerID: viewerID,
+		Input:      in,
+		Level:      in.CardsLevel(domainCap, color == "green"),
+		ViewerID:   viewerID,
+		Storylines: storylines,
 	})
 	if err != nil {
 		return nil, err
@@ -103,4 +127,29 @@ func (s *Server) computeRemixCards(ctx context.Context, r *http.Request) (*compu
 		return nil, err
 	}
 	return out, nil
+}
+
+// remixStorylines is `ctx.features.storylines && ctx.features.remixGallery` for the viewer (nil: signed
+// out), each read as Node's feature flags read a Flipt-backed flag: the user id and buildFliptContext(user)
+// signed in, `anonymous` and the anonymous context signed out (fliptuser). The second is read only when
+// the first is on. Either reader missing, or a read failing, is ReasonRemixFlagUnknown: Node's answer
+// (which with Flipt down falls back to each flag's static availability) is not modelled.
+func (s *Server) remixStorylines(ctx context.Context, user *auth.SessionUser) (bool, error) {
+	if s.StorylinesReader == nil || s.RemixGalleryReader == nil {
+		return false, fallback.New(ReasonRemixFlagUnknown)
+	}
+	entity, evalCtx := fliptuser.AnonymousEntityID, fliptuser.AnonymousContext(s.FliptDeploymentID)
+	if user != nil {
+		entity, evalCtx = strconv.Itoa(user.ID), fliptuser.UserContext(personalHotLeadTarget(user), s.FliptDeploymentID)
+	}
+	for _, f := range []UserFlagReader{s.StorylinesReader, s.RemixGalleryReader} {
+		on, err := f.Enabled(ctx, entity, evalCtx)
+		if err != nil {
+			return false, fallback.Wrap(ReasonRemixFlagUnknown, err)
+		}
+		if !on {
+			return false, nil
+		}
+	}
+	return true, nil
 }

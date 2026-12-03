@@ -6442,7 +6442,9 @@ answer carries the public TTL, a session's none.
 
 Served (`internal/remixgallery`, `computeRemixCards`): an unbatched GET whose input is
 `{ imageIds, browsingLevel? }` with a numeric level, from a signed-out caller or a signed-in session
-that is not a moderator, an API key's user or a banned session. The three statements are Node's text
+that is not a moderator, an API key's user or a banned session. Whether the storylines are listed is
+read per viewer from Flipt (`storylines`, then `remix-gallery` only when the first is on), with the
+entity id and context Node's flags use (`internal/fliptuser`). The three statements are Node's text
 (`sql.go`; the Availability value bound as text and cast twice, the one rewrite) with Node's arguments
 in Node's order; a host's entry is read from the shared hosts cache, a miss from the replica with the
 lookup's statement (and not cached); the viewer's excluded users from the hidden-preferences hash. The
@@ -6457,7 +6459,7 @@ client that reads it (`TRPC_WRITE_DEVALUE`).
 | `input-invalid`, `input-unknown-key` | outside the schema, or a level the middleware rewrites (a string, a JSON null, past int32); a key zod would strip |
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares (a verified crawler's cap and cache policy are not modelled) |
 | `remix-gallery-moderator`, `remix-gallery-api-key`, `remix-gallery-banned` | viewers this port does not answer yet |
-| `remix-gallery-storylines-unknown` | `FEED_GO_REMIX_GALLERY_STORYLINES` unset: whether Node lists storylines is unknown |
+| `remix-gallery-flag-unknown` | a storylines flag that could not be read (no `FLIPT_URL`, or a failed read): Node evaluates it, falling back to its static availability when Flipt is down |
 | `remix-gallery-hidden-prefs-miss`, `remix-gallery-hidden-prefs-failed` | a signed-in viewer's hidden or blocked users not cached (Node reads the database and fills the hash), or unreadable; read only where Node reads them |
 | `remix-gallery-excluded-cap` | more than 30 000 excluded ids, where Node's cap could drop some |
 | `remix-gallery-previews` | a previews column that is not the array of `{url, type, nsfwLevel}` the statement builds |
@@ -6466,11 +6468,9 @@ client that reads it (`TRPC_WRITE_DEVALUE`).
 ### 22.3 Flags and settings
 
 `FEED_GO_REMIX_GALLERY_SERVE_CARDS` (default off): off, the route is the `remix-gallery-cards-off`
-fallback before anything else. `FEED_GO_REMIX_GALLERY_STORYLINES` mirrors the two Flipt flags the
-router reads: `everyone` (both on for every viewer, signed out included: production as of 2026-12-03,
-`remix-gallery` enabled with no matching rollout needed, `storylines` on through its `all-users`
-segment), `none` (either off for everyone), unset (every request handed back); any other value refuses
-to start. Every env name of this route starts `FEED_GO_REMIX_GALLERY_`. The route shares the serve
+fallback before anything else. The two Flipt flags the router reads are read per viewer from
+`FLIPT_URL` (cached per viewer, `fliptuser.UserFlag`), so a kill switch flipped in Flipt reaches this
+route as it reaches Node. Every env name of this route starts `FEED_GO_REMIX_GALLERY_`. The route shares the serve
 slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and
 `remix-gallery-cards` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web client's
 Go transport (per-procedure flag) or the ingress routes the procedure here; nothing in this change does.
@@ -6490,8 +6490,10 @@ Known divergences, each accepted:
 - a hosts-cache miss is answered from the replica and not written back: with this route serving most
   calls the entries are filled only by the Node paths still reading the cache, so misses (one cheap
   indexed statement each) grow until a write-back is ported;
-- the Flipt flags are mirrored, not evaluated: with Flipt down Node falls back to each flag's static
-  availability (mods, granted users) while the mirror keeps its value;
+- the storylines flags are evaluated by the Flipt server, not by Node's in-process engine: the two
+  agree on a flag's plain on/off and its segments (both flags are segment-scoped or enabled outright as
+  of 2026-12-03); with Flipt down Node falls back to each flag's static availability (mods, granted
+  users) where this route hands the request back;
 - the gap every Go-served tRPC route has (§9): `responseMeta`'s per-caller headers and the
   `next.config.mjs` headers are not sent, and the client version is not read;
 - `feed_go_requests_total{feed_endpoint="remix-gallery-cards"}` counts the calls served here; Node's own

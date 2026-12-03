@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -76,7 +76,7 @@ func loadRemixFixtures(t *testing.T) []remixFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out []remixFixture
+	out := make([]remixFixture, 0, len(paths))
 	kinds := map[string]int{}
 	for _, p := range paths {
 		b, err := os.ReadFile(p) //nolint:gosec // G304: a fixture of this package's testdata
@@ -133,7 +133,7 @@ func (d *remixDB) route() testkit.Route {
 			return rows, nil
 		}
 		d.t.Errorf("a statement Node does not send:\n%s", sql)
-		return nil, fmt.Errorf("unexpected statement")
+		return nil, errors.New("unexpected statement")
 	}}
 }
 
@@ -158,6 +158,9 @@ var remixHosts = browsing.HostColors{
 	"red":   {"red.example.test"},
 }
 
+// remixServer is a server with the route on over the fixture's replica rows and cache, its two
+// storylines flags reading `everyone` (both on for every viewer) or `none` (storylines off), as the
+// fixture's `storylines` says.
 func remixServer(t *testing.T, reg *prometheus.Registry, fx remixFixture) (*Server, *testkit.Redis, *proxyRecorder, *remixDB) {
 	t.Helper()
 	rdb := testkit.NewRedis()
@@ -179,9 +182,8 @@ func remixServer(t *testing.T, reg *prometheus.Registry, fx remixFixture) (*Serv
 		}
 		rdb.SetHash(hp.Key, fields)
 	}
-	audience, err := remixgallery.ParseAudience(fx.Storylines)
-	if err != nil {
-		t.Fatal(err)
+	if fx.Storylines != "everyone" && fx.Storylines != "none" {
+		t.Fatalf("fixture storylines %q: want everyone or none", fx.Storylines)
 	}
 	db := &remixDB{t: t, fx: fx, used: map[string]int{}}
 	up := &proxyRecorder{}
@@ -195,11 +197,12 @@ func remixServer(t *testing.T, reg *prometheus.Registry, fx remixFixture) (*Serv
 		ServeRemixCards: true,
 		WriteDevalue:    true,
 		RemixGallery: &remixgallery.Deps{
-			Replica:    &testkit.DB{Routes: []testkit.Route{db.route()}},
-			Hosts:      &hydrate.PackedReader{Redis: rdb},
-			Hidden:     &modelfeed.PackedHiddenPrefs{Redis: rdb},
-			Storylines: audience,
+			Replica: &testkit.DB{Routes: []testkit.Route{db.route()}},
+			Hosts:   &hydrate.PackedReader{Redis: rdb},
+			Hidden:  &modelfeed.PackedHiddenPrefs{Redis: rdb},
 		},
+		StorylinesReader:   &stubUserFlag{on: fx.Storylines == "everyone"},
+		RemixGalleryReader: &stubUserFlag{on: true},
 	}
 	return s, rdb, up, db
 }

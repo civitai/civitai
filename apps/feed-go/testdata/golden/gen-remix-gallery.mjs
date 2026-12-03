@@ -339,7 +339,7 @@ const specs = [
   },
   {
     // Signed in on the green domain: the cap is PG/PG13, so 31 becomes 3. Storylines are off for
-    // everyone (FEED_GO_REMIX_GALLERY_STORYLINES=none): no storyline statement, no member.
+    // everyone (the storylines flag reads off): no storyline statement, no member.
     name: 'signed-in-green-storylines-off',
     host: 'green.example.test',
     input: { imageIds: [700], browsingLevel: 31 },
