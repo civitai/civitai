@@ -43,37 +43,37 @@ func TestRawQueryOwnListClauses(t *testing.T) {
 	}{
 		{
 			"hidden: the viewer's Hide engagements (model.service.ts:956-963)",
-			RawInput{HiddenBy: 42},
+			RawInput{IncludeWithheld: true, HiddenBy: 42},
 			`EXISTS ( SELECT 1 FROM "ModelEngagement" e WHERE e."modelId" = mm."modelId" AND e."userId" = $1 AND e."type" = 'Hide'::"ModelEngagementType") AND mm."status" = $2::"ModelStatus" AND mm."availability" != 'Private'::"Availability" AND (mm."nsfwLevel" & $3) != 0`,
 			[]any{42, "Published", 1, 101},
 		},
 		{
 			"followed, nobody followed: Node's `1 = 0` (:978-980)",
-			RawInput{Followed: true},
+			RawInput{IncludeWithheld: true, Followed: true},
 			`1 = 0 AND mm."status" = $1::"ModelStatus" AND mm."availability" != 'Private'::"Availability" AND (mm."nsfwLevel" & $2) != 0`,
 			[]any{"Published", 1, 101},
 		},
 		{
 			"followed: the followed users (:981-983)",
-			RawInput{Followed: true, FollowedUserIDs: []int{5, 9}},
+			RawInput{IncludeWithheld: true, Followed: true, FollowedUserIDs: []int{5, 9}},
 			`mm."userId" IN ($1,$2) AND mm."status" = $3::"ModelStatus" AND mm."availability" != 'Private'::"Availability" AND (mm."nsfwLevel" & $4) != 0`,
 			[]any{5, 9, "Published", 1, 101},
 		},
 		{
 			"favorites: the collection's items the viewer may see (:1194-1230)",
-			RawInput{CollectionID: 77, CollectionViewerID: 42},
+			RawInput{IncludeWithheld: true, CollectionID: 77, CollectionViewerID: 42},
 			`mm."status" = $1::"ModelStatus" AND mm."availability" != 'Private'::"Availability" AND EXISTS ( SELECT 1 FROM "CollectionItem" ci WHERE ci."modelId" = mm."modelId" AND ci."collectionId" = $2 AND (ci."status" = $3::"CollectionItemStatus" OR (ci."status" = $4::"CollectionItemStatus" AND ci."addedById" = $5)) ) AND (mm."nsfwLevel" & $6) != 0`,
 			[]any{"Published", 77, "ACCEPTED", "REVIEW", 42, 1, 101},
 		},
 		{
 			"hidden after types, before the status (Node's AND order)",
-			RawInput{HiddenBy: 7, Types: []string{"LORA"}},
+			RawInput{IncludeWithheld: true, HiddenBy: 7, Types: []string{"LORA"}},
 			`m.type = ANY(ARRAY[$1]::"ModelType"[]) AND EXISTS ( SELECT 1 FROM "ModelEngagement" e WHERE e."modelId" = mm."modelId" AND e."userId" = $2 AND e."type" = 'Hide'::"ModelEngagementType") AND mm."status" = $3::"ModelStatus" AND mm."availability" != 'Private'::"Availability" AND (mm."nsfwLevel" & $4) != 0`,
 			[]any{"LORA", 7, "Published", 1, 101},
 		},
 		{
 			"none of them: no clause",
-			RawInput{},
+			RawInput{IncludeWithheld: true},
 			`mm."status" = $1::"ModelStatus" AND mm."availability" != 'Private'::"Availability" AND (mm."nsfwLevel" & $2) != 0`,
 			[]any{"Published", 1, 101},
 		},
@@ -269,7 +269,7 @@ func TestOwnListsIntoRawQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw := RawInput{Archived: true, Sort: SortHighestRated, BrowsingLevel: 1, ViewerID: 42}
+	raw := RawInput{IncludeWithheld: true, Archived: true, Sort: SortHighestRated, BrowsingLevel: 1, ViewerID: 42}
 	own.apply(&raw)
 	text, args, err := RawQuery(&raw)
 	if err != nil {
