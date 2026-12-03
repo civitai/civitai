@@ -97,7 +97,7 @@ export async function readMarketSnapshot(db: Db): Promise<MarketSnapshot> {
   );
 }
 
-// The free side scans every public version and takes several seconds.
+// The free side scans every public version.
 const READ_TIMEOUT = sql`set local statement_timeout = '30s'`;
 
 const marketCache = createCache({
@@ -125,8 +125,8 @@ const marketCache = createCache({
 });
 
 // Each instance keeps its last good snapshot, so a Redis outage (where createCache fails open and would refill on
-// every request) doesn't turn each view into a catalogue scan. A fill takes seconds (the free side scans every public
-// version), so once a snapshot exists a stale one is served while the refill runs; only the first view waits.
+// every request) doesn't turn each view into a catalogue scan. A fill scans every public version, so once a snapshot
+// exists a stale one is served while the refill runs; only the first view waits.
 // Concurrent misses share one fill, and a failed fill (including a floor breach) never replaces the snapshot.
 export const TTL_MS = 3_600_000;
 export const RETRY_AFTER_MS = 60_000;

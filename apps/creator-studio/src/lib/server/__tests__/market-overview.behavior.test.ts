@@ -1,5 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { peopleBrowsingTagIds } from '@civitai/shared';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -141,9 +142,16 @@ beforeAll(async () => {
     INSERT INTO "ModelVersion" (id, "modelId", "baseModel") VALUES (9999, ${fixtures[0].modelId}, '${SDXL}');
     INSERT INTO "PaidAccess" ("entityType", "entityId", terms) VALUES ('ModelVersion', 9999, '{"generation": {"price": 600}}');
   `);
+  // Free NSFW LoRAs that would join the shown 91-95 cell if listed, but are hidden: a poi, a private, a deleted
+  // and a people-tagged model, and one whose only version is a draft.
+  const hiddenFree = [96, 97, 98, 99, 100].map((owner) => model({ owner, nsfwLevel: 16 }));
+  await holder.db.exec(hiddenFree.map((f) => f.sql).join('\n'));
   await holder.db.exec(`
-    UPDATE "Model" SET poi = true WHERE "userId" = 85;
-    UPDATE "Model" SET availability = 'Private' WHERE "userId" = 86;
+    UPDATE "Model" SET poi = true WHERE "userId" IN (85, 96);
+    UPDATE "Model" SET availability = 'Private' WHERE "userId" IN (86, 97);
+    UPDATE "Model" SET "deletedAt" = now() WHERE "userId" = 98;
+    INSERT INTO "TagsOnModels" ("modelId", "tagId") VALUES (${hiddenFree[3].modelId}, ${peopleBrowsingTagIds[0]});
+    UPDATE "ModelVersion" SET status = 'Draft' WHERE id = ${hiddenFree[4].versionId};
   `);
   // A free model with a second public version and a draft one: two versions counted.
   const twoVersions = model({ owner: 35 });
