@@ -8,7 +8,8 @@ describe('the cosmetic window inputs', () => {
     process.env.TZ = 'America/Denver';
   });
   afterAll(() => {
-    process.env.TZ = zone;
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
   });
 
   it('round-trips 2026-12-24T23:30Z without shifting', () => {

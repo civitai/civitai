@@ -1192,8 +1192,6 @@ export async function updateEventHatFit({ id, fit }: UpdateEventHatFitInput) {
   `;
   if (!updated) throw throwBadRequestError('Only an event hat has a fit to edit');
 
-  // First: the event decoration caches copy the hat's data out of this one. The frame caches
-  // (cosmeticEntityCaches) never hold an event hat, so they need nothing.
   await cosmeticCache.refresh([id]);
   await refreshCosmeticWearers(id, updated.data);
   return { id, data: updated.data };

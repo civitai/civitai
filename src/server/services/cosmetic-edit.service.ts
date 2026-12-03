@@ -100,7 +100,10 @@ export async function patchCosmetic(
 
   const touchesData = changed.includes('data');
   const locked = changed.some((key) => key !== 'availableStart' && key !== 'availableEnd');
-  const [updated] = await dbWrite.$queryRaw<Row[]>`
+  const [updated] = await dbWrite.$transaction(async (tx) => {
+    // The same row lock as updateCosmetic: a shop item created now waits for this save.
+    await tx.$queryRaw`SELECT id FROM "Cosmetic" WHERE id = ${id} FOR UPDATE`;
+    return tx.$queryRaw<Row[]>`
     UPDATE "Cosmetic" c
     SET data = CASE WHEN ${touchesData}
           THEN ${mergedCosmeticDataSql(Prisma.raw('c.data'), set, unset)}
@@ -123,6 +126,7 @@ export async function patchCosmetic(
       AND NOT (${locked} AND ${isCreatorShopCosmeticSql})
     RETURNING c.id, c.name, c.description, c.data, c."availableStart", c."availableEnd"
   `;
+  });
   if (!updated) throw throwBadRequestError(`Cosmetic ${id} cannot take this edit`);
 
   await cosmeticCache.refresh([id]);

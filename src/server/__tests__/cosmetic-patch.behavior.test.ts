@@ -341,9 +341,10 @@ describe("a creator's shop cosmetic", () => {
     });
   });
 
-  it('a shop item created while a REST update runs still refuses it', async () => {
+  // A concurrent insert needs a second connection, which this harness lacks; the row lock below
+  // covers that. This pins that the check reads after the row read, inside the transaction.
+  it('checks for a shop item after reading the row, so one added in between is refused', async () => {
     await seed({ id: 2, type: 'Badge', data: BADGE, createdById: CREATOR });
-    // The item lands after the update has started, before it writes.
     db.cosmetic.findUnique.mockImplementationOnce((async () => {
       await holder.db.exec(
         `INSERT INTO "CosmeticShopItem" ("cosmeticId", status) VALUES (2, 'Pending')`
@@ -352,6 +353,29 @@ describe("a creator's shop cosmetic", () => {
     }) as never);
     await expect(updateCosmetic({ id: 2, data: { name: 'Renamed' } })).rejects.toThrow(/shop item/);
     expect(db.cosmetic.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('the row lock', () => {
+  const sql = () =>
+    db.$queryRaw.mock.calls.map(([strings]) => (strings as unknown as string[]).join('?'));
+  const lockedBeforeWrite = (write: RegExp) => {
+    const calls = sql();
+    const lock = calls.findIndex((q) => /FROM "Cosmetic" WHERE id = \? FOR UPDATE/.test(q));
+    return lock !== -1 && lock < calls.findIndex((q) => write.test(q));
+  };
+
+  it('the editor locks the cosmetic row before it writes', async () => {
+    await seed({ id: 1, type: 'Badge', data: BADGE });
+    await save({ id: 1, type: 'Badge', name: 'Renamed' });
+    expect(lockedBeforeWrite(/UPDATE "Cosmetic" c/)).toBe(true);
+  });
+
+  it('the REST update locks the cosmetic row before it writes', async () => {
+    await seed({ id: 1, type: 'Badge', data: BADGE });
+    db.cosmetic.update.mockResolvedValue({ id: 1, data: BADGE } as never);
+    await updateCosmetic({ id: 1, data: { data: { animated: false } } });
+    expect(lockedBeforeWrite(/UPDATE "Cosmetic"\s+SET data/)).toBe(true);
   });
 });
 
