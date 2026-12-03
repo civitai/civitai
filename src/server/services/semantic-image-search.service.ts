@@ -40,6 +40,7 @@ import {
   resolveTagIds,
   resolveTags,
   resolveUserIds,
+  isSteered,
   searchServiceSource,
   withPreferredTagFirst,
   withTagMatchesFirst,
@@ -159,7 +160,8 @@ export async function searchSemanticImages({
   const audit = beginSemanticAudit({
     index: collection,
     viewer: user,
-    query: input.query,
+    query: input.query ?? input.steerText,
+    negativeQuery: input.steerNotText,
     firstPage: !input.cursor,
   });
   const refusalOf = makeRefusalOf({
@@ -174,10 +176,32 @@ export async function searchSemanticImages({
     audit,
   });
   const refusal = input.query ? await refusalOf(input.query, 'query') : false;
-  const verdictLevel = queryVerdictLevel(refusal, browsingLevel, user?.isModerator);
-  const queryRefused = verdictLevel === 'refuse' || (refuseNarrowing && !!refusal);
+  // Steer texts are searched text: judged as a query is, and a refused "less of" refuses too.
+  const steerRefusals = [
+    input.steerText ? await refusalOf(input.steerText, 'steer') : false,
+    input.steerNotText ? await refusalOf(input.steerNotText, 'steer_not') : false,
+  ];
+  const wordVerdicts = [refusal, ...steerRefusals];
+  const levelOf = (verdict: QueryRefusal) =>
+    queryVerdictLevel(verdict, browsingLevel, user?.isModerator);
+  const steerRefused = steerRefusals.some((verdict) => levelOf(verdict) === 'refuse');
+  // The strictest verdict wins: a refusal, else a narrowing (every narrowing is the same level).
+  const verdictLevel = wordVerdicts
+    .map(levelOf)
+    .reduce((strictest, next) =>
+      strictest === 'refuse' || next === 'refuse'
+        ? 'refuse'
+        : strictest !== browsingLevel
+        ? strictest
+        : next
+    );
+  const queryRefused = verdictLevel === 'refuse' || (refuseNarrowing && wordVerdicts.some(Boolean));
   const refusedPath: RefusedSearchPath =
-    verdictLevel === 'refuse' ? 'refused_query' : 'refused_own_images';
+    verdictLevel !== 'refuse'
+      ? 'refused_own_images'
+      : steerRefused
+      ? 'refused_steer'
+      : 'refused_query';
   if (!queryRefused && verdictLevel !== browsingLevel) {
     browsingLevel = verdictLevel;
     addons = addonsFor(browsingLevel);
@@ -310,7 +334,11 @@ export async function searchSemanticImages({
   const query: SearchQuery = uploadAnchor
     ? { imageUrl: uploadAnchor.imageUrl }
     : input.imageId
-    ? { similarTo: input.imageId }
+    ? {
+        similarTo: input.imageId,
+        ...(input.steerText && { steer: input.steerText }),
+        ...(input.steerNotText && { steerNot: input.steerNotText }),
+      }
     : input.spellcheck === false
     ? { text: input.query ?? '', spellcheck: false }
     : { text: input.query ?? '' };
@@ -323,7 +351,7 @@ export async function searchSemanticImages({
       : undefined;
   // A blocked or viewer-hidden tag is not boosted: hydration would drop every image it ranks first.
   const preferTagId =
-    'similarTo' in query && collection === 'images'
+    'similarTo' in query && !isSteered(query) && collection === 'images'
       ? input.preferTagIds?.find(
           (id) => !blockedTags.some((b) => b.id === id) && !viewerExcludedTagIds.includes(id)
         )
@@ -371,5 +399,10 @@ export async function searchSemanticImages({
       level,
       async () => first ?? { ids: [] }
     );
-  return audit.done({ ...page, correctedQuery }, level);
+  return audit.done(
+    { ...page, correctedQuery },
+    level,
+    // A narrowed steered search stays `narrowed`.
+    isSteered(query) && !wordVerdicts.some(Boolean) ? 'steered' : undefined
+  );
 }

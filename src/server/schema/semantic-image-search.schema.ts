@@ -5,6 +5,7 @@ import { MediaType } from '~/shared/utils/prisma/enums';
 
 export const SEMANTIC_QUERY_MAX_LENGTH = 500;
 export const SEMANTIC_SEARCH_PAGE_SIZE = 50;
+export const SEMANTIC_STEER_MAX_LENGTH = 200;
 export const MAX_SEARCH_MODEL_VERSIONS = 20;
 
 /**
@@ -24,6 +25,9 @@ export const semanticImageSearchSchema = baseQuerySchema
     excludeOwn: z.boolean().optional(),
     // "More like this" only: the closest matches carrying this tag first (behind `moreLikeThisSteer`).
     preferTagIds: z.number().int().positive().array().max(1).optional(),
+    // "More like this" only: typed text the results move toward / away from (behind `moreLikeThisText`).
+    steerText: z.string().trim().min(1).max(SEMANTIC_STEER_MAX_LENGTH).optional(),
+    steerNotText: z.string().trim().min(1).max(SEMANTIC_STEER_MAX_LENGTH).optional(),
     // Room for whatever the images feed can select: its filters carry into the search unchanged.
     tagIds: z.number().int().array().max(100).optional(),
     // By name, as the image search URLs and pickers carry them; resolved to ids on the server.
@@ -49,7 +53,10 @@ export const semanticImageSearchSchema = baseQuerySchema
     // stays in similarity order). Absent or relevance: similarity order.
     sort: z.enum(['relevance', 'newest']).optional(),
   })
-  .refine((x) => !!x.query || !!x.imageId, { message: 'Enter a query' });
+  .refine((x) => !!x.query || !!x.imageId, { message: 'Enter a query' })
+  .refine((x) => !(x.steerText || x.steerNotText) || (!!x.imageId && !x.query), {
+    message: 'Steering text applies to More like this only',
+  });
 
 /** A moderator case's public reference (apps/moderator `PUBLIC_REF_PATTERN`). */
 const CASE_REF_PATTERN = /^TD-\d{2}-[0-9A-HJKMNP-TV-Z]{6}$/;
