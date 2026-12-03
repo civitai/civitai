@@ -1860,9 +1860,15 @@ export async function withEntryCounts<T extends { id: number }>(rows: T[]) {
   }));
 }
 
-export type CrucibleDetailEntry = Omit<CrucibleEntryRow, 'score' | 'position'> & {
+export type CrucibleDetailEntry = Omit<
+  CrucibleEntryRow,
+  'score' | 'position' | 'userId' | 'user'
+> & {
   score: number | null;
   position: number | null;
+  /** Null on another viewer's entry while judging is blind, unless `seesEntrants`. */
+  userId: number | null;
+  user: CrucibleEntryRow['user'] | null;
 };
 
 export type CrucibleDetail = CrucibleDetailRow & {
@@ -2124,11 +2130,14 @@ export const getCrucibleEntries = async ({
   browsingLevel,
   isGreen = false,
   isModerator = false,
+  seesEntrants = false,
   blockedCreatorIds,
 }: GetCrucibleEntriesSchema & {
   userId?: number;
   isGreen?: boolean;
   isModerator?: boolean;
+  /** Who entered stays visible while judging is blind. */
+  seesEntrants?: boolean;
   blockedCreatorIds?: number[];
 }) => {
   const crucible = await dbRead.crucible.findUnique({
@@ -2175,11 +2184,11 @@ export const getCrucibleEntries = async ({
 
   // The row fetched past the page opens the next one, so both page queries compare with `>=`.
   const nextCursor = rows.length > limit ? rows.pop()?.id : undefined;
-  const items: CrucibleDetailEntry[] = rankingsFinal
-    ? rows
-    : rows.map((entry) =>
-        entry.userId === userId ? entry : { ...entry, score: null, position: null }
-      );
+  const items: CrucibleDetailEntry[] = rows.map((entry) => {
+    if (rankingsFinal || entry.userId === userId) return entry;
+    const blind = { ...entry, score: null, position: null };
+    return seesEntrants ? blind : { ...blind, userId: null, user: null };
+  });
 
   // A podium winner can place far below the first page, so it comes with that page.
   const podium =

@@ -1395,10 +1395,9 @@ describe("bounty entry images and the owner's view, against the real image query
       expect(image?.metadata).toEqual({ size: 10 });
       expect(JSON.stringify(await images(session))).not.toMatch(/csam/i);
     });
-    it('gives a moderator the hold and the rule that matched', async () => {
-      const image = await held(moderatorSession);
-      expect(image?.needsReview).toBe('csam');
-      expect(image?.metadata).toMatchObject({ ruleId: 12, ruleReason: 'CSAM hash match' });
+    it('never lists a csam-held image to a moderator on a session', async () => {
+      expect(await held(moderatorSession)).toBeUndefined();
+      expect(await imageIds(moderatorSession)).toEqual([CLEAN, UNSCANNED, IN_REVIEW]);
     });
     it('lists a moderator on a MediaRead-scoped key only what another signed-in user sees', async () => {
       const scopedModerator = {

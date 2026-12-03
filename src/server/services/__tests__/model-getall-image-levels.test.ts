@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { getModelsWithImagesAndModelVersions } from '~/server/services/model.service';
-import { getImagesForModelVersionCache } from '~/server/services/image.service';
+import {
+  getImagesForModelVersion,
+  getImagesForModelVersionCache,
+} from '~/server/services/image.service';
 import { getCoverImages } from '~/server/services/model-cover.service';
 import { enforceBlockedBrowsingTagsForModels } from '~/server/services/blocked-browsing-tags.service';
 import type { SessionUser } from '~/types/session';
@@ -227,6 +230,49 @@ describe('getModelsWithImagesAndModelVersions card images', () => {
       expect(await cardImages(31, { user: { id: OWNER }, heldViewer: true })).toEqual([
         99, 1, 4, 8, 16,
       ]);
+    });
+  });
+
+  // `pending` reads the showcase uncached, with the viewer's hold view: the owner's own held images
+  // and a moderator's every-but-csam view need a session or full key (`heldViewer`).
+  describe('a pending read', () => {
+    const holdView = async (user: Partial<SessionUser>, heldViewer?: boolean) => {
+      vi.mocked(getImagesForModelVersion).mockResolvedValue([]);
+      await getModelsWithImagesAndModelVersions({
+        input: {
+          browsingLevel: 31,
+          limit: 10,
+          sort: 'Newest',
+          period: 'AllTime',
+          pending: true,
+        } as never,
+        user: user as SessionUser,
+        heldViewer,
+        metricPrivacyEnabled: false,
+      });
+      const [args] = vi.mocked(getImagesForModelVersion).mock.calls.at(-1)!;
+      return { ownerSeesHeld: args.ownerSeesHeld, asModerator: args.asModerator };
+    };
+
+    it("gives a moderator on a session or full key the moderator's hold view", async () => {
+      expect(await holdView({ id: 99, isModerator: true }, true)).toEqual({
+        ownerSeesHeld: true,
+        asModerator: true,
+      });
+    });
+
+    it('gives a moderator on a limited credential neither', async () => {
+      expect(await holdView({ id: 99, isModerator: true })).toEqual({
+        ownerSeesHeld: false,
+        asModerator: false,
+      });
+    });
+
+    it("gives a non-moderator on a session the owner's view only", async () => {
+      expect(await holdView({ id: OWNER }, true)).toEqual({
+        ownerSeesHeld: true,
+        asModerator: false,
+      });
     });
   });
 });
