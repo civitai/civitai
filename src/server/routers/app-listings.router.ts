@@ -176,12 +176,11 @@ const enforceAppBlocksFlag = middleware(async ({ ctx, next }) => {
  * trap `startDevTunnel` faced). Annotating with `AppBlocksSubmit` (bit 25 — a bit the
  * CLI token already carries) makes them reachable by that token.
  *
- * 🔴 No regression to the Full-personal-key path: `enforceTokenScope` EARLY-RETURNS the
- * scope check for `ctx.tokenScope === TokenScope.Full`, so a Full personal API key (and
- * cookie session) STILL passes regardless of this meta — `Flags.hasFlag(Full,
- * AppBlocksSubmit)` (which is false, since `Full` deliberately excludes bit 25) is never
- * evaluated for a Full credential. So this meta only ADMITS the scoped CLI token; it
- * never gates a credential that works today.
+ * 🔴 No regression to the Full-personal-key path: `enforceTokenScope` skips the scope
+ * check for a cookie session or a Full personal API key (`isSessionOrFullUserKey`), so
+ * both STILL pass regardless of this meta — `hasScope(Full, AppBlocksSubmit)` (false,
+ * since `Full` deliberately excludes bit 25) is never evaluated for them. A Full OAuth
+ * token is not exempt: it needs bit 25 here, as the author gate requires anyway.
  *
  * ADDITIVE, never loosening: each proc keeps its `appDeveloperProcedure` /
  * `protectedProcedure + enforceAppBlocksAuthorFlag` author-cohort gate and the
