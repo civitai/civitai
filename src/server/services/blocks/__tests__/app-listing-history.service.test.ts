@@ -161,6 +161,15 @@ describe("a pending version's build check: the excerpt is the app team's only", 
     expect(out[0].reviewBuild?.excerpt).toContain(MARKER);
   });
 
+  it('a moderator who IS the owner still gets it (the team rule, not the moderator flag, decides)', async () => {
+    const out = await listListingHistory({
+      appListingId: 'apl_main',
+      userId: OWNER,
+      isModerator: true,
+    });
+    expect(out[0].reviewBuild?.excerpt).toContain(MARKER);
+  });
+
   it('a moderator with no seat gets the state and step, and the excerpt nowhere', async () => {
     const out = await listListingHistory({
       appListingId: 'apl_main',

@@ -116,7 +116,9 @@ export type ListingHistoryEntry = {
   /**
    * A PENDING `version` entry's build check (the build gate), as its author is told it
    * (`reviewBuildAuthorView`): checking, passed, or the app's own build failure with the
-   * redacted excerpt. `null` on every other entry. Same audience as `deployDetail` above.
+   * redacted excerpt. `null` on every other entry. The excerpt goes only to the app's own team
+   * (owner or accepted seat); any other reader (a moderator) gets the state and step with
+   * `excerpt: null`.
    */
   reviewBuild: ReviewBuildAuthorView | null;
   /**
