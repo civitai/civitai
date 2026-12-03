@@ -103,7 +103,8 @@ export function CivitaiSessionProvider({
         // session.user (lagging behind until the JWT cookie is refreshed).
         showNsfw: settingsShowNsfw ?? user.showNsfw,
         browsingLevel: isRestricted ? sfwBrowsingLevelsFlag : user.browsingLevel,
-        disableHidden: settingsDisableHidden ?? disableHidden ?? true,
+        // Until the viewer turns "Apply my filters" off, the tags they hid are hidden.
+        disableHidden: settingsDisableHidden ?? disableHidden ?? false,
         allowAds: settingsAllowAds ?? !isMember ? true : false,
         autoplayGifs: settingsAutoplayGifs ?? user.autoplayGifs ?? true,
         blurNsfw: settingsBlurNsfw ?? user.blurNsfw,
