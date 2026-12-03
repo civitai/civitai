@@ -18,6 +18,7 @@ const RENT_CASCADE = 2; // the same model, version on Stable Cascade (non-commer
 const IMAGE_SDXL = 3; // model allows Image only
 const SELL_FLUX_DEV = 4; // model allows Sell, version on Flux.1 D
 
+const PERSONAL_LISTED = 6; // a supported-models partner for personal use
 const PARTNER = 7; // a supported-models partner
 const ON_DEMAND = 8; // an on-demand partner
 const PERSONAL = 9; // an on-demand partner for personal use
@@ -64,6 +65,7 @@ beforeAll(async () => {
       (${IMAGE_SDXL}, 30, 'SDXL 1.0'),
       (${SELL_FLUX_DEV}, 40, 'Flux.1 D');
     INSERT INTO "Partner" (id, "onDemand", "onDemandStrategy", "onDemandTypes", "onDemandBaseModels", personal) VALUES
+      (${PERSONAL_LISTED}, false, NULL, '{}', '{}', true),
       (${PARTNER}, false, NULL, '{}', '{}', false),
       (${ON_DEMAND}, true, 'https://run.example.test/{modelVersionId}', '{LORA}', '{SDXL 1.0,Stable Cascade,Flux.1 D}', false),
       (${PERSONAL}, true, 'https://run.example.test/{modelVersionId}', '{LORA}', '{SDXL 1.0,Stable Cascade,Flux.1 D}', true);
@@ -110,6 +112,19 @@ describe('syncOnDemandRunStrategies', () => {
       (${RENT_CASCADE}, ${ON_DEMAND}, 'old'), (${RENT_SDXL}, ${ON_DEMAND}, 'old')`);
     // Nothing changed since: only the removal runs.
     await syncOnDemandRunStrategies(db.prisma, new Date(Date.now() + 60_000));
+    expect(await runVersionIds(ON_DEMAND)).toEqual([RENT_SDXL]);
+  });
+
+  it('removes a row on a non-commercial base for a partner that is not on-demand, and keeps the rest', async () => {
+    // Rows written before the upsert skipped non-commercial bases.
+    await db.pg.exec(`INSERT INTO "RunStrategy" ("modelVersionId", "partnerId", url) VALUES
+      (${RENT_CASCADE}, ${PARTNER}, 'old'), (${RENT_SDXL}, ${PARTNER}, 'old'),
+      (${RENT_CASCADE}, ${PERSONAL_LISTED}, 'old'), (${RENT_CASCADE}, ${PERSONAL}, 'old'),
+      (${RENT_SDXL}, ${ON_DEMAND}, 'old')`);
+    await syncOnDemandRunStrategies(db.prisma, new Date(Date.now() + 60_000));
+    expect(await runVersionIds(PARTNER)).toEqual([RENT_SDXL]);
+    expect(await runVersionIds(PERSONAL_LISTED)).toEqual([RENT_CASCADE]);
+    expect(await runVersionIds(PERSONAL)).toEqual([RENT_CASCADE]);
     expect(await runVersionIds(ON_DEMAND)).toEqual([RENT_SDXL]);
   });
 });
