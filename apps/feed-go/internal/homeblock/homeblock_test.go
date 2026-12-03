@@ -209,7 +209,7 @@ func TestServeHandsBack(t *testing.T) {
 	}{
 		{"no row", nil, map[string][]byte{key: feedEntry}, nil, nil, "home-block-row-miss"},
 		{"the replica fails", []row{feedRow}, map[string][]byte{key: feedEntry}, nil, errors.New("replica down"), "home-block-row-failed"},
-		{"a clone (sourceId)", []row{{id: 7, metadata: `{}`, typ: "Feed", userID: 1001, sourceID: 3}}, map[string][]byte{key: feedEntry}, nil, nil, "home-block-source"},
+		{"a clone (sourceId) with no system-metadata entry", []row{{id: 7, metadata: `{}`, typ: "Feed", userID: 1001, sourceID: 3}}, map[string][]byte{key: feedEntry}, nil, nil, "home-block-source-miss"},
 		{"null metadata", []row{withMeta(`null`)}, map[string][]byte{key: feedEntry}, nil, nil, "home-block-metadata"},
 		{"array metadata", []row{withMeta(`[]`)}, map[string][]byte{key: feedEntry}, nil, nil, "home-block-metadata"},
 		{"a feature flag", []row{withMeta(`{"featureFlag": "someFlag"}`)}, map[string][]byte{key: feedEntry}, nil, nil, "home-block-gated"},

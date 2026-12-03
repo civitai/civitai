@@ -42,6 +42,8 @@ type Deps struct {
 	Cache Getter
 	// Prefix is prepended to every key (config.CacheKeyPrefix: CACHE_KEY_NAMESPACE outside production).
 	Prefix string
+	// Now is the clock the system-metadata entry's freshness is read against (nil: clock.Now).
+	Now func() time.Time
 }
 
 // Request is one parsed call.

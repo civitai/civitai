@@ -329,6 +329,41 @@ const cases = [
   },
 ];
 
+// The instant every fixture runs at (`now`): the system-metadata entry's freshness is read against it.
+const NOW = '2026-12-03T12:00:00.000Z';
+// REDIS_KEYS.CACHES.HOME_BLOCKS_SYSTEM, and getSystemBlockMetadata's fetchThroughCache ttl (CacheTTL.sm).
+const SYSTEM_KEY = 'packed:caches:home-blocks-system';
+const SYSTEM_TTL = 60 * 3;
+
+// getSystemBlockMetadata's map: every system block's id -> its metadata as Prisma hands it (JSON.parse of
+// the jsonb text), as fetchThroughCache stores it: `{ data, cachedAt }`, filled a minute before NOW.
+const systemMap = Object.fromEntries([
+  ...cases.map((c) => [c.row.id, JSON.parse(jsonbText(c.row.metadata))]),
+  [106, JSON.parse(jsonbText({ title: 'Members only', featureFlag: 'someFlag', feed: { entity: 'images' } }))],
+]);
+const systemEntry = { data: systemMap, cachedAt: Date.parse(NOW) - 60_000 };
+
+// Clones (sourceId set) of the system blocks above: each has its own row (its own id, owner and an
+// emptied metadata column) and resolves its metadata, and its cache entry, from its source.
+const clones = [
+  {
+    name: 'clone-feed-green',
+    description:
+      "A user's clone of the system Feed block (feed-green): its metadata is the source's, read from the system-metadata cache; its entry is the source's (keyed by sourceId); the answer carries the clone's id, userId and sourceId.",
+    host: 'green.example.test',
+    source: 'feed-green',
+    row: { id: 201, metadata: {}, type: 'Feed', userId: 1001, sourceId: 101 },
+  },
+  {
+    name: 'clone-collection-www',
+    description:
+      "A user's clone of the system Collection block (collection-system-www): resolved from the system map, so getCollectionBlockAudience runs with blockUserId -1 (fromSystem) and the audience is shared; the entry is keyed by the resolved collection id.",
+    host: 'www.green.example.test',
+    source: 'collection-system-www',
+    row: { id: 205, metadata: {}, type: 'Collection', userId: 1002, sourceId: 105 },
+  },
+];
+
 /** The answer Node writes for the request, through resolveResponse. */
 async function nodeAnswer(host, input, entries, rows) {
   const t = initTRPC.context().create({
@@ -363,11 +398,20 @@ async function nodeAnswer(host, input, entries, rows) {
         .use(boardDomain)
         .use(edgeCacheIt)
         .query(({ input }) => {
-          // getHomeBlockById: the row (Kysely, metadata through JSON.parse), no source, ungated.
+          // getHomeBlockById: the row (Kysely, metadata through JSON.parse), ungated.
           const text = rows[input.id];
           const homeBlock = { ...text, metadata: JSON.parse(text.metadata) };
           const row = { ...homeBlock, metadata: homeBlock.metadata };
-          const metadata = row.metadata || {};
+          // resolveHomeBlockSource: a clone's metadata is its source's, from getSystemBlockMetadata
+          // (fetchThroughCache's hit: an entry no older than its ttl is returned as it is).
+          let metadata = row.metadata || {};
+          if (row.sourceId) {
+            const sys = unpack(Buffer.from(entries[SYSTEM_KEY], 'base64'));
+            if (Date.parse(NOW) - SYSTEM_TTL * 1000 > sys.cachedAt) throw new Error('system entry expired');
+            const source = sys.data[row.sourceId];
+            if (!source) throw new Error(`no system metadata for ${row.sourceId}`);
+            metadata = source;
+          }
           // getHomeBlockCached's hit.
           const key = cacheKey(row.type, identifier(row, metadata), input.domain);
           const packed = entries[key];
@@ -417,6 +461,33 @@ for (const c of cases) {
     request: { host: c.host, input },
     db: { homeBlock: rowText },
     redis: { key, packed, value: mark(value) },
+    expect: answer,
+  };
+  writeFileSync(join(OUT, `${c.name}.json`), JSON.stringify(fixture, null, 2) + '\n');
+  console.log('wrote', c.name, key);
+}
+
+const systemPacked = Buffer.from(pack(systemEntry)).toString('base64');
+for (const c of clones) {
+  const src = cases.find((x) => x.name === c.source);
+  const rowText = { ...c.row, metadata: jsonbText(c.row.metadata) };
+  const metadata = systemMap[c.row.sourceId];
+  const domain = getRequestBoardDomainColor({ headers: { host: c.host } });
+  const key = cacheKey(c.row.type, identifier(c.row, metadata), domain);
+  // The shared entry the source's own request filled (one entry serves every clone).
+  const value = src.cached(src.row);
+  const packed = Buffer.from(pack(value)).toString('base64');
+  const input = JSON.stringify({ json: { id: c.row.id } });
+  const answer = await nodeAnswer(c.host, input, { [key]: packed, [SYSTEM_KEY]: systemPacked }, { [c.row.id]: rowText });
+  if (answer.status !== 200) throw new Error(`${c.name}: Node answered ${answer.status}: ${answer.body}`);
+  const fixture = {
+    name: c.name,
+    description: c.description,
+    now: NOW,
+    request: { host: c.host, input },
+    db: { homeBlock: rowText },
+    redis: { key, packed, value: mark(value) },
+    systemRedis: { key: SYSTEM_KEY, packed: systemPacked, value: mark(systemEntry) },
     expect: answer,
   };
   writeFileSync(join(OUT, `${c.name}.json`), JSON.stringify(fixture, null, 2) + '\n');

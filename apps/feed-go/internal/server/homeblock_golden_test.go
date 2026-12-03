@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -29,7 +30,10 @@ import (
 const homeBlockGoldenDir = "../../testdata/golden/home-block"
 
 type homeBlockFixture struct {
-	Name    string `json:"name"`
+	Name string `json:"name"`
+	// Now is the instant the request runs at ("" = any): a clone's system-metadata entry is read
+	// against it.
+	Now     string `json:"now"`
 	Request struct {
 		Host  string `json:"host"`
 		Input string `json:"input"`
@@ -47,6 +51,11 @@ type homeBlockFixture struct {
 		Key    string `json:"key"`
 		Packed string `json:"packed"`
 	} `json:"redis"`
+	// SystemRedis is getSystemBlockMetadata's entry, on a clone's fixture only.
+	SystemRedis *struct {
+		Key    string `json:"key"`
+		Packed string `json:"packed"`
+	} `json:"systemRedis"`
 	Expect struct {
 		Status  int               `json:"status"`
 		Headers map[string]string `json:"headers"`
@@ -106,9 +115,16 @@ func loadHomeBlockFixtures(t *testing.T) []homeBlockFixture {
 		}
 		out = append(out, fx)
 	}
-	// Positive control: the glob found the fixtures (an empty directory would compare nothing).
-	if len(out) < 5 {
-		t.Fatalf("%d home-block fixtures, want at least 5", len(out))
+	// Positive control: the glob found the fixtures (an empty directory would compare nothing), clones
+	// among them.
+	clones := 0
+	for _, fx := range out {
+		if fx.SystemRedis != nil && fx.DB.HomeBlock.SourceID != nil {
+			clones++
+		}
+	}
+	if len(out) < 7 || clones < 2 {
+		t.Fatalf("%d home-block fixtures, %d clones; want at least 7 and 2", len(out), clones)
 	}
 	return out
 }
@@ -138,6 +154,21 @@ func homeBlockServer(t *testing.T, reg *prometheus.Registry, fx homeBlockFixture
 	}
 	rdb := testkit.NewRedis()
 	rdb.SetString(fx.Redis.Key, packed)
+	if fx.SystemRedis != nil {
+		sys, err := base64.StdEncoding.DecodeString(fx.SystemRedis.Packed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rdb.SetString(fx.SystemRedis.Key, sys)
+	}
+	now := time.Now
+	if fx.Now != "" {
+		at, err := time.Parse(time.RFC3339Nano, fx.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now = func() time.Time { return at }
+	}
 	hosts, primaries := homeBlockHosts(t)
 	up := &proxyRecorder{}
 	s := &Server{
@@ -149,7 +180,7 @@ func homeBlockServer(t *testing.T, reg *prometheus.Registry, fx homeBlockFixture
 		Hosts:          hosts,
 		HostPrimaries:  primaries,
 		ServeHomeBlock: true,
-		HomeBlock:      &homeblock.Deps{Replica: db, Cache: rdb},
+		HomeBlock:      &homeblock.Deps{Replica: db, Cache: rdb, Now: now},
 	}
 	return s, rdb, up
 }
