@@ -2131,7 +2131,7 @@ export const getModelsWithImagesAndModelVersions = async ({
         modelVersionIds,
         imagesPerVersion: 20,
         pending: input.pending,
-        // heldViewer is a session or full-access key: `actsAsModerator` for a moderator.
+        // Mirrors `actsAsModerator(ctx)`: heldViewer is `isSessionOrFullUserKey(ctx)`.
         ownerSeesHeld: !!heldViewer,
         asModerator: !!heldViewer && !!user?.isModerator,
         browsingLevel: input.browsingLevel,

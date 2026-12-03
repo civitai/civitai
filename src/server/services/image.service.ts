@@ -5777,7 +5777,6 @@ export const getImagesByEntity = async ({
     seesReportListed,
     ownerSeesReportListed: ownerSeesHeld,
   });
-  // A moderator keeps a minor hold, never a csam one.
   AND.push(
     notHeldForReviewSql(ownerSeesHeld ? userId : undefined, { minorHoldVisible: asModerator })
   );

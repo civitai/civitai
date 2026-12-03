@@ -2918,10 +2918,9 @@ const countsTowardVersionLevel = (nsfwLevel: number) => nsfwLevel !== NsfwLevel.
 
 /**
  * The post's images this editor may not move (`ids`, `indexes`): those it did not list, and those
- * `getPostEditImages` does not serve it (held for review, unless a 'minor' hold for a moderator or
- * the image's own uploader with the owner's view; or outside the request's levels and not the editor's own unrated
- * upload) even if it lists them. They keep their
- * index. `movable` holds the others the editor listed, with their current index and whether the
+ * `getPostEditImages` does not serve it (held for review, unless `notHeldForReviewWhere` clears it
+ * for this editor; or outside the request's levels and not the editor's own unrated upload) even if
+ * it lists them. They keep their index. `movable` holds the others the editor listed, with their current index and whether the
  * version level counts them.
  */
 async function editorHiddenImages(

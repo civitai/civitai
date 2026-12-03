@@ -139,7 +139,6 @@ describe('getImagesForModelVersion with no browsing level', () => {
   });
 });
 
-// A `pending` read of a version's showcase, by viewer: the review-hold rule.
 describe('getImagesForModelVersion pending: images held for review', () => {
   const HELD_CSAM = 1;
   const HELD_MINOR = 2;
