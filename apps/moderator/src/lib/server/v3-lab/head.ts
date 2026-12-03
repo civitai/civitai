@@ -1,0 +1,50 @@
+import { parseRatingHead, ratingHeadSha, type RatingHead } from '@civitai/shared/rating-head';
+import { env } from '$env/dynamic/private';
+import { getClickhouse } from '../clickhouse';
+
+export const V3_TABLE = 'v3ShadowPredictions';
+
+export type LabHead = { head: RatingHead; sha: string };
+
+let cached: { raw: string; head: LabHead } | undefined;
+
+/**
+ * The rating head from the moderator app's own copy of `CURATION_HEAD_JSON`, or null when unset.
+ * A value that is set but malformed throws, so a bad deploy is loud rather than "not configured".
+ */
+export function loadLabHead(): LabHead | null {
+  const raw = env.CURATION_HEAD_JSON;
+  if (!raw) return null;
+  if (cached?.raw !== raw) {
+    const head = parseRatingHead(JSON.parse(raw));
+    cached = { raw, head: { head, sha: ratingHeadSha(head) } };
+  }
+  return cached.head;
+}
+
+export type ProducerSha =
+  | { kind: 'one'; sha: string }
+  /** No image producer has written in the window. */
+  | { kind: 'none' }
+  /** Two image producers write with different heads: "the V3 in shadow" is not one head. */
+  | { kind: 'split' };
+
+/**
+ * The head sha in every image producer's newest sourceRef (`<head>@<sha>`). Each surface writes its
+ * own `v3.<surface>.<head>` question; a producer that has not written for 2 days counts as retired,
+ * so a head left behind by one does not block the Lab for the table's whole TTL.
+ */
+export async function producerHeadSha(): Promise<ProducerSha> {
+  const result = await getClickhouse().query({
+    query: `SELECT question, argMax(sourceRef, createdAt) AS latestRef FROM ${V3_TABLE}
+      WHERE subjectType = 'image' AND startsWith(question, 'v3.')
+        AND createdAt > now() - INTERVAL 2 DAY
+      GROUP BY question`,
+    format: 'JSONEachRow',
+  });
+  const rows = await result.json<{ question: string; latestRef: string }>();
+  const shas = new Set(rows.map((r) => r.latestRef.split('@').at(-1) ?? ''));
+  if (!shas.size) return { kind: 'none' };
+  const [sha] = shas;
+  return shas.size === 1 && sha ? { kind: 'one', sha } : { kind: 'split' };
+}

@@ -76,6 +76,7 @@
     "./report-reward": "./src/report-reward.ts",
     "./new-order-levels": "./src/new-order-levels.ts",
     "./new-order": "./src/new-order.ts",
+    "./nsfw-axes": "./src/nsfw-axes.ts",
     "./knights-shop": "./src/knights-shop.ts",
     "./sensitive-block-scopes": "./src/sensitive-block-scopes.ts",
     "./platform-update-path": "./src/platform-update-path.ts",

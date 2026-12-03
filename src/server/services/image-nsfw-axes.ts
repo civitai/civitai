@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import * as z from 'zod';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { logToAxiom } from '~/server/logging/client';
+import { MODERATOR_BIT, NSFW_AXES_GROUPS, packNsfwAxes } from '@civitai/shared/nsfw-axes';
 
 /** An image's rating axes from one rater checkpoint. Levels are 0-4. */
 export type RatingAxes = {
@@ -47,44 +48,14 @@ export function combineFrameAxes(frames: (RatingAxes | undefined)[]): RatingAxes
   };
 }
 
-// `Image.nsfwAxes`: one integer, one-hot per group, so a group with a value has exactly one bit set
-// and an empty group has none. NULL: not rated by an axis-capable rater.
-const GROUPS = {
-  sexual: { offset: 0, size: 5 },
-  violence: { offset: 5, size: 5 },
-  language: { offset: 10, size: 3 },
-  sexualHighWater: { offset: 13, size: 5 },
-} as const;
-type Group = keyof typeof GROUPS;
-/** Bit 18: set by a moderator. Covers the whole value: a scan changes no group of it. */
-export const MODERATOR_BIT = 1 << 18;
+export {
+  MODERATOR_BIT,
+  packNsfwAxes,
+  unpackNsfwAxes,
+  type NsfwAxes,
+} from '@civitai/shared/nsfw-axes';
 
-export type NsfwAxes = Record<Group, number | null> & { moderator: boolean };
-
-export function packNsfwAxes(axes: NsfwAxes): number {
-  let value = axes.moderator ? MODERATOR_BIT : 0;
-  for (const [group, { offset, size }] of Object.entries(GROUPS)) {
-    const level = axes[group as Group];
-    if (level === null) continue;
-    if (!Number.isInteger(level) || level < 0 || level >= size)
-      throw new Error(`${group} level out of range: ${level}`);
-    value |= 1 << (offset + level);
-  }
-  return value;
-}
-
-export function unpackNsfwAxes(value: number | null): NsfwAxes | null {
-  if (value === null) return null;
-  const axes = { moderator: (value & MODERATOR_BIT) !== 0 } as NsfwAxes;
-  for (const [group, { offset, size }] of Object.entries(GROUPS)) {
-    const bits = (value >> offset) & ((1 << size) - 1);
-    if (bits & (bits - 1)) throw new Error(`${group} has more than one bit set: ${value}`);
-    axes[group as Group] = bits ? Math.log2(bits) : null;
-  }
-  return axes;
-}
-
-const { offset: HW, size: HW_SIZE } = GROUPS.sexualHighWater;
+const { offset: HW, size: HW_SIZE } = NSFW_AXES_GROUPS.sexualHighWater;
 // The stored high-water level, or NULL when unset. Built from constants only.
 const storedHighWater = Prisma.raw(
   `CASE ${Array.from({ length: HW_SIZE }, (_, i) => HW_SIZE - 1 - i)
