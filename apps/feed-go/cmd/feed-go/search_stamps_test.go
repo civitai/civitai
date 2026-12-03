@@ -5,11 +5,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/config"
 	"github.com/civitai/civitai/apps/feed-go/internal/sitesearch"
+	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
 )
 
 // The churn check's index reads carry FEED_GO_SEARCH_METADATA_API_KEY when it is set, and the search
@@ -49,7 +53,7 @@ func TestSearchIndexStamper(t *testing.T) {
 				t.Fatal(err)
 			}
 			sc := config.SiteSearch{Host: srv.URL, APIKey: "k-query-3", ParityFacetCounts: tc.facet, MetadataAPIKey: tc.metaKey}
-			st, err := searchIndexStamper(sc, query)
+			st, err := searchIndexStamper(sc, query, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -73,7 +77,7 @@ func TestSearchIndexStamper(t *testing.T) {
 	}
 
 	// No backend configured: no reader, whatever the key.
-	if st, err := searchIndexStamper(config.SiteSearch{ParityFacetCounts: true, MetadataAPIKey: "k-meta-7"}, nil); err != nil || st != nil {
+	if st, err := searchIndexStamper(config.SiteSearch{ParityFacetCounts: true, MetadataAPIKey: "k-meta-7"}, nil, nil); err != nil || st != nil {
 		t.Fatalf("no backend: reader %v, err %v; want none", st, err)
 	}
 }
@@ -93,5 +97,90 @@ func TestLoadSiteSearchMetadataKey(t *testing.T) {
 		if c.MetadataAPIKey != tc.want || c.APIKey != "k-query-3" {
 			t.Errorf("env %q: metadata key %q, search key %q; want %q, %q", tc.env, c.MetadataAPIKey, c.APIKey, tc.want, "k-query-3")
 		}
+	}
+}
+
+// Each search client main builds takes its next key from the environment: SEARCH_API_KEY_NEXT for the
+// models text search, SEARCH_TOKEN_API_KEY_NEXT for the site search, FEED_GO_SEARCH_METADATA_API_KEY_NEXT
+// for the churn check's index reads. A backend that knows only the next keys answers each after one
+// resend.
+func TestSearchClientsTakeNextKeysFromEnv(t *testing.T) {
+	var mu sync.Mutex
+	var keys []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		mu.Lock()
+		keys = append(keys, key)
+		mu.Unlock()
+		switch {
+		case !strings.HasSuffix(key, "-new"):
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"message":"The provided API key is invalid.","code":"invalid_api_key"}`)
+		case r.Method == http.MethodGet:
+			_, _ = io.WriteString(w, `{"uid":"tools_v2","updatedAt":"2026-11-30T02:00:00.1Z"}`)
+		case strings.HasPrefix(r.URL.Path, "/indexes/"):
+			_, _ = io.WriteString(w, `{"hits":[{"id":7}]}`)
+		default:
+			_, _ = io.WriteString(w, `{"results":[]}`)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("SEARCH_HOST", srv.URL)
+	t.Setenv("SEARCH_API_KEY", "m-old")
+	t.Setenv("SEARCH_API_KEY_NEXT", "m-new")
+	t.Setenv("NEXT_PUBLIC_SEARCH_HOST", srv.URL)
+	t.Setenv("SEARCH_TOKEN_API_KEY", "s-old")
+	t.Setenv("SEARCH_TOKEN_API_KEY_NEXT", "s-new")
+	t.Setenv("FEED_GO_SEARCH_METADATA_API_KEY", "x-old")
+	t.Setenv("FEED_GO_SEARCH_METADATA_API_KEY_NEXT", "x-new")
+	t.Setenv("FEED_GO_SEARCH_PARITY_FACET_COUNTS", "true")
+	ctx := context.Background()
+
+	mcl, err := newModelSearchClient(config.LoadV1Models(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := mcl.SearchModelIDs(ctx, v1models.SearchRequest{Index: v1models.ModelsSearchIndex, Query: "x", Limit: 3}); err != nil || !slices.Equal(ids, []int{7}) {
+		t.Fatalf("model search: %v, %v", ids, err)
+	}
+	sc := config.LoadSiteSearch()
+	cl, err := newSiteSearchClient(sc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := cl.Post(ctx, "/multi-search", []byte(`{"queries":[]}`)); err != nil || res.Status != http.StatusOK {
+		t.Fatalf("site search: %v, %v", res, err)
+	}
+	st, err := searchIndexStamper(sc, cl, nil)
+	if err != nil || st == nil {
+		t.Fatalf("stamper %v, %v", st, err)
+	}
+	if _, err := st.IndexUpdatedAt(ctx, "tools_v2"); err != nil {
+		t.Fatalf("index read: %v", err)
+	}
+	if want := []string{"m-old", "m-new", "s-old", "s-new", "x-old", "x-new"}; !slices.Equal(keys, want) {
+		t.Fatalf("keys sent %v, want %v", keys, want)
+	}
+}
+
+// The site search's next key follows its key: SEARCH_TOKEN_API_KEY_NEXT with SEARCH_TOKEN_API_KEY set
+// (even empty), else SEARCH_API_KEY_NEXT; FEED_GO_SEARCH_METADATA_API_KEY_NEXT is read trimmed.
+func TestLoadSiteSearchNextKeys(t *testing.T) {
+	t.Setenv("SEARCH_API_KEY_NEXT", "api-next")
+	t.Setenv("SEARCH_TOKEN_API_KEY_NEXT", "token-next")
+	t.Setenv("FEED_GO_SEARCH_METADATA_API_KEY_NEXT", " meta-next\n")
+	t.Setenv("SEARCH_TOKEN_API_KEY", "token")
+	if c := config.LoadSiteSearch(); c.APIKeyNext != "token-next" || c.MetadataAPIKeyNext != "meta-next" {
+		t.Fatalf("with a token key: next %q, metadata next %q", c.APIKeyNext, c.MetadataAPIKeyNext)
+	}
+	t.Setenv("SEARCH_TOKEN_API_KEY", "")
+	if c := config.LoadSiteSearch(); c.APIKeyNext != "token-next" {
+		t.Fatalf("with an empty token key: next %q, want the token key's", c.APIKeyNext)
+	}
+	if err := os.Unsetenv("SEARCH_TOKEN_API_KEY"); err != nil {
+		t.Fatal(err)
+	}
+	if c := config.LoadSiteSearch(); c.APIKeyNext != "api-next" {
+		t.Fatalf("with no token key: next %q, want SEARCH_API_KEY_NEXT", c.APIKeyNext)
 	}
 }

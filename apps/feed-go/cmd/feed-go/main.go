@@ -37,7 +37,6 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
 	"github.com/civitai/civitai/apps/feed-go/internal/server"
-	"github.com/civitai/civitai/apps/feed-go/internal/sitesearch"
 	"github.com/civitai/civitai/apps/feed-go/internal/sysredis"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
@@ -903,7 +902,7 @@ func run(log *slog.Logger) error {
 	// shadow whenever it is configured, served only with FEED_GO_V1_MODELS_SERVE_QUERY.
 	var search v1models.ModelSearcher
 	if mc.SearchHost != "" {
-		mcl, err := v1models.NewMeiliClient(mc.SearchHost, mc.SearchAPIKey, mc.SearchTimeout)
+		mcl, err := newModelSearchClient(mc, log)
 		if err != nil {
 			return err
 		}
@@ -1045,9 +1044,7 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	if sc.Host != "" {
-		cl, err := sitesearch.NewClient(sc.Host, sc.APIKey, sitesearch.ClientOptions{
-			FastDecode: sc.FastDecode, AcceptBrotli: sc.AcceptBrotli, HTTP1: sc.HTTP1,
-		})
+		cl, err := newSiteSearchClient(sc, log)
 		if err != nil {
 			return err
 		}
@@ -1055,7 +1052,7 @@ func run(log *slog.Logger) error {
 		// FEED_GO_SEARCH_PARITY_FACET_COUNTS: the replay's churn check reads each index's updatedAt from
 		// the same backend as the search calls, with FEED_GO_SEARCH_METADATA_API_KEY when set, else the
 		// search calls' own key (searchIndexStamper).
-		stamps, err := searchIndexStamper(sc, cl)
+		stamps, err := searchIndexStamper(sc, cl, log)
 		if err != nil {
 			return err
 		}
