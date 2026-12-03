@@ -2,11 +2,14 @@ package remixgallery
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
@@ -355,5 +358,70 @@ func TestStatementArgs(t *testing.T) {
 	}
 	if !strings.Contains(NodeText(sql), `$11::"Availability"`) || strings.Contains(NodeText(sql), "::text::") {
 		t.Errorf("NodeText does not undo the Availability cast:\n%s", NodeText(sql))
+	}
+}
+
+// With the write-back on, each looked-up miss Node's fetch would write gets the bytes msgpackr packs
+// for it (testdata/golden/remix-gallery/writes/hosts.json), SET NX with the day's EX: a found host
+// `{ hostId, cachedAt }`, one the lookup did not find a notFound marker. A debounce marker's id is
+// looked up and not written (Node's dontCache); a cached entry is not touched; off, nothing is written.
+func TestHostsWriteBack(t *testing.T) {
+	var golden struct {
+		WrittenAt string `json:"writtenAt"`
+		Writes    []struct {
+			Key    string `json:"key"`
+			EX     int    `json:"ex"`
+			Packed string `json:"packed"`
+		} `json:"writes"`
+	}
+	b, err := os.ReadFile("../../testdata/golden/remix-gallery/writes/hosts.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &golden); err != nil || len(golden.Writes) != 2 {
+		t.Fatalf("golden: %v (%d writes)", err, len(golden.Writes))
+	}
+	at, err := time.Parse(time.RFC3339Nano, golden.WrittenAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	debounce := jspack.Pack(jspack.O("debounce", true))
+	for _, on := range []bool{true, false} {
+		rdb := testkit.NewRedis()
+		rdb.SetString(HostsKey+":100", hostsEntry(100, false))
+		rdb.SetString(HostsKey+":500", debounce)
+		f := &fakeDB{hosts: []int{300, 500}}
+		d := deps(rdb, f, nil)
+		if on {
+			d.HostsWriter, d.Now = rdb, func() time.Time { return at }
+		}
+		if _, err := ServeCards(context.Background(), d, CardsRequest{Input: CardsInput{IDs: []int{100, 300, 400, 500}}, Level: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.calls["hosts"]; len(got) != 1 || !slices.Equal(got[0][2].([]int), []int{300, 400, 500}) {
+			t.Fatalf("on=%v: lookup %v, want one over the misses [300 400 500]", on, got)
+		}
+		for _, w := range golden.Writes {
+			v, ok := rdb.String(w.Key)
+			if !on {
+				if ok {
+					t.Errorf("off: %s written", w.Key)
+				}
+				continue
+			}
+			want, _ := base64.StdEncoding.DecodeString(w.Packed)
+			if !ok || string(v) != string(want) {
+				t.Errorf("%s = %x, want msgpackr's %x", w.Key, v, want)
+			}
+			if got := rdb.Expiry(w.Key); got != time.Duration(w.EX)*time.Second {
+				t.Errorf("%s EX %v, want %ds", w.Key, got, w.EX)
+			}
+		}
+		if v, _ := rdb.String(HostsKey + ":500"); string(v) != string(debounce) {
+			t.Errorf("on=%v: the debounce marker was overwritten", on)
+		}
+		if v, _ := rdb.String(HostsKey + ":100"); string(v) != string(hostsEntry(100, false)) {
+			t.Errorf("on=%v: a cached entry was rewritten", on)
+		}
 	}
 }

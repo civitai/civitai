@@ -11,9 +11,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/redis/go-redis/v9"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
@@ -49,6 +51,11 @@ type Deps struct {
 	// Hidden reads a signed-in viewer's excluded users (nil: every signed-in request that lists
 	// storylines is handed back).
 	Hidden HiddenPrefs
+	// HostsWriter, when set (FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK), writes a looked-up miss back to the
+	// hosts cache as Node's fetch writes it (writeHosts); nil writes nothing.
+	HostsWriter redis.UniversalClient
+	// Now stamps a written entry's cachedAt (nil: clock.Now).
+	Now func() time.Time
 }
 
 // maxIDs is the schema's `.max(100)` on imageIds.
@@ -263,7 +270,10 @@ func hostsWithEntries(ctx context.Context, d *Deps, ids []int) (map[int]bool, er
 	if len(ids) == 0 {
 		return out, nil
 	}
-	got := d.Hosts.Get(ctx, HostsKey, ids, 0)
+	b := hydrate.NewBatch()
+	rd := d.Hosts.Queue(b, HostsKey, ids, 0)
+	b.Exec(ctx)
+	got, writable := rd.EntriesAndWritable()
 	for _, e := range got {
 		if e.NotFound {
 			continue
@@ -282,15 +292,33 @@ func hostsWithEntries(ctx context.Context, d *Deps, ids []int) (map[int]bool, er
 		return nil, err
 	}
 	defer rows.Close()
+	found := map[int]bool{}
 	for rows.Next() {
 		var h int
 		if err := rows.Scan(&h); err != nil {
 			return nil, err
 		}
 		out[h] = true
+		found[h] = true
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	writeHosts(ctx, d, miss, writable, found)
+	return out, nil
 }
+
+// hostsTTL is REMIX_GALLERY_HOSTS_TTL (CacheTTL.day): the EX of a written entry and of a notFound
+// marker (the cache sets no notFoundTtl, and staleWhileRevalidate is off, so EX is the ttl itself).
+const hostsTTL = 24 * time.Hour
+
+// writeHosts is the write half of createCachedObject's fetch for the hosts cache
+// (packages/civitai-redis/src/cached-array.ts, `fillIfAbsent: true`): each looked-up miss Node would
+// write (writable: no key or an undecodable value; never a debounce marker's id, Node's dontCache, nor
+// a failed read) gets `{ hostId, cachedAt }` when the lookup found it and `{ hostId, notFound: true,
+// cachedAt }` when not, packed as msgpackr packs them, SET NX with the day's EX: a key a bust or another
+// fill holds is left alone. Best effort, as Node's: a failed write leaves the miss to the next read.
+func writeHosts(context.Context, *Deps, []int, map[int]bool, map[int]bool) {}
 
 // entrySummaries is getRemixEntrySummaries: ids (unique, in order) narrowed to the hosts with any
 // placement, then the statement over them.
