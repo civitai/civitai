@@ -35,6 +35,7 @@ const NC_LATEST = 2; // stores {Image}; its latest version is on a non-commercia
 const NC_OLDER = 3; // stores {Image}; only an older version is on a non-commercial base
 const NONE = 4; // stores {None}, on SDXL
 const NC_DRAFT = 5; // stores {Image}; the non-commercial version is an unpublished Draft
+const NC_PRIVATE = 6; // stores {Image}; its latest version, Private, is on a non-commercial base
 
 let db: PGlite;
 beforeAll(async () => {
@@ -65,7 +66,7 @@ beforeAll(async () => {
     CREATE TABLE "TagsOnModels" ("modelId" int, "tagId" int);
     INSERT INTO "Model" (id, name, "allowCommercialUse") VALUES
       (${COMMERCIAL}, 'a', '{Image}'), (${NC_LATEST}, 'b', '{Image}'), (${NC_OLDER}, 'c', '{Image}'),
-      (${NONE}, 'd', '{None}'), (${NC_DRAFT}, 'e', '{Image}');
+      (${NONE}, 'd', '{None}'), (${NC_DRAFT}, 'e', '{Image}'), (${NC_PRIVATE}, 'f', '{Image}');
     INSERT INTO "ModelMetric" ("modelId") SELECT id FROM "Model";
     INSERT INTO "ModelVersion" (id, "modelId", status, index, "baseModel") VALUES
       (10, ${COMMERCIAL}, 'Published', 0, 'SDXL 1.0'),
@@ -76,6 +77,9 @@ beforeAll(async () => {
       (40, ${NONE}, 'Published', 0, 'SDXL 1.0'),
       (50, ${NC_DRAFT}, 'Draft', 0, '${NON_COMMERCIAL}'),
       (51, ${NC_DRAFT}, 'Published', 1, 'SDXL 1.0');
+    INSERT INTO "ModelVersion" (id, "modelId", status, index, "baseModel", availability) VALUES
+      (60, ${NC_PRIVATE}, 'Published', 0, '${NON_COMMERCIAL}', 'Private'),
+      (61, ${NC_PRIVATE}, 'Published', 1, 'SDXL 1.0', 'Public');
   `);
 });
 afterAll(() => db.close());
@@ -93,11 +97,12 @@ async function feedIds(input: Record<string, unknown>) {
 }
 
 describe('getModelsRaw with allowCommercialUse', () => {
-  it('leaves out a model whose latest published version is on a non-commercial base', async () => {
+  it('leaves out a model whose shown version is on a non-commercial base', async () => {
     expect(await feedIds({ allowCommercialUse: ['Image'] })).toEqual([
       COMMERCIAL,
       NC_OLDER,
       NC_DRAFT,
+      NC_PRIVATE,
     ]);
   });
 
@@ -106,6 +111,36 @@ describe('getModelsRaw with allowCommercialUse', () => {
   });
 
   it('takes both kinds when asked for either', async () => {
-    expect(await feedIds({ allowCommercialUse: ['Image', 'None'] })).toEqual([1, 2, 3, 4, 5]);
+    expect(await feedIds({ allowCommercialUse: ['Image', 'None'] })).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  // The card shows the first published version the feed's version filters leave, so the license
+  // is that version's.
+  it('judges the version the base-model filter shows', async () => {
+    expect(await feedIds({ allowCommercialUse: ['Image'], baseModels: ['SDXL 1.0'] })).toEqual([
+      COMMERCIAL,
+      NC_LATEST,
+      NC_OLDER,
+      NC_DRAFT,
+      NC_PRIVATE,
+    ]);
+    capturedQueries.length = 0;
+    expect(await feedIds({ allowCommercialUse: ['None'], baseModels: [NON_COMMERCIAL] })).toEqual([
+      NC_LATEST,
+      NC_OLDER,
+    ]); // NC_PRIVATE's version on that base is Private: no card
+  });
+
+  it('judges the version listed in modelVersionIds', async () => {
+    expect(await feedIds({ allowCommercialUse: ['Image'], modelVersionIds: [10, 21] })).toEqual([
+      COMMERCIAL,
+      NC_LATEST,
+    ]);
+  });
+
+  it('skips a Private version where the feed shows Public versions only', async () => {
+    expect(await feedIds({ allowCommercialUse: ['Image'] })).toContain(NC_PRIVATE);
+    capturedQueries.length = 0;
+    expect(await feedIds({ allowCommercialUse: ['Image'], ids: [NC_PRIVATE] })).toEqual([]);
   });
 });

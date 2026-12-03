@@ -456,12 +456,23 @@ func RawQuery(in *RawInput) (string, []any, error) {
 	}
 	and = append(and, sqlRaw(pAlias+`."status" = `).arg("Published").raw(`::"ModelStatus"`))
 	if len(in.AllowCommercialUse) > 0 {
-		// Keep in sync with getModelsRaw (model.service.ts): a latest published version on a
-		// non-commercial base allows [None] whatever is stored.
+		// Keep in sync with getModelsRaw (model.service.ts): a card version on a non-commercial base
+		// allows [None] whatever is stored. The card shows the first published version the feed's
+		// version filters leave.
 		stored := sqlRaw(`m."allowCommercialUse" && ARRAY[`).sub(sqlJoinArgs(in.AllowCommercialUse, ",")).raw(`]::"CommercialUse"[]`)
+		shown := sqlRaw(`lv."modelId" = m.id AND lv.status = 'Published'::"ModelStatus"`)
+		if in.hidePrivate {
+			shown.raw(` AND lv.availability = 'Public'::"Availability"`)
+		}
+		if len(in.BaseModels) > 0 {
+			shown.raw(` AND lv."baseModel" IN (`).sub(sqlJoinArgs(in.BaseModels, ",")).raw(`)`)
+		}
+		if len(in.ModelVersionIDs) > 0 {
+			shown.raw(` AND lv.id IN (`).sub(sqlJoinArgs(in.ModelVersionIDs, ",")).raw(`)`)
+		}
 		nonCommercialBase := sqlRaw(`COALESCE((
         SELECT lv."baseModel" FROM "ModelVersion" lv
-        WHERE lv."modelId" = m.id AND lv.status = 'Published'::"ModelStatus"
+        WHERE `).sub(shown).raw(`
         ORDER BY lv.index LIMIT 1
       ) = ANY(ARRAY[`).sub(sqlJoinArgs(nonCommercialBaseModels, ",")).raw(`]::text[]), false)`)
 		if containsString(in.AllowCommercialUse, "None") {

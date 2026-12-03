@@ -505,12 +505,19 @@ func (q *PageQuery) Build() (SQL, error) {
 	// `!sessionUser?.isModerator || !status?.length`: status is not ported, so always Published.
 	and = append(and, p+`."status" = 'Published'::"ModelStatus"`)
 	if len(q.AllowCommercialUse) > 0 {
-		// Keep in sync with getModelsRaw (model.service.ts): a latest published version on a
-		// non-commercial base allows [None] whatever is stored.
+		// Keep in sync with getModelsRaw (model.service.ts): a card version on a non-commercial base
+		// allows [None] whatever is stored. The card shows the first published version the feed's
+		// version filters leave.
 		stored := `m."allowCommercialUse" && ` + b.arg(q.AllowCommercialUse) + `::text[]::"CommercialUse"[]`
-		nonCommercialBase := `COALESCE((SELECT lv."baseModel" FROM "ModelVersion" lv` +
-			` WHERE lv."modelId" = m.id AND lv.status = 'Published'::"ModelStatus" ORDER BY lv.index LIMIT 1)` +
-			` = ANY(` + b.arg(table.NonCommercial) + `::text[]), false)`
+		shown := `lv."modelId" = m.id AND lv.status = 'Published'::"ModelStatus"`
+		if q.HidePrivate {
+			shown += ` AND lv.availability = 'Public'::"Availability"`
+		}
+		if len(q.BaseModels) > 0 {
+			shown += ` AND lv."baseModel" = ANY(` + b.arg(q.BaseModels) + `::text[])`
+		}
+		nonCommercialBase := `COALESCE((SELECT lv."baseModel" FROM "ModelVersion" lv WHERE ` + shown +
+			` ORDER BY lv.index LIMIT 1) = ANY(` + b.arg(table.NonCommercial) + `::text[]), false)`
 		if slices.Contains(q.AllowCommercialUse, "None") {
 			and = append(and, `(`+nonCommercialBase+` OR `+stored+`)`)
 		} else {
