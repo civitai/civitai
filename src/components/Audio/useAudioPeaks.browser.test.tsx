@@ -119,7 +119,18 @@ describe('stored waveform peaks', () => {
     await expect.poll(() => fetches.requests.map((r) => r.url)).toEqual([source('a')]);
   });
 
-  test('decodes the audio when the stored peaks are not the requested count', async () => {
+  test('reduces finer stored peaks to the bars asked for, each the loudest it covers', async () => {
+    const twenty = [0, 51, 0, 102, 0, 204, 0, 102, 0, 51, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const screen = await renderWithProviders(
+      <Waveform src={source('a')} loadStored={async () => twenty} />
+    );
+    await expect
+      .element(screen.getByText('peaks 0.25,0.5,1,0.5,0.25,0,0,0,0,0'))
+      .toBeInTheDocument();
+    expect(fetches.requests).toHaveLength(0);
+  });
+
+  test('decodes the audio when fewer peaks are stored than the bars asked for', async () => {
     await renderWithProviders(<Waveform src={source('a')} loadStored={async () => [1, 2, 3]} />);
     await expect.poll(() => fetches.requests.map((r) => r.url)).toEqual([source('a')]);
   });

@@ -198,12 +198,13 @@ the flag on, so no playlist row exists before every reader can decode the value.
   button beside it. Its waveform is the global player's (`SongWaveform`, the same peaks),
   shows the player's progress while the song is the one loaded, and seeks it; clicking along a song
   that is not loaded starts it from there.
-- **Waveform peaks** (`useStoredSongPeaks`): read from `Track.peaks` (`image.getSongPeaks`). A song with
-  none is measured by the orchestrator's `audioPeaks` step the first time a viewer asks (one viewer
-  at a time per song), and the peaks are stored. A measurement still running is read by later
-  requests rather than started again, and one that fails is not retried for a while (`FAILED_TTL_SECONDS`). Until a song has
-  peaks, the browser downloads and decodes the audio, as the player bar does only after a second of
-  listening.
+- **Waveform peaks** (`useStoredSongPeaks`): the post page card, the player bar and the editor's
+  song player read them from `Track.peaks` (`image.getSongPeaks`), reduced to the bars each draws. A
+  song with none is measured by the orchestrator's `audioPeaks` step the first time a viewer asks
+  (one viewer at a time per song), and the peaks are stored. A measurement still running is read by
+  later requests rather than started again, and one that fails is not retried for a while
+  (`FAILED_TTL_SECONDS`). Until a song has peaks, the browser downloads and decodes the audio, as
+  the player bar does only after a second of listening.
 - **Generation data** (the (i) popover and the detail view, `SongMeta`): the style prompt, the model
   (the resource, else the ecosystem's name) and the seed. Lyrics show in the player; the generator's
   `duration` is a cap rather than the song's length, so neither is listed.

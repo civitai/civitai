@@ -1,6 +1,7 @@
 import pLimit from 'p-limit';
 import type { RefObject } from 'react';
 import { useEffect, useRef, useState } from 'react';
+import { resamplePeaks } from '~/components/Audio/resample-peaks';
 import { computeWaveformPeaks } from '~/utils/audio-player';
 
 // Each decode fetches the whole file and holds the decoded buffer in memory; a page with many
@@ -48,8 +49,8 @@ function scalePeaks(levels: number[]) {
 
 /**
  * The waveform peaks of the audio at `src`, once the element behind `containerRef` first comes near
- * the viewport. `loadStored`, when given, is asked first for levels already measured (`buckets` of
- * them); without them the audio is decoded in the browser once `enabled` (default true) has been
+ * the viewport. `loadStored`, when given, is asked first for levels already measured (at least
+ * `buckets` of them, reduced to `buckets`); without them the audio is decoded in the browser once `enabled` (default true) has been
  * true for it. Null while loading and whenever the audio cannot be fetched or decoded (CORS, codec,
  * no AudioContext), so callers draw a fallback instead. The download is cancelled on unmount and
  * when `src` changes.
@@ -111,7 +112,8 @@ export function useAudioPeaks(
       if (load) {
         const stored = await load(signal).catch(() => []);
         signal.throwIfAborted();
-        if (stored.length === buckets) return scalePeaks(stored);
+        // Stored at a finer resolution than most waveforms draw: reduced to theirs.
+        if (stored.length >= buckets) return scalePeaks(resamplePeaks(stored, buckets));
         storedMissing.add(key);
         // Not allowed to decode yet: this effect runs again when it is.
         if (!allowed) return undefined;
