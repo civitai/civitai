@@ -25,11 +25,7 @@ const stats = (overrides: Partial<ImageV2Stats>): ImageV2Stats => ({
 let root: Root | undefined;
 let container: HTMLElement | undefined;
 
-function render(
-  imageId: number,
-  initial: ImageV2Stats,
-  answer: ImageV2Stats | undefined
-): { result: () => ImageV2Stats | null | undefined; query: ReturnType<typeof vi.fn> } {
+function render(imageId: number, initial: ImageV2Stats, answer: ImageV2Stats | undefined) {
   // Answers only when enabled, as react-query does.
   const query = vi.fn((_input: { id: number }, opts: { enabled: boolean }) => ({
     data: opts.enabled ? answer : undefined,

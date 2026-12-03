@@ -1397,7 +1397,7 @@ export const getImageStatsHandler = async ({
       viewer: ctx.user,
       ownerView: credentialViews(ctx).asOwner,
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
-      music: !!ctx.features?.music,
+      features: ctx.features,
     });
     // The edge replays this body to every caller of the URL: keep out an image a signed-out
     // visitor cannot open, and an unknown answer, which would hide the counts for the whole TTL.

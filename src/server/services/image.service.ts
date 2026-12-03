@@ -5190,13 +5190,14 @@ export const getImageStats = async ({
   viewer,
   ownerView,
   ownerSeesHeld = false,
-  music = false,
+  features,
 }: GetByIdInput & {
   viewer?: { id: number; isModerator?: boolean };
   /** `credentialViews(ctx).asOwner`: without it the viewer is no owner of the image. */
   ownerView: boolean;
   ownerSeesHeld?: boolean;
-  music?: boolean;
+  /** The viewer's flags: `music` decides whether a song is visible to them. */
+  features?: { music?: boolean };
 }) => {
   // Off, the fill-in reads nothing: without the guard it would add unbounded ClickHouse reads
   // exactly when reads are already timing out. An unknown answer is drawn as no answer.
@@ -5208,7 +5209,7 @@ export const getImageStats = async ({
     isModerator: viewer?.isModerator,
     withSignedOutVerdict: true,
     ownerSeesHeld,
-    music,
+    music: !!features?.music,
   });
   const metrics = await getImageMetricsObject([{ id }], {
     guard: { mode: 'fill', anonymous: !viewer },
