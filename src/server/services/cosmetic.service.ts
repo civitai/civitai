@@ -1142,6 +1142,7 @@ export async function updateCosmetic(
     return tx.cosmetic.update({ where: { id }, data: columns });
   });
   await cosmeticCache.refresh([id]);
+  if (isEventCosmeticData(cosmetic.data)) await refreshEventDecorationWearers(id);
 
   const url = getCosmeticArtworkUrl(cosmetic.data);
   if (touchesData && url && url !== getCosmeticArtworkUrl(existing?.data)) {
@@ -1186,13 +1187,22 @@ export async function updateEventHatFit({ id, fit }: UpdateEventHatFitInput) {
   `;
   if (!updated) throw throwBadRequestError('Only an event hat has a fit to edit');
 
+  // First: the event decoration caches copy the hat's data out of this one. The frame caches
+  // (cosmeticEntityCaches) never hold an event hat, so they need nothing.
+  await cosmeticCache.refresh([id]);
+  await refreshEventDecorationWearers(id);
+  return { id, data: updated.data };
+}
+
+/**
+ * The event decoration caches copy a cosmetic's name and data onto each entity wearing it, for a
+ * day; after an event cosmetic changes, every wearer is refreshed so none keeps the old copy.
+ */
+export async function refreshEventDecorationWearers(id: number) {
   const worn = await dbWrite.userCosmetic.findMany({
     where: { cosmeticId: id, equippedToId: { not: null } },
     select: { equippedToId: true, equippedToType: true },
   });
-  // First: the event decoration caches copy the hat's data out of this one. The frame caches
-  // (cosmeticEntityCaches) never hold an event hat, so they need nothing.
-  await cosmeticCache.refresh([id]);
   await refreshEventDecorations(
     worn.flatMap(({ equippedToId, equippedToType }) =>
       equippedToId !== null && equippedToType !== null
@@ -1200,8 +1210,9 @@ export async function updateEventHatFit({ id, fit }: UpdateEventHatFitInput) {
         : []
     )
   );
-  return { id, data: updated.data };
 }
+
+export const isEventCosmeticData = (data: unknown) => typeof asObject(data).event === 'string';
 
 export async function deleteCosmetic({ id }: { id: number }) {
   await dbWrite.cosmetic.delete({ where: { id } });

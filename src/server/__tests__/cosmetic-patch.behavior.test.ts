@@ -135,6 +135,27 @@ describe('merging an edit into stored data', () => {
     expect((await row(1)).data).toEqual(hat);
   });
 
+  it('a renamed event decoration refreshes every entity wearing it', async () => {
+    const frame = { event: 'holiday2026', url: 'frame.png' };
+    await seed({ id: 5, type: 'ContentDecoration', data: frame });
+    db.userCosmetic.findMany.mockResolvedValue([
+      { equippedToId: 11, equippedToType: 'Image' },
+      { equippedToId: 12, equippedToType: 'Image' },
+      { equippedToId: 21, equippedToType: 'Model' },
+    ] as never);
+    await save({ id: 5, type: 'ContentDecoration', name: 'Holiday frame' });
+    expect(caches.eventDecorationEntityCaches.Image.refresh).toHaveBeenCalledExactlyOnceWith([
+      11, 12,
+    ]);
+    expect(caches.eventDecorationEntityCaches.Model.refresh).toHaveBeenCalledExactlyOnceWith([21]);
+  });
+
+  it('a cosmetic outside an event refreshes no wearer copies', async () => {
+    await seed({ id: 1, type: 'Badge', data: BADGE });
+    await save({ id: 1, type: 'Badge', name: 'Renamed' });
+    expect(db.userCosmetic.findMany).not.toHaveBeenCalled();
+  });
+
   it('refreshes the one cached cosmetic it changed', async () => {
     await seed({ id: 4, type: 'Badge', data: BADGE });
     await save({ id: 4, type: 'Badge', name: 'Renamed' });
@@ -209,6 +230,17 @@ describe('the other catalog routes merge data too', () => {
     await seed({ id: 1, type: 'Badge', data: BADGE });
     await upsertCosmetic({ id: 1, data: { animated: false } });
     expect((await row(1)).data).toEqual({ ...BADGE, animated: false });
+  });
+
+  it('a REST edit of an event decoration refreshes its wearers', async () => {
+    const frame = { event: 'holiday2026', url: 'frame.png' };
+    await seed({ id: 5, type: 'ContentDecoration', data: frame });
+    db.cosmetic.update.mockResolvedValue({ id: 5, data: frame } as never);
+    db.userCosmetic.findMany.mockResolvedValue([
+      { equippedToId: 11, equippedToType: 'Image' },
+    ] as never);
+    await updateCosmetic({ id: 5, data: { name: 'Holiday frame' } });
+    expect(caches.eventDecorationEntityCaches.Image.refresh).toHaveBeenCalledExactlyOnceWith([11]);
   });
 
   it('refreshes the cached cosmetic', async () => {
