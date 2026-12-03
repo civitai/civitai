@@ -23,7 +23,7 @@ const h = vi.hoisted(() => ({
   lab: null as unknown,
   submits: [] as { body: Record<string, unknown> }[],
   /** What each submit answers; default a succeeded embed. */
-  nextSubmit: [] as ('THROW' | 'NO_ID' | 'REJECT' | 'UNFINISHED')[],
+  nextSubmit: [] as ('THROW' | 'NO_ID' | 'REJECT' | 'UNFINISHED' | 'REQUEST_TIMEOUT')[],
   configured: true,
   onSubmit: null as null | (() => Promise<void>),
   producerRefs: [] as { question: string; latestRef: string }[],
@@ -76,6 +76,7 @@ vi.mock('@civitai/orchestration-client', () => ({
     if (next === 'THROW') throw new Error('timeout');
     if (next === 'NO_ID') return { data: undefined };
     if (next === 'REJECT') return { data: undefined, response: { status: 400 } };
+    if (next === 'REQUEST_TIMEOUT') return { data: undefined, response: { status: 408 } };
     if (next === 'UNFINISHED')
       return { data: { id: `0-wf-${++wf}`, status: 'processing', steps: [] } };
     return {
@@ -274,6 +275,17 @@ describe('runLab', () => {
     expect(await auditStatus()).toEqual({ 1: expect.stringMatching(/^submitted:/), 2: 'refused:' });
   });
 
+  it('refuses an image held after the batch stopped, rather than calling it not submitted', async () => {
+    h.nextSubmit = ['NO_ID'];
+    h.onSubmit = async () => {
+      await mainPg.exec(`CREATE OR REPLACE FUNCTION label_store.v3_allowed(p_image_id integer)
+        RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT p_image_id NOT IN (2, ${MINOR}) $$;`);
+    };
+    const result = await runLab(MODERATOR, [1, 2]);
+    expect(result).toMatchObject({ ok: true, stopped: true, refused: [2] });
+    expect(result.ok && result.scores.map((s) => s.imageId)).toEqual([1]);
+  });
+
   // The refused list keeps paste order: one that a hold caught mid-batch, listed after the rest,
   // would show when the hold landed.
   it('lists refused ids in paste order, whenever each was refused', async () => {
@@ -290,6 +302,7 @@ describe('runLab', () => {
       expect(await runLab(MODERATOR, [1])).toMatchObject({
         ok: true,
         scores: [{ imageId: 1, state: 'scored', context: null }],
+        contextFailed: true,
       });
     } finally {
       await mainPg.exec('ALTER TABLE kqi_away RENAME TO "KnightsQueueItem"');
@@ -335,7 +348,7 @@ describe('runLab', () => {
     expect(h.submits).toHaveLength(0);
   });
 
-  it.each(['NO_ID', 'THROW'] as const)(
+  it.each(['NO_ID', 'THROW', 'REQUEST_TIMEOUT'] as const)(
     'trips on a submit with no id back (%s), stops the batch, and refuses the next run',
     async (answer) => {
       h.nextSubmit = [answer];
@@ -414,6 +427,34 @@ describe('getDisagreements', () => {
     expect(await getDisagreements(filters)).toMatchObject({ rows: { length: 50 }, more: true });
     const last = await getDisagreements({ ...filters, page: 5 });
     expect(last).toMatchObject({ rows: { length: 50 }, more: false });
+  });
+
+  it('shows a row once when a write between two reads shifts it into the next chunk', async () => {
+    const rows = Array.from({ length: 260 }, (_, i) => ({
+      ...row('1'),
+      question: `v3.s${i}.rating`,
+    }));
+    // Chunk two starts one row early, as if a new row had landed at the top.
+    h.listRows = [...rows.slice(0, 200), rows[199], ...rows.slice(200)];
+    const page5 = await getDisagreements({ ...filters, page: 5 });
+    const page4 = await getDisagreements({ ...filters, page: 4 });
+    const keys = [...page4.rows, ...page5.rows].map((r) => r.question);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(keys).toHaveLength(100);
+  });
+
+  it('serves only full pages past the read cap', async () => {
+    h.listRows = Array.from({ length: 6000 }, (_, i) => ({
+      ...row(i < 25 ? String(MINOR) : '1'),
+      question: `v3.s${i}.rating`,
+    }));
+    // 5000 read, 4975 shown: page 99 is the last full page. Page 100 would hold 25, a size set by
+    // the rows left out, so it comes back empty.
+    expect(await getDisagreements({ ...filters, page: 99 })).toMatchObject({
+      rows: { length: 50 },
+      more: true,
+    });
+    expect(await getDisagreements({ ...filters, page: 100 })).toEqual({ rows: [], more: false });
   });
 
   it('shows nothing while the allow-list routine does not exist', async () => {

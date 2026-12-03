@@ -21,6 +21,9 @@ const WAIT_SECONDS = 20;
 const REQUEST_TIMEOUT_MS = (WAIT_SECONDS + 10) * 1000;
 /** No new submit starts after this much of a batch has passed; the rest are skipped, not sent. */
 const BATCH_BUDGET_MS = 120_000;
+/** Statuses that mean the orchestrator turned the request away before running it. Anything else,
+ *  408 and gateway errors included, may have run and trips the breaker. */
+const REJECTED = new Set([400, 401, 403, 404, 409, 413, 415, 422, 429]);
 const TERMINAL = new Set(['succeeded', 'failed', 'expired', 'canceled']);
 
 /** 🔴 Off unless set to exactly `true`: every run is a paid orchestrator job. */
@@ -46,6 +49,8 @@ export type RunLabResult =
       stopped: boolean;
       /** The orchestrator refused a submit (a 4xx), which stopped the batch. */
       rejected: boolean;
+      /** The V1/V2/Knights read failed; the scores stand without it. */
+      contextFailed: boolean;
     }
   | { ok: false; reason: LabRefusal; refused: number[] };
 
@@ -124,17 +129,22 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
     if (vector) vectors.set(run.imageId, vector);
   }
 
-  // And again before anything is shown.
-  const stillAllowed = await v3AllowedIds([...vectors.keys()]);
+  // And again before anything is shown, for every id the batch did not already refuse: a stopped or
+  // failed one gets the refused wording too once it is held.
+  const stillAllowed = await v3AllowedIds(eligible.filter((id) => !heldMidBatch.has(id)));
   // The context is optional per row: a failed read must not throw away embeddings already paid for.
-  const context = await readLabContext([...stillAllowed]).catch((e) => {
+  let contextFailed = false;
+  const context = await readLabContext(
+    [...vectors.keys()].filter((id) => stillAllowed.has(id))
+  ).catch((e) => {
     console.error('[v3-lab] context read failed', e);
+    contextFailed = true;
     return new Map<number, LabContext>();
   });
   const scores: LabScore[] = [];
   for (const id of eligible) {
     const vector = vectors.get(id);
-    if (heldMidBatch.has(id) || (vector && !stillAllowed.has(id))) {
+    if (!stillAllowed.has(id)) {
       refused.add(id);
       continue;
     }
@@ -156,6 +166,7 @@ export async function runLab(moderatorId: number, imageIds: number[]): Promise<R
     refused: inOrder(),
     stopped,
     rejected,
+    contextFailed,
   };
 }
 
@@ -178,9 +189,9 @@ async function embedOne(
   }
   if (!workflow?.id) {
     console.error('[v3-lab] submit returned no workflow', { status });
-    // A 4xx is the orchestrator refusing the request, so nothing ran; anything else may have.
+    // A definite refusal means nothing ran; anything else may have.
     return {
-      outcome: status && status >= 400 && status < 500 ? { rejected: status } : { unknown: true },
+      outcome: status && REJECTED.has(status) ? { rejected: status } : { unknown: true },
       workflow: null,
     };
   }

@@ -117,6 +117,7 @@ export const actions: Actions = {
       refused: result.refused,
       stopped: result.stopped,
       rejected: result.rejected,
+      contextFailed: result.contextFailed,
     };
   }),
 

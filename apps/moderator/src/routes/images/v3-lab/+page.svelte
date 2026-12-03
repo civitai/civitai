@@ -51,6 +51,7 @@
     refused: number[];
     stopped: boolean;
     rejected: boolean;
+    contextFailed: boolean;
   };
   let lastRun = $state<LastRun | null>(null);
 
@@ -68,6 +69,7 @@
             refused: result.data.refused,
             stopped: false,
             rejected: false,
+            contextFailed: false,
           };
         await applyAction(result);
         await invalidateAll();
@@ -141,7 +143,7 @@
     </div>
   {/if}
 
-  {#if data.enabled && data.grants['image.v3Lab.run'] && data.stopped === false && matched}
+  {#if data.enabled && data.canBrowse && data.stopped === false && matched}
     <form method="POST" action="?/run" class="rounded-xl border border-dark-4 bg-dark-6 p-5" use:enhance={runAndKeep}>
       <Label for="ids">Image ids</Label>
       <Textarea id="ids" name="ids" rows={2} placeholder="123, 456" class="mt-1" />
@@ -149,7 +151,7 @@
         {submitting ? 'Scoring…' : 'Score'}
       </Button>
     </form>
-  {:else if data.enabled && !data.grants['image.v3Lab.run']}
+  {:else if data.enabled && !data.canBrowse}
     <p class="text-sm text-dark-2">You do not hold the grant to run the Lab.</p>
   {/if}
 
@@ -157,6 +159,9 @@
     <ErrorAlert message={form.error} />
   {:else if form && 'reset' in form}
     <p class="text-sm text-dark-2">The Lab is reset.</p>
+  {/if}
+  {#if lastRun?.contextFailed}
+    <ErrorAlert message="Could not read V1, V2 and Knights for these images; their columns are blank." />
   {/if}
   {#if lastRun?.rejected}
     <ErrorAlert message="The orchestrator refused a submit, so the batch stopped. The server log has the status." />

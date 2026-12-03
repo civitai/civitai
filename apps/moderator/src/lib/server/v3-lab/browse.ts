@@ -98,6 +98,9 @@ export async function getDisagreements(
   const { from, params } = scoped(filters);
   const skip = (filters.page - 1) * PAGE_SIZE;
   const shown: DisagreementRow[] = [];
+  // Offset paging across chunks: a row written between two reads shifts the rest, so the same row
+  // can come back twice.
+  const seen = new Set<string>();
   for (let offset = 0; offset < MAX_SCAN; offset += CHUNK) {
     const rows = await run({
       query: `SELECT subjectId, question, surface, v1Value, value, confidence, createdAt
@@ -117,11 +120,19 @@ export async function getDisagreements(
       }))
       .filter((r) => Number.isSafeInteger(r.imageId) && r.imageId > 0);
     const allowed = await v3AllowedIds([...new Set(parsed.map((r) => r.imageId))]);
-    shown.push(...parsed.filter((r) => allowed.has(r.imageId)));
+    for (const r of parsed) {
+      const key = `${r.imageId}:${r.question}`;
+      if (!allowed.has(r.imageId) || seen.has(key)) continue;
+      seen.add(key);
+      shown.push(r);
+    }
     // One row past the page answers `more`.
     if (shown.length > skip + PAGE_SIZE)
       return { rows: shown.slice(skip, skip + PAGE_SIZE), more: true };
     if (rows.length < CHUNK) return { rows: shown.slice(skip, skip + PAGE_SIZE), more: false };
   }
-  return { rows: shown.slice(skip, skip + PAGE_SIZE), more: true };
+  // Read to the cap: past it nothing is reachable. Only full pages are served, so no page's size
+  // depends on the rows left out.
+  const full = shown.length >= skip + PAGE_SIZE;
+  return { rows: full ? shown.slice(skip, skip + PAGE_SIZE) : [], more: full };
 }
