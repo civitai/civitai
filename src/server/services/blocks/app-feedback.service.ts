@@ -349,6 +349,7 @@ export async function createAppFeedback({
   };
   const recent = await dbWrite.feedback.count({ where: inWindow });
   if (recent >= APP_FEEDBACK_PER_LISTING_DAILY_CAP) {
+    // primary: the same just-written rows as the count above.
     const oldest = await dbWrite.feedback.findFirst({
       where: inWindow,
       orderBy: { createdAt: 'asc' },

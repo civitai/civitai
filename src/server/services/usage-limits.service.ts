@@ -121,7 +121,7 @@ export async function getUsageLimits({
       name: 'usage-limits-row-read-failed',
       bucket: USAGE_LIMIT_BUCKETS[i].sharedKey,
       message: (result.reason as Error)?.message,
-    }).catch(() => undefined);
+    });
     return [];
   });
   const counted = await countedLimits(user, req, wanted);
