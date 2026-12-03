@@ -221,6 +221,8 @@ export const config = {
   signals: {
     apiUrl: process.env.SIGNALS_API_URL ?? '',
     enabled: process.env.SIGNALS_ENABLED !== 'false',
+    // Detached live-delta sends allowed in flight per process; over it a delta is skipped.
+    maxInFlight: parseInt(process.env.SIGNALS_MAX_IN_FLIGHT ?? '128', 10),
   },
   spine: {
     url: process.env.SPINE_URL ?? '',

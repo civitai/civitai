@@ -2891,7 +2891,16 @@ export const addResourceToPostImage = async ({
 export const removeResourceFromPostImage = ({
   id: imageId,
   modelVersionId,
-}: RemoveResourceFromPostImageInput) => removeImageResource({ imageId, modelVersionId });
+  userId,
+  isModerator,
+}: RemoveResourceFromPostImageInput & { userId: number; isModerator: boolean }) =>
+  removeImageResource({
+    imageId,
+    modelVersionId,
+    userId,
+    isModerator,
+    via: 'post.removeResourceFromImage',
+  });
 
 type Editor = {
   user: SessionUser;

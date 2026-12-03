@@ -29,7 +29,7 @@ const NOW = new Date('2026-10-13T12:00:00.000Z');
 
 type Tx = {
   $executeRaw: ReturnType<typeof vi.fn>;
-  modActivity: { count: ReturnType<typeof vi.fn> };
+  modActivity: { count: ReturnType<typeof vi.fn>; findFirst: ReturnType<typeof vi.fn> };
   redeemableCode: {
     create: ReturnType<typeof vi.fn>;
     findFirst: ReturnType<typeof vi.fn>;
@@ -77,6 +77,7 @@ beforeEach(() => {
         order.push('count');
         return 0;
       }),
+      findFirst: vi.fn(async () => null),
     },
     redeemableCode: {
       create: vi.fn(async ({ data }: { data: { code: string } }) => {
@@ -106,7 +107,6 @@ describe('bounds', () => {
   it('the limits are the agreed ones', () => {
     expect(SUPPORT_MEMBERSHIP_CODE_LIMITS).toEqual({
       maxMonths: 6,
-      dailyPerModerator: 10,
       expiryDays: 30,
     });
   });

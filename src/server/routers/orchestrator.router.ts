@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { TRPCError } from '@trpc/server';
 import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { withholdTrainingOutputs } from '~/server/services/orchestrator/training/studio-withheld-outputs';
@@ -275,7 +276,7 @@ export const orchestratorRouter = router({
     }),
   expandServiceDealPrompt: orchestratorEnhanceProcedure
     .use(isFlagProtected('creatorServices'))
-    .use(rateLimit({ limit: 60, period: 3600 }))
+    .use(rateLimit(usageLimits('service-deals.prompt-expansions')))
     .meta({ requiredScope: TokenScope.AIServicesWrite })
     .input(expandServiceDealPromptSchema)
     .mutation(({ ctx, input }) =>
@@ -362,9 +363,7 @@ export const orchestratorRouter = router({
   getBoostCost: orchestratorProcedure
     // Each call is a whatif PUT to the orchestrator, and a window focus re-prices every boostable
     // card at once.
-    .use(
-      rateLimit([{ limit: 120, period: 60 }], undefined, { sharedKey: 'orchestrator:boost-cost' })
-    )
+    .use(rateLimit(usageLimits('generation.boost-cost-reads')))
     .input(workflowIdSchema)
     .query(({ ctx, input }) =>
       getWorkflowBoostCost({ token: ctx.token, workflowId: input.workflowId })

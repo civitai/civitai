@@ -155,9 +155,7 @@ describe("the viewer's daily limit", () => {
       expect.objectContaining({
         user: { id: 5 },
         scope: 'imageSearchUpload.search',
-        rules: [
-          expect.objectContaining({ limit: SEARCH_UPLOAD_USER_DAILY_LIMITS.search, period: 86400 }),
-        ],
+        rules: SEARCH_UPLOAD_USER_DAILY_LIMITS.search,
       })
     );
     expect(isFailClosedRateLimitScope('imageSearchUpload.search')).toBe(true);

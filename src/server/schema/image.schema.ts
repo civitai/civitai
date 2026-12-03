@@ -1,9 +1,9 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import * as z from 'zod';
 import { HAT_SORTS } from '~/shared/constants/hat-turf-feed.constants';
 import { imageSelectProfileFilterSchema } from '~/components/ImageGeneration/GenerationForm/resource-select.types';
 import { SearchIndexEntityTypes } from '~/components/Search/parsers/base';
-import { CacheTTL, constants } from '~/server/common/constants';
-import type { RateLimit } from '~/server/middleware.trpc';
+import { constants } from '~/server/common/constants';
 import {
   baseQuerySchema,
   infiniteQuerySchema,
@@ -754,10 +754,8 @@ export const updateImageAcceptableMinorSchema = z.object({
   acceptableMinor: z.boolean(),
 });
 
-/** Each change purges shared caches; moderators are not limited. */
-export const updateImageAcceptableMinorRateLimits: RateLimit[] = [
-  { limit: 30, period: CacheTTL.hour },
-];
+/** Moderators are not limited. */
+export const updateImageAcceptableMinorRateLimits = usageLimits('images.acceptable-minor-updates');
 
 export type SetTosViolationSchema = z.infer<typeof setTosViolationSchema>;
 export const setTosViolationSchema = z.object({

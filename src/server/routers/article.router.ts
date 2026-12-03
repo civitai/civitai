@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import * as z from 'zod';
 import { actsAsModerator, keepAnswerOutOfEdgeCache } from '~/server/utils/image-media-visibility';
 import { reportListedViewerOf } from '~/server/utils/report-listed-viewer';
@@ -73,7 +74,7 @@ import {
 const reframeTarget = z.enum(['banner', 'cover']);
 const reframeSource = z.object({ imageId: z.number().int().positive(), target: reframeTarget });
 /** Each quote and each submit runs an orchestrator what-if. */
-const reframeRateLimit = rateLimit({ limit: 30, period: CacheTTL.xs });
+const reframeRateLimit = rateLimit(usageLimits('articles.reframes'));
 
 const isOwnerOrModerator = middleware(async ({ ctx, next, input = {} }) => {
   if (!ctx.user) throw throwAuthorizationError();
