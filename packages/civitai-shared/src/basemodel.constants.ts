@@ -4819,9 +4819,13 @@ export function getGenerationBaseModelRecords(): BaseModelRecord[] {
   });
 }
 
-/** Only moderators may put a version on a hidden base model; see `getActiveBaseModels`. */
 export function isHiddenBaseModel(baseModel: string): boolean {
   return !!baseModelByName.get(baseModel)?.hidden;
+}
+
+/** Only moderators may put a version on a hidden base model; see `getActiveBaseModels`. */
+export function canUseBaseModel(baseModel: string, isModerator: boolean | undefined): boolean {
+  return !!isModerator || !isHiddenBaseModel(baseModel);
 }
 
 /** The levels a mature restriction covers. */

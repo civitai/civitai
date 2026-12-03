@@ -39,7 +39,7 @@ import {
   trainingModelInfo,
   type TrainingBaseModelType,
 } from '~/utils/training';
-import { type BaseModel, isHiddenBaseModel } from '~/shared/constants/basemodel.constants';
+import { type BaseModel, canUseBaseModel } from '~/shared/constants/basemodel.constants';
 import { truncateModelName } from '~/shared/constants/model-name.constants';
 import {
   Availability,
@@ -206,9 +206,8 @@ export function assertTrainingModerationApproved(workflow: Workflow): void {
   if (!isTrainingModerationApproved(workflow)) refuse(TRAINING_NOT_APPROVED_MESSAGE);
 }
 
-/** Only moderators may publish a run whose base model is still hidden. */
 export function assertBaseModelPublishableBy(user: SessionUser, baseModel: BaseModel): void {
-  if (user.isModerator || !isHiddenBaseModel(baseModel)) return;
+  if (canUseBaseModel(baseModel, user.isModerator)) return;
   const message = `${baseModel} models can't be created from Training Studio yet.`;
   throw throwBadRequestError(message, new PublishRefusalError('unsupported-base', message));
 }

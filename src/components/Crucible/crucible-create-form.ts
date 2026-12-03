@@ -47,7 +47,6 @@ import {
 
 export const CRUCIBLE_CREATE_STEP_COUNT = 4;
 
-/** The base models a Crucible of this content type may require. */
 export const getCrucibleBaseModelSelectData = (contentType: CrucibleContentType) =>
   baseModelSelectData.flatMap(({ items }) =>
     items.filter(({ value }) => baseModelFitsCrucible(value, contentType))
