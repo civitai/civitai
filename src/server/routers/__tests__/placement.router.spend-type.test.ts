@@ -140,11 +140,7 @@ describe('placement router — the charged currency is the domain’s', () => {
   });
 });
 
-/**
- * Hanging a Tree Farm ornament before launch is open to the event's flag audience, which every
- * moderator is in. As for the other event gates, a moderator counts only on a session or a
- * full-access personal key (eventViewerOf): on an OAuth token the placer is a plain user.
- */
+// A moderator places as one only on a session or a full-access personal key (eventViewerOf).
 describe('placement router — placerIsModerator is the event viewer’s', () => {
   const oauth = { subject: { type: 'oauth', id: 'client' }, tokenScope: TokenScope.Full };
   it.each([

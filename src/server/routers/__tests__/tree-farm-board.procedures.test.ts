@@ -151,7 +151,24 @@ describe('a moderator on a scoped token', () => {
 
   it('reads the preview on a session', async () => {
     await expect(boards({}).getStarters()).resolves.toEqual([]);
-    await expect(line({}).getShipped()).resolves.toBeDefined();
+    // No Fresh Trees collection in the mocked db.
+    await expect(line({}).getShipped()).resolves.toEqual({ collectionId: null });
+  });
+
+  // A moderator who is also a tester reads the line on any token, but the line health is
+  // moderator-only: null (asked, no heartbeat stored) on a session, undefined (never asked) on a token.
+  it.each([
+    ['a session', {}, null],
+    ['a scoped key', scopedKey, undefined],
+    ['an OAuth token', oauth, undefined],
+  ])('gets the line health only on a session (%s)', async (_label, credential, health) => {
+    const ctx = moderatorCtx(credential);
+    const caller = createCallerFactory(treeFarmRouter)({
+      ...ctx,
+      user: { ...ctx.user, id: TESTER },
+    } as never);
+    const result = await caller.getLine({ browsingLevel: 1 });
+    expect(result).toHaveProperty('health', health);
   });
 
   it.each([
