@@ -62,20 +62,20 @@ describe('probeFieldMeta guards on the workflow, not the ecosystem', () => {
  */
 describe('probeField separates absent from undetermined', () => {
   it('absent: the pin survives and the route has no such field', () => {
-    expect(probeField('sampler', { workflow: 'txt2img', ecosystem: 'Flux1' }, CTX)).toEqual({
+    expect(probeField('sampler', { workflow: 'txt2img', baseModel: 'Flux1' }, CTX)).toEqual({
       kind: 'absent',
     });
   });
 
   it('present: carries the resolved value as well as the meta', () => {
-    const probe = probeField('sampler', { workflow: 'txt2img', ecosystem: 'SDXL' }, CTX);
+    const probe = probeField('sampler', { workflow: 'txt2img', baseModel: 'SDXL' }, CTX);
     expect(probe).toMatchObject({ kind: 'present', value: 'Euler a' });
   });
 
   it('undetermined, not present: Flux1/img2img is re-routed to SD1, which HAS a sampler', () => {
     // The ecosystem guard is what makes this undetermined. Without it the answer is SD1's
     // sampler list, reported as Flux1's.
-    expect(probeField('sampler', { workflow: 'img2img', ecosystem: 'Flux1' }, CTX)).toEqual({
+    expect(probeField('sampler', { workflow: 'img2img', baseModel: 'Flux1' }, CTX)).toEqual({
       kind: 'undetermined',
     });
   });
@@ -85,13 +85,13 @@ describe('probeField separates absent from undetermined', () => {
     // default (Dev), which has no sampler field. Unguarded this reads `absent` — a confident
     // answer about a version nobody asked for.
     expect(
-      probeField('sampler', { workflow: 'txt2img', ecosystem: 'HiDream', model: { id: 1 } }, CTX)
+      probeField('sampler', { workflow: 'txt2img', baseModel: 'HiDream', model: { id: 1 } }, CTX)
     ).toEqual({ kind: 'undetermined' });
     // Positive control: a version the hub keeps is answered — HiDream FP8 Full has UniPC.
     expect(
       probeField(
         'sampler',
-        { workflow: 'txt2img', ecosystem: 'HiDream', model: { id: 1772448 } },
+        { workflow: 'txt2img', baseModel: 'HiDream', model: { id: 1772448 } },
         CTX
       )
     ).toMatchObject({ kind: 'present', value: 'UniPC' });

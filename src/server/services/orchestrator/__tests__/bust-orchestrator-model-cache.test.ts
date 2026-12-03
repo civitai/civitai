@@ -173,6 +173,7 @@ describe('clearOrchestratorForGateChange', () => {
     availableTo: 'members',
     presentation: 'hidden',
     message: null,
+    baseModels: [],
     ecosystems: [],
     workflows: [],
     modelVersionIds: [],

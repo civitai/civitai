@@ -29,7 +29,10 @@ describe('Seed Audio', () => {
     const parsed = parse({ ...base, ...overrides });
     if (!parsed.success) throw new Error(JSON.stringify(parsed.errors));
     expect((parsed.data as { surface?: string }).surface).toBe('SeedAudio');
-    return createFormGraphStepInput(parsed.data, ctx);
+    return createFormGraphStepInput(
+      parsed.data as Parameters<typeof createFormGraphStepInput>[0],
+      ctx
+    );
   }
 
   it('sends a generate step with no model', async () => {

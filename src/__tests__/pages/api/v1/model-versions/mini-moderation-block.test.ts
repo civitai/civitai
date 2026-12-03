@@ -13,6 +13,7 @@ const gate = (availableTo: GateRule['availableTo']): GateRule => ({
   availableTo,
   presentation: 'hidden',
   message: null,
+  baseModels: [],
   ecosystems: [],
   workflows: [],
   modelVersionIds: [555],
