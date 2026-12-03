@@ -29,8 +29,6 @@ function ClaimStarter() {
 }
 
 describe('claiming a starter', () => {
-  // The hang draft draws the ornament from user.getCosmetics; a claim that only re-reads the
-  // event's own list leaves the new starter undrawable until a reload.
   test("re-reads the owned cosmetics as well as the event's list", async () => {
     renderWithProviders(
       <ScriptedTrpcNetwork answer={answer} staleTime={Infinity}>
