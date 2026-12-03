@@ -137,8 +137,8 @@ async function main() {
 
   // The cap is cumulative across resumes: a resumed run cannot spend past it without the file being edited.
   const sentPath = join(out, 'sent.json');
-  let sent = existsSync(sentPath) ? Number(JSON.parse(readFileSync(sentPath, 'utf8')).sent) : 0;
-  if (!Number.isFinite(sent) || sent < 0)
+  let sent: unknown = existsSync(sentPath) ? JSON.parse(readFileSync(sentPath, 'utf8')).sent : 0;
+  if (typeof sent !== 'number' || !Number.isFinite(sent) || sent < 0)
     throw new Error('sent.json is unreadable: refusing to run without a cap');
   let workflows = 0;
   const nonEmpty = (v: unknown) =>
