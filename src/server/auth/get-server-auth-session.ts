@@ -12,6 +12,7 @@ import {
 } from '@civitai/auth';
 import { env } from '~/env/server';
 import { isDevDatabasePreview, isPreviewApiAllowed } from './preview-access';
+import { isPageRenderAuthContext } from './page-render-auth-context';
 import { readRequestBearerToken } from './request-bearer-token';
 import { getSessionFromBearerToken } from './bearer-token';
 import { applySessionScope, type SessionScope } from './session-scope';
@@ -80,14 +81,16 @@ export function isPreviewApiRefused(req: AuthRequest): boolean {
 
 /**
  * Dev-database previews only: an `/api/` request the preview gate refuses gets no session, whichever
- * wrapper (or none) the route uses. Page renders keep the session: `_app` sends that user to
- * `/preview-restricted`, which needs it.
+ * wrapper (or none) the route uses. Page renders keep the session, including the in-process lookups they
+ * make under an `/api/` URL (`pageRenderAuthContext`): `_app` sends that user to `/preview-restricted`,
+ * which needs it.
  */
 async function previewGatedSession(req: AuthRequest, session: Session | null) {
   if (!isDevDatabasePreview()) return session;
   const path = (req.url ?? '').split('?', 1)[0];
   if (!path.startsWith('/api/')) return session;
   if (!req.context) req.context = {};
+  if (isPageRenderAuthContext(req.context)) return session;
   // Decided once per request: a route and its wrapper both resolve the session.
   if (req.context[PREVIEW_API_ALLOWED] === true) return session;
   if (await isPreviewApiAllowed(path, session)) {
