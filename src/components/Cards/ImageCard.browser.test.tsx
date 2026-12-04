@@ -650,7 +650,7 @@ describe('ImageCard text embedded in an article body', () => {
       return {
         nameHeight: name.getBoundingClientRect().height,
         nameFont: getComputedStyle(name).fontSize,
-        reactionHeight: reaction.getBoundingClientRect().height,
+        reactionHeight: +reaction.getBoundingClientRect().height.toFixed(2),
         emojiMarginBottom: getComputedStyle(emoji).marginBottom,
         linkDecoration: getComputedStyle(card.querySelector('a')!).textDecorationLine,
       };
@@ -694,5 +694,82 @@ describe('ImageCard video in an article embed', () => {
   test('in a feed it still opens the viewer', async () => {
     renderVideo();
     expect((await cardVideo()).closest('a')).not.toBeNull();
+  });
+});
+
+// With the app's Mantine sheet loaded, article typography gives an embedded card's reaction emoji a
+// paragraph margin and its creator badge an image margin, lifting the emoji off its count and a badged
+// name above an unbadged one.
+describe('ImageCard embedded in an article, with the Mantine sheet the app ships', () => {
+  test('lines up its reactions and creator names as a feed card does', async () => {
+    const style = document.createElement('style');
+    style.textContent = mantineLayerCss;
+    document.head.append(style);
+    try {
+      const badge = await blobUrl(32, 32);
+      const card = (id: number, username: string, badged: boolean) => ({
+        ...imageData(10),
+        id,
+        user: {
+          id,
+          username,
+          cosmetics: badged
+            ? [{ cosmetic: { id: 5, type: 'Badge', name: 'Gold badge', data: { url: badge } } }]
+            : [],
+        },
+      });
+      const row = (prefix: string) =>
+        [card(1, `${prefix}-plain`, false), card(2, `${prefix}-badged`, true)].map((data) => (
+          <div key={data.id} data-testid={data.user.username} className="w-full min-w-0">
+            <ImageCard data={data} />
+          </div>
+        ));
+      renderWithProviders(
+        <IntersectionObserverProvider>
+          <EmbedRow count={3}>{row('feed')}</EmbedRow>
+          <TypographyStylesWrapper
+            className={`${rteClasses.htmlRenderer} ${articleBodyClasses.articleBody}`}
+          >
+            <p data-testid="article-paragraph">Text before the embed.</p>
+            <div data-type="civitaiEmbed">
+              <EmbedRow count={3}>{row('embed')}</EmbedRow>
+            </div>
+            <p>Text after it.</p>
+          </TypographyStylesWrapper>
+        </IntersectionObserverProvider>
+      );
+      const badges = () => document.querySelectorAll<HTMLImageElement>('img[alt="Gold badge"]');
+      await vi.waitFor(() => {
+        expect(badges()).toHaveLength(2);
+        for (const img of badges()) expect(img.complete && img.naturalWidth).toBe(32);
+      });
+
+      const layout = (username: string) => {
+        const cell = document.querySelector(`[data-testid="${username}"]`)!;
+        const bottom = cell.getBoundingClientRect().bottom;
+        const name = [...cell.querySelectorAll('p')].find((p) => p.textContent === username)!;
+        const like = cell.querySelector('[aria-label="Like reaction"]')!;
+        const [emoji, count] = like.querySelectorAll('p');
+        const mid = (el: Element) => {
+          const r = el.getBoundingClientRect();
+          return r.top + r.height / 2;
+        };
+        return {
+          nameFromBottom: +(bottom - name.getBoundingClientRect().bottom).toFixed(2),
+          emojiOffCount: Math.round(mid(emoji) - mid(count)),
+        };
+      };
+
+      // CONTROL: the article's paragraph spacing is in force around the embed.
+      const paragraph = document.querySelector('[data-testid="article-paragraph"]')!;
+      expect(parseFloat(getComputedStyle(paragraph).marginBottom)).toBeGreaterThan(0);
+
+      expect(layout('embed-plain')).toEqual(layout('feed-plain'));
+      expect(layout('embed-badged')).toEqual(layout('feed-badged'));
+      expect(layout('embed-badged').nameFromBottom).toBe(layout('embed-plain').nameFromBottom);
+      expect(layout('embed-plain').emojiOffCount).toBe(0);
+    } finally {
+      style.remove();
+    }
   });
 });
