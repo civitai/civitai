@@ -42,6 +42,7 @@ import {
 import { FLIPT_FEATURE_FLAGS, isFliptSync } from '~/server/flipt/client';
 import { ssrRolloutEntityId } from '~/server/utils/ssr-rollout-entity';
 import { freezeRenderState, shouldFreezeRenderState } from '~/server/utils/freeze-render-state';
+import { traceSsrHelpers, withSsrServiceSpan } from '~/server/utils/ssr-prefetch-spans';
 import {
   isSsrPrefetchCohort,
   SSR_PREFETCH_COHORT_REQ_KEY,
@@ -137,7 +138,8 @@ export const getServerProxySSGHelpers = async (
     // superjson without protecting anyone.
     transformer: capture ? capturingTransformer(unionTransformer, capture) : unionTransformer,
   });
-  return ssg;
+  // A span per fetch/prefetch (`ssr.prefetch <procedure>`), so page-data time is named in traces.
+  return traceSsrHelpers(ssg);
 };
 
 type SsgHelpers = Awaited<ReturnType<typeof getServerProxySSGHelpers>>;
@@ -251,7 +253,7 @@ export function createServerSideProps<P>({
     const session =
       (presentsHeader ? null : ((context.req as any)['session'] as Session | null)) ??
       (useSession || requireModerator || !isClient || presentsHeader
-        ? await getServerAuthSession(context)
+        ? await withSsrServiceSpan('getServerAuthSession', () => getServerAuthSession(context))
         : null);
 
     // Page-level moderator gate. Anon with no token → login; any other refusal →
@@ -281,10 +283,12 @@ export function createServerSideProps<P>({
       BOT_CACHE_REQ_KEY
     ];
     const viewer = withModeratorRightsFor(session?.user, getRequestCredential(context.req));
-    const features = await getFeatureFlagsAsync(
-      botCacheCandidate
-        ? { user: viewer, host: context.req.headers.host, req: undefined }
-        : { user: viewer, req: context.req }
+    const features = await withSsrServiceSpan('getFeatureFlagsAsync', () =>
+      getFeatureFlagsAsync(
+        botCacheCandidate
+          ? { user: viewer, host: context.req.headers.host, req: undefined }
+          : { user: viewer, req: context.req }
+      )
     );
     // This response is private, so it is where the viewer's shell rollout is read: the route cookie
     // follows the flag, and only a request carrying it is ever considered for the shell.
@@ -344,7 +348,13 @@ export function createServerSideProps<P>({
     const pageProps = {
       ...(props ?? {}),
       adsGated,
-      ...(ssg ? { trpcState: dehydrateSsgState(ssg, context.resolvedUrl) } : {}),
+      ...(ssg
+        ? {
+            trpcState: withSsrServiceSpan('dehydrateSsgState', () =>
+              dehydrateSsgState(ssg, context.resolvedUrl)
+            ),
+          }
+        : {}),
       session: jsonSafeSession(resolverSession),
     } as NonNullable<P>;
     attachSsrDehydratedState(pageProps, capture);
