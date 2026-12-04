@@ -1,8 +1,10 @@
 import { Text } from '@mantine/core';
 import clsx from 'clsx';
-import type { UserAvatarProps } from '~/components/UserAvatar/UserAvatar';
+import type { ComponentProps } from 'react';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import { numberWithCommas } from '~/utils/number-helpers';
+
+type UserAvatarProps = ComponentProps<typeof UserAvatar>;
 
 /** What a board scores: one number and its unit, e.g. `{ one: 'ornament', other: 'ornaments' }`. */
 export type EventScoreUnit = { one: string; other: string };

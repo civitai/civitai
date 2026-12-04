@@ -44,7 +44,6 @@ export function TreeFarmBoardTabs({
   );
 }
 
-/** One Tree Farm board on the shared event board: the top three on a podium, then a list. */
 export function TreeFarmCelebrationBoard({
   board,
   limit,
