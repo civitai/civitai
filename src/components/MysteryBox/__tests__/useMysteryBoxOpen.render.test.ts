@@ -173,11 +173,12 @@ describe('useMysteryBoxOpen', () => {
     expect(after.heldBoxItemIds).toEqual([]);
     expect(spies.invalidateBoxes).not.toHaveBeenCalled();
     for (const [key] of spies.setData.mock.calls) expect(key).toEqual({ event: 'birthday2026' });
-    // A won ornament must show in Tree Farm's "My ornaments" and the shop's owned checks.
+    // Every grant refreshes what the viewer holds.
     expect(spies.invalidateOrnaments).toHaveBeenCalled();
     expect(spies.invalidateCosmetics).toHaveBeenCalled();
     // A held birthday box still opens after that event: its hat must show in the Inventory's Hats tab.
     expect(spies.invalidateHats).toHaveBeenCalledWith({ event: 'birthday2026' });
+    expect(spies.invalidateStickerHats).toHaveBeenCalledWith({ event: 'birthday2026' });
     // Bought and opened: the menu badge ends where it began, and the Inventory reloads when shown.
     expect(unopenedAfterUpdates(2)).toBe(2);
     expect(spies.setHeld).not.toHaveBeenCalled();
@@ -476,7 +477,6 @@ describe('useMysteryBoxOpen from the Inventory', () => {
     expect(unopenedAfterUpdates(0)).toBe(0);
   });
 
-  // Justin, 2026-12-04: hat refreshes stay off events that have no hats.
   it('refreshes ornaments, not hats, for a Tree Farm box', async () => {
     spies.open.mockResolvedValue(opened('501'));
 
