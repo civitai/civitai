@@ -170,10 +170,13 @@ export const imageRouter = router({
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         music: canSeeSongs(ctx.user ?? undefined),
       });
-      // `generationDataRequiresLogin`: the resources used are generation data; tags are not.
-      if (!generationDataWithheld(ctx)) return detail;
-      const { resources: _resources, ...withoutResources } = detail;
-      return withoutResources;
+      // `generationDataRequiresLogin`: the resources used are generation data; tags are not. One
+      // return type either way, with `resources` absent when withheld.
+      const { resources, ...rest } = detail;
+      const answer: typeof rest & { resources?: typeof resources } = generationDataWithheld(ctx)
+        ? rest
+        : { ...rest, resources };
+      return answer;
     }),
   /**
    * @ported-to-go feed-go · status: shadow · see ports/manifest.json (id: image.getInfinite).

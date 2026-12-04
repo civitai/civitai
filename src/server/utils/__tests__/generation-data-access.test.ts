@@ -3,6 +3,7 @@ import {
   assertGenerationDataAccess,
   generationDataWithheld,
   withoutImageMetaIf,
+  withoutProfileCoverMeta,
 } from '~/server/utils/generation-data-access';
 
 /** The one rule every gated read applies: signed out AND `generationDataRequiresLogin` on. */
@@ -41,5 +42,29 @@ describe('withoutImageMetaIf', () => {
 
   it('not withheld: the same object', () => {
     expect(withoutImageMetaIf(false, image)).toBe(image);
+  });
+});
+
+describe('withoutProfileCoverMeta', () => {
+  const META = { prompt: 'a lighthouse at dusk' };
+  it('drops `meta` from every cover the profile carries, and keeps the rest', () => {
+    const profile = {
+      userId: 5,
+      coverImage: { id: 1, url: 'a', meta: META },
+      defaultCoverImage: { id: 1, url: 'a', meta: META },
+      sfwCoverImage: { id: 2, url: 'b', meta: META },
+    };
+    expect(withoutProfileCoverMeta(profile)).toEqual({
+      userId: 5,
+      coverImage: { id: 1, url: 'a', meta: null },
+      defaultCoverImage: { id: 1, url: 'a', meta: null },
+      sfwCoverImage: { id: 2, url: 'b', meta: null },
+    });
+  });
+
+  it('leaves an absent cover absent', () => {
+    expect(
+      withoutProfileCoverMeta({ coverImage: null, defaultCoverImage: null, sfwCoverImage: null })
+    ).toEqual({ coverImage: null, defaultCoverImage: null, sfwCoverImage: null });
   });
 });

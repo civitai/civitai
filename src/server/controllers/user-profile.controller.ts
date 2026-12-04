@@ -1,5 +1,8 @@
 import { bustUserCreator } from '~/server/services/user-creator.service';
-import { generationDataWithheld, withoutImageMetaIf } from '~/server/utils/generation-data-access';
+import {
+  generationDataWithheld,
+  withoutProfileCoverMeta,
+} from '~/server/utils/generation-data-access';
 import {
   getProfileAbout,
   getProfileCustomization,
@@ -72,22 +75,6 @@ export const getUserContentOverviewHandler = async ({
     throw throwDbError(error);
   }
 };
-function withoutProfileCoverMeta<
-  P extends {
-    coverImage?: { meta?: unknown } | null;
-    defaultCoverImage?: { meta?: unknown } | null;
-    sfwCoverImage?: { meta?: unknown } | null;
-  }
->(profile: P): P {
-  return {
-    ...profile,
-    coverImage: profile.coverImage && withoutImageMetaIf(true, profile.coverImage),
-    defaultCoverImage:
-      profile.defaultCoverImage && withoutImageMetaIf(true, profile.defaultCoverImage),
-    sfwCoverImage: profile.sfwCoverImage && withoutImageMetaIf(true, profile.sfwCoverImage),
-  };
-}
-
 export const getUserProfileHandler = async ({
   input,
   ctx,

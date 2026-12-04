@@ -37,6 +37,23 @@ export function withoutImageMetaIf<T extends { meta?: unknown }>(withheld: boole
   return withheld ? ({ ...image, meta: null } as T) : image;
 }
 
+/** A profile's cover images (shown, default and SFW) without their `meta`. */
+export function withoutProfileCoverMeta<
+  P extends {
+    coverImage?: { meta?: unknown } | null;
+    defaultCoverImage?: { meta?: unknown } | null;
+    sfwCoverImage?: { meta?: unknown } | null;
+  }
+>(profile: P): P {
+  return {
+    ...profile,
+    coverImage: profile.coverImage && withoutImageMetaIf(true, profile.coverImage),
+    defaultCoverImage:
+      profile.defaultCoverImage && withoutImageMetaIf(true, profile.defaultCoverImage),
+    sfwCoverImage: profile.sfwCoverImage && withoutImageMetaIf(true, profile.sfwCoverImage),
+  };
+}
+
 type ExternalMeta = {
   source?: { name?: string; homepage?: string };
   referenceUrl?: string;

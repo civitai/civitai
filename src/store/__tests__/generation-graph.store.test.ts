@@ -54,6 +54,7 @@ import { useGenerationGraphStore, withExternalFetch } from '~/store/generation-g
 import { remixStore } from '~/store/remix.store';
 import { useGenerationPanelStore } from '~/store/generation-panel.store';
 import { useMobileGeneratorStore } from '~/store/mobile-generator.store';
+import { setGenerationDataRequiresLogin } from '~/store/generation-data-login-flag';
 
 function resetStore() {
   useGenerationGraphStore.setState({
@@ -508,5 +509,63 @@ describe('setData on the /generate page', () => {
   it('leaves the desktop page alone, where the form is always on screen', () => {
     useGenerationGraphStore.getState().setData({ params: {}, resources: [], runType: 'remix' });
     expect(useGenerationPanelStore.setState).not.toHaveBeenCalledWith({ view: 'generate' });
+  });
+});
+
+// `generationDataRequiresLogin`: while it is on, a signed-out browser opening the generator from an
+// image or video is sent to sign in instead of fetching generation data the server would refuse.
+// The browser is a stub: its `open` reports the popup blocked, so the login lands on
+// `location.href`, the redirect a user sees.
+describe('open() with generationDataRequiresLogin', () => {
+  let nextId = 5000;
+  const browser = (isAuthed: boolean) => {
+    const location = {
+      pathname: '/images/1',
+      search: '',
+      hash: '',
+      origin: 'https://civitai.test',
+      href: 'https://civitai.test/images/1',
+    };
+    vi.stubGlobal('window', { isAuthed, location, open: vi.fn(() => null) });
+    return location;
+  };
+
+  beforeEach(() => {
+    vi.mocked(useGenerationPanelStore.setState).mockClear();
+  });
+
+  afterEach(() => {
+    setGenerationDataRequiresLogin(false);
+    vi.unstubAllGlobals();
+  });
+
+  it.each(['image', 'video'] as const)(
+    'ON, signed out, %s: redirects to sign in, fetches nothing, opens no panel',
+    async (type) => {
+      setGenerationDataRequiresLogin(true);
+      const location = browser(false);
+      await useGenerationGraphStore.getState().open({ type, id: nextId++ } as any);
+
+      const login = new URL(location.href);
+      expect(login.pathname).toBe('/login');
+      expect(login.searchParams.get('reason')).toBe('image-gen');
+      expect(login.searchParams.get('returnUrl')).toBe('/images/1');
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(useGenerationPanelStore.setState).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['OFF, signed out, image', false, false, 'image'],
+    ['ON, signed in, image', true, true, 'image'],
+    ['ON, signed out, model version', true, false, 'modelVersion'],
+  ] as const)('%s: fetches as before', async (_l, flagOn, signedIn, type) => {
+    setGenerationDataRequiresLogin(flagOn);
+    const location = browser(signedIn);
+    fetchMock.mockResolvedValueOnce({ resources: [], params: {}, remixOfId: undefined });
+    await useGenerationGraphStore.getState().open({ type, id: nextId++ } as any);
+
+    expect(location.href).toBe('https://civitai.test/images/1');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

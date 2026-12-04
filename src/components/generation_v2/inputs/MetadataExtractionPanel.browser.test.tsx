@@ -5,7 +5,6 @@ import { renderWithProviders } from '../../../../test/component-setup';
 import { setMediaDragData } from '~/components/EdgeMedia/media-drag-data';
 import type * as TrpcModule from '~/utils/trpc';
 import type * as ResourceResidencyModule from '~/components/ResourceLoad/ResourceResidency';
-import type * as FeatureFlagsProviderModule from '~/providers/FeatureFlagsProvider';
 
 // The panel uses a bare Zustand hook and two independently gated tRPC queries.
 // Keep those dependencies controlled while exercising both render and local-file paths.
@@ -20,15 +19,6 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
     }),
   };
 });
-
-// `generationDataRequiresLogin`, read through the provider. Off (empty) unless a test turns it on.
-const { flags } = vi.hoisted(() => ({
-  flags: {} as { generationDataRequiresLogin?: boolean },
-}));
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlagsProviderModule>()),
-  useOptionalFeatureFlags: () => flags,
-}));
 
 vi.mock('~/store/metadata-extraction.store', () => ({
   useMetadataExtractionStore: vi.fn(),
@@ -53,6 +43,8 @@ vi.mock('./ResourceItemContent', () => ({
 }));
 
 import { MetadataExtractionPanel } from '~/components/generation_v2/inputs/MetadataExtractionPanel';
+import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { trpc } from '~/utils/trpc';
 import { useMetadataExtractionStore } from '~/store/metadata-extraction.store';
 
@@ -105,8 +97,19 @@ async function selectFile(file: File) {
   input!.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
-async function dropLink(dataTransfer: DataTransfer, user?: { id: number }) {
-  await renderWithProviders(<MetadataExtractionPanel />, user ? { user } : {});
+async function dropLink(
+  dataTransfer: DataTransfer,
+  { user, flags }: { user?: { id: number }; flags?: Partial<FeatureAccess> } = {}
+) {
+  // The real provider, given the page's flags, as `_app` mounts it.
+  const panel = flags ? (
+    <FeatureFlagsProvider flags={flags as FeatureAccess}>
+      <MetadataExtractionPanel />
+    </FeatureFlagsProvider>
+  ) : (
+    <MetadataExtractionPanel />
+  );
+  await renderWithProviders(panel, user ? { user } : {});
   page
     .getByText('Drop an image or video here or click to select')
     .element()
@@ -115,7 +118,6 @@ async function dropLink(dataTransfer: DataTransfer, user?: { id: number }) {
 
 describe('MetadataExtractionPanel (store + multi-query / tRPC-backed)', () => {
   beforeEach(() => {
-    delete flags.generationDataRequiresLogin;
     getGenerationDataMock.mockReset();
     resolveImageMetaMock.mockReset();
     storeMock.mockReset();
@@ -243,10 +245,9 @@ describe('MetadataExtractionPanel (store + multi-query / tRPC-backed)', () => {
   // `generationDataRequiresLogin` on: a dropped site video's generation data is for signed-in
   // viewers only, so a signed-out viewer gets the sign-in prompt and no request.
   test('flag on, signed out: a dropped site video shows the sign-in prompt and sends nothing', async () => {
-    flags.generationDataRequiresLogin = true;
     const transfer = new DataTransfer();
     setMediaDragData(transfer, { url: 'https://example.test/v.mp4', mediaId: 43, type: 'video' });
-    await dropLink(transfer);
+    await dropLink(transfer, { flags: { generationDataRequiresLogin: true } });
 
     await expect.element(page.getByText('Sign in to see generation data')).toBeInTheDocument();
     expect(getGenerationDataMock).toHaveBeenCalledWith(
@@ -264,10 +265,9 @@ describe('MetadataExtractionPanel (store + multi-query / tRPC-backed)', () => {
   });
 
   test('flag on, signed in: a dropped site video is fetched as before', async () => {
-    flags.generationDataRequiresLogin = true;
     const transfer = new DataTransfer();
     setMediaDragData(transfer, { url: 'https://example.test/v.mp4', mediaId: 44, type: 'video' });
-    await dropLink(transfer, { id: 7 });
+    await dropLink(transfer, { user: { id: 7 }, flags: { generationDataRequiresLogin: true } });
 
     await vi.waitFor(() =>
       expect(getGenerationDataMock).toHaveBeenCalledWith(
