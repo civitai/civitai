@@ -40,6 +40,8 @@ const SONG_ROWS = { render: SongRow, height: SONG_ROW_HEIGHT };
 // Stands for a `?tags=` the chips cannot show (several tags), so neither All nor a genre lights up.
 const UNLISTED_TAGS = 'unlisted';
 const RESULT_CARD_HEIGHT = songCardHeightForWidth(MUSIC_FEED_COLUMN_WIDTH);
+// The image feed reads at most 200 songs by id at once.
+const MAX_SEARCH_RESULTS = 200;
 
 export function MusicFeedPage() {
   const features = useFeatureFlags();
@@ -159,7 +161,7 @@ function AllMusicSection({
   );
 }
 
-/** `?query=`: the songs search in rank order, close text matches first. No sort or period applies. */
+/** `?query=` results: rank order, no sort or period. */
 function SongSearchResults({
   query,
   tagIds,
@@ -177,10 +179,18 @@ function SongSearchResults({
     { enabled: !!features.music, getNextPageParam: (page) => page.nextCursor }
   );
   const ids = useMemo(
-    () => [...new Set(search.data?.pages.flatMap((page) => page.ids) ?? [])],
+    () =>
+      [...new Set(search.data?.pages.flatMap((page) => page.ids) ?? [])].slice(
+        0,
+        MAX_SEARCH_RESULTS
+      ),
     [search.data]
   );
-  const { songs, isLoading } = useSongsInOrder({ ids, max: ids.length, enabled: !!features.music });
+  const { songs, isLoading, isError } = useSongsInOrder({
+    ids,
+    max: ids.length,
+    enabled: !!features.music,
+  });
   const title = `Results for “${query}”`;
 
   return (
@@ -191,8 +201,8 @@ function SongSearchResults({
         </Title>
         <SongViewToggle value={view} onChange={onViewChange} />
       </div>
-      {search.error ? (
-        <SemanticSearchError error={search.error} />
+      {search.error || isError ? (
+        <SemanticSearchError error={search.error ?? { message: '' }} />
       ) : search.isLoading || isLoading ? (
         <Center p="xl">
           <Loader />
@@ -218,7 +228,7 @@ function SongSearchResults({
           )}
         </SongListProviders>
       )}
-      {search.hasNextPage && (
+      {search.hasNextPage && ids.length < MAX_SEARCH_RESULTS && (
         <Center>
           <Button
             variant="light"

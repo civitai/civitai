@@ -8,6 +8,7 @@ describe('the Songs target', () => {
   const values = (music: boolean) =>
     offeredSearchTargets({ music, comicSearch: true }, true).map((target) => target.value);
 
+  // The music flag alone gates it: a signed-out viewer has no flag, so gets no Songs.
   it('is offered with the music flag, and not without it', () => {
     expect(values(true)).toContain('songs');
     expect(values(false)).not.toContain('songs');
@@ -44,6 +45,21 @@ describe('song hits and hidden preferences', () => {
       hiddenPreferences: prefs([8]),
       browsingLevel: 1,
       currentUser: null,
+    } as never);
+    expect(items.map((item) => item.id)).toEqual([2]);
+  });
+
+  it('drops a minor-flagged song for a viewer with minor content off, and keeps another', () => {
+    const { items } = filterPreferences({
+      type: 'songs',
+      data: [
+        { id: 1, user: { id: 8 }, nsfwLevel: 1, tagIds: [], minor: true },
+        { id: 2, user: { id: 9 }, nsfwLevel: 1, tagIds: [], minor: false },
+      ],
+      hiddenPreferences: prefs([]),
+      browsingLevel: 1,
+      currentUser: null,
+      minorDisabled: true,
     } as never);
     expect(items.map((item) => item.id)).toEqual([2]);
   });

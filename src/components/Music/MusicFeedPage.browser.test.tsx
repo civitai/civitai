@@ -12,7 +12,9 @@ const landing = vi.hoisted(() => ({
   imageReads: [] as { ids?: number[]; tags?: number[] }[],
   searchInputs: [] as { query: string; sort: string; tagIds?: number[] }[],
   searchIds: [] as number[],
+  searchMore: false,
   searchError: null as unknown,
+  hydrationFails: false,
 }));
 
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
@@ -34,10 +36,10 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
       ) => {
         if (options.enabled) landing.searchInputs.push(input);
         return {
-          data: landing.searchError ? undefined : { pages: [{ ids: landing.searchIds }] },
+          data: { pages: [{ ids: landing.searchIds }] },
           error: landing.searchError,
           isLoading: false,
-          hasNextPage: false,
+          hasNextPage: landing.searchMore,
         };
       },
     },
@@ -76,6 +78,7 @@ vi.mock('~/components/Image/Infinite/ImagesInfinite', () => ({
 vi.mock('~/components/Music/useSongList', () => ({
   useSongList: (filters: { ids?: number[]; tags?: number[] }) => {
     landing.imageReads.push(filters);
+    if (landing.hydrationFails) return { songs: [], isLoading: false, isError: true };
     return {
       songs: (filters.ids ?? []).map((id) => ({
         id,
@@ -129,7 +132,9 @@ beforeEach(() => {
   landing.imageReads = [];
   landing.searchInputs = [];
   landing.searchIds = [];
+  landing.searchMore = false;
   landing.searchError = null;
+  landing.hydrationFails = false;
   useMusicPlayerStore.setState({ recentlyPlayed: [] });
   localStorage.clear();
   Router.query = {};
@@ -265,6 +270,36 @@ describe('the /music page searched', () => {
     await expect.element(page.getByText('Rising this week')).toBeVisible();
     await expect.element(page.getByTestId('feed')).toBeInTheDocument();
     expect(landing.searchInputs).toEqual([]);
+  });
+
+  // The image feed reads at most 200 ids at once (image.getInfinite).
+  test('loads no more than 200 results, and offers no more past them', async () => {
+    landing.searchIds = Array.from({ length: 250 }, (_, i) => i + 1);
+    landing.searchMore = true;
+    Router.query = { query: 'night drive' };
+    await render();
+    await expect.element(page.getByText('Song 1', { exact: true })).toBeVisible();
+    expect(landing.imageReads.at(-1)?.ids).toHaveLength(200);
+    expect(page.getByRole('button', { name: 'Load more' }).elements()).toHaveLength(0);
+  });
+
+  test('offers more results below the cap', async () => {
+    landing.searchIds = [3, 1, 2];
+    landing.searchMore = true;
+    Router.query = { query: 'night drive' };
+    await render();
+    await expect.element(page.getByRole('button', { name: 'Load more' })).toBeVisible();
+  });
+
+  test('a failed read of the matches shows an error, not "no songs"', async () => {
+    landing.searchIds = [3];
+    landing.hydrationFails = true;
+    Router.query = { query: 'night drive' };
+    await render();
+    await expect
+      .element(page.getByText('Search is unavailable right now, try again.'))
+      .toBeVisible();
+    expect(page.getByText('No songs match your search').elements()).toHaveLength(0);
   });
 
   test('a query the server refuses shows the search policy message, not results', async () => {

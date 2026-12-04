@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createSongSearch, withSongSearch } from '~/components/Search/songSearchClient';
+import { transformItems } from '~/components/Search/search.utils2';
 import { buildBrowsingLevelFilters, joinFilterClauses } from '~/components/Search/search-filters';
 import { NsfwLevel } from '~/server/common/enums';
 import { MODELS_SEARCH_INDEX, SONGS_SEARCH_INDEX } from '~/server/common/constants';
@@ -69,20 +70,17 @@ describe('song search request and hits', () => {
     expect(search).toHaveBeenCalledTimes(1);
   });
 
-  it('reads the browsing level out of the filter and searches by relevance', async () => {
+  it('sends the query, the page size and the browsing level read out of the filter', async () => {
     const search = vi.fn(async () => ({ ids: [], hits: [] }));
     await createSongSearch({ search: search as unknown as SongSearch })(
       SONGS_SEARCH_INDEX,
       params({ query: ' night drive ', filters: levelFilter(PG | PG13 | R) })
     );
-    expect(search).toHaveBeenCalledWith(
-      expect.objectContaining({
-        query: 'night drive',
-        sort: 'relevance',
-        limit: 6,
-        browsingLevel: PG | PG13 | R,
-      })
-    );
+    expect(search).toHaveBeenCalledWith({
+      query: 'night drive',
+      limit: 6,
+      browsingLevel: PG | PG13 | R,
+    });
   });
 
   it('keys hits by objectID, counts only the hits it returns, and drops a cover above the level', async () => {
@@ -109,5 +107,18 @@ describe('song search request and hits', () => {
     await expect(
       createSongSearch({ search: search as unknown as SongSearch })(SONGS_SEARCH_INDEX, params())
     ).rejects.toBe(tooMany);
+  });
+});
+
+// The dropdown reads hits through `transformItems`, which throws on an index it doesn't know.
+describe('song hits in the dropdown', () => {
+  it('passes a songs page through, and reads an empty one as no hits', () => {
+    const hits = [{ ...song(1), objectID: '1' }];
+    expect(
+      transformItems(hits, { results: { index: SONGS_SEARCH_INDEX, nbHits: 1 } } as never)
+    ).toEqual(hits);
+    expect(
+      transformItems(hits, { results: { index: SONGS_SEARCH_INDEX, nbHits: 0 } } as never)
+    ).toEqual([]);
   });
 });

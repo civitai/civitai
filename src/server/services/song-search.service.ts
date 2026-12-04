@@ -1,4 +1,5 @@
 import { SONGS_SEARCH_INDEX } from '~/server/common/constants';
+import { dbRead } from '~/server/db/client';
 import { searchClient, withMeili } from '~/server/meilisearch/client';
 import type { SearchSongsInput } from '~/server/schema/song-search.schema';
 import { ownerViewerId } from '~/server/auth/full-user-credential';
@@ -58,6 +59,8 @@ const SONG_HIT_ATTRIBUTES: (keyof SongDocument)[] = [
 ];
 
 export type SongSearchHit = SongDocument & {
+  poi: boolean;
+  minor: boolean;
   cover?: Omit<PlayerSongCover, 'songId'>;
 };
 
@@ -140,6 +143,7 @@ export async function searchSongs({
   track,
   semanticSource = searchServiceSongs,
   semanticPrelude = semanticSearchPrelude,
+  textOnly = false,
   songCovers,
 }: {
   input: SearchSongsInput;
@@ -152,6 +156,7 @@ export async function searchSongs({
   track?: QueryTracker;
   semanticSource?: CandidateSource;
   semanticPrelude?: typeof semanticSearchPrelude;
+  textOnly?: boolean;
   /** `getSongCoversForPlayer` for this request; it throws without the `music` flag. */
   songCovers?: (ids: number[]) => Promise<PlayerSongCover[]>;
 }): Promise<{ ids: number[]; nextCursor?: number; hits?: SongSearchHit[] }> {
@@ -180,7 +185,7 @@ export async function searchSongs({
   // search_text, because it also matches creator and genre with typo tolerance. Only for `music`
   // viewers; an owner-only search stays textual.
   if (
-    !input.textOnly &&
+    !textOnly &&
     input.sort === 'relevance' &&
     input.query &&
     music &&
@@ -224,21 +229,37 @@ export async function searchSongs({
       limit: input.limit + 1,
       filter,
       sort: SORTS[input.sort === 'relevance' && !input.query ? 'newest' : input.sort],
-      attributesToRetrieve: input.textOnly ? SONG_HIT_ATTRIBUTES : ['id'],
+      attributesToRetrieve: textOnly ? SONG_HIT_ATTRIBUTES : ['id'],
     })
   );
   const page = await visiblePage(result.hits.map((hit) => hit.id));
-  if (!input.textOnly) return page;
+  if (!textOnly) return page;
 
-  const covers = new Map(
-    features.music && songCovers && page.ids.length
-      ? (await songCovers(page.ids)).map(({ songId, ...cover }) => [songId, cover])
-      : []
-  );
+  if (!page.ids.length) return { ...page, hits: [] };
+  const [playerCovers, flagRows] = await Promise.all([
+    features.music && songCovers ? songCovers(page.ids) : [],
+    // The index carries neither; the bar's hidden-preferences filter reads both.
+    dbRead.image.findMany({
+      where: { id: { in: page.ids } },
+      select: { id: true, poi: true, minor: true },
+    }),
+  ]);
+  const covers = new Map(playerCovers.map(({ songId, ...cover }) => [songId, cover]));
+  const flags = new Map(flagRows.map((row) => [row.id, row]));
   const documents = new Map(result.hits.map((hit) => [hit.id, hit]));
   const hits = page.ids.map((id): SongSearchHit => {
     const { title, user, duration, nsfwLevel, tagIds } = documents.get(id) as SongDocument;
-    return { id, title, user, duration, nsfwLevel, tagIds, cover: covers.get(id) };
+    return {
+      id,
+      title,
+      user,
+      duration,
+      nsfwLevel,
+      tagIds,
+      poi: !!flags.get(id)?.poi,
+      minor: !!flags.get(id)?.minor,
+      cover: covers.get(id),
+    };
   });
   return { ...page, hits };
 

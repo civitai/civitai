@@ -382,8 +382,7 @@ describe('collections: searched through /api/search only', () => {
   });
 });
 
-// A pin, not a red-first test: songs reach the browser only through image.searchSongsAsYouType, so
-// a songs request the bar's adapter misses fails closed on the token path.
+// Songs reach the browser only through image.searchSongsAsYouType; a request the adapter misses must fail closed here.
 describe('the songs index', () => {
   it('is granted to no browser token', () => {
     expect(BROWSER_SEARCH_INDEXES).not.toContain(SONGS_SEARCH_INDEX);

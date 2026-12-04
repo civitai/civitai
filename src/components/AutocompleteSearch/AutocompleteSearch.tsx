@@ -23,29 +23,19 @@ import React, {
   useState,
   Fragment,
 } from 'react';
-import type { InstantSearchProps, SearchBoxProps } from 'react-instantsearch';
+import type { SearchBoxProps } from 'react-instantsearch';
 import { InstantSearch, useInstantSearch, useSearchBox } from 'react-instantsearch';
 import { ClearableAutoComplete } from '~/components/ClearableAutoComplete/ClearableAutoComplete';
 import { slugit } from '~/utils/string-helpers';
 import { createInstantMeiliSearch } from '~/components/Search/site-search-client';
+import { createAutocompleteSearchClient } from '~/components/AutocompleteSearch/autocomplete-search-client';
 import { isSiteSearchProxyEnabled } from '~/components/Search/site-search-transport';
-import {
-  isImageSearchIndex,
-  withSemanticImageSearch,
-} from '~/components/Search/semanticImageSearchClient';
-import { withSemanticArticleSearch } from '~/components/Search/semanticArticleSearchClient';
-import { withSemanticComicSearch } from '~/components/Search/semanticComicSearchClient';
-import { withSongSearch } from '~/components/Search/songSearchClient';
-import { withUserHydration } from '~/components/Search/userHydration';
-import { createResilientSearchClient } from '~/components/Search/resilientSearchClient';
+import { isImageSearchIndex } from '~/components/Search/semanticImageSearchClient';
 import {
   shouldRefineSearchQuery,
   useCarriedSearchText,
 } from '~/components/Search/useCarriedSearchText';
-import {
-  autocompleteAvailability,
-  useAutocompleteAvailabilityStore,
-} from '~/components/Search/search-availability.store';
+import { useAutocompleteAvailabilityStore } from '~/components/Search/search-availability.store';
 import { ModelSearchItem } from '~/components/AutocompleteSearch/renderItems/models';
 import { ArticlesSearchItem } from '~/components/AutocompleteSearch/renderItems/articles';
 import { UserSearchItem } from '~/components/AutocompleteSearch/renderItems/users';
@@ -68,7 +58,6 @@ import {
   offeredSearchTargets,
   SEARCH_TARGETS,
 } from '~/components/AutocompleteSearch/autocomplete-filters';
-import { emptyMeiliResults } from '~/components/Search/emptySearchClient';
 import {
   offersImageSearch,
   resolveSearchTarget,
@@ -121,49 +110,13 @@ const REFUSAL_ITEMS: Record<string, SearchRefusal> = {
   'blocked-words': 'blocked-words',
 };
 
-const meilisearch = createInstantMeiliSearch({ primaryKey: 'id' });
-
 type Props = Omit<AutocompleteProps, 'data' | 'onSubmit'> & {
   onClear?: VoidFunction;
   onSubmit?: VoidFunction;
   searchBoxProps?: SearchBoxProps;
 };
 
-// Wrapped so a Meili outage degrades to empty results instead of an uncaught
-// `MeiliSearchCommunicationError`. On fallback it flips the autocomplete
-// availability flag so the dropdown shows its "Error" item (the swallowed error
-// never reaches `useInstantSearch().status`, so we can't key off that).
-const searchClient: InstantSearchProps['searchClient'] = withUserHydration(
-  createResilientSearchClient(
-    withSongSearch(
-      withSemanticComicSearch(
-        withSemanticArticleSearch(
-          withSemanticImageSearch({
-            ...meilisearch,
-            search(requests) {
-              // Prevent making a request if there is no query
-              // @see https://www.algolia.com/doc/guides/building-search-ui/going-further/conditional-requests/react/#detecting-empty-search-requests
-              // @see https://github.com/algolia/react-instantsearch/issues/1111#issuecomment-496132977
-              if (requests.every(({ params }) => !params?.query)) {
-                return Promise.resolve(emptyMeiliResults(requests));
-              }
-
-              return meilisearch.search(requests);
-            },
-          })
-        )
-      )
-    ),
-    {
-      onError: () => autocompleteAvailability.setUnavailable(true),
-      onSuccess: () => {
-        autocompleteAvailability.setUnavailable(false);
-        autocompleteAvailability.setRefusedQuery(null);
-      },
-      onRefused: (query) => autocompleteAvailability.setRefusedQuery(query ?? null),
-    }
-  )
-);
+const searchClient = createAutocompleteSearchClient(createInstantMeiliSearch({ primaryKey: 'id' }));
 
 const DEFAULT_DROPDOWN_ITEM_LIMIT = 6;
 

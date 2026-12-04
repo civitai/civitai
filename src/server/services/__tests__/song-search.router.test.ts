@@ -57,3 +57,20 @@ describe('song search refuses a profane query on civitai.com', () => {
     }
   );
 });
+
+// The keystroke search takes only what the bar sends: a query, a page of up to 20, a level.
+describe('image.searchSongsAsYouType input', () => {
+  const call = () =>
+    imageRouter.createCaller(ctx(false)).searchSongsAsYouType as unknown as (
+      input: Record<string, unknown>
+    ) => Promise<{ ids: number[]; hits?: { id: number }[] }>;
+
+  it('refuses an empty query and a page larger than the dropdown', async () => {
+    await expect(call()({ query: '  ' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(call()({ query: 'night drive', limit: 100 })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    // Control: a query the bar sends returns hits.
+    expect((await call()({ query: 'night drive', limit: 6 })).hits?.map((h) => h.id)).toEqual([1]);
+  });
+});

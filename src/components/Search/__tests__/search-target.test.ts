@@ -223,8 +223,10 @@ describe('songs', () => {
     expect(searchesFeedInPlace({ music: true }, 'models', '/music')).toBe(false);
   });
 
-  it('follows /music to the Songs target', () => {
-    expect(searchSectionFor('/music', {})).toBe('songs');
-    expect(searchSectionFor('/models', {})).toBe('models');
+  // As with the other flagged targets, the bar follows /music only when it offers Songs.
+  it('follows /music to the Songs target with the music flag, and not without it', () => {
+    expect(searchSectionFor('/music', { music: true })).toBe('songs');
+    expect(searchSectionFor('/music', {})).toBe('music');
+    expect(searchSectionFor('/models', { music: true })).toBe('models');
   });
 });

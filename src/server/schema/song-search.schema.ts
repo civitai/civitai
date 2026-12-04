@@ -14,8 +14,15 @@ export const searchSongsSchema = z.object({
   limit: z.number().int().min(1).max(100).default(50),
   /** The offset to resume from: a previous page's `nextCursor`. */
   cursor: z.number().int().min(0).max(10_000).optional(),
-  /** The search bar's dropdown: title, creator and genre matches only, returned as hits. */
-  textOnly: z.boolean().default(false),
 });
 
 export type SearchSongsInput = z.infer<typeof searchSongsSchema>;
+
+export const SONG_SEARCH_AS_YOU_TYPE_MAX_QUERY = 100;
+
+/** The search bar's keystroke search: one dropdown page, by relevance. */
+export const searchSongsAsYouTypeSchema = z.object({
+  query: z.string().trim().min(1).max(SONG_SEARCH_AS_YOU_TYPE_MAX_QUERY),
+  limit: z.number().int().min(1).max(20).default(6),
+  browsingLevel: z.number().int().positive().optional(),
+});

@@ -194,7 +194,8 @@ describe('text-only search for the search bar', () => {
     songCovers?: (ids: number[]) => Promise<{ songId: number; id: number; url: string }[]>
   ) =>
     searchSongs({
-      input: { ...input, textOnly: true, sort: 'relevance' },
+      input: { ...input, sort: 'relevance' },
+      textOnly: true,
       features: { music: viewer.music, songSemanticSearch: true },
       user: viewer.user as SessionUser | undefined,
       ownerView: viewer.ownerView ?? !!viewer.user,
@@ -246,6 +247,21 @@ describe('text-only search for the search bar', () => {
     expect(songCovers).toHaveBeenCalledWith([1, 2]);
     expect(hits?.find((hit) => hit.id === 2)?.cover).toMatchObject({ id: 500, url: 'cover-url' });
     expect(hits?.find((hit) => hit.id === 1)?.cover).toBeUndefined();
+  });
+
+  // The bar's hidden-preferences filter hides POI and minor images by these flags.
+  it("carries each song's poi and minor flags, from the image row", async () => {
+    dbMock.dbRead.image.findMany.mockResolvedValueOnce([
+      { id: 1, poi: false, minor: true },
+      { id: 2, poi: true, minor: false },
+      { id: 3, poi: false, minor: false },
+    ] as never);
+    const { hits } = await textOnly(FLAG);
+    expect(hits?.map(({ id, poi, minor }) => ({ id, poi, minor }))).toEqual([
+      { id: 1, poi: false, minor: true },
+      { id: 2, poi: true, minor: false },
+      { id: 3, poi: false, minor: false },
+    ]);
   });
 
   // The player-cover read throws without the music flag (post.service.ts getSongCoversForPlayer).

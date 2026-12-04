@@ -26,7 +26,6 @@ export const SongsSearchItem = forwardRef<
           data-testid="song-cover-blurred"
           className="relative size-12 shrink-0 overflow-hidden rounded-md bg-gray-2 dark:bg-dark-5"
         >
-          {/* The cover is cropped square, so the hash is drawn square too. */}
           <MediaHash id={cover.id} hash={cover.hash} width={ART_SIZE} height={ART_SIZE} />
         </div>
       ) : (

@@ -51,7 +51,8 @@ import { rerateSong } from '~/server/services/image-scan-pipeline';
 import { getSongGenreTagIds } from '~/server/services/song-genre.service';
 import { getRisingSongIds } from '~/server/services/song-rising.service';
 import { searchSongs } from '~/server/services/song-search.service';
-import { searchSongsSchema } from '~/server/schema/song-search.schema';
+import { searchSongsAsYouTypeSchema, searchSongsSchema } from '~/server/schema/song-search.schema';
+import type { MediaCredentialViewer } from '~/server/utils/image-media-visibility';
 import { refuseProfaneSearch } from '~/server/utils/refuse-profane-search';
 import { getSongLyrics } from '~/server/services/track-lyrics.service';
 import { rescanImageById } from '~/server/services/image-rescan.service';
@@ -143,6 +144,14 @@ const isOwnerOrModerator = middleware(async ({ ctx, next, input = {} }) => {
 });
 
 // TODO.cleanup - remove unused router methods
+/** Who a song search searches for: the same viewer on both song procedures. */
+const songSearchViewer = (ctx: MediaCredentialViewer) => ({
+  features: ctx.features,
+  user: ctx.user,
+  ownerView: credentialViews(ctx).asOwner,
+  servableLevels: requestServableLevels(ctx),
+});
+
 export const imageRouter = router({
   moderate: moderatorProcedure.input(imageModerationSchema).mutation(moderateImageHandler),
   delete: verifiedProcedure
@@ -412,27 +421,22 @@ export const imageRouter = router({
     .query(({ input, ctx }) =>
       searchSongs({
         input,
-        features: ctx.features,
-        user: ctx.user,
-        ownerView: credentialViews(ctx).asOwner,
-        servableLevels: requestServableLevels(ctx),
+        ...songSearchViewer(ctx),
         isGreen: !!ctx.features.isGreen,
         track: ctx.track,
       })
     ),
-  // The search bar's dropdown, one call per keystroke: text matches only, so its own, higher limit.
+  // The search bar's keystroke search; text matches only.
   searchSongsAsYouType: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
-    .input(searchSongsSchema)
+    .input(searchSongsAsYouTypeSchema)
     .use(rateLimit(usageLimits('music.search-as-you-type')))
     .use(refuseProfaneSearch)
     .query(({ input, ctx }) =>
       searchSongs({
-        input: { ...input, textOnly: true },
-        features: ctx.features,
-        user: ctx.user,
-        ownerView: credentialViews(ctx).asOwner,
-        servableLevels: requestServableLevels(ctx),
+        input: searchSongsSchema.parse({ ...input, sort: 'relevance' }),
+        ...songSearchViewer(ctx),
+        textOnly: true,
         songCovers: (ids) => getSongCoversForPlayer({ ids, ctx }),
       })
     ),

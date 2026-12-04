@@ -152,7 +152,7 @@ const searchIndexTransformMap = {
 };
 // #endregion
 
-const transformItems = (items: any[], metadata: TransformItemsMetadata) => {
+export const transformItems = (items: any[], metadata: TransformItemsMetadata) => {
   if (!metadata.results?.nbHits) return [];
   const index = metadata.results.index as ReverseSearchIndexKey;
   const type = reverseSearchIndexMap[index];

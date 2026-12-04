@@ -137,11 +137,11 @@ export function searchSectionFromPath(path: string) {
 
 /**
  * The section the header bar's target follows: on /videos, the Images target, whose search there
- * runs on the video index; on /music, the Songs target.
+ * runs on the video index; on /music, the Songs target while the bar offers it.
  */
 export function searchSectionFor(path: string, features: FeedSearchFlags) {
   const section = searchSectionFromPath(path);
-  if (section === 'music') return 'songs';
+  if (section === 'music' && features.music) return 'songs';
   return section === 'videos' && videoFeedSearchOn(features) ? 'images' : section;
 }
 

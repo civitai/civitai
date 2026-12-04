@@ -9,11 +9,12 @@ import {
   SongListProviders,
   useFeedSongCover,
 } from '~/components/Music/FeedSongList';
-import { SongCard, UNTITLED_SONG } from '~/components/Music/SongCard';
+import { SongCard } from '~/components/Music/SongCard';
 import { useSongList } from '~/components/Music/useSongList';
 import {
   MUSIC_FEED_COLUMN_WIDTH,
   songCardHeightForWidth,
+  UNTITLED_SONG,
 } from '~/components/Music/song-card.constants';
 import { songTextBright } from '~/components/Music/song-styles';
 import { SongArt, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
@@ -46,7 +47,11 @@ export function useSongsInOrder({
   enabled: boolean;
 }) {
   const browsingLevel = useBrowsingLevelDebounced();
-  const { songs: images, isLoading } = useSongList(
+  const {
+    songs: images,
+    isLoading,
+    isError,
+  } = useSongList(
     {
       ids,
       tags,
@@ -62,7 +67,7 @@ export function useSongsInOrder({
     const byId = new Map(images.map((image) => [image.id, image]));
     return ids.flatMap((id) => byId.get(id) ?? []).slice(0, max) as ImagesInfiniteModel[];
   }, [ids, images, max]);
-  return { songs, isLoading };
+  return { songs, isLoading, isError };
 }
 
 /** A landing section: its heading, and its songs as the list they play from. */

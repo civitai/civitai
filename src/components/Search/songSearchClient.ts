@@ -8,6 +8,7 @@ import {
 import { routeToSemanticSearch } from '~/components/Search/semanticSearchRouting';
 import { shownCovers } from '~/components/MusicPlayer/useMusicPlayerCover';
 import { SONGS_SEARCH_INDEX } from '~/server/common/constants';
+import { SONG_SEARCH_AS_YOU_TYPE_MAX_QUERY } from '~/server/schema/song-search.schema';
 import type { SongSearchHit } from '~/server/services/song-search.service';
 import { trpcVanilla } from '~/utils/trpc';
 
@@ -37,18 +38,20 @@ export function createSongSearch({
 
     const browsingLevel = readBrowsingLevel(params.filters);
     const page = await fetchPage({
-      query,
-      filters: { sort: 'relevance' as const, browsingLevel },
+      // Longer text would be refused outright; its first words still find the song.
+      query: query.slice(0, SONG_SEARCH_AS_YOU_TYPE_MAX_QUERY),
+      filters: { browsingLevel },
       hitsPerPage,
       page: params.page,
-      search: async (input) => {
-        const result = await search(input);
+      search: async ({ query, limit, browsingLevel }) => {
+        const result = await search({ query, limit, browsingLevel });
+        const hits = result.hits ?? [];
         const covers = shownCovers(
-          (result.hits ?? []).flatMap(({ id, cover }) => (cover ? [{ ...cover, songId: id }] : [])),
+          hits.flatMap(({ id, cover }) => (cover ? [{ ...cover, songId: id }] : [])),
           browsingLevel ?? 0
         );
         return {
-          items: (result.hits ?? []).map((hit) => ({ ...hit, cover: covers.get(hit.id) })),
+          items: hits.map((hit) => ({ ...hit, cover: covers.get(hit.id) })),
           nextCursor: result.nextCursor,
           latencyMs: 0,
         };
