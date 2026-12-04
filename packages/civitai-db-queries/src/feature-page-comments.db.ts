@@ -434,7 +434,7 @@ export function recordFpAuthorErasure(
   });
 }
 
-/** The mirror row's text version, by primary key; undefined for a comment with no row. */
+/** The mirror row's text version; undefined for a comment with no row. */
 export async function readFpMirrorVersion(db: Kysely<DB>, commentId: number) {
   const [row] = await rows<{ version: number }>(
     db,
@@ -444,7 +444,7 @@ export async function readFpMirrorVersion(db: Kysely<DB>, commentId: number) {
   return row?.version;
 }
 
-/** Minutes after its text was written that a clean comment still uncleared is an alert. */
+/** A clean comment still uncleared this many minutes after its text was written is an alert. */
 const FP_SCAN_CLEAR_ALERT_MINUTES = 30;
 
 /**
@@ -919,7 +919,8 @@ export type FpUnhideHeld =
  * (`contentHash`) that is clean, or not clean but already lifted for this version by its report's
  * dismissal; grants no version itself, so a later scan of the text still hides it. A clean scan must
  * also be recorded in `scanClearVersion` (what the data platform reads), unless the author is not in
- * standing: those rows are never cleared. Never lifts the scan's own hide: its report's Unactioned does (unactionReportLiftingScanHide).
+ * standing.
+ * Never lifts the scan's own hide: its report's Unactioned does (unactionReportLiftingScanHide).
  * `exceptReportId` does not hold the unhide.
  * `held`: nothing was written, and why.
  */

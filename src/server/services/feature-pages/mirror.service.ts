@@ -731,7 +731,7 @@ async function currentTextScan(commentId: number) {
 /**
  * Records the comment's current text as cleared when its finished scan is clean, after a verdict is
  * applied. Never throws: a failure here must not fail the verdict, and the sweep's backstop clears
- * what it misses once its cursor reaches the row. No current hash: no clear.
+ * what it misses once its cursor reaches the row.
  */
 export async function clearFpScanAfterVerdict(commentId: number) {
   try {
