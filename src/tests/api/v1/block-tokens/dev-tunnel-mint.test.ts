@@ -645,13 +645,17 @@ describe('POST /api/v1/block-tokens — Phase 2 dev-tunnel author-own mint', () 
   // A server-side agent sends no Origin; its mint must reach the bearer check, not the CSRF gate.
   // A bearer with ':' resolves to no session without a lookup (getSessionFromBearerToken).
   it.each([
-    ['delegate', { delegate: {} }],
-    ['runner', { runner: {} }],
-  ])('a %s mint with a bearer and no Origin reaches its own handler', async (_kind, body) => {
-    const res = await invokeOrigin(body, null, { authorization: 'Bearer junk:token' });
-    expect(res._body).not.toEqual({ error: 'cross-origin POST rejected' });
-    expect(mockTokenService.sign).not.toHaveBeenCalled();
-  });
+    ['delegate', { delegate: {} }, 401, { error: 'Unauthorized', reason: 'credential' }],
+    ['runner', { runner: {} }, 400, { error: 'Invalid request body', reason: 'body' }],
+  ])(
+    'a %s mint with a bearer and no Origin reaches its own handler',
+    async (_kind, body, status, expected) => {
+      const res = await invokeOrigin(body, null, { authorization: 'Bearer junk:token' });
+      expect(res._status).toBe(status);
+      expect(res._body).toEqual(expected);
+      expect(mockTokenService.sign).not.toHaveBeenCalled();
+    }
+  );
 
   it('a junk bearer with a cookie from a foreign Origin never reaches the cookie session', async () => {
     const { getServerAuthSession } = await import('~/server/auth/get-server-auth-session');

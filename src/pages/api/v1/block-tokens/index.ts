@@ -298,6 +298,10 @@ function getSameOriginAllowed(): Set<string> {
   return set;
 }
 
+const isBearerOnlyMint = (req: NextApiRequest) =>
+  /^Bearer\s/i.test(req.headers.authorization ?? '') &&
+  (isRunnerMintRequest(req.body) || isDelegateMintRequest(req.body));
+
 /**
  * H1 fix: exact host equality. The shared addCorsHeaders uses startsWith,
  * which would accept `https://civitai.com.attacker.tld` for the allowlist
@@ -306,10 +310,6 @@ function getSameOriginAllowed(): Set<string> {
  * processes the request, which is a foothold the moment any side effect
  * lands on token issuance.
  */
-const isBearerOnlyMint = (req: NextApiRequest) =>
-  /^Bearer\s/i.test(req.headers.authorization ?? '') &&
-  (isRunnerMintRequest(req.body) || isDelegateMintRequest(req.body));
-
 function setSameOriginCors(req: NextApiRequest, res: NextApiResponse): 'handled' | 'continue' {
   const origin = req.headers.origin;
   const norm = origin ? normalizeOrigin(origin) : null;
