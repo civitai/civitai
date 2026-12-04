@@ -255,7 +255,8 @@ export const imageRouter = router({
     .meta({ requiredScope: TokenScope.Full })
     .input(updateImageNsfwLevelSchema)
     .mutation(handleUpdateImageNsfwLevel),
-  getGenerationData: publicProcedure
+  // Signed-in only: generation data (prompt, settings, resources) is shown to signed-in users.
+  getGenerationData: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)
     // TODO: Add edgeCacheIt back after fixing the cache invalidation.

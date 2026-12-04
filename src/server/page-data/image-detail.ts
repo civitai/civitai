@@ -70,8 +70,8 @@ export type ImageDetailMainImage = {
  * read — where the page is a 404; once it is not, the page is a 200 whatever the reads answer
  * (an image the viewer cannot get is a page without one, not a 404).
  *
- * Start all four prefetches (three under `deferred`) synchronously, in the page's `trpcState`
- * order: the dehydrated query order must match the page's.
+ * Start all four prefetches (three under `deferred` or for a signed-out viewer) synchronously, in
+ * the page's `trpcState` order: the dehydrated query order must match the page's.
  */
 export function startImageDetailPageData({ ctx, ssg, session, deferred }: ImageDetailResolverArgs):
   | { notFound: true }
@@ -83,7 +83,9 @@ export function startImageDetailPageData({ ctx, ssg, session, deferred }: ImageD
   if (id === null) return { notFound: true };
 
   const image = readImageDetailImage({ id, ssg });
-  const generationData = deferred ? undefined : ssg?.image.getGenerationData.prefetch({ id });
+  // Signed-in only: the procedure refuses a signed-out viewer, whose page shows a sign-in prompt.
+  const generationData =
+    deferred || !session?.user ? undefined : ssg?.image.getGenerationData.prefetch({ id });
   const forcedBrowsingLevel = readImageDetailForcedBrowsingLevel({ id, ssg, session });
   const hidden = ssg?.hiddenPreferences.getHidden.prefetch();
 

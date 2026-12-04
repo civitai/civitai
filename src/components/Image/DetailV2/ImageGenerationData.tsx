@@ -4,8 +4,9 @@ import { CopyButton } from '~/components/CopyButton/CopyButton';
 import { CollapsibleCard } from '~/components/Image/DetailV2/CollapsibleCard';
 import { ImageMeta } from '~/components/Image/DetailV2/ImageMeta';
 import { ImageResources } from '~/components/Image/DetailV2/ImageResources';
+import { GenerationDataSignIn } from '~/components/Image/DetailV2/GenerationDataSignIn';
+import { useImageGenerationData } from '~/components/Image/DetailV2/useImageGenerationData';
 import { encodeMetadata } from '~/utils/metadata';
-import { trpc } from '~/utils/trpc';
 
 export function ImageGenerationData({
   imageId,
@@ -18,7 +19,29 @@ export function ImageGenerationData({
    * Off everywhere else, so no other surface gains a fold nobody asked for. */
   collapsible?: boolean;
 }) {
-  const { data } = trpc.image.getGenerationData.useQuery({ id: imageId });
+  const { data, signedOut } = useImageGenerationData(imageId);
+
+  if (signedOut) {
+    const signIn = <GenerationDataSignIn />;
+    return collapsible ? (
+      <CollapsibleCard
+        title="Generation data"
+        icon={<IconForms />}
+        storageKey="generation-data"
+        rounded={rounded}
+      >
+        {signIn}
+      </CollapsibleCard>
+    ) : (
+      <Card className={`flex flex-col gap-3 ${rounded ? 'rounded-xl' : 'rounded-none'}`}>
+        <Text className="flex items-center gap-2 text-xl font-semibold">
+          <IconForms />
+          <span>Generation data</span>
+        </Text>
+        {signIn}
+      </Card>
+    );
+  }
 
   const { meta, resources } = data ?? {};
   if (!meta && !resources?.length) return null;

@@ -84,9 +84,20 @@ describe('image.getGenerationData viewer', () => {
     expect(Object.keys(viewerOf())).toEqual(['id', 'viewer']);
     expect(viewerOf().viewer.user).toEqual({ id: 7 });
   });
+});
 
-  it('passes no user when signed out', async () => {
-    await callerFor(undefined).getGenerationData({ id: 3 });
-    expect(viewerOf().viewer.user).toBeUndefined();
+describe('image.getGenerationData sign-in requirement', () => {
+  it('refuses a signed-out caller with UNAUTHORIZED, without reading the data', async () => {
+    await expect(callerFor(undefined).getGenerationData({ id: 3 })).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    expect(mockGetImageGenerationData).not.toHaveBeenCalled();
+  });
+
+  it('answers a signed-in caller with what the service returns', async () => {
+    const data = { meta: { prompt: 'a lighthouse at dusk' }, resources: [] };
+    mockGetImageGenerationData.mockResolvedValueOnce(data);
+    await expect(callerFor({ id: 7 }).getGenerationData({ id: 3 })).resolves.toEqual(data);
+    expect(mockGetImageGenerationData).toHaveBeenCalledTimes(1);
   });
 });

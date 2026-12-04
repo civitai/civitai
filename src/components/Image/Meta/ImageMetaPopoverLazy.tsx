@@ -3,11 +3,12 @@ import type { ButtonProps } from '@mantine/core';
 import { Button, Card, Divider, Group } from '@mantine/core';
 import { IconBrush, IconCheck, IconCopy } from '@tabler/icons-react';
 import React from 'react';
+import { GenerationDataSignIn } from '~/components/Image/DetailV2/GenerationDataSignIn';
 import { ImageMeta } from '~/components/Image/DetailV2/ImageMeta';
 import { useMetadataCopy } from '~/hooks/useMetadataCopy';
 import { generationGraphPanel } from '~/store/generation-graph.store';
 import { useTrackEvent } from '~/components/TrackView/track.utils';
-import { trpc } from '~/utils/trpc';
+import { useImageGenerationData } from '~/components/Image/DetailV2/useImageGenerationData';
 
 // export default function ImageMetaPopoverLazy({ imageId }: ImageMetaPopoverProps) {
 //   const isClient = useIsClient();
@@ -41,14 +42,16 @@ const sharedButtonProps: ButtonProps = {
 };
 
 export default function ImageMetaPopoverLazy({ imageId }: { imageId: number }) {
-  const { data, isLoading } = trpc.image.getGenerationData.useQuery({ id: imageId });
+  const { data, isLoading, signedOut } = useImageGenerationData(imageId);
   const { meta, canRemix, type = 'image' } = data ?? {};
   const { copy, copied } = useMetadataCopy(meta);
   const { trackAction } = useTrackEvent();
 
   return (
     <Card withBorder className="flex w-96 max-w-full flex-col gap-3 rounded-xl">
-      {isLoading ? (
+      {signedOut ? (
+        <GenerationDataSignIn />
+      ) : isLoading ? (
         <div className="flex animate-pulse flex-col gap-3">
           {Array(2)
             .fill(0)

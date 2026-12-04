@@ -2,7 +2,7 @@ import { Anchor, Card, Divider, Text } from '@mantine/core';
 import { IconDatabase } from '@tabler/icons-react';
 import { useCurrentDomainHref } from '~/hooks/useCurrentDomainHref';
 import { titleCase } from '~/utils/string-helpers';
-import { trpc } from '~/utils/trpc';
+import { useImageGenerationData } from '~/components/Image/DetailV2/useImageGenerationData';
 
 function ExternalUrl({ url }: { url: string }) {
   const toCurrentDomain = useCurrentDomainHref();
@@ -20,7 +20,7 @@ function ExternalUrl({ url }: { url: string }) {
 }
 
 export function ImageExternalMeta({ imageId }: { imageId: number }) {
-  const { data } = trpc.image.getGenerationData.useQuery({ id: imageId });
+  const { data } = useImageGenerationData(imageId);
 
   const { external } = data ?? {};
   if (!external) return null;

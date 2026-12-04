@@ -8,7 +8,8 @@ import { OUTSIDE_TRIAL, recordingSsg, SIGNED_IN, trialRequest } from '../ssr-ski
  *   details (the rating the page gates on) and the hidden preferences (NotFound for a blocked
  *   creator), no `image.getGenerationData`; the page gets `deferredSsr: true`.
  * - Flag OFF, the model page's flag, anonymous, a verified bot, a bot-cache candidate or a
- *   `/_next/data` request: the full prefetch set and the props exactly as before (no `deferredSsr`).
+ *   `/_next/data` request: the full prefetch set for that viewer (anonymous: no contest details and
+ *   no generation data) and the props exactly as before (no `deferredSsr`).
  * - The 404 and the ad gating are the same in every arm.
  */
 
@@ -71,10 +72,9 @@ const FULL_SIGNED_IN = [
   'prefetch hiddenPreferences.getHidden',
   'prefetch image.getGenerationData',
 ];
-// A signed-out viewer's contest details are never fetched (`~/server/page-data/image-detail`).
-const FULL_ANONYMOUS = FULL_SIGNED_IN.filter(
-  (p) => p !== 'fetch image.getContestCollectionDetails'
-);
+// A signed-out viewer's contest details and generation data are never fetched
+// (`~/server/page-data/image-detail`).
+const FULL_ANONYMOUS = ['fetch image.get', 'prefetch hiddenPreferences.getHidden'];
 const SKIP = FULL_SIGNED_IN.filter((p) => p !== 'prefetch image.getGenerationData');
 
 const page = (deferredSsr: boolean) => ({
