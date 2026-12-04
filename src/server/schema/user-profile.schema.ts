@@ -33,6 +33,7 @@ export const ProfileSectionTypeDef = {
   OnSale: 'onSale',
   CreatorJourney: 'creatorJourney',
   Recent: 'recent',
+  Music: 'music',
 } as const;
 
 export type ProfileSectionType = (typeof ProfileSectionTypeDef)[keyof typeof ProfileSectionTypeDef];
