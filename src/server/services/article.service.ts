@@ -1037,9 +1037,10 @@ export const getArticleById = async ({
     const withheld = bodyImages
       .filter((image) => !keptImages.includes(image))
       .map((image) => image.url);
-    const contentImages = keptImages.map(({ blockedFor: _blockedFor, ...image }) =>
-      withoutMinorFlag(image)
-    );
+    const contentImages = keptImages.map((image) => {
+      const { blockedFor: _blockedFor, ...viewed } = imageForViewer(image, !!isModerator);
+      return withoutMinorFlag(viewed);
+    });
     const nonOwner = !isModerator && userId !== article.userId;
     const rowUrls =
       nonOwner && article.content
