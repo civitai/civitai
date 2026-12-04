@@ -1129,7 +1129,10 @@ function ModelVersionDetailsContent({
           {generationOnlyNotice && (
             <AlertWithIcon color="blue" iconColor="blue" icon={<IconBrush size={16} />} size="sm">
               {generationOnlyNotice === 'moderator' ? (
-                <Text>Generation-Only: other users can&apos;t download this model.</Text>
+                <Text>
+                  The creator set this model to Generation-Only. Other users can&apos;t download it;
+                  as a moderator you can.
+                </Text>
               ) : generationOnlyNotice === 'owner' && !isLoadingAccess ? (
                 <Text>
                   You&apos;ve set this model to Generation-Only. Other users will not be able to
