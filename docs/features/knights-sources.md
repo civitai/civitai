@@ -121,11 +121,11 @@ Knights reads them, with `yesNoShare`, through one cached source (`apps/knights/
 
 The two kill switches follow the same rule, so a store outage never flips the shop or conversion away from the last known state.
 
-The moderator Config page (`/knights-of-new-order/config`) is one column: the queue counts, then cards for Queue sources (switch,
-both rates, the open-item cap, the yes/no share), Skill checks, Yes/no questions, Acolytes, a "Shop and conversion" danger-zone card,
-and [Knights vote limits](knights-vote-limits.md#editing-on-the-moderator-config-page). The Skill checks card lists the in-game
-inquisitor queue, the skill check rate, checks on images already seen and the probation share; the Yes/no questions card holds
-`yesNoPlayerDefault` alone. Each setting with a Knights default carries a "Default (…)" or "Custom" badge that names the built-in default
+The moderator Config page (`/knights-of-new-order/config`) is one column: the queue counts and the last change, then cards for
+Queue intake (switch, both rates, the open-item cap), Yes/no questions (the yes/no share and `yesNoPlayerDefault`), Paladin tag
+review, Skill checks & smites (the in-game inquisitor queue, the skill check rate, checks on images already seen, the probation share
+and Acolyte wrong-answer smites), [Knights vote limits](knights-vote-limits.md#editing-on-the-moderator-config-page), and last the
+"Shop and conversion" danger-zone card. Each setting with a Knights default carries a "Default (…)" or "Custom" badge that names the built-in default
 from `KNIGHTS_GAME_SETTINGS` (its tooltip says the variable can override it on the Knights server, which the page cannot see); number
 boxes show the same default as their placeholder, and recorded changes name an unset value the same way. A custom number has a
 "Reset" button that removes the saved value. Toggles are segmented with the default first, named after the option it matches, and

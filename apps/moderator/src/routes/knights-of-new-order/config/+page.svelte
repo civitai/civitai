@@ -20,16 +20,17 @@
 
   <RecentChanges lastChange={data.lastChange} summary={changeSummary} />
 
-  {#key JSON.stringify(data.settings)}
-    <ConfigEditor settings={data.settings} />
-  {/key}
-
-  <TagReviewSwitch on={data.settings.config.modTagReview === true} />
-
-  {#key JSON.stringify(data.voteLimits.settings)}
-    <VoteLimitsSection
-      settings={data.voteLimits.settings}
-      lastChange={data.voteLimits.lastChange}
-    />
-  {/key}
+  <ConfigEditor settings={data.settings}>
+    {#snippet afterYesNo()}
+      <TagReviewSwitch on={data.settings.config.modTagReview === true} />
+    {/snippet}
+    {#snippet beforeDanger()}
+      {#key JSON.stringify(data.voteLimits.settings)}
+        <VoteLimitsSection
+          settings={data.voteLimits.settings}
+          lastChange={data.voteLimits.lastChange}
+        />
+      {/key}
+    {/snippet}
+  </ConfigEditor>
 </div>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import { invalidateAll } from '$app/navigation';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import * as Card from '@civitai/ui/components/ui/card/index.js';
@@ -39,11 +39,30 @@
   import { postAction } from './post-action';
   import SettingRow from './SettingRow.svelte';
 
-  let { settings }: { settings: SourcesSettings } = $props();
+  let {
+    settings,
+    afterYesNo,
+    beforeDanger,
+  }: {
+    settings: SourcesSettings;
+    /** Rendered after the yes/no card (the tag review switch, which saves on its own). */
+    afterYesNo?: Snippet;
+    /** Rendered just above the danger card, so it stays last. */
+    beforeDanger?: Snippet;
+  } = $props();
 
-  // Seeded once: the page re-keys this component when the stored settings change after a save.
-  const seed = untrack(() => settings);
-  let draft = $state(seedDraft(seed));
+  // Re-seeded when the stored settings change after a save, rather than re-keyed: the cards passed in as snippets
+  // (the vote limits) keep their own unsaved edits.
+  let seed = $state(untrack(() => settings));
+  let draft = $state(seedDraft(untrack(() => settings)));
+  $effect(() => {
+    const next = settings;
+    untrack(() => {
+      if (JSON.stringify(next) === JSON.stringify(seed)) return;
+      seed = next;
+      draft = seedDraft(next);
+    });
+  });
   let submitting = $state(false);
   let error = $state<string | null>(null);
   let confirmOpen = $state(false);
@@ -66,19 +85,12 @@
   const invalid = $derived(Object.values(errors).filter(Boolean).length);
   const needsConfirm = $derived(killSwitchChanged(seed, draft) || startsFilling(seed, draft));
 
-  const SECTIONS: { id: string; title: string; keys: KnightsGameSettingKey[] }[] = [
-    {
-      id: 'skill-checks',
-      title: 'Skill checks',
-      keys: [
-        'inquisitorQueue',
-        'hiddenCheckRate',
-        'skillCheckServeJudged',
-        'hiddenCheckProbationShare',
-      ],
-    },
-    { id: 'yes-no', title: 'Yes/no questions', keys: ['yesNoPlayerDefault'] },
-    { id: 'acolytes', title: 'Acolytes', keys: ['apprenticeSmites'] },
+  const SKILL_CHECKS: KnightsGameSettingKey[] = [
+    'inquisitorQueue',
+    'hiddenCheckRate',
+    'skillCheckServeJudged',
+    'hiddenCheckProbationShare',
+    'apprenticeSmites',
   ];
   const DANGER: ToggleKey[] = ['shopDisabled', 'conversionDisabled', 'signalsDisabled'];
 
@@ -190,7 +202,7 @@
 <div class="flex flex-col gap-4">
   <Card.Root id="queue-sources">
     <Card.Header>
-      <Card.Title>Queue sources</Card.Title>
+      <Card.Title>Queue intake</Card.Title>
     </Card.Header>
     <Card.Content>
       <SettingRow
@@ -255,7 +267,14 @@
           oninput={(value) => (draft.sources.maxOpen = value)}
         />
       </SettingRow>
-      <Separator />
+    </Card.Content>
+  </Card.Root>
+
+  <Card.Root id="yes-no">
+    <Card.Header>
+      <Card.Title>Yes/no questions</Card.Title>
+    </Card.Header>
+    <Card.Content>
       <SettingRow
         id="cfg-yesno"
         label="Yes/no share"
@@ -275,19 +294,23 @@
           oninput={(value) => (draft.sources.yesNo = { text: value, reset: false })}
         />
       </SettingRow>
+      <Separator />
+      {@render rows(['yesNoPlayerDefault'])}
     </Card.Content>
   </Card.Root>
 
-  {#each SECTIONS as section (section.id)}
-    <Card.Root id={section.id}>
-      <Card.Header>
-        <Card.Title>{section.title}</Card.Title>
-      </Card.Header>
-      <Card.Content>
-        {@render rows(section.keys)}
-      </Card.Content>
-    </Card.Root>
-  {/each}
+  {@render afterYesNo?.()}
+
+  <Card.Root id="skill-checks">
+    <Card.Header>
+      <Card.Title>Skill checks &amp; smites</Card.Title>
+    </Card.Header>
+    <Card.Content>
+      {@render rows(SKILL_CHECKS)}
+    </Card.Content>
+  </Card.Root>
+
+  {@render beforeDanger?.()}
 
   <Card.Root id="shop-and-conversion" class="ring-destructive/40">
     <Card.Header>
