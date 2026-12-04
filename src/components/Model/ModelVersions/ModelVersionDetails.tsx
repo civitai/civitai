@@ -266,8 +266,7 @@ function ModelVersionDetailsContent({
     earnedAmount: version.rank?.earnedAmountAllTime ?? 0,
   });
 
-  // `isDownloadable` decides whether this viewer can download; `downloadsDisabled` is what the notice
-  // below reports (to the owner and moderators, who can still download).
+  // `isDownloadable` is per-viewer; `downloadsDisabled` is the version setting, used only for the notice.
   const downloadsDisabled =
     !!version?.usageControl && version?.usageControl !== ModelUsageControl.Download;
 
