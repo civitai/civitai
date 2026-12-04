@@ -663,7 +663,8 @@ describe('POST /api/v1/block-tokens — Phase 2 dev-tunnel author-own mint', () 
       authorization: 'Bearer junk:token',
       cookie: 'civ-token=victim',
     });
-    expect([401, 403]).toContain(res._status);
+    expect(res._status).toBe(401);
+    expect(res._body).toEqual({ error: 'Unauthorized', reason: 'credential' });
     expect(getServerAuthSession).not.toHaveBeenCalled();
     expect(mockTokenService.sign).not.toHaveBeenCalled();
   });

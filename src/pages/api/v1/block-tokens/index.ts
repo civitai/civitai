@@ -335,9 +335,9 @@ function setSameOriginCors(req: NextApiRequest, res: NextApiResponse): 'handled'
   // tool (curl, server-to-server) or a same-page non-CORS request — both
   // cases legitimately POSTing the token endpoint should be rare and we
   // accept the breakage in exchange for closing the DoS path.
-  // A runner's or delegate agent's mint is exempt: it is a server-side caller with no Origin, its
-  // handler authenticates from the bearer alone (never the cookie, even when the bearer is bad), and
-  // a browser cannot attach a bearer cross-site without a preflight this route refuses.
+  // A runner's or delegate agent's mint is exempt: it is a server-side caller with no Origin. Safe
+  // only while its handler never falls back to the cookie session (even on a bad bearer) and this
+  // route refuses the cross-site preflight a browser needs to attach an Authorization header.
   if (req.method === 'POST' && !isAllowedOrigin && !isBearerOnlyMint(req)) {
     res.status(403).json({ error: 'cross-origin POST rejected' });
     return 'handled';
