@@ -126,7 +126,6 @@ export function MyEventHats({
         <MysteryBoxCard key={box.boxDefinitionId} source={{ event }} view={box} color={teamColor} />
       ))}
 
-      {/* Equal rows, so the "Get another hat" card is a hat card's size even alone on its row. */}
       <EventItemGrid
         testId="my-hats-grid"
         style={{ '--event-decoration-allowance': HAT_ROOM } as CSSProperties}
