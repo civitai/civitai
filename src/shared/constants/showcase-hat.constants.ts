@@ -17,6 +17,8 @@ export const SHOWCASE_EVENT = {
 
 // An event whose showcase pick is an ornament (a Sticker), never drawn on an avatar. The pick sits in
 // the same User.settings key as a hat's, per event.
+// shortcut: one event per kind, by constant. Make the showcase config a field on the event definition
+// when a second event wants it.
 export const SHOWCASE_ORNAMENT_EVENT = TREE_FARM_2026_EVENT;
 
 export const isShowcaseLive = (now = new Date()) =>
