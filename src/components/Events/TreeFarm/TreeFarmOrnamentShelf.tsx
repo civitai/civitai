@@ -7,6 +7,7 @@ import type { CosmeticShopItemGetById } from '~/types/router';
 import { capitalize } from '~/utils/string-helpers';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { trpc } from '~/utils/trpc';
+import { useTreeFarmMine } from './tree-farm.data';
 import { groupByOrnamentTier } from './tree-farm.utils';
 
 /**
@@ -16,6 +17,8 @@ import { groupByOrnamentTier } from './tree-farm.utils';
 export function TreeFarmOrnamentShelf({ event, color }: { event: string; color: string }) {
   const { data: sections, isLoading } = trpc.cosmeticShop.getShop.useQuery({ event });
   const [buzzType] = useAvailableBuzz();
+  const { data: mine } = useTreeFarmMine();
+  const owned = useMemo(() => new Set(mine.ornaments.map((o) => o.cosmeticId)), [mine.ornaments]);
   const tiers = useMemo(() => {
     const seen = new Map<number, CosmeticShopItemGetById>();
     for (const section of sections ?? [])
@@ -52,7 +55,13 @@ export function TreeFarmOrnamentShelf({ event, color }: { event: string; color: 
             </Group>
             <SimpleGrid cols={{ base: 2, xs: 3, sm: 4, md: 5, lg: 6 }} spacing="sm">
               {items.map((item) => (
-                <EventHatTile key={item.id} item={item} color={color} tier={Math.min(rank, 3)} />
+                <EventHatTile
+                  key={item.id}
+                  item={item}
+                  color={color}
+                  tier={Math.min(rank, 3)}
+                  owned={!!item.cosmetic && owned.has(item.cosmetic.id)}
+                />
               ))}
             </SimpleGrid>
           </Stack>

@@ -49,6 +49,8 @@ func TestListPortsOffKeepTheOldReason(t *testing.T) {
 		{allListPorts, "priceMin=1", "v1-models-priceMin"},
 		{allListPorts, "priceMax=500", "v1-models-priceMax"},
 		{allListPorts, "priceMax=0", "v1-models-priceMax"},
+		// Nor the downloadable filter.
+		{allListPorts, "downloadable=true", "v1-models-downloadable"},
 	} {
 		if _, err := ParseListWith(c.raw, c.ports); reason(err) != c.want {
 			t.Errorf("%+v %s: reason %q (%v), want %q", c.ports, c.raw, reason(err), err, c.want)
