@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'vitest';
-import { backfillDomain, backfillEmbedder, parseBackfillArgs } from '@/vector-sync/domain/backfill';
+import {
+  backfillDomain,
+  backfillEmbedder,
+  parseBackfillArgs,
+  runBackfill,
+} from '@/vector-sync/domain/backfill';
 import { nextRefreshIds } from '@/vector-sync/domain/refresh';
 import { syncIds, type RejectedMemo } from '@/vector-sync/domain/sync';
 import type { EmbedInput } from '@/vector-sync/embedder';
@@ -480,6 +485,27 @@ describe('backfill --no-embed', () => {
     expect(() => parseBackfillArgs(['--domain', '--no-embed', '--to', '10'])).toThrow(
       '--domain needs a value'
     );
+  });
+
+  test('a --no-embed write refuses a collection that does not exist, before creating it', async () => {
+    let bootstrapped = false;
+    const store = (exists: boolean) => ({
+      exists: async () => exists,
+      bootstrap: async () => {
+        bootstrapped = true;
+      },
+    });
+    const run = (exists: boolean) =>
+      runBackfill(
+        { ...videoDomain, store: () => store(exists) } as unknown as Parameters<
+          typeof runBackfill
+        >[0],
+        parseBackfillArgs(['--to', '10', '--confirm', '--no-embed'])
+      );
+    await expect(run(false)).rejects.toThrow('this one does not exist');
+    expect(bootstrapped).toBe(false);
+    // Control: an existing collection passes the guard (and then fails on the test's missing database).
+    await expect(run(true)).rejects.not.toThrow('this one does not exist');
   });
 
   test('without the flag, a write run still needs embedding on', async () => {

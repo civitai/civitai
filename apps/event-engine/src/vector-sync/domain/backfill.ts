@@ -180,13 +180,13 @@ export async function runBackfill<P extends DomainPayload>(
     `${log}: start`
   );
 
-  const pg = vectorPgPool(log, { batch: true });
   const store = domain.store();
+  // Bootstrapping would create the collection, and a run that embeds nothing would leave it empty.
+  if (args.noEmbed && !args.dryRun && !(await store.exists()))
+    throw new Error('--no-embed cleans an existing collection, and this one does not exist');
+  const pg = vectorPgPool(log, { batch: true });
   const rejected = args.dryRun ? undefined : await domain.rejected?.();
   try {
-    // Bootstrapping would create the collection, and a run that embeds nothing would leave it empty.
-    if (args.noEmbed && !args.dryRun && !(await store.exists()))
-      throw new Error('--no-embed cleans an existing collection, and this one does not exist');
     if (!args.dryRun) await store.bootstrap({ alias: domain.alias() });
     // A dry run creates nothing, so before the first real run there is no collection to read.
     const exists = await store.exists();
