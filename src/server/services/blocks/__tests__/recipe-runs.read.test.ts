@@ -134,7 +134,9 @@ describe('recipeRunsReader().getRecords over several chunks', () => {
     fetchMock
       .mockResolvedValueOnce(new Response('gone', { status: 410 }))
       .mockResolvedValueOnce(sse(upsert(urns[50], {}) + 'event: live\ndata: {}\n\n'));
-    const got = await read.recipeRunsReader(origin())!.getRecords(read.RECIPE_RUNS_SCHEMAS.run, urns);
+    const got = await read
+      .recipeRunsReader(origin())!
+      .getRecords(read.RECIPE_RUNS_SCHEMAS.run, urns);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(got.complete).toBe(false);
   });

@@ -1,7 +1,11 @@
 import { env } from '~/env/server';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import type { KeySet, RelayEntity } from '~/server/services/blocks/recipe-runs.origin-sig';
-import { JwksFetcher, SeqGuard, verifyOrigin } from '~/server/services/blocks/recipe-runs.origin-sig';
+import {
+  JwksFetcher,
+  SeqGuard,
+  verifyOrigin,
+} from '~/server/services/blocks/recipe-runs.origin-sig';
 import { outboundFetch } from '~/server/utils/fetch-timeout';
 
 /**
@@ -20,6 +24,10 @@ import { outboundFetch } from '~/server/utils/fetch-timeout';
  * - closing a run on a re-pinned recipe needs a complete fresh pipe read and closes nothing without
  *   one; the tick's pipe read and the mirror's shadow check treat a pipe the read did not return as
  *   not served.
+ *
+ * Every body is origin-checked (`recipe-runs.origin-sig.ts`) before the loop sees it. A record that
+ * fails is left out but keeps the read complete, so to the loop it is a record it was not sent this
+ * tick: a run left out only costs a resend that run-request answers `unchanged`.
  */
 
 export const RECIPE_RUNS_SCHEMAS = {
