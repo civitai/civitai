@@ -8862,7 +8862,7 @@ export const blocksRouter = router({
       //
       // Priced off the whatIf's `cost.base` / `cost.variable`, for the same reason
       // the realized ones below are read off the raw response: the block-facing
-      // cost is `{ total, authorFee? }` and never itemises the base (see the
+      // cost is `{ total, authorFee?, quoted? }` and never itemises the base (see the
       // disclosure boundary on `BlockWorkflowSnapshot.cost.authorFee`).
       // Fail-closed behind the flag and non-throwing — an unavailable quote is
       // simply no fee.
@@ -9219,7 +9219,7 @@ export const blocksRouter = router({
       // Hoisted for the same reason as `realizedTransactions` above: the
       // per-generation author-fee observation needs the orchestrator's BASE cost,
       // and it is NOT reachable from `snapshot`. 🔴 The block-facing WIRE shape is
-      // `{ total, authorFee? }` — the author's own fee is itemised by decision, and
+      // `{ total, authorFee?, quoted? }` — the author's own fee is itemised by decision, and
       // every other component, the base included, stays folded into `total`; no
       // further breakdown field without a new decision (see the disclosure
       // boundary on `BlockWorkflowSnapshot.cost.authorFee`). So the base is read
@@ -13421,7 +13421,9 @@ async function estimateStepWorkflow(opts: {
       // snapshots. The block treats estimate as a cost quote and never polls it.
       workflowId: 'wf_estimate',
       status: 'pending' as const,
-      cost: { total: shownBuzz, authorFee: shownAuthorFeeBuzz },
+      // `quoted` is the orchestrator's GENERATION quote, un-floored and without the
+      // fee — so an app can tell the price from the reservation when the floor wins.
+      cost: { total: shownBuzz, authorFee: shownAuthorFeeBuzz, quoted: quotedBuzz },
     },
   };
 }
@@ -14441,7 +14443,10 @@ async function estimatePassThroughStepWorkflow(opts: {
       // snapshots. The block treats estimate as a cost quote and never polls it.
       workflowId: 'wf_estimate',
       status: 'pending' as const,
-      cost: { total },
+      // `total` is the RESERVATION (`max(maxBuzz, quote)`); `quoted` is the quote on
+      // its own, `null` when there is none (mint failed, or the whatif was
+      // rejected, unpriced or unavailable).
+      cost: { total, quoted: quotedBuzz },
       ...(stepQuote ? { stepQuote } : {}),
       ...budgetFields,
     },
@@ -15303,7 +15308,8 @@ async function estimateMultiStepWorkflow(opts: {
       // snapshots. The block treats estimate as a cost quote and never polls it.
       workflowId: 'wf_estimate',
       status: 'pending' as const,
-      cost: { total: shownBuzz, authorFee: shownAuthorFeeBuzz },
+      // quoted: the workflow's generation quote, without the fee (== total - authorFee; no floor on this kind).
+      cost: { total: shownBuzz, authorFee: shownAuthorFeeBuzz, quoted: quote.quotedBuzz },
       ...estimateBudgetFields(shownBuzz, workflowCeiling),
     },
   };

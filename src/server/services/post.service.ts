@@ -1281,6 +1281,7 @@ export const getPostEditImages = async (input: PostEditInput) => {
  */
 export const countPostEditImagesAboveCap = async (input: PostEditInput) => {
   const { id, user, servableLevels } = input;
+  // Not just a shortcut: Prisma drops `NOT: {}`, so an uncapped count would be every image.
   if (servableLevels === allBrowsingLevelsFlag) return 0;
   const db = await getDbWithoutLag('postImages', id);
   return db.image.count({

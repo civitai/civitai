@@ -140,6 +140,7 @@ async function assertModelOpen(modelId: number, ctx: ProtectedContext) {
     entityIds: [version.id],
     userId: ctx.user.id,
     isModerator: ctx.user.isModerator,
+    ignorePermanentPaidAccess: true,
   });
   if (!access?.hasAccess)
     throw throwAuthorizationError("You do not have access to this model's latest version.");

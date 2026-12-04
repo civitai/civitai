@@ -134,6 +134,10 @@ type Config struct {
 	// on the public route (DESIGN.md §24). Off, every request there is the `comment-section-off`
 	// fallback, proxied to the Node app unchanged.
 	ServeCommentSection bool
+	// ServeUserCreator is FEED_GO_SERVE_USER_CREATOR (default off): compute `user.getCreator` on the
+	// public route (DESIGN.md §26). Off, every request there is the `user-creator-off` fallback, proxied
+	// to the Node app unchanged.
+	ServeUserCreator bool
 	// GetAllServeInputIDs / GetAllServeInputFollowed are FEED_GO_GETALL_SERVE_INPUT_IDS and
 	// FEED_GO_GETALL_SERVE_INPUT_FOLLOWED (each default off): compute a model.getAll request with
 	// `ids` / `followed` (DESIGN.md §15.2.4). Off, it is the `input-ids` / `input-followed` fallback, as
@@ -792,6 +796,10 @@ type Config struct {
 	// version-images and model-data lookups then read it as Node's do; DESIGN.md §3.1), or when
 	// RemixGalleryServeVisibility is on (the target, space and subscription reads Node sends there).
 	PrimaryDatabaseURL string
+	// PrimaryMaxConns is FEED_GO_PRIMARY_MAX_CONNS: the primary pool's connection ceiling, per pod.
+	// Unset, zero, negative or junk is DefaultPrimaryMaxConns. A pool_max_conns in DATABASE_URL wins
+	// (internal/dbpool).
+	PrimaryMaxConns int
 
 	// The ClickHouse reader the image metric-hash misses are computed with (DESIGN.md §3.1), from this
 	// service's OWN variables only: FEED_GO_CLICKHOUSE_HOST (the HTTP(S) endpoint),
@@ -918,6 +926,7 @@ func Load() (*Config, error) {
 		RemixGalleryHostsWriteBack:       boolEnv("FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", false),
 		ResourceSelectServe:              boolEnv("FEED_GO_RESOURCE_SELECT_SERVE", false),
 		ServeCommentSection:              boolEnv("FEED_GO_SERVE_COMMENT_SECTION", false),
+		ServeUserCreator:                 boolEnv("FEED_GO_SERVE_USER_CREATOR", false),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),
 		HandBackOff:                      setEnv("FEED_GO_HANDBACK_OFF"),
 		InfiniteServeSortRandom:          boolEnv("FEED_GO_INFINITE_SERVE_SORT_RANDOM", false),
@@ -1105,6 +1114,10 @@ func Load() (*Config, error) {
 	c.FrameCacheNegative = boolEnv("FEED_GO_FRAME_CACHE_NEGATIVE", false)
 	if c.CacheWriteBack.NeedsPrimary() || c.RemixGalleryServeVisibility {
 		c.PrimaryDatabaseURL = os.Getenv("DATABASE_URL")
+	}
+	c.PrimaryMaxConns = DefaultPrimaryMaxConns
+	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("FEED_GO_PRIMARY_MAX_CONNS"))); err == nil && n > 0 {
+		c.PrimaryMaxConns = n
 	}
 	if c.ComputeMisses && os.Getenv("FEED_GO_CLICKHOUSE_HOST") != "" && os.Getenv("FEED_GO_CLICKHOUSE_USERNAME") != "" {
 		c.ClickHouseURL = os.Getenv("FEED_GO_CLICKHOUSE_HOST")
@@ -1481,6 +1494,10 @@ func envSwitchOn(v string) bool {
 	}
 	return true
 }
+
+// DefaultPrimaryMaxConns is the primary pool's ceiling when FEED_GO_PRIMARY_MAX_CONNS is unset: the
+// value it had as a constant, so leaving the variable unset changes nothing.
+const DefaultPrimaryMaxConns = 4
 
 func intEnv(k string, def int) int {
 	if n, err := strconv.Atoi(os.Getenv(k)); err == nil {

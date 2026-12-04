@@ -329,6 +329,27 @@ func TestLoadRemixGalleryServeVisibility(t *testing.T) {
 	}
 }
 
+// FEED_GO_PRIMARY_MAX_CONNS is the primary pool's ceiling: unset, zero, negative or junk is 4 (the
+// ceiling before it was configurable); a positive value is used as given (dbpool caps it at 1000).
+func TestLoadPrimaryMaxConns(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for _, tc := range []struct {
+		in   string
+		want int
+	}{{"", 4}, {"0", 4}, {"-3", 4}, {"junk", 4}, {" 9 ", 9}, {"11", 11}, {"1", 1}} {
+		t.Setenv("FEED_GO_PRIMARY_MAX_CONNS", tc.in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.PrimaryMaxConns != tc.want {
+			t.Errorf("FEED_GO_PRIMARY_MAX_CONNS=%q -> %d, want %d", tc.in, c.PrimaryMaxConns, tc.want)
+		}
+	}
+}
+
 // FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK is off unless set to a true value (DESIGN.md §22.5).
 func TestLoadRemixGalleryHostsWriteBackDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
@@ -359,6 +380,23 @@ func TestLoadServeCommentSectionDefaultsOff(t *testing.T) {
 		}
 		if c.ServeCommentSection != want {
 			t.Errorf("FEED_GO_SERVE_COMMENT_SECTION=%q -> %v, want %v", in, c.ServeCommentSection, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_USER_CREATOR is off unless set to a true value (DESIGN.md §26).
+func TestLoadServeUserCreatorDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_USER_CREATOR", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeUserCreator != want {
+			t.Errorf("FEED_GO_SERVE_USER_CREATOR=%q -> %v, want %v", in, c.ServeUserCreator, want)
 		}
 	}
 }

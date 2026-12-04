@@ -48,6 +48,7 @@ vi.mock('~/components/BrowsingLevel/BrowsingLevelProvider', async (importOrigina
 }));
 // The feed's loaded items, as `ImagesInfinite` hands them to its cards.
 vi.mock('~/components/Image/Providers/ImagesProvider', () => ({
+  ImagesProvider: ({ children }: { children: ReactNode }) => children,
   useImagesContext: () => ({ getImages: () => feed.images }),
 }));
 vi.mock('~/components/Music/SongContextMenu', () => ({

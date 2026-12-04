@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { userEvent } from 'vitest/browser';
 import { cleanup } from 'vitest-browser-react';
 import { renderAtViewport } from '../../../../test/geometry-setup';
 import { CosmeticSelect } from '~/libs/form/components/CosmeticSelect';
@@ -48,5 +49,27 @@ describe('CosmeticSelect "In use" label', () => {
     const { grid } = await renderPicker(null);
     expect(document.querySelector('.mantine-Indicator-indicator')).toBeNull();
     expect(getComputedStyle(grid).paddingTop).toBe('0px');
+  });
+});
+
+describe('CosmeticSelect onItemHover', () => {
+  it('reports the item under the pointer or focus, and null when it leaves', async () => {
+    const onItemHover = vi.fn();
+    await renderAtViewport(
+      <div style={{ width: 360 }}>
+        <CosmeticSelect label="Sidebar background" data={items(null)} onItemHover={onItemHover} />
+        <button type="button">outside</button>
+      </div>,
+      { width: 400, height: 600 }
+    );
+    const tile = document.querySelectorAll<HTMLElement>('.mantine-SimpleGrid-root button')[0];
+    const outside = Array.from(document.querySelectorAll('button')).find(
+      (b) => b.textContent === 'outside'
+    )!;
+    await userEvent.hover(tile);
+    await userEvent.hover(outside);
+    tile.focus();
+    outside.focus();
+    expect(onItemHover.mock.calls.map(([item]) => item?.id ?? null)).toEqual([1, null, 1, null]);
   });
 });

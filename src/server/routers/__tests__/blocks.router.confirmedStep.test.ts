@@ -553,7 +553,7 @@ describe('ESTIMATE — grants a confirmable quote only for a fixed price above t
       expect(snapshot).toEqual({
         workflowId: 'wf_estimate',
         status: 'pending',
-        cost: { total },
+        cost: { total, quoted: total },
       });
     }
     expect(keysWith(QUOTE_PREFIX)).toEqual([]);
@@ -713,7 +713,7 @@ describe("a TRAINING step type is never a confirmed step — use kind:'training'
     expect(snapshot).toEqual({
       workflowId: 'wf_estimate',
       status: 'pending',
-      cost: { total: 4000 },
+      cost: { total: 4000, quoted: 4000 },
       overBudget: true,
       budget: BUDGET,
     });
