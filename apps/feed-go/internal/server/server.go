@@ -46,6 +46,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
 	"github.com/civitai/civitai/apps/feed-go/internal/trpc"
+	"github.com/civitai/civitai/apps/feed-go/internal/usercreator"
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
 )
 
@@ -434,6 +435,13 @@ type Server struct {
 	// `resource-select-off` fallback (proxied to the Node app) before anything is computed or a serve
 	// slot taken.
 	ServeResourceSelect bool
+	// UserCreator serves the public `user.getCreator` route with ServeUserCreator (usercreator.go); nil
+	// (or no Cache) = every request there is the `user-creator-unconfigured` fallback.
+	UserCreator *usercreator.Deps
+	// ServeUserCreator is FEED_GO_SERVE_USER_CREATOR (default off): compute `user.getCreator` on the
+	// public route. Off, every request there is the `user-creator-off` fallback (proxied to the Node app)
+	// before anything is computed or a serve slot taken.
+	ServeUserCreator bool
 	// CommentSection serves the public `commentv3.getSection` route with ServeCommentSection
 	// (commentv3.go); nil = every request there is the `comment-section-unconfigured` fallback.
 	CommentSection *commentv3.Deps
@@ -801,6 +809,8 @@ type Server struct {
 	computeRemixCardsFn func(context.Context, *http.Request) (*computed, error)
 	// computeCommentSectionFn replaces computeCommentSection (tests only).
 	computeCommentSectionFn func(context.Context, *http.Request) (*computed, error)
+	// computeUserCreatorFn replaces computeUserCreator (tests only).
+	computeUserCreatorFn func(context.Context, *http.Request) (*computed, error)
 	// computeRemixVisibilityFn replaces computeRemixVisibility (tests only).
 	computeRemixVisibilityFn func(context.Context, *http.Request) (*computed, error)
 	// computeResourceSelectFn replaces computeResourceSelect (tests only).

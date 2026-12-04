@@ -129,6 +129,8 @@ func PublicEndpoint(path string) string {
 		return EndpointResourceSelect
 	case ProcedureCommentSection:
 		return EndpointCommentSection
+	case ProcedureUserCreator:
+		return EndpointUserCreator
 	}
 	return ""
 }

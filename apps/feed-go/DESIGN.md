@@ -6946,3 +6946,100 @@ Known divergences, each accepted:
   the login's own connection limit): a wait for a connection counts against the request budget, and a
   request that runs out of it is handed back;
 - the gap every Go-served tRPC route has (§9).
+
+## 26. `user.getCreator` (tRPC; served only behind `FEED_GO_SERVE_USER_CREATOR`, default off)
+
+The creator card: the header's own card for every signed-in page, CreatorCard and the hover card. Its
+Node CPU is payload handling, not a build: the id lookup is answered from a per-user Redis entry, and
+the cost is unpacking it and serializing the answer (on 2026-12-03 about 2% of the tRPC pool's CPU, ~51
+calls/s, ~1.1 ms CPU per call). So this port answers exactly that entry's hit, for signed-in sessions,
+and hands everything else back. It writes nothing. No shadow: parity is pinned by goldens the real
+handler writes from the entry its own lookup wrote (§26.4).
+
+### 26.1 What the Node path does
+
+Router `src/server/routers/user.router.ts` (`getCreator`: `publicProcedure`, input
+`getUserByUsernameSchema`, `{ username?, id?, leaderboardId? }`), `edgeCacheIt({ ttl: CacheTTL.sm, tags:
+user-creator-<id> and user-creator-<username> })` → `getUserCreatorHandler`
+(`src/server/controllers/user.controller.ts`):
+
+1. the username is lowercased; neither an id nor a username is BAD_REQUEST; the system user (id -1 or
+   its username) is `null`, before anything is read;
+2. `getUserCreator` (`src/server/services/user.service.ts`): an id with no username is read from
+   `userCreatorCache` (`src/server/services/user-creator.service.ts`, `packed:caches:user-creator:<id>`:
+   createCachedObject, idKey `id`, ttl 60 s, no stale-while-revalidate, no negative entries, no
+   compression, no L1); any other shape, and a miss, runs `fetchUserCreator` (two Kysely statements on
+   one replica connection, `readUserCreatorViaKysely`); a miss is written back as `{ ...record,
+   cachedAt }`, except inside a bust's debounce window. `leaderboardId` is destructured and never read;
+3. the answer is `{ ...record, showcaseHat }`, `showcaseHat` from `getShowcaseHatForUser` (null outside
+   the showcase window, before anything is read);
+4. no record is NOT_FOUND; for a caller who is not a moderator, `excludeFromLeaderboards` and
+   `excludeFromEventPoints` are then assigned `false`.
+
+`edgeCacheIt` then gives the answer, signed in or not (the client adds `authed: true` to a signed-in
+browser's input, so its URL is its own), the public TTL, and files the URL under the tags in Redis
+(`recordTaggedUrl`) so a profile write (`bustUserCreator`) can purge it.
+
+### 26.2 What is served, and what is handed back
+
+Served (`internal/usercreator`, `computeUserCreator`): an unbatched GET whose input is `{ id }` (with the
+client's `authed` and a string `leaderboardId` accepted and ignored), `id` the system user's or a
+positive int4, from a signed-in session that is not a moderator, an API key's user or banned, outside
+the showcase window (`commentv3.ShowcaseMayBeLive`, five minutes of clock skew either side). The system
+user is `null`. Any other id is one GET of the entry; a record is answered in its own key order with
+`cachedAt` removed, `showcaseHat: null` assigned, then the two masked fields assigned `false` (each in
+place when the record holds it, else appended, as JS assignment does), written as devalue for a
+signed-in web client that reads it, else superjson, with the private Cache-Control (§26.4).
+
+| Reason | Why |
+|---|---|
+| `user-creator-off` | the switch is off (nothing is read) |
+| `user-creator-unconfigured` | no cache cluster wired |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | not a GET, a batch or an envelope the app reads differently; the schema's 400; a key zod strips other than `authed` |
+| `user-creator-username` | a `username` key: Node reads the database for it, uncached |
+| `user-creator-no-id`, `user-creator-id` | no id (the handler's BAD_REQUEST); an id that is neither -1 nor a positive int4 (0 is BAD_REQUEST; a fraction or a larger id is a key this port does not spell as Node does) |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
+| `user-creator-signed-out` | Node's answer is edge-cached for everyone signed out, and the client sends signed-out browsers to `/api/trpc` |
+| `user-creator-moderator` | a moderator sees both masked fields as they are |
+| `user-creator-banned`, `user-creator-api-key` | viewers this port does not answer yet |
+| `user-creator-showcase-window` | the showcase hat may be live; its read is not ported |
+| `user-creator-cache-miss`, `user-creator-cache-failed` | Node looks the card up (and writes it); a failed read fails open to the lookup |
+| `user-creator-cache-debounce`, `user-creator-cache-not-found` | a bust's marker (Node looks it up and writes nothing); a negative marker (never written by this cache; Node answers NOT_FOUND) |
+| `user-creator-cache-decode`, `user-creator-cache-id` | not a msgpack object; a record whose `id` is not the one it is filed under (Node reads it as a miss) |
+| `user-creator-value` | a value superjson writes otherwise than the writer here (`jspack.Wire`) |
+
+The owner of the card is served like any viewer: the entry is shared by every viewer, and the handler
+has no owner branch (the golden's `own` case pins it).
+
+### 26.3 Flags and settings
+
+`FEED_GO_SERVE_USER_CREATOR` (default off). Off, the route is the `user-creator-off` fallback before
+anything else. It shares the serve slots, `FEED_GO_FALLBACK_URL` and the request budget with the other
+public routes, and `user-creator` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web
+client's Go transport (Flipt `feed-go-transport-user-creator`) and an exact-path edge route send
+`/api/trpc-go/user.getCreator` here; nothing in this change does.
+
+### 26.4 Parity evidence and known divergences
+
+`testdata/golden/user-creator/cases.json` (README "user-creator") holds, per case, the creator read's
+statements and rows, the entry Node's own lookup wrote (msgpackr bytes) and Node's answer to the next
+request, which reads that entry, as superjson and devalue: a full card (picture, links, stats past 2^32,
+rank, cosmetics with an integer-like data key, both masked fields set), a banned and memorialized user
+without a picture or stats, a held picture, the card's owner, a `leaderboardId`, an entry without
+`excludeFromEventPoints`, the system user, and the moderator and username cases this port hands back.
+`src/server/__tests__/feed-go-user-creator.test.ts` runs the real handler through the real cache builder
+over the same rows and bytes; `TestUserCreatorGolden` requires the same bytes of this route, and
+`TestUserCreatorGoldenHandBacks` the hand-backs.
+
+Known divergences, none in the body, each accepted:
+
+- **Cache headers.** Node answers with edgeCacheIt's public TTL and files the URL under its
+  `user-creator-*` tags; this route answers with the private Cache-Control and no Cache-Tag, because it
+  writes no tagged-URL record, and an answer the edge kept without one could not be purged by a profile
+  write. So the edge does not keep an answer served here: a repeat of the same URL reaches this service
+  instead of the edge, and a card is never stale after a purge. Being uncacheable, the answer is devalue
+  for a web client that reads it, where Node's cacheable answer is superjson; the client reads both;
+- the per-caller headers `responseMeta` adds and the `next.config.mjs` headers: the gap every Go-served
+  tRPC route has (§9);
+- the Node cache's hit and miss counters and the edge-cache records count only the calls Node still answers;
+  the calls served here are `feed_go_requests_total{feed_endpoint="user-creator",mode="serve",outcome="served"}`.
