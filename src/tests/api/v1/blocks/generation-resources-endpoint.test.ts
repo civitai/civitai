@@ -145,7 +145,11 @@ describe('/api/v1/blocks/generation-resources — projection + clamp + bounds', 
     const res = await invoke({ ids: '100' });
 
     expect(res.statusCode).toBe(200);
-    expect(mockGetResourceData).toHaveBeenCalledWith([100], expect.anything());
+    expect(mockGetResourceData).toHaveBeenCalledWith([100], {
+      browsingLevel: sfwBrowsingLevelsFlag,
+      // No host is a civitai.com request.
+      site: 'com',
+    });
     expect(res.body.items).toEqual([
       {
         versionId: 100,
@@ -274,7 +278,10 @@ describe('/api/v1/blocks/generation-resources — projection + clamp + bounds', 
     claimsBox.claims = fakeClaims({ maxBrowsingLevel: sfwBrowsingLevelsFlag });
     mockGetResourceData.mockResolvedValue([]);
     await invoke({ ids: ['1', '2', '2', '3'] });
-    expect(mockGetResourceData).toHaveBeenCalledWith([1, 2, 3], expect.anything());
+    expect(mockGetResourceData).toHaveBeenCalledWith([1, 2, 3], {
+      browsingLevel: sfwBrowsingLevelsFlag,
+      site: 'com',
+    });
   });
 
   it('400s when more than 30 ids are requested', async () => {
