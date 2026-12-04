@@ -1133,7 +1133,7 @@ export type BlockWorkflowSnapshot = {
      * not read as zero.
      *
      * 🔴 THE DISCLOSURE BOUNDARY — this is the one place it is explained. The
-     * cost an app sees is `{ total, authorFee? }` and nothing more: every other
+     * cost an app sees is `{ total, authorFee?, quoted? }` and nothing more: every other
      * component of `total` — the generation base, other creators' licensing and
      * lineage fees, the viewer's tips — stays folded into `total` and is NOT
      * itemised. Showing the author fee is a deliberate product decision: the app
@@ -1141,9 +1141,26 @@ export type BlockWorkflowSnapshot = {
      * an app (or a viewer) bound the generation base and so roughly infer how much
      * of `total` went to other parties; that consequence was accepted. Do NOT add
      * any further breakdown field (base, licensing, lineage, tip) to this wire
-     * shape without a new decision.
+     * shape without a new decision. (`quoted` below is not such a breakdown: it is
+     * the orchestrator's price for the generation as a whole, the same quantity
+     * `total` already shows whenever the reservation floor does not win.)
      */
     authorFee?: number;
+    /**
+     * The orchestrator's quote for the GENERATION, in whole Buzz — un-floored and
+     * without `authorFee` — beside `total`, which is the reservation. They differ
+     * when a declared amount floors the reservation above the quote (a pass-through
+     * `step`'s `maxBuzz`, a registered `step`'s billing-mode floor): an app showing
+     * the price reads `quoted` (+ `authorFee`), not `total`.
+     *
+     * Present ONLY on the `estimate` reply of a pass-through `step`, a registered
+     * `step` and a `kind: 'workflow'` body (single and batch). `null` there when no
+     * quote could be had (pass-through only: the token mint failed or the
+     * orchestrator returned no price); the other two kinds refuse an unquoted
+     * estimate. ABSENT on every other snapshot — other kinds, submit, poll, cancel
+     * and every refusal — and from an older host; absent is not `null`.
+     */
+    quoted?: number | null;
   };
   /**
    * The available media, as urls, in production order — with every RESTRICTED output
