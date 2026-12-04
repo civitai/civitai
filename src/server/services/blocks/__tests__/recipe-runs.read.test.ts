@@ -79,6 +79,15 @@ describe('parseSubscribeStream', () => {
     ]);
   });
 
+  it('drops an earlier body when a later upsert for the URN has none', () => {
+    const later = `event: upsert\ndata: ${JSON.stringify({
+      entity: { urn: `${RUN}a` },
+      cursor: 'c',
+    })}\n\n`;
+    const parsed = read.parseSubscribeStream(upsert(`${RUN}a`, { status: 'requested' }) + later);
+    expect(parsed.records.has(`${RUN}a`)).toBe(false);
+  });
+
   it('is not done until the frame after the last blank line is complete', () => {
     expect(read.parseSubscribeStream('event: live\ndata: {}').done).toBeNull();
   });
@@ -452,6 +461,8 @@ describe('recipeRunsReader().getRecords with the JWKS fetcher', () => {
     expect(refused.records.has(B)).toBe(true);
   });
 
+  /** Lets a background refresh finish (its json() and cache write) before the next read. */
+  const settle = () => new Promise((r) => setTimeout(r, 5));
   const jwksCalls = () =>
     fetchMock.mock.calls.filter(([u]) => String(u).includes('/.well-known/jwks.json')).length;
 
@@ -526,6 +537,7 @@ describe('recipeRunsReader().getRecords with the JWKS fetcher', () => {
     // This read still verifies against the old set and starts the refresh behind it.
     await getRecords(upsertKid(A, 'k9') + upsertKid(B, 'k1') + live);
     await vi.waitFor(() => expect(jwksCalls()).toBe(2));
+    await settle();
     const after = await getRecords(upsertKid(A, 'k9') + upsertKid(B, 'k1') + live);
     expect(after.records.has(A)).toBe(false);
     expect(after.records.has(B)).toBe(true);
@@ -539,10 +551,31 @@ describe('recipeRunsReader().getRecords with the JWKS fetcher', () => {
     jwks = down;
     await getRecords(upsertKid(A, 'k1') + upsertKid(B, 'k1') + live);
     await vi.waitFor(() => expect(jwksCalls()).toBe(2));
+    await settle();
     const after = await getRecords(upsertKid(A, 'k1') + upsertKid(B, 'k1') + live);
     expect(after.complete).toBe(true);
     expect(after.records.size).toBe(2);
     expect(jwksCalls()).toBe(2);
+  });
+
+  it('accepts a kid a stale set confirmed unknown once the hourly refresh has it', async () => {
+    const { getRecords, advance } = setUp();
+    jwks = up('k1');
+    await getRecords(upsertKid(A, 'k1') + upsertKid(B, 'k1') + live);
+    advance(6 * 60_000);
+    await getRecords(upsertKid(A, 'k2') + upsertKid(B, 'k1') + live); // refetch lacks k2
+    advance(6 * 60_000);
+    expect((await getRecords(upsertKid(A, 'k2') + upsertKid(B, 'k1') + live)).records.has(A)).toBe(
+      false
+    );
+    advance(61 * 60_000);
+    jwks = up('k1', 'k2');
+    const calls = jwksCalls();
+    // Only the k2 record: no hit on another kid starts the refresh for it.
+    await getRecords(upsertKid(A, 'k2') + live);
+    await vi.waitFor(() => expect(jwksCalls()).toBe(calls + 1));
+    await settle();
+    expect((await getRecords(upsertKid(A, 'k2') + live)).records.has(A)).toBe(true);
   });
 
   it('accepts a rotated-in kid once the refetch has it', async () => {

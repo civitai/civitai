@@ -26,8 +26,9 @@ import { outboundFetch } from '~/server/utils/fetch-timeout';
  *   not served.
  *
  * Every body is origin-checked (`recipe-runs.origin-sig.ts`) before the loop sees it. A record that
- * fails is left out but keeps the read complete, so to the loop it is a record it was not sent this
- * tick: a run left out only costs a resend that run-request answers `unchanged`.
+ * fails is left out; the read stays complete unless the key set could not be had or every requested
+ * record failed (see `getRecords`). To the loop a record left out is one it was not sent this tick:
+ * a run left out only costs a resend that run-request answers `unchanged`.
  */
 
 export const RECIPE_RUNS_SCHEMAS = {
@@ -248,12 +249,10 @@ export interface OriginCheck {
 }
 
 /**
- * The bodies of `urns`, each checked against its origin signature:
- * - a record that fails its check is left out and counted (logged as `recipe-runs record refused` at error),
- *   but leaves the read complete, so one bad record cannot stall a pipe;
- * - an unreachable key set (or one too old to say a new kid is unknown), or every requested record
- *   the relay sent failing, makes the read incomplete;
- * - a record for a URN that was not asked for is dropped and counted, and never makes a read complete.
+ * The bodies of `urns`, each checked against its origin signature. A record that fails is left out
+ * and logged (`recipe-runs record refused`), and the read stays complete, so one bad record cannot
+ * stall a pipe. Keys that cannot be had (or cannot yet say a new kid is unknown), or every requested
+ * record failing, make it incomplete. Records for URNs not asked for are dropped.
  */
 async function getRecords(
   base: string,

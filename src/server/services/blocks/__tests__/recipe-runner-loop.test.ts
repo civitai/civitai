@@ -942,4 +942,18 @@ describe('noteWorkflowGone', () => {
     await clearWorkflowGone('a1');
     expect(await noteWorkflowGone('a1', 1_000)).toBe(1_000);
   });
+
+  it('lets a marker lapse after 30 minutes, so a stale one cannot confirm a later NOT_FOUND', async () => {
+    vi.useFakeTimers();
+    try {
+      installFakeCacheRedis();
+      expect(await noteWorkflowGone('a2', 100)).toBe(100);
+      vi.advanceTimersByTime(29 * 60_000);
+      expect(await noteWorkflowGone('a2', 200)).toBe(100);
+      vi.advanceTimersByTime(2 * 60_000);
+      expect(await noteWorkflowGone('a2', 300)).toBe(300);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

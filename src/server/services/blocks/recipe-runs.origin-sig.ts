@@ -150,7 +150,15 @@ export class JwksFetcher implements KeySet {
       throw new Error('jwks fetch predates the unknown kid');
     };
     if (cached) {
-      if (confirmed()) return undefined;
+      if (confirmed()) {
+        // Confirmed unknown against a set that may itself be stale: the hourly refresh still runs,
+        // so a kid a lagging JWKS left out is accepted once a later set has it (the hit above).
+        const age = this.now() - (this.okAt.get(iss) ?? this.now());
+        const backingOff = last && !last.ok && this.now() - last.at < FAILED_FETCH_BACKOFF_MS;
+        if (age >= KEY_SET_MAX_AGE_MS && !backingOff)
+          void this.fetchKeys(iss).catch(() => undefined);
+        return undefined;
+      }
       if (last && this.now() - last.at < UNKNOWN_KID_REFETCH_MS) {
         throw new Error('jwks not refetched for an unknown kid yet');
       }

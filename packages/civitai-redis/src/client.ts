@@ -3051,10 +3051,8 @@ const REDIS_KEYS_UNPREFIXED = {
     REGISTRY: 'packed:caches:block-registry',
     /**
      * RECIPE RUNNER: when the orchestrator first answered NOT_FOUND for a final attempt's workflow,
-     * keyed `blocks:recipe-runner-workflow-gone:${attemptId}`, value epoch ms. Written `SET NX` with
-     * a 1-day TTL by `mirrorFinalFromLedger`: the attempt is mirrored as gone only when a later tick
-     * still reads NOT_FOUND, so one transient NOT_FOUND never posts a run with no verdict. Losing
-     * the key only delays the mirror by a tick.
+     * keyed `blocks:recipe-runner-workflow-gone:${attemptId}`, value epoch ms. Written by
+     * `noteWorkflowGone`, cleared by `clearWorkflowGone`; 30-minute TTL.
      */
     RECIPE_RUNNER_WORKFLOW_GONE: 'blocks:recipe-runner-workflow-gone',
     TOKEN_RATE_LIMIT: 'blocks:token-rate-limit',

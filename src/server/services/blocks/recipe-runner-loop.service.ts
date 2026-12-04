@@ -807,7 +807,8 @@ const WORKFLOW_UNREAD: unique symbol = Symbol('workflow unread');
 
 /** One loop tick (`recipe-runner-loop`, every 2 minutes): a second NOT_FOUND must be this far on. */
 export const GONE_CONFIRM_MS = 2 * 60_000;
-const GONE_MARKER_TTL_S = 24 * 60 * 60;
+/** Short, so a marker a failed clear left behind cannot confirm a NOT_FOUND long after. */
+const GONE_MARKER_TTL_S = 30 * 60;
 
 /**
  * When the attempt's workflow was first read as NOT_FOUND: sets it to `now` if unset (`SET NX`), and
@@ -839,7 +840,7 @@ export async function clearWorkflowGone(attemptId: string): Promise<void> {
     const { redis, REDIS_KEYS } = await import('~/server/redis/client');
     await redis.del(`${REDIS_KEYS.BLOCKS.RECIPE_RUNNER_WORKFLOW_GONE}:${attemptId}` as const);
   } catch (error) {
-    // A marker left behind only matters on a later NOT_FOUND, and then it is at worst 24h old.
+    // A marker left behind confirms a NOT_FOUND within its 30-minute TTL; logged so it shows.
     logToAxiom({
       name: 'recipe-runner-loop',
       type: 'warning',
@@ -900,8 +901,7 @@ export async function mirrorFinalFromLedger(
         payload: { attemptId, workflowId, state },
       });
     }
-    // Read again after a NOT_FOUND: drop the marker, so a later miss waits a full tick again. Not
-    // awaited: the key is almost always absent, and clearWorkflowGone never throws.
+    // Not awaited: clearWorkflowGone catches its own errors.
     if (read !== null && read !== WORKFLOW_UNREAD && state === 'settled') {
       void (deps.clearGone ?? clearWorkflowGone)(attemptId);
     }
