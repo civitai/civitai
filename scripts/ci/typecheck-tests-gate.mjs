@@ -146,6 +146,10 @@ const WRAPPER = process.env.TYPECHECK_TESTS_WRAPPER;
 // END, i.e. to pin that the gate ACTS on `diffExcludes`, not merely that
 // `diffExcludes` computes the right answer.
 const CONFIG_DIR = process.env.TYPECHECK_TESTS_CONFIG_DIR || REPO_ROOT;
+// Minutes each compiler run may take before it is killed and the run reported as
+// CANNOT MEASURE. CI sets it: a hosted runner sometimes stalls the compiler until
+// the job timeout cancels it, which leaves a red check with no log. Unset, no limit.
+const RUN_TIMEOUT_MIN = process.env.TYPECHECK_TESTS_TIMEOUT_MIN;
 
 function fail(msg, code) {
   console.error(msg);
@@ -290,6 +294,13 @@ async function ts7ExeOrCannotMeasure() {
 }
 const ts7Exe = WRAPPER ? undefined : await ts7ExeOrCannotMeasure();
 
+const runTimeoutMs = RUN_TIMEOUT_MIN ? Number(RUN_TIMEOUT_MIN) * 60_000 : undefined;
+if (runTimeoutMs !== undefined && !(runTimeoutMs > 0)) {
+  cannotMeasure(
+    `TYPECHECK_TESTS_TIMEOUT_MIN must be a positive number of minutes, got "${RUN_TIMEOUT_MIN}".`
+  );
+}
+
 function runWrapper(extraArgs) {
   const tscArgs = ['-p', TS_CONFIG, '--pretty', 'false', ...extraArgs];
   const [cmd, args] = WRAPPER
@@ -300,7 +311,16 @@ function runWrapper(extraArgs) {
     encoding: 'utf8',
     maxBuffer: 256 * 1024 * 1024,
     env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1' },
+    timeout: runTimeoutMs,
+    killSignal: 'SIGKILL',
   });
+  if (res.error?.code === 'ETIMEDOUT') {
+    cannotMeasure(
+      `the typecheck${extraArgs.length ? ` (${extraArgs.join(' ')})` : ''} did not finish within ` +
+        `${RUN_TIMEOUT_MIN} min (TYPECHECK_TESTS_TIMEOUT_MIN) and was killed. A normal run ` +
+        'takes a few minutes, so this is a stalled compiler or runner, not a slow tree.'
+    );
+  }
   if (res.error) cannotMeasure(`could not start the typecheck: ${res.error.message}`);
   const output = `${res.stdout || ''}${res.stderr || ''}`;
   const parsed = parseDiagnostics(output);

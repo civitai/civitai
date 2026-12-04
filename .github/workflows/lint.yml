@@ -770,7 +770,14 @@ jobs:
       # After both installs, so tools/ts7's packages are in the saved store too.
       - uses: ./.github/actions/pnpm-store-save
 
+      # The step normally takes ~2 min. A stalled compiler is killed per run by the gate
+      # (TYPECHECK_TESTS_TIMEOUT_MIN, which then says CANNOT MEASURE), and the step limit is the
+      # backstop for both runs, so a stall fails in minutes, with its log, instead of at the
+      # 30-min job timeout with none.
       - name: Typecheck test files
+        timeout-minutes: 12
+        env:
+          TYPECHECK_TESTS_TIMEOUT_MIN: '5'
         run: pnpm run typecheck:tests
 
   unit:
