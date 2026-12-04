@@ -1,5 +1,4 @@
 import { Group, Text, UnstyledButton } from '@mantine/core';
-import { IconCircleCheckFilled } from '@tabler/icons-react';
 import clsx from 'clsx';
 import type { CSSProperties } from 'react';
 import { useAvailableBuzz } from '~/components/Buzz/useAvailableBuzz';
@@ -7,6 +6,7 @@ import { CosmeticShopItemPreviewModal } from '~/components/CosmeticShop/Cosmetic
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
 import { useBuzzCurrencyConfig } from '~/components/Currency/useCurrencyConfig';
 import { dialogStore } from '~/components/Dialog/dialogStore';
+import { CornerCheck } from '~/components/Events/CornerCheck';
 import { HatArt } from '~/components/Events/ScoredEvent/HatArt';
 import { EVENT_CARD_SURFACE } from '~/components/Events/ScoredEvent/scored-event.utils';
 import type { CosmeticShopItemMeta } from '~/server/schema/cosmetic-shop.schema';
@@ -89,14 +89,7 @@ export function EventHatTile({
       )}
       style={tierStyle(tier, color)}
     >
-      {owned && (
-        <IconCircleCheckFilled
-          size={24}
-          className="absolute left-2 top-2 z-[1] rounded-full bg-white text-green-6"
-          aria-hidden
-          data-testid="tile-owned"
-        />
-      )}
+      {owned && <CornerCheck color="green" testId="tile-owned" />}
       {typeof url === 'string' && <HatArt url={url} color={color} width={192} fit={fit} />}
       <Text fw={700} size="sm" truncate px={2}>
         {item.title}

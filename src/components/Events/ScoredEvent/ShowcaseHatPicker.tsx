@@ -1,7 +1,8 @@
 import { Button, Modal, SimpleGrid, Stack, Text, UnstyledButton } from '@mantine/core';
-import { IconCheck, IconSparkles } from '@tabler/icons-react';
+import { IconSparkles } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
+import { CornerCheck } from '~/components/Events/CornerCheck';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { ShowcaseHatPickerToggle } from '~/components/Events/ScoredEvent/ShowcaseHatToggle';
 import { HatArt } from '~/components/Events/ScoredEvent/HatArt';
@@ -178,11 +179,7 @@ function Tile({
       data-testid={testId}
     >
       {children}
-      {selected && (
-        <span className="absolute right-2 top-2 grid size-5 place-items-center rounded-full bg-blue-6 text-white">
-          <IconCheck size={14} />
-        </span>
-      )}
+      {selected && <CornerCheck color="blue" />}
       <Text size="xs" truncate ta="center" fw={selected ? 700 : 400}>
         {label}
       </Text>
