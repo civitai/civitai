@@ -2,7 +2,7 @@ import { POST_PENDING_DELETE_REASON } from '@civitai/db-queries/content-deletion
 import { Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
 import { env } from '~/env/server';
-import { BlockedReason } from '~/server/common/enums';
+import { isOwnerExemptBlock } from '~/shared/utils/image-blocked';
 import type { UnpublishReason } from '~/server/common/moderation-helpers';
 import { MODERATOR_TAKEDOWN_ACTIVITIES } from '~/server/common/moderator-takedown-activities';
 import { scanKeepsRowSql } from '~/server/common/image-visibility';
@@ -131,7 +131,7 @@ function desiredPostAccess(post: PostAccessFacts | null): CdnAccess {
  */
 export function desiredImageAccess(image: ImageAccessFacts): CdnAccess {
   let access: CdnAccess = 'allow';
-  if (image.ingestion === 'Blocked' && image.blockedFor !== BlockedReason.AiNotVerified) {
+  if (image.ingestion === 'Blocked' && !isOwnerExemptBlock(image.blockedFor)) {
     const human =
       !!image.blockedAt &&
       !!image.lastTakedownActivityAt &&

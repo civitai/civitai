@@ -66,6 +66,7 @@ import {
   verifiedProcedure,
 } from '~/server/trpc';
 import { requestServableLevels } from '~/server/utils/browsing-level';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { handleLogError, throwAuthorizationError } from '~/server/utils/errorHandling';
 import { getApprovedImageAppeal } from '~/server/services/image-removal-hold.service';
 import { canAppealOwnImage } from '~/server/services/report.service';
@@ -356,7 +357,11 @@ export const imageRouter = router({
     .input(setSongCoverSchema)
     .use(isOwnerOrModerator)
     .mutation(async ({ input, ctx }) => {
-      const result = await setSongCover({ ...input, user: ctx.user });
+      const result = await setSongCover({
+        ...input,
+        user: ctx.user,
+        asModerator: actsAsModerator(ctx),
+      });
       // A reused cover row that was already scanned gets no new scan verdict to re-rate the song.
       await rerateSong(input.id).catch(handleLogError);
       return result;

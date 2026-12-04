@@ -26,6 +26,7 @@ import {
 } from '~/shared/constants/browsingLevel.constants';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 
 const MEMBERS_ONLY = 'Page backgrounds and card colours are for members';
 
@@ -186,7 +187,10 @@ export async function getProfileCustomization({
     }
   >(
     image: T | null
-  ) => (image && ((!sameUser && isRestrictedImage(image)) || ownerWithheld(image)) ? null : image);
+  ) =>
+    image && ((!sameUser && isRestrictedImage(image)) || ownerWithheld(image))
+      ? null
+      : image && imageForViewer(image, !!isModerator);
   const stored = canEdit
     ? {
         backgroundImage: editable(profile.backgroundImage),
@@ -217,7 +221,7 @@ export async function getProfileCustomization({
   })();
 
   return {
-    background: visible,
+    background: visible && imageForViewer(visible, !!isModerator),
     pageTheme: visiblePageTheme({ isMember: member, green, pageTheme, sfwPageTheme }),
     stored,
   };

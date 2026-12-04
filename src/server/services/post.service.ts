@@ -1216,6 +1216,7 @@ async function combinePostEditImageData(
   return _images
     .map((image) => {
       const viewed = imageForViewer(image, asModerator);
+      const cover = covers.get(image.id);
       const row = {
         ...viewed,
         /** A song's genre (`Track.genre`); null until one is picked, and for any other media. */
@@ -1230,7 +1231,7 @@ async function combinePostEditImageData(
           isModerator: asModerator,
         }).thumbnailUrl ?? null) as string | null,
         lyrics: lyrics.get(image.id) ?? null,
-        cover: covers.get(image.id) ?? null,
+        cover: cover ? imageForViewer(cover, asModerator) : null,
         /** A song's own tags, its genre's tag left out. */
         songTags: withoutGenreTag(
           songTags.get(image.id) ?? [],
@@ -2486,7 +2487,12 @@ export async function setSongCover({
   id,
   cover,
   user,
-}: SetSongCoverInput & { user: SessionUser }): Promise<SongCover> {
+  asModerator,
+}: SetSongCoverInput & {
+  user: SessionUser;
+  /** The credential's moderator view (`actsAsModerator`), which decides what the cover row shows. */
+  asModerator: boolean;
+}): Promise<SongCover> {
   assertCanStoreSongs(user);
   if (cover.type !== MediaType.image || (cover.mimeType && !cover.mimeType.startsWith('image/')))
     throw throwBadRequestError('A cover must be an image.');
@@ -2549,7 +2555,7 @@ export async function setSongCover({
   // primary: read-your-write after linking the cover
   const saved = await dbWrite.image.findUnique({ where: { id: coverId }, select: songCoverSelect });
   if (!saved) throw throwDbError('Cover not found');
-  return saved;
+  return imageForViewer(saved, asModerator);
 }
 
 // A generated cover is a nicety on a post request too: past this, the song posts without it.

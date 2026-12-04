@@ -113,6 +113,7 @@ import {
 } from '~/server/redis/caches';
 import { syncReviewsOfMovedPosts } from '~/server/services/resourceReview.visibility';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
+import { bustOfficialPinRecords } from '~/server/services/official-pin-bust';
 import { clusterCacheGuard } from '~/server/redis/cluster-cache-guard';
 import { listModelStake, listRecentlyVersionedModels } from '@civitai/db-queries/model';
 import {
@@ -213,6 +214,7 @@ import {
 } from '~/server/services/base-model-attestation.service';
 import { assertNonCommercialVersionsUnmonetized } from '~/server/services/non-commercial-publish.service';
 import { getFilesForModelVersionCache } from '~/server/services/model-file.service';
+import { queueTensorSummaryReads } from '~/server/services/tensor-metadata.service';
 import { buildRepublishImageIndexTouch } from '~/server/services/model-republish-image-index.sql';
 import { recordStatusAtDelete } from '~/server/services/model-status-at-delete';
 import {
@@ -2516,6 +2518,9 @@ export const updateModelById = async ({
             : SearchIndexUpdateQueueAction.Update,
       },
     ]);
+    // The resource picker's official pin caches this model's record for 60 s (feed-go serves from
+    // the same entry): a takedown, or its reversal, drops it now.
+    await bustOfficialPinRecords([id]);
     // Collection covers drawn from its images change only when it enters or leaves TakenDown.
     // Not awaited: the lookup reads every image on the model.
     if (
@@ -5097,6 +5102,9 @@ export const upsertModel = async (
     }
     await preventReplicationLag('model', id);
     await userModelCountCache.refresh(userId);
+    // Becoming a Checkpoint brings the model's weight files into the ones pricing reads precision from.
+    if (typeBeforeUpdate !== undefined && data.type !== typeBeforeUpdate)
+      await queueTensorSummaryReads({ modelId: id as number });
 
     if (tracker) {
       const changeRows = diffEntityChanges({

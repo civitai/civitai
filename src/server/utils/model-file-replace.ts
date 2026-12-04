@@ -129,8 +129,11 @@ function resetsScan(file: ScanResetFile, change: FileChange) {
 
 /** The scan fields to write with a file change. */
 export function scanResetForFileChange(file: ScanResetFile, change: FileChange) {
-  // A Json column takes Prisma.JsonNull, never a bare null.
-  return resetsScan(file, change) ? { ...unscannedFile, rawScanResult: Prisma.JsonNull } : {};
+  // A Json column takes Prisma.JsonNull, never a bare null. The tensor summary goes back to SQL
+  // NULL (DbNull) so the fill job reads the file again once it is rescanned.
+  return resetsScan(file, change)
+    ? { ...unscannedFile, rawScanResult: Prisma.JsonNull, tensorSummary: Prisma.DbNull }
+    : {};
 }
 
 /**
