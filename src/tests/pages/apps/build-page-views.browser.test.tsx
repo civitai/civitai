@@ -5,6 +5,7 @@ import Router from 'next/router';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
 import type * as FeatureFlagsMod from '~/providers/FeatureFlagsProvider';
+import type { CustomNextPage } from '~/components/AppLayout/Page';
 
 /**
  * `/apps/build`'s RENDER for each view the server can hand it — the half of the gate the SSR
@@ -236,5 +237,21 @@ describe('/apps/build — which view the page mounts', () => {
     await expect
       .element(page.getByTestId('apps-build-show-assistant'))
       .toHaveAttribute('href', '/apps/build');
+  });
+});
+
+/**
+ * 🔴 Only the assistant view gives the hidden subnav's space away: its workspace fills the screen
+ * and never scrolls, so a bar that kept its box would leave an empty band above it for good. What
+ * the opt-in does is measured in `MainContent.collapseSubnavWhenHidden.geometry.test.tsx`.
+ */
+describe('/apps/build — the site layout getLayout mounts', () => {
+  test.each([
+    ['assistant', true, ASSISTANT],
+    ['build', false, { mode: 'build' as const }],
+    ['request', false, { mode: 'request' as const }],
+  ])('the %s view: collapseSubnavWhenHidden is %s', (_view, collapse, props) => {
+    const layout = (AppsBuildPage as CustomNextPage).getLayout!(<AppsBuildPage {...props} />);
+    expect(layout.props.collapseSubnavWhenHidden).toBe(collapse);
   });
 });

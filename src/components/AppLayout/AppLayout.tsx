@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import React, { useEffect } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { useRouter } from 'next/router';
 import { AppFooter } from '~/components/AppLayout/AppFooter';
 import type { RenderSearchComponentProps } from '~/components/AppLayout/AppHeader/AppHeader';
@@ -62,6 +62,7 @@ export function AppLayout({
   loading,
   notFound,
   announcements,
+  collapseSubnavWhenHidden,
 }: {
   children: React.ReactNode;
   renderSearchComponent?: (opts: RenderSearchComponentProps) => React.ReactElement;
@@ -80,6 +81,8 @@ export function AppLayout({
   loading?: boolean;
   notFound?: boolean;
   announcements?: React.ReactNode;
+  /** See `SubNav`'s `collapseWhenHidden`. For a page that fills the screen and never scrolls. */
+  collapseSubnavWhenHidden?: boolean;
 }) {
   useAppLayoutPrompts();
 
@@ -99,6 +102,7 @@ export function AppLayout({
             scrollable={scrollable}
             footer={footer}
             announcements={announcements}
+            collapseSubnavWhenHidden={collapseSubnavWhenHidden}
           >
             {children}
           </MainContent>
@@ -134,6 +138,7 @@ export function MainContent({
   footer = <AppFooter />,
   scrollable = true,
   announcements,
+  collapseSubnavWhenHidden,
   ...props
 }: {
   children: React.ReactNode;
@@ -142,12 +147,13 @@ export function MainContent({
   scrollable?: boolean;
   footer?: React.ReactNode | null;
   announcements?: React.ReactNode;
+  collapseSubnavWhenHidden?: boolean;
 } & ScrollAreaProps) {
   return scrollable ? (
     <ScrollArea {...props}>
       <main className="min-w-0 flex-1">
         {subNav || pageNav ? (
-          <SubNav>
+          <SubNav collapseWhenHidden={collapseSubnavWhenHidden}>
             <VerifyEmailBanner />
             <NavAnnouncementSlot />
             {subNav}
@@ -168,7 +174,7 @@ export function MainContent({
     <div className="no-scroll group flex flex-1 flex-col overflow-hidden">
       <main className="flex flex-1 flex-col overflow-hidden">
         {subNav || pageNav ? (
-          <SubNav>
+          <SubNav collapseWhenHidden={collapseSubnavWhenHidden}>
             <VerifyEmailBanner />
             <NavAnnouncementSlot />
             {subNav}
@@ -191,23 +197,44 @@ export function SubNav({
   children,
   className,
   visible,
+  collapseWhenHidden,
   ...props
-}: { children: React.ReactNode; visible?: boolean } & React.HTMLProps<HTMLDivElement>) {
-  // `visible` brings it back; a later scroll down can hide it again.
-  const hidden = useHideOnScroll(useScrollAreaRef(), { resetKey: visible });
+}: {
+  children: React.ReactNode;
+  visible?: boolean;
+  /**
+   * Hidden, the bar gives up its layout box instead of keeping it. For a page sized to fill the
+   * scroller (the App Assistant on `/apps/build`): nothing there scrolls, so a bar that only slid
+   * away would never be scrolled back and would leave its height as an empty band for good.
+   * Collapsing moves the content up, so it is no transition; the bar comes back on a reset.
+   */
+  collapseWhenHidden?: boolean;
+} & React.HTMLProps<HTMLDivElement>) {
+  // `visible` brings it back; a later scroll down can hide it again. So does a change of
+  // `collapseWhenHidden`: the layout persists across pages, and a page that collapses it must not
+  // hand the next one a bar that is hidden there.
+  const resetKey = useMemo(() => [visible, collapseWhenHidden], [visible, collapseWhenHidden]);
+  const hidden = useHideOnScroll(useScrollAreaRef(), { resetKey });
 
   return (
     <div
       {...props}
       // Read by anything that pins itself below the subnav: it keeps its layout box while hidden,
       // so a fixed offset leaves a gap once it retracts. See `useSubnavBottom`, which also has to
-      // re-measure on this element's `transitionend` — the slide outlives the scroll that caused it.
+      // re-measure on this element's `transitionend` — the slide outlives the scroll that caused it —
+      // and on its resize, for the `collapseWhenHidden` case, which has no slide.
       data-subnav=""
       className={clsx(
         'sticky inset-x-0 top-0 z-50 mb-3 bg-gray-1 shadow transition-transform dark:bg-dark-6',
         className
       )}
-      style={hidden ? { transform: 'translateY(-200%)' } : undefined}
+      style={
+        hidden
+          ? collapseWhenHidden
+            ? { display: 'none' }
+            : { transform: 'translateY(-200%)' }
+          : undefined
+      }
     >
       {children}
     </div>

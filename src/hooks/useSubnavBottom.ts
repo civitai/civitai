@@ -48,7 +48,13 @@ export function useSubnavBottom() {
     };
 
     node.addEventListener('transitionend', onTransitionEnd);
+    // A subnav that collapses instead of sliding (`SubNav`'s `collapseWhenHidden`) has no
+    // transition to end, and the scroll that hid it is measured before it collapses.
+    const resize = new ResizeObserver(() => measure(node));
+    const subnav = node.querySelector('[data-subnav]');
+    if (subnav) resize.observe(subnav);
     return () => {
+      resize.disconnect();
       node.removeEventListener('transitionend', onTransitionEnd);
       if (frame.current) cancelAnimationFrame(frame.current);
     };

@@ -214,14 +214,19 @@ export default function AppsBuildPage(props: AppsBuildPageProps) {
 }
 
 /**
- * No footer in the assistant view: the workspace fills the viewport.
+ * No footer in the assistant view: the workspace fills the viewport. For the same reason the page
+ * never scrolls, so a subnav hidden by a scroll inside the workspace would never come back: there it
+ * collapses instead, and the workspace grows into its space.
  * Decided from the SSR props, so the server render and the first client paint agree. The default
  * export stays a plain function declaration so the `/apps` layout guards can parse it.
  */
 Page(AppsBuildPage, {
-  getLayout: (page) => (
-    <AppLayout footer={(page.props as AppsBuildPageProps).mode === 'assistant' ? null : undefined}>
-      {page}
-    </AppLayout>
-  ),
+  getLayout: (page) => {
+    const assistant = (page.props as AppsBuildPageProps).mode === 'assistant';
+    return (
+      <AppLayout footer={assistant ? null : undefined} collapseSubnavWhenHidden={assistant}>
+        {page}
+      </AppLayout>
+    );
+  },
 });
