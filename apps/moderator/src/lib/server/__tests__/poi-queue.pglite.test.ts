@@ -70,7 +70,7 @@ beforeAll(async () => {
       "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now()
     );
     CREATE TABLE "ComicPanel" ("projectId" INTEGER, "imageId" INTEGER);
-    CREATE TABLE "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL);
+    CREATE TABLE "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
     CREATE TABLE "ModerationRuleVersion" (id SERIAL PRIMARY KEY, "ruleId" INTEGER NOT NULL, action TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS "Appeal" (id SERIAL PRIMARY KEY, "entityType" TEXT, "entityId" INTEGER, status TEXT);
     CREATE TABLE IF NOT EXISTS "JobQueue" (type TEXT, "entityType" TEXT, "entityId" INTEGER, "createdAt" TIMESTAMP(3) DEFAULT now(), PRIMARY KEY (type, "entityType", "entityId"));

@@ -172,6 +172,7 @@ import {
 import { poolCounters } from '~/server/games/new-order/utils';
 import { isV1KnightsLive } from '~/server/games/new-order/v1-gate';
 import { logToAxiom, safeError } from '~/server/logging/client';
+import { LIFT_RULE_BLOCKED_ACTIVITY } from '@civitai/shared/rule-hold-review';
 import { flagImagesForCsamReview } from '~/server/services/csam-image-review';
 import { csamHeldImageSql } from '@civitai/shared/csam-held';
 import { withSpan } from '~/server/utils/otel-helpers';
@@ -1623,11 +1624,18 @@ export async function handleUnblockImages({
           entityId: restoredIds,
           activity: 'review',
         });
-      if (keptIds.size)
+      const ownerKeptIds = [...keptIds].filter((id) => !ruleBlocked.some((row) => row.id === id));
+      if (ownerKeptIds.length)
         await trackModActivity(moderatorId, {
           entityType: 'image',
-          entityId: [...keptIds],
+          entityId: ownerKeptIds,
           activity: LIFT_KEPT_ACTIVITY,
+        });
+      if (ruleBlocked.length)
+        await trackModActivity(moderatorId, {
+          entityType: 'image',
+          entityId: ruleBlocked.map((row) => row.id),
+          activity: LIFT_RULE_BLOCKED_ACTIVITY,
         });
     }
     kept.push(...keptIds);
@@ -2095,9 +2103,13 @@ export async function rescanUnratedImages(ids: number[]) {
       AND NOT EXISTS (SELECT 1 FROM "TagsOnImageDetails" t WHERE t."imageId" = i.id)
       AND NOT EXISTS (
         SELECT 1 FROM "ModActivity" m
-        -- A lift kept blocked for a deleted owner is a moderator review too.
+        -- A lift kept blocked, for a deleted owner or under its rule's Block, is a moderator review too.
         WHERE m."entityType" = 'image' AND m."entityId" = i.id
-          AND m.activity = ANY(${['review', LIFT_KEPT_ACTIVITY]}::text[])
+          AND m.activity = ANY(${[
+            'review',
+            LIFT_KEPT_ACTIVITY,
+            LIFT_RULE_BLOCKED_ACTIVITY,
+          ]}::text[])
       )
     RETURNING i.id, i.ingestion
   `;

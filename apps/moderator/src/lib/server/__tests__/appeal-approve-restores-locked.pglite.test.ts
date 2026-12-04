@@ -90,7 +90,7 @@ const { syncSearchIndex } = await import('../search-index');
 const SCHEMA = `
 -- The real enum, so a write that does not cast to it fails here as it would in production.
 CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
-CREATE TABLE IF NOT EXISTS "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
 CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id SERIAL PRIMARY KEY, "ruleId" INTEGER NOT NULL, action TEXT NOT NULL);
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY,
@@ -597,6 +597,30 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
         metadata: BLOCKED_BY_RULE,
       });
       expect(ruleNotices()).toEqual([IMAGE_ID]);
+      // Its own activity: not the deleted-owner keep, and not a takedown.
+      const logged = await db.query<{ activity: string }>(
+        `SELECT "activity" FROM "ModActivity" WHERE "entityId" = $1 AND "activity" IN ('review', 'reviewOwnerDeleted', 'liftRuleBlocked')`,
+        [IMAGE_ID]
+      );
+      expect(logged.rows.map((r) => r.activity)).toEqual(['liftRuleBlocked']);
+    });
+
+    // The scan runs enabled rules only, so a lift must not apply the Block of a disabled one.
+    it('accepting a live row under a disabled Block rule lifts it and strips the rule keys', async () => {
+      await db.query(`UPDATE "ModerationRule" SET enabled = false WHERE id = $1`, [BLOCK]);
+      await withRule(BLOCK, 'minor');
+      await db.query(`DELETE FROM "Appeal"`);
+      await live();
+      await accept();
+      expect(await blockState()).toEqual({
+        ingestion: 'Scanned',
+        blockedFor: null,
+        // Re-rated by the update_nsfw_levels_new stand-in, as any restored row is.
+        nsfwLevel: 1,
+        needsReview: null,
+        metadata: { keep: 1 },
+      });
+      expect(ruleNotices()).toEqual([]);
     });
 
     it('an accept that applies the Block keeps the pHash on the blocklist', async () => {

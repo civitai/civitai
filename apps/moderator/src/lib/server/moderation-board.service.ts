@@ -2,6 +2,7 @@ import { sql } from '@civitai/db/kysely';
 import {
   APPEAL_KEPT_FOR_REVIEW_ACTIVITY,
   APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY,
+  LIFT_RULE_BLOCKED_ACTIVITY,
 } from '@civitai/shared/rule-hold-review';
 import {
   activityLabel,
@@ -92,6 +93,7 @@ const MOD_ACTIVITY_LABELS: Record<string, string> = {
   minorQueueAccept: 'minor-queue accepts',
   [APPEAL_KEPT_FOR_REVIEW_ACTIVITY]: 'appeals kept for review',
   [APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY]: 'appeals reopened by a rule block',
+  [LIFT_RULE_BLOCKED_ACTIVITY]: 'lifts blocked by a rule',
   [PURGE_UNCONFIRMED_ACTIVITY]: activityLabel(PURGE_UNCONFIRMED_ACTIVITY).toLowerCase(),
 };
 

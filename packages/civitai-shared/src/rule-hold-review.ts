@@ -69,6 +69,10 @@ export function appealApprovalRestoredNothing({
  *  (`appealApprovalRestoredNothing`): a later approval of it can be traced to this one. */
 export const APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY = 'appealReopenedRuleBlocked';
 
+/** Written instead of `review` for a lift that applied the image's rule Block
+ *  (`ruleBlockAppliedSql`): not a takedown, and not the deleted-owner keep. */
+export const LIFT_RULE_BLOCKED_ACTIVITY = 'liftRuleBlocked';
+
 /** Written beside an appeal approval whose image the lift kept under {@link RULE_HOLD_REVIEW}. */
 export const APPEAL_KEPT_FOR_REVIEW_ACTIVITY = 'appealKeptForReview';
 
@@ -128,12 +132,18 @@ export function ruleHoldKeptSql(
     OR (${ruleActionSql(i, 'Block')} AND ${underBlockRule})))`;
 }
 
-/** The "Image" row `i` carries the keys of a rule whose current action is `action`. Reads the rule's
- *  action only, not `enabled`. */
-function ruleActionSql(i: string, action: 'Hold' | 'Block'): string {
+/** The "Image" row `i` carries the keys of a rule whose current action is `action`. Ignores `enabled`
+ *  unless `enabledOnly`: keeping a review under a disabled rule is the cautious outcome, but applying
+ *  its Block would do more than the scan, which runs enabled rules only. */
+function ruleActionSql(
+  i: string,
+  action: 'Hold' | 'Block',
+  { enabledOnly = false }: { enabledOnly?: boolean } = {}
+): string {
+  const enabled = enabledOnly ? ' AND hold_rule.enabled' : '';
   return `(jsonb_typeof(${i}."metadata") = 'object'
     AND EXISTS (SELECT 1 FROM "ModerationRule" hold_rule
-      WHERE hold_rule.id::text = ${i}."metadata"->>'ruleId' AND hold_rule.action::text = '${action}'))`;
+      WHERE hold_rule.id::text = ${i}."metadata"->>'ruleId' AND hold_rule.action::text = '${action}'${enabled}))`;
 }
 
 /**
@@ -149,7 +159,7 @@ function blockedByRuleSql(i: string): string {
 
 /**
  * Whether a lift of the "Image" row aliased `image` applies its rule's Block instead: the row is live,
- * carries the keys of a rule whose current action is Block, and the review being cleared is not the
+ * carries the keys of an enabled rule whose current action is Block, and the review being cleared is not the
  * rule's own. A moderator approving the rule's own review decided on the image, so that still lifts.
  * An approved appeal (`settlesAppeal`) clears no review, so a live row under one that ranks above the
  * Hold keeps it: an unblock that settles a pending appeal restored that row, and its second lift must
@@ -167,7 +177,7 @@ export function ruleBlockAppliedSql(
     : `${i}."needsReview" IS DISTINCT FROM '${RULE_HOLD_REVIEW}'`;
   return `(${i}.ingestion::text <> 'Blocked'
     AND ${notKept}
-    AND ${ruleActionSql(i, 'Block')})`;
+    AND ${ruleActionSql(i, 'Block', { enabledOnly: true })})`;
 }
 
 /** The metadata keys a lift strips from the "Image" row aliased `image`: the rule's, unless its Hold is

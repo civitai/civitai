@@ -597,7 +597,7 @@ describe('resolveEntityAppeal on an image', () => {
       ${CSAM_LINK_TABLES_SQL}
       ${WITHHELD_TABLES_SQL}
       ALTER TABLE "User" ADD "deletedAt" timestamp;
-      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL);
+      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
       CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
       ${PENDING_APPEAL_TABLES}
       CREATE TABLE "Image" (id int PRIMARY KEY, url text NOT NULL DEFAULT 'u', "userId" int, "postId" int,
@@ -812,7 +812,7 @@ describe('handleUnblockImages — minor queue Accept truth table', () => {
     await pg.exec(`CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Rescan', 'Error', 'Blocked');
       CREATE TABLE "User" (id int PRIMARY KEY, "deletedAt" timestamp);
       CREATE TABLE "TextScanHold" ("entityType" text, "entityId" int, label text, status text);
-      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL);
+      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
       CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
       ${PENDING_APPEAL_TABLES}
       CREATE TABLE "Image" (id int PRIMARY KEY, "userId" int, "nsfwLevel" int NOT NULL,
@@ -883,7 +883,7 @@ describe('handleUnblockImages while the owner is deleted', () => {
       CREATE TYPE "EntityType" AS ENUM ('Image');
       CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
       CREATE TABLE "Appeal" ("entityType" "EntityType", "entityId" int, status "AppealStatus");
-      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL);
+      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
       CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
       ${PENDING_APPEAL_TABLES}
       CREATE TABLE "Image" (id int PRIMARY KEY, url text, "pHash" bigint, "userId" int, "postId" int, "nsfwLevel" int NOT NULL,
@@ -1004,7 +1004,7 @@ describe('handleUnblockImages and the CSAM review flag', () => {
   // Flagged: removed or live, the owner deleted (1) or not (2). Image 5 is the control.
   const SEED = `CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Rescan', 'Error', 'Blocked');
       CREATE TABLE "User" (id int PRIMARY KEY, "deletedAt" timestamp, "bannedAt" timestamp);
-      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL);
+      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
       CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
       ${PENDING_APPEAL_TABLES}
       CREATE TABLE "Image" (id int PRIMARY KEY, "userId" int, "postId" int, "nsfwLevel" int NOT NULL,
@@ -1122,7 +1122,7 @@ describe('rescanUnratedImages after a lift kept blocked for a deleted owner', ()
   it('counts the kept lift as a moderator review and does not send the image back to the scanner', async () => {
     const pg = new PGlite();
     await pg.exec(`CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Rescan', 'Error', 'Blocked');
-      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL);
+      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
       CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
       ${PENDING_APPEAL_TABLES}
       CREATE TABLE "Image" (id int PRIMARY KEY, "nsfwLevel" int NOT NULL, "blockedFor" text,
@@ -1166,7 +1166,7 @@ describe('handleUnblockImages and the feed sort', () => {
         ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
       CREATE TABLE "User" (id int PRIMARY KEY, "deletedAt" timestamp, "bannedAt" timestamp);
       CREATE TABLE "Post" (id int PRIMARY KEY, "publishedAt" timestamp(3));
-      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL);
+      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
       CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
       ${PENDING_APPEAL_TABLES}
       CREATE TABLE "Image" (
@@ -1264,7 +1264,7 @@ describe('handleUnblockImages and an image withheld from the moderator', () => {
       CREATE TYPE "EntityType" AS ENUM ('Image');
       CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
       CREATE TABLE "Appeal" ("entityType" "EntityType", "entityId" int, status "AppealStatus");
-      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL);
+      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
       CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
       ${PENDING_APPEAL_TABLES}
       CREATE TABLE "Image" (id int PRIMARY KEY, url text NOT NULL, "pHash" bigint, "userId" int,
@@ -1368,7 +1368,7 @@ describe('a lift of a Blocked, rating-locked image', () => {
       ${CSAM_LINK_TABLES_SQL}
       ${WITHHELD_TABLES_SQL}
       ALTER TABLE "User" ADD "deletedAt" timestamp, ADD "bannedAt" timestamp;
-      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL);
+      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
       CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
       ${PENDING_APPEAL_TABLES}
       CREATE TABLE "Image" (id int PRIMARY KEY, url text NOT NULL, "pHash" bigint, "userId" int,

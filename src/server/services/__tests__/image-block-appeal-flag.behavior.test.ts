@@ -136,7 +136,7 @@ beforeAll(async () => {
     ${WITHHELD_TABLES_SQL}
     ALTER TABLE "User" ADD COLUMN "deletedAt" timestamp(3), ADD COLUMN "bannedAt" timestamp(3);
     ALTER TABLE "Image" ADD COLUMN minor boolean NOT NULL DEFAULT false, ADD COLUMN poi boolean NOT NULL DEFAULT false;
-    CREATE TABLE "ModerationRule" (id int PRIMARY KEY, action text NOT NULL);
+    CREATE TABLE "ModerationRule" (id int PRIMARY KEY, action text NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
     CREATE TABLE "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
     CREATE DOMAIN "JobQueueType" AS text;
     CREATE TABLE "JobQueue" (
@@ -1057,6 +1057,7 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
 
     it('an unblock of a live row out of another review applies the Block and tells the owner', async () => {
       await withRule(FLAGGED, BLOCK, 'minor');
+      dbMock.dbWrite.$executeRaw.mockClear();
       const result = await handleUnblockImages({
         csamReview: true,
         ids: [FLAGGED],
@@ -1073,6 +1074,33 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
         metadata: BLOCKED_BY_RULE,
       });
       expect(ruleNotices()).toEqual([`image-block:${FLAGGED}`]);
+      // Its own activity: not the deleted-owner keep, and not a takedown.
+      expect(
+        dbMock.dbWrite.$executeRaw.mock.calls
+          .filter(([strings]) =>
+            (strings as unknown as string[]).join('').includes('"ModActivity"')
+          )
+          .map(([, , , activity, entityId]) => ({ activity, entityId }))
+      ).toEqual([{ activity: 'liftRuleBlocked', entityId: [FLAGGED] }]);
+    });
+
+    // The scan runs enabled rules only, so a lift must not apply the Block of a disabled one.
+    it('an unblock under a disabled Block rule lifts the live row and strips the rule keys', async () => {
+      await holder.db.query(`UPDATE "ModerationRule" SET enabled = false WHERE id = $1`, [BLOCK]);
+      await withRule(FLAGGED, BLOCK, 'minor');
+      const result = await handleUnblockImages({
+        csamReview: true,
+        ids: [FLAGGED],
+        moderatorId: 2,
+      } as never);
+      expect(result.kept.map(({ id }) => id)).toEqual([]);
+      expect(await blockState(FLAGGED)).toMatchObject({
+        ingestion: 'Scanned',
+        blockedFor: null,
+        needsReview: null,
+        metadata: { keep: 1 },
+      });
+      expect(ruleNotices()).toEqual([]);
     });
 
     it('an unblock of a live row under appeal applies the Block and leaves the appeal pending', async () => {

@@ -61,6 +61,7 @@ import { confirmedLyricsHoldSql, releaseSongCsamHold } from '@civitai/shared/son
 import {
   APPEAL_KEPT_FOR_REVIEW_ACTIVITY,
   APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY,
+  LIFT_RULE_BLOCKED_ACTIVITY,
   RULE_BLOCK_APPEAL_REVIEW,
   RULE_BLOCK_STATE,
   RULE_HOLD_REVIEW,
@@ -327,8 +328,8 @@ const rescanIfUnrated = async (imageId: number, csamReview: boolean) => {
             .select(sql<number>`1`.as('one'))
             .where('entityType', '=', 'image')
             .where('entityId', '=', imageId)
-            // A lift kept blocked for a deleted owner is a moderator review too.
-            .where('activity', 'in', ['review', LIFT_KEPT_ACTIVITY])
+            // A lift kept blocked, for a deleted owner or under its rule's Block, is a moderator review too.
+            .where('activity', 'in', ['review', LIFT_KEPT_ACTIVITY, LIFT_RULE_BLOCKED_ACTIVITY])
         )
       )
     )
@@ -627,7 +628,11 @@ async function acceptImageUnder(
     userId,
     entityType: 'image',
     entityId: imageId,
-    activity: restored ? 'review' : LIFT_KEPT_ACTIVITY,
+    activity: restored
+      ? 'review'
+      : updated.ruleBlocked
+      ? LIFT_RULE_BLOCKED_ACTIVITY
+      : LIFT_KEPT_ACTIVITY,
   });
   // Every accept out of the minor queue logs exactly one of these beside `review`, so the log shows
   // which queue it came from and whether it lifted the flag.
