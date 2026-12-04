@@ -401,8 +401,11 @@ async function link(deps: RecipeRunnerLoopDeps, runId: string, runUrn: string) {
 }
 
 /**
- * Mirrors here too, not only in the reconciler: the reconciler mirrors once, and finds nothing to
- * mirror when it settles an attempt before its link, or loses the mirror to a failed call.
+ * Per served pipe, reads its `submitting`, `unknown` and `submitted` runs (newest `RECONCILE_SCAN`
+ * of each): links each to its ledger attempt, mirrors a final attempt onto the run, and recovers a
+ * run stuck in `submitting`. It mirrors here too, not only in the reconciler: the reconciler mirrors
+ * once, and finds nothing to mirror when it settles an attempt before its link, or loses the mirror
+ * to a failed call.
  */
 async function reconcileInFlight(
   deps: RecipeRunnerLoopDeps,
