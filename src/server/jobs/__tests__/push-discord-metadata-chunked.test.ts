@@ -1,48 +1,65 @@
+import { createRequire } from 'module';
 import { Prisma } from '@prisma/client';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-// A single IN (...) over all active users exceeds the 32,767 bind-variable limit; the lookup
-// must be chunked.
-
-const { state, mockDbRead, mockDbWrite, mockPushMetadata } = vi.hoisted(() => {
-  const state = {
-    modelUserIds: [] as number[],
-    userQueries: [] as { sql: string; values: unknown[] }[],
-    lastUpdateWrites: 0,
-  };
-  return {
-    state,
-    mockDbRead: {
-      $queryRaw: vi.fn(),
-    },
-    mockDbWrite: {
-      keyValue: {
-        findUnique: vi.fn(async () => null),
-        upsert: vi.fn(async () => {
-          state.lastUpdateWrites++;
-        }),
-      },
-    },
-    mockPushMetadata: vi.fn(async () => undefined),
-  };
-});
-
-vi.mock('~/server/db/client', () => ({ dbRead: mockDbRead, dbWrite: mockDbWrite }));
-vi.mock('~/server/clickhouse/client', () => ({ clickhouse: undefined }));
-vi.mock('~/server/integrations/discord', () => ({
-  discord: { pushMetadata: mockPushMetadata },
-}));
-
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pushDiscordMetadata } from '~/server/jobs/push-discord-metadata';
 
+// A single IN (...) over all active users exceeds the 32,767 bind-variable limit; the lookup
+// must be chunked. Only process boundaries are faked: the database client (canonical mock),
+// ClickHouse, and the HTTP transport the Discord REST client sends through.
+
+vi.mock('~/server/clickhouse/client', () => ({ clickhouse: undefined }));
+
+// @discordjs/rest sends with its own copy of undici, not global fetch, so intercept that copy.
+const requireFromHere = createRequire(import.meta.url);
+const undici = createRequire(requireFromHere.resolve('@discordjs/rest'))(
+  'undici'
+) as typeof import('undici');
+
 const BIND_VARIABLE_LIMIT = 32_767;
+const FAR_FUTURE = Math.floor(Date.UTC(2100, 0, 1) / 1000);
+
+const state = {
+  modelUserIds: [] as number[],
+  // Users with a linked Discord account; the Account JOIN keeps only these.
+  linkedUserIds: new Set<number>(),
+  userQueries: [] as { sql: string; values: unknown[] }[],
+  pushedUsernames: [] as string[],
+};
+
+let previousDispatcher: ReturnType<typeof undici.getGlobalDispatcher>;
+const agent = new undici.MockAgent();
+
+beforeAll(() => {
+  previousDispatcher = undici.getGlobalDispatcher();
+  agent.disableNetConnect();
+  agent
+    .get('https://discord.com')
+    .intercept({ path: /\/role-connection$/, method: 'PUT' })
+    .reply(
+      200,
+      (opts) => {
+        state.pushedUsernames.push(JSON.parse(String(opts.body)).platform_username);
+        return {};
+      },
+      { headers: { 'content-type': 'application/json' } }
+    )
+    .persist();
+  undici.setGlobalDispatcher(agent);
+});
+
+afterAll(async () => {
+  undici.setGlobalDispatcher(previousDispatcher);
+  await agent.close();
+});
 
 beforeEach(() => {
   state.userQueries = [];
-  state.lastUpdateWrites = 0;
-  mockPushMetadata.mockClear();
-  mockDbRead.$queryRaw.mockReset();
-  mockDbRead.$queryRaw.mockImplementation(
+  state.pushedUsernames = [];
+  state.linkedUserIds = new Set();
+  dbMock.dbWrite.keyValue.upsert.mockReset();
+  dbMock.dbRead.$queryRaw.mockReset();
+  dbMock.dbRead.$queryRaw.mockImplementation(
     async (strings: TemplateStringsArray, ...values: unknown[]) => {
       const query = Prisma.sql(strings, ...values);
       if (query.sql.includes('FROM "Model"')) {
@@ -54,17 +71,18 @@ beforeEach(() => {
         );
       }
       state.userQueries.push({ sql: query.sql, values: query.values });
-      // Every looked-up user has a linked Discord account, so each one is pushed.
-      return (query.values as number[]).map((id) => ({
-        username: `user-${id}`,
-        user_id: id,
-        access_token: 'a',
-        refresh_token: 'r',
-        expires_at: 0,
-        user_since: new Date(0),
-        models_uploaded: 0,
-        rank: null,
-      }));
+      return (query.values as number[])
+        .filter((id) => state.linkedUserIds.has(id))
+        .map((id) => ({
+          username: `user-${id}`,
+          user_id: id,
+          access_token: 'a',
+          refresh_token: 'r',
+          expires_at: FAR_FUTURE,
+          user_since: new Date(0),
+          models_uploaded: 0,
+          rank: null,
+        }));
     }
   );
 });
@@ -73,11 +91,16 @@ async function runJob() {
   await pushDiscordMetadata.run({} as Parameters<typeof pushDiscordMetadata.run>[0]).result;
 }
 
+const lastRunMarkerWrites = () => dbMock.dbWrite.keyValue.upsert.mock.calls.length;
+
 describe('push-discord-metadata user lookup', () => {
   it('splits a large active-user list into bounded queries covering every id exactly once', async () => {
     // Distinct, non-contiguous ids, well past the bind-variable limit.
     const ids = Array.from({ length: 40_003 }, (_, i) => 7 + i * 3);
     state.modelUserIds = ids;
+    // A sparse set of linked users spread across every chunk, including the last id.
+    const linked = ids.filter((_, i) => i % 1_999 === 0 || i === ids.length - 1);
+    state.linkedUserIds = new Set(linked);
 
     await runJob();
 
@@ -90,23 +113,24 @@ describe('push-discord-metadata user lookup', () => {
     expect(queried).toHaveLength(ids.length);
     expect(new Set(queried)).toEqual(new Set(ids));
 
-    expect(mockPushMetadata).toHaveBeenCalledTimes(ids.length);
-    expect(state.lastUpdateWrites).toBe(1);
+    expect(state.pushedUsernames.sort()).toEqual(linked.map((id) => `user-${id}`).sort());
+    expect(lastRunMarkerWrites()).toBe(1);
   });
 
   it('issues a single query for a small list', async () => {
     state.modelUserIds = [11, 23, 42];
+    state.linkedUserIds = new Set([11, 42]);
 
     await runJob();
 
     expect(state.userQueries.map((q) => q.values)).toEqual([[11, 23, 42]]);
-    expect(mockPushMetadata).toHaveBeenCalledTimes(3);
-    expect(state.lastUpdateWrites).toBe(1);
+    expect(state.pushedUsernames.sort()).toEqual(['user-11', 'user-42']);
+    expect(lastRunMarkerWrites()).toBe(1);
   });
 
   it('does not advance the last-run marker when a lookup fails', async () => {
     state.modelUserIds = [11, 23, 42];
-    mockDbRead.$queryRaw.mockImplementation(async (strings: TemplateStringsArray) => {
+    dbMock.dbRead.$queryRaw.mockImplementation(async (strings: TemplateStringsArray) => {
       if (strings.join('').includes('FROM "Model"')) {
         return state.modelUserIds.map((userId) => ({ userId, last_upload: new Date(0) }));
       }
@@ -114,6 +138,6 @@ describe('push-discord-metadata user lookup', () => {
     });
 
     await expect(runJob()).rejects.toThrow('lookup failed');
-    expect(state.lastUpdateWrites).toBe(0);
+    expect(lastRunMarkerWrites()).toBe(0);
   });
 });
