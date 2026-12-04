@@ -185,7 +185,7 @@ Predates the `JobQueue` unification; still live. Same idea, one job per domain i
 | Job | Marker → scan | Guard | Idempotency |
 | --- | --- | --- | --- |
 | [purge-replaced-files.ts](../src/server/jobs/purge-replaced-files.ts) | `ModelFile.replacedAt` < now−30d AND `dataPurged` not true | refcount (`deleteModelFileObject` → `urlsSafeToDelete`) | sets `dataPurged = true` |
-| [purge-replaced-files.ts](../src/server/jobs/purge-replaced-files.ts) (second scan) | `ModelFile.deletedAt` < now−30d (owner-deleted Training Data), oldest first, capped per run | refcount; an object another file still uses stays and only the row goes | deletes the row |
+| [purge-replaced-files.ts](../src/server/jobs/purge-replaced-files.ts) (second scan) | `ModelFile.deletedAt` < now−30d (owner-deleted Training Data), oldest first, capped per run | refcount; on any skip the object stays and only the row goes; a thrown delete retries next run | deletes the row |
 | [delete-old-training-data.ts](../src/server/jobs/delete-old-training-data.ts) | training `completedAt` > 30d, non-public, `dataPurged` not true | — | sets `dataPurged` |
 | [user-deleted-cleanup.ts](../src/server/jobs/user-deleted-cleanup.ts) | `User.deletedAt` ≥ last run | — | `getJobDate`/`setLastRun` watermark |
 

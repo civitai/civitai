@@ -202,12 +202,20 @@ describe('the purge of deleted files', () => {
     expect(await row(1)).toBeUndefined();
   });
 
-  it('leaves row and object for the next run on any other skip', async () => {
+  it('removes the row on any other skip, so it cannot hold the head of the queue', async () => {
     await seed(1, `now() - interval '31 days'`);
     mockDeleteObj.mockResolvedValueOnce({ deleted: false, reason: 'bucket-not-allowed' });
     const res = await processDeletedFiles([{ id: 1, url: 'u', dataPurged: false }]);
+    expect(await row(1)).toBeUndefined();
+    expect(res).toMatchObject({ failed: 0, skipped: 1 });
+  });
+
+  it('leaves row and object for the next run when the object delete throws', async () => {
+    await seed(1, `now() - interval '31 days'`);
+    mockDeleteObj.mockRejectedValueOnce(new Error('storage down'));
+    const res = await processDeletedFiles([{ id: 1, url: 'u', dataPurged: false }]);
     expect(await row(1)).toBeDefined();
-    expect(res).toEqual({ purged: 0, failed: 0, skipped: 1 });
+    expect(res).toEqual({ purged: 0, failed: 1, skipped: 0 });
   });
 
   it('skips the object delete for bytes already purged', async () => {

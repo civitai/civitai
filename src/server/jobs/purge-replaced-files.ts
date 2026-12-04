@@ -69,7 +69,11 @@ export function buildReplacedFilesQuery(): Prisma.Sql {
 
 type DeletedRow = { id: number; url: string; dataPurged: boolean };
 
-/** Deletes each row's object, then the row. The caller selects which rows are due. */
+/**
+ * Deletes each row's object, then the row. The caller selects which rows are due. A skip drops the
+ * row and leaves the object, as an owner's immediate delete did: every skip reason is permanent, so
+ * a kept row would sit at the head of the capped queue for good. Only a thrown error retries.
+ */
 export async function processDeletedFiles(rows: DeletedRow[]) {
   let purged = 0;
   let failed = 0;
@@ -78,8 +82,6 @@ export async function processDeletedFiles(rows: DeletedRow[]) {
     try {
       if (!dataPurged) {
         const outcome = await deleteModelFileObject(url, id);
-        // still-referenced: another file owns the object, so keep it and drop only this row.
-        // Any other skip leaves both for the next run.
         if (!outcome.deleted && outcome.reason !== 'still-referenced') {
           skipped += 1;
           logJob({
@@ -87,7 +89,6 @@ export async function processDeletedFiles(rows: DeletedRow[]) {
             message: 'deleted-file purge skipped, object left in place',
             data: { modelFileId: id, reason: outcome.reason },
           });
-          continue;
         }
       }
       await dbWrite.$executeRaw`DELETE FROM "ModelFile" WHERE id = ${id} AND "deletedAt" IS NOT NULL`;
