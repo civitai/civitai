@@ -74,6 +74,14 @@ export const newOrderConfigPatchSchema = z.object({
 
 export type NewOrderConfigPatch = z.infer<typeof newOrderConfigPatchSchema>;
 
+const abuseDetectionShape = newOrderConfigPatchSchema.shape.abuseDetection.unwrap().shape;
+
+/** Whether a stored threshold is a finite number inside the bounds a save enforces. */
+export const newOrderAbuseDetectionValid = (key: NewOrderAbuseDetectionKey, value: unknown) =>
+  typeof value === 'number' &&
+  Number.isFinite(value) &&
+  abuseDetectionShape[key].safeParse(value).success;
+
 const isLimit = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 1;
 
