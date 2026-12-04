@@ -34,6 +34,8 @@
       needsReview?: string | null;
       /** A song's cover, while there is one to remove: "Remove cover" beside "Remove song". */
       songCoverId?: number | null;
+      /** The server refuses a plain Accept here, so only "Accept + clear minor" is offered. */
+      ownerSelfFlagged?: boolean;
     };
     /** Couples the report's status to the verdict: accept → Unactioned, block → Actioned. It is also
      *  the card's selection key on the reported queue, where cards key by report rather than image. */
@@ -104,17 +106,19 @@
     </span>
   {:else}
     <div class="flex flex-wrap gap-1.5">
-      <form method="POST" action="?/accept" use:enhance={submit}>
-        <input type="hidden" name="imageId" value={item.id} />
-        {#if item.needsReview !== undefined}<input type="hidden" name="needsReview" value={item.needsReview ?? ''} />{/if}
-        {#if reportId}<input type="hidden" name="reportId" value={reportId} />{/if}
-        <button
-          type="submit"
-          class="{button} border-teal-600/40 text-teal-400 hover:bg-teal-500/10"
-        >
-          {acceptLabel}
-        </button>
-      </form>
+      {#if !(minorQueue && item.ownerSelfFlagged)}
+        <form method="POST" action="?/accept" use:enhance={submit}>
+          <input type="hidden" name="imageId" value={item.id} />
+          {#if item.needsReview !== undefined}<input type="hidden" name="needsReview" value={item.needsReview ?? ''} />{/if}
+          {#if reportId}<input type="hidden" name="reportId" value={reportId} />{/if}
+          <button
+            type="submit"
+            class="{button} border-teal-600/40 text-teal-400 hover:bg-teal-500/10"
+          >
+            {acceptLabel}
+          </button>
+        </form>
+      {/if}
       {#if minorQueue}
         <form method="POST" action="?/accept" use:enhance={submit}>
           <input type="hidden" name="imageId" value={item.id} />

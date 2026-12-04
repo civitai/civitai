@@ -48,6 +48,7 @@ import { chunk, isEqual, partition, truncate, uniq, uniqBy } from 'lodash-es';
 import {
   MINOR_QUEUE_REVIEW_DETAILS,
   MINOR_REVIEW_QUEUE,
+  ownerSelfFlagUnruledSql,
 } from '@civitai/shared/minor-review-activity';
 import {
   filterViewableModelVersions,
@@ -1540,6 +1541,11 @@ export async function handleUnblockImages({
           WHERE id IN (${Prisma.join(groupedIds)})
             AND ${liftableByUnblockSql}
             AND ${notWithheld}
+            ${
+              needsReview === 'minor' && !removeMinorFlag
+                ? Prisma.sql`AND NOT ${Prisma.raw(ownerSelfFlagUnruledSql('"Image"'))}`
+                : Prisma.sql``
+            }
           RETURNING id, ${liftKeptBlockedSql} AS "keptBlocked";
         `
       )

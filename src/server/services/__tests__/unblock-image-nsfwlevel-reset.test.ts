@@ -675,7 +675,8 @@ describe('handleUnblockImages — minor queue Accept truth table', () => {
       "scannedAt" timestamp, ingestion "ImageIngestionStatus", "scanJobs" jsonb,
       "nsfwLevelLocked" boolean NOT NULL DEFAULT false, type text NOT NULL DEFAULT 'image');
       CREATE TABLE "TagsOnImageDetails" ("imageId" int, disabled boolean);
-      CREATE TABLE "ModActivity" ("entityType" text, "entityId" int, activity text);`);
+      CREATE TABLE "ModActivity" ("entityType" text, "entityId" int, activity text,
+        "createdAt" timestamp NOT NULL DEFAULT now(), details jsonb);`);
     const levels: [number, boolean][] = [
       [0, true],
       [1, true],

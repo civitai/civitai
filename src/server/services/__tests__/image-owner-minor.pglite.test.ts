@@ -450,7 +450,7 @@ describe('an unblock out of the minor queue, end to end', () => {
   const OTHER_QUEUE_IMAGE = 2;
   // Only the unblock's own UPDATE, its CSAM re-read and its ModActivity rows reach the database:
   // the follow-up effects read tables this schema lacks and are covered elsewhere.
-  const unblock = async (ids: number[]) => {
+  const unblock = async (ids: number[], removeMinorFlag?: boolean) => {
     const raw = pgliteRaw(holder.db);
     const sql = (strings: TemplateStringsArray) => strings.join('');
     dbMock.dbWrite.$queryRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
@@ -462,7 +462,7 @@ describe('an unblock out of the minor queue, end to end', () => {
         ? raw.executeRaw(s, ...v)
         : Promise.resolve(0)) as never);
     try {
-      await handleUnblockImages({ ids, moderatorId: 5, csamReview: false });
+      await handleUnblockImages({ ids, moderatorId: 5, csamReview: false, removeMinorFlag });
     } finally {
       dbMock.dbWrite.$queryRaw.mockImplementation(raw.queryRaw as never);
       dbMock.dbWrite.$executeRaw.mockImplementation(raw.executeRaw as never);
@@ -510,6 +510,32 @@ describe('an unblock out of the minor queue, end to end', () => {
     expect(await code(requestImageMinorReview({ imageId: IMAGE, userId: OWNER }))).toBe(
       'BAD_REQUEST'
     );
+  });
+
+  it('leaves an R image the owner flagged minor to an explicit clear, never a plain unblock', async () => {
+    await holder.db.exec(`
+      DELETE FROM "Image"; DELETE FROM "ModActivity";
+      INSERT INTO "Image" (id, url, "userId", "nsfwLevel", minor, "needsReview")
+      VALUES (${IMAGE}, 'https://example.com/a.jpeg', ${OWNER}, 4, true, 'minor');
+      INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details)
+      VALUES (${OWNER}, 'image', 'minor:true', ${IMAGE}, '{"by":"owner","queued":true}');
+    `);
+    dbMock.dbRead.image.findMany.mockResolvedValue([
+      {
+        id: IMAGE,
+        userId: OWNER,
+        pHash: null,
+        postId: null,
+        nsfwLevel: 4,
+        blockedFor: null,
+        needsReview: 'minor',
+      },
+    ] as never);
+
+    await unblock([IMAGE]);
+    expect(await image()).toEqual({ minor: true, needsReview: 'minor' });
+    await unblock([IMAGE], true);
+    expect(await image()).toEqual({ minor: false, needsReview: null });
   });
 });
 
@@ -611,26 +637,25 @@ describe('the steps after a minor write', () => {
 
 // Policy: an owner's writes take turns on a per-owner lock, so two at once cannot both read the last
 // free slot of the queue budget. PGlite runs one statement at a time, so a race cannot be staged
-// here; this pins that the lock is taken, in its own statement, before the write reads the budget.
-// The db mock hands `dbWrite` itself to a transaction callback, so it cannot also show that the
-// lock and the write share one transaction: that rests on applyOwnerMinor's `tx`.
+// here; this pins that the lock is taken, in its own statement, before the write, on one transaction.
 describe("an owner's writes take turns on the budget", () => {
-  it('takes the owner lock before the write', async () => {
-    dbMock.dbWrite.$executeRaw.mockClear();
-    dbMock.dbWrite.$queryRaw.mockClear();
+  it('takes the owner lock before the write, in the same transaction', async () => {
     await seed({ nsfwLevel: 8 });
+    const onTx: string[] = [];
+    const text = (q: unknown) => (Array.isArray(q) ? q.join('?') : '');
+    const tx = {
+      $executeRaw: (q: TemplateStringsArray, ...v: unknown[]) => {
+        if (text(q).includes('pg_advisory_xact_lock') && v.includes(OWNER)) onTx.push('lock');
+        return dbMock.dbWrite.$executeRaw(q, ...v);
+      },
+      $queryRaw: (q: TemplateStringsArray, ...v: unknown[]) => {
+        if (text(q).includes('WITH written')) onTx.push('write');
+        return dbMock.dbWrite.$queryRaw(q, ...v);
+      },
+    };
+    dbMock.dbWrite.$transaction.mockImplementationOnce((async (cb: (t: typeof tx) => unknown) =>
+      cb(tx)) as never);
     await ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER });
-    const lockAt = dbMock.dbWrite.$executeRaw.mock.calls.findIndex(
-      ([q, ...values]) =>
-        Array.isArray(q) && q.join('?').includes('pg_advisory_xact_lock') && values.includes(OWNER)
-    );
-    const writeAt = dbMock.dbWrite.$queryRaw.mock.calls.findIndex(([q]) =>
-      Array.isArray(q) ? q.join('?').includes('WITH written') : false
-    );
-    expect(lockAt).toBeGreaterThanOrEqual(0);
-    expect(writeAt).toBeGreaterThanOrEqual(0);
-    expect(dbMock.dbWrite.$executeRaw.mock.invocationCallOrder[lockAt]).toBeLessThan(
-      dbMock.dbWrite.$queryRaw.mock.invocationCallOrder[writeAt]
-    );
+    expect(onTx).toEqual(['lock', 'write']);
   });
 });

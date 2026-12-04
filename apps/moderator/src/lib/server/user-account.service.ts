@@ -924,6 +924,8 @@ export type ModActivityRow = {
   createdAt: Date;
   moderatorId: number | null;
   moderatorUsername: string | null;
+  /** The entity's owner wrote it (an owner's own minor flag or review request), not a moderator. */
+  byOwner: boolean;
 };
 
 const ACTIVITY_CONTENT = [
@@ -1079,6 +1081,7 @@ async function readModActivity(
             'ma.userId',
           ])
           .select(sql<string>`to_char(ma."createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS')`.as('cursorAt'))
+          .select(sql<boolean>`NOT ${sql.raw(notOwnerWrittenSql('ma'))}`.as('byOwner'))
           .orderBy('ma.createdAt', 'desc')
           .orderBy('ma.id', 'desc')
           .limit(limit)

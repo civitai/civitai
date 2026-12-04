@@ -82,7 +82,7 @@ CREATE FUNCTION update_nsfw_levels_new(ids INTEGER[]) RETURNS VOID LANGUAGE SQL 
 -- The local dump's unique key: a second, different activity on the same image must still land.
 CREATE TABLE "ModActivity" (
   "id" SERIAL PRIMARY KEY, "userId" INTEGER, "activity" TEXT NOT NULL, "entityType" TEXT,
-  "entityId" INTEGER, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now(),
+  "entityId" INTEGER, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now(), "details" JSONB,
   UNIQUE ("activity", "entityType", "entityId")
 );
 CREATE TABLE "Report" ("id" SERIAL PRIMARY KEY, "status" TEXT, "statusSetBy" INTEGER, "statusSetAt" TIMESTAMP(3));

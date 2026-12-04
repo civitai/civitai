@@ -136,6 +136,15 @@ describe('moderator activity pages', () => {
     expect(minor?.count).toBe(1);
   });
 
+  it("label the owner's own rows as the owner's where ratings show them", async () => {
+    await db.exec(`INSERT INTO "ModActivity" VALUES
+      (40, 'minor:true', 'image', 101, TIMESTAMP '2026-10-01 02:00:00', ${SUBJECT}, '{"by":"owner"}'),
+      (41, 'requestMinorReview', 'image', 101, TIMESTAMP '2026-10-01 02:01:00', ${SUBJECT}, '{"by":"owner"}')`);
+    const rows = (await getModActivityPage({ userId: SUBJECT }, 100)).rows;
+    expect(rows.filter((r) => r.byOwner).map((r) => r.id)).toEqual([41, 40]);
+    expect(rows.find((r) => r.id === 7)?.byOwner).toBe(false);
+  });
+
   it('filter by the entity the action was taken on', async () => {
     expect(await walk({ bucket: 'enforcement', entityType: 'model' }, 2)).toEqual([5]);
     expect(await walk({ bucket: 'enforcement', entityType: 'user' }, 2)).toEqual([9, 4, 1]);

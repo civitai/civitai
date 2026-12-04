@@ -140,4 +140,29 @@ describe('the "Owner asked for review" chip on the minor queue', () => {
     await logged('requestMinorReview', 10);
     expect(await asked()).toEqual([4]);
   });
+
+  it("shows on the owner's own minor flag, which also withdraws plain Accept until a ruling", async () => {
+    await db.exec(`DELETE FROM "ModActivity"; UPDATE "Image" SET minor = TRUE WHERE id = 4`);
+    const card = async () => {
+      const item = (
+        await getImageReviewQueue({ needsReview: 'minor', browsingLevel: ALL_LEVELS, limit: 50 })
+      ).items.find((i) => i.id === 4);
+      return { asked: item?.ownerAskedReview, selfFlagged: item?.ownerSelfFlagged };
+    };
+    const flagged = (by: string | null, minutesAgo: number) =>
+      db.exec(`INSERT INTO "ModActivity" ("userId", "entityType", "activity", "entityId", "createdAt", "details")
+        VALUES (7, 'image', 'minor:true', 4, now() - interval '${minutesAgo} minutes',
+          ${by ? `'{"by": "${by}"}'` : 'NULL'})`);
+    try {
+      // A moderator's own minor:true is not the owner's word.
+      await flagged(null, 40);
+      expect(await card()).toEqual({ asked: false, selfFlagged: false });
+      await flagged('owner', 30);
+      expect(await card()).toEqual({ asked: true, selfFlagged: true });
+      await logged('clearMinor', 20);
+      expect(await card()).toEqual({ asked: false, selfFlagged: false });
+    } finally {
+      await db.exec(`UPDATE "Image" SET minor = FALSE WHERE id = 4`);
+    }
+  });
 });

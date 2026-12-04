@@ -33,3 +33,23 @@ export const minorRuledSql = (alias: string) => `(
 /** SQL: the ModActivity row aliased `alias` was not written by an image's owner. */
 export const notOwnerWrittenSql = (alias: string) =>
   `${alias}.details->>'by' IS DISTINCT FROM '${OWNER_ACTOR}'`;
+
+/**
+ * SQL: the image aliased `imageAlias` is rated R or above and flagged minor by its owner's own
+ * `minor:true`, with no ruling since. A plain accept out of the minor queue clears the flag at that
+ * rating, so it must not run unseen over the owner's word: the moderator clears it explicitly or
+ * removes the image.
+ */
+export const ownerSelfFlagUnruledSql = (imageAlias: string) => `(
+  ${imageAlias}."nsfwLevel" >= 4 AND ${imageAlias}.minor AND EXISTS (
+    SELECT 1 FROM "ModActivity" own
+    WHERE own."entityType" = 'image' AND own."entityId" = ${imageAlias}.id
+      AND own.activity = '${OWNER_MINOR_FLAG_ACTIVITY}' AND own.details->>'by' = '${OWNER_ACTOR}'
+      AND NOT EXISTS (
+        SELECT 1 FROM "ModActivity" ruled
+        WHERE ruled."entityType" = 'image' AND ruled."entityId" = own."entityId"
+          AND ${minorRuledSql('ruled')}
+          AND ruled."createdAt" >= own."createdAt"
+      )
+  )
+)`;
