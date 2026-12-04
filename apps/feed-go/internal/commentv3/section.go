@@ -57,21 +57,31 @@ type Viewer struct {
 	ExcludedUserIDs []int
 }
 
-// SectionOptions is SectionOptions with every bound set (Node defaults the unset ones from
-// constants.comments; the route passes what the handler passes).
+// SectionOptions is SectionOptions. Budget, Sort and ReplyDepth are the route's to set, as
+// getCommentSectionHandler sets them; the handler leaves the two reply caps unset, and a zero cap
+// here is unset: Node's defaults (DefaultRepliesPerRoot, DefaultRepliesPerParent) apply, never a cap
+// of zero.
 type SectionOptions struct {
 	Sort   Sort
 	Cursor string // "" is the first page
 	// Budget is the rendered comments a page may hold, replies included.
 	Budget int
-	// RepliesPerRoot caps the replies opened under one top-level comment.
+	// RepliesPerRoot caps the replies opened under one top-level comment; 0 is
+	// DefaultRepliesPerRoot.
 	RepliesPerRoot int
-	// RepliesPerParent caps the replies opened per parent.
+	// RepliesPerParent caps the replies opened per parent; 0 is DefaultRepliesPerParent.
 	RepliesPerParent int
 	// ReplyDepth is the reply levels opened up front; 0 opens none.
 	ReplyDepth int
 	Hidden     Hidden
 }
+
+// Node's defaults for the reply caps (src/server/common/constants.ts: comments.v3RepliesPerRoot and
+// comments.replyPageSize).
+const (
+	DefaultRepliesPerRoot   = 10
+	DefaultRepliesPerParent = 5
+)
 
 // Querier is the database surface (a *pgxpool.Pool satisfies it).
 type Querier interface {
@@ -121,6 +131,12 @@ func (o SectionOptions) valid() bool {
 func GetSection(ctx context.Context, db Querier, e Entity, v Viewer, o SectionOptions, mask *profanity.Filter) (*Page, error) {
 	if !o.valid() {
 		return nil, &HandBack{Reason: ReasonOptions}
+	}
+	if o.RepliesPerRoot == 0 {
+		o.RepliesPerRoot = DefaultRepliesPerRoot
+	}
+	if o.RepliesPerParent == 0 {
+		o.RepliesPerParent = DefaultRepliesPerParent
 	}
 	var after *cursor
 	if o.Cursor != "" {

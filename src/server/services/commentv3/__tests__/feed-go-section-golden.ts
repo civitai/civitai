@@ -152,6 +152,8 @@ INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", cont
 INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content, "createdAt", hidden) VALUES
   (1310, 'model', 3, 1300, 4, '<p>a hidden reply still shows</p>', ${at(210)}, true),
   (1311, 'model', 3, 1301, 2, '<p>under the hidden one</p>', ${at(211)}, false);
+-- Pinned replies: they lead their parent's replies, and a parent's next-page cursor skips them.
+UPDATE "CommentV3" SET "pinnedAt" = ${at(300)} WHERE id IN (105, 1223);
 -- Fixed, so the recorded rows do not move from run to run (the column defaults to now()).
 UPDATE "CommentV3" SET "updatedAt" = "createdAt" + interval '90.000777 seconds';
 `;
@@ -254,6 +256,22 @@ export const GOLDEN_CASES: GoldenCase[] = [
     budget: 100,
     cursor: '3_800',
   }),
+  section('article-newest-cursor-millisecond', ARTICLE, reader, {
+    ...base,
+    sort: ThreadSort.Newest,
+    budget: 100,
+    cursor: '2025-01-01T00:08:00.123Z_800',
+  }),
+  section('article-pinned-reply-per-parent-2', ARTICLE, reader, {
+    ...base,
+    budget: 100,
+    repliesPerParent: 2,
+  }),
+  section('article-pinned-reply-only', ARTICLE, reader, {
+    ...base,
+    budget: 100,
+    repliesPerParent: 1,
+  }),
   section('article-cursor-garbage', ARTICLE, reader, { ...base, cursor: 'garbage' }),
   section('article-cursor-no-such-date', ARTICLE, reader, {
     ...base,
@@ -266,6 +284,12 @@ export const GOLDEN_CASES: GoldenCase[] = [
   section('image-newest-signed-out', IMAGE, signedOut, { ...onImage, sort: ThreadSort.Newest }),
   section('image-reactions', IMAGE, reader, { ...onImage, sort: ThreadSort.MostReactions }),
   section('image-moderator', IMAGE, moderator, { ...onImage, budget: 100 }),
+  // The handler's own options: the reply caps unset, so Node's defaults apply.
+  section('image-handler-defaults', IMAGE, reader, {
+    sort: ThreadSort.Oldest,
+    replyDepth: 2,
+    budget: 10,
+  }),
   section('model-hidden-exclude', MODEL, reader, { ...onModel, hidden: 'exclude' }),
   section('model-hidden-only', MODEL, reader, { ...onModel, hidden: 'only' }),
   section('model-hidden-only-moderator', MODEL, moderator, { ...onModel, hidden: 'only' }),

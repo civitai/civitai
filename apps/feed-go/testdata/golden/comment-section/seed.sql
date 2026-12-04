@@ -417,5 +417,7 @@ INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", cont
 INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content, "createdAt", hidden) VALUES
   (1310, 'model', 3, 1300, 4, '<p>a hidden reply still shows</p>', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '210 minutes', true),
   (1311, 'model', 3, 1301, 2, '<p>under the hidden one</p>', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '211 minutes', false);
+-- Pinned replies: they lead their parent's replies, and a parent's next-page cursor skips them.
+UPDATE "CommentV3" SET "pinnedAt" = '2025-01-01 00:00:00.123987+00'::timestamptz + interval '300 minutes' WHERE id IN (105, 1223);
 -- Fixed, so the recorded rows do not move from run to run (the column defaults to now()).
 UPDATE "CommentV3" SET "updatedAt" = "createdAt" + interval '90.000777 seconds';
