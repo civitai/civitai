@@ -18,7 +18,7 @@ import { keptOffPlacementIds } from '~/server/services/sticker-placement.service
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { inlineSqlValues } from '~/server/utils/sql-inline';
 import { isTreeFarmLaunched } from './live';
-import { ornamentCosmeticSql } from './ornament-row';
+import { stickerOrnamentSql } from './ornament-row';
 import { SHOWCASE_SETTING } from '~/server/events/showcase-hat';
 import { getWithheldCosmeticIds } from '~/server/services/creator-shop-withheld';
 import { STICKER_PLACEMENT_RATING_MASK } from '~/shared/constants/cosmetic-flags.constants';
@@ -137,9 +137,7 @@ async function keptOffOrnamentIds(tx: Prisma.TransactionClient) {
   `;
   if (!used.length) return [];
   const cosmetics = await cosmeticCache.fetch(used.map((row) => row.cosmeticId));
-  const rated = used
-    .map((row) => row.cosmeticId)
-    .filter((id) => Flags.intersects(cosmetics[id]?.flags ?? 0, STICKER_PLACEMENT_RATING_MASK));
+  const rated = used.map((row) => row.cosmeticId).filter((id) => isRatedOff(cosmetics[id]));
   if (!rated.length) return [];
 
   const rows = await tx.$queryRaw<{ id: number; targetId: number; cosmeticId: number }[]>`
@@ -179,30 +177,42 @@ export const boardRowsSql = (keptOff: number[]) => Prisma.sql`
   GROUP BY p."placerId"
 `;
 
-/**
- * Ornaments kept off every player's shelf and owned count: withheld from the shop, or rated off the
- * trees, as getShowcaseOrnaments hides them.
- */
-async function hiddenOrnamentIds(ids: number[]) {
-  if (!ids.length) return [];
+type OrnamentLookup = { name: string; data: unknown; flags?: number | null };
+
+/** Rated off the trees by a moderator's sticker rating. */
+const isRatedOff = (cosmetic: { flags?: number | null } | undefined) =>
+  Flags.intersects(cosmetic?.flags ?? 0, STICKER_PLACEMENT_RATING_MASK);
+
+/** Kept off every shelf, showcase and owned count: withheld from the shop, or rated off the trees. */
+const isOrnamentHidden = (
+  id: number,
+  cosmetics: Record<number, OrnamentLookup | undefined>,
+  withheld: Set<number>
+) => withheld.has(id) || isRatedOff(cosmetics[id]);
+
+/** What isOrnamentHidden decides from. */
+async function loadOrnamentRules(ids: number[]) {
   const [cosmetics, withheld] = await Promise.all([
     cosmeticCache.fetch(ids, { bypassLocal: true }),
     getWithheldCosmeticIds(ids),
   ]);
-  return ids.filter(
-    (id) =>
-      withheld.has(id) || Flags.intersects(cosmetics[id]?.flags ?? 0, STICKER_PLACEMENT_RATING_MASK)
-  );
+  return { cosmetics, withheld };
+}
+
+async function hiddenOrnamentIds(ids: number[]) {
+  if (!ids.length) return [];
+  const { cosmetics, withheld } = await loadOrnamentRules(ids);
+  return ids.filter((id) => isOrnamentHidden(id, cosmetics, withheld));
 }
 
 const ornamentIdsSql = () => Prisma.sql`
-  SELECT c.id FROM "Cosmetic" c WHERE c.type = 'Sticker'::"CosmeticType" AND ${ornamentCosmeticSql()}
+  SELECT c.id FROM "Cosmetic" c WHERE ${stickerOrnamentSql()}
 `;
 
 /**
  * Per player: how many of the `shown` ornaments they hold, from any source. UserCosmetic has no
- * cosmeticId index, so this is one scan of it (about 1.8M rows in 2026-12) on the replica every 2
- * minutes; the ids are passed in so the planner cannot loop the scan per ornament.
+ * cosmeticId index, so this scans it in full on the replica each job run; the ids are passed in so
+ * the planner cannot loop the scan per ornament.
  */
 export const ownedRowsSql = (shown: number[]) => Prisma.sql`
   SELECT uc."userId", count(DISTINCT uc."cosmeticId")::int AS owned
@@ -226,7 +236,7 @@ async function readCounts() {
   );
 }
 
-/** The roster's owned board, apart from the others: its failure must not hold up them or the rungs. */
+/** Isolated from the other boards: a failure here must not block them or the rungs. */
 async function refreshOwnedBoard() {
   const ornamentIds = (await dbRead.$queryRaw<{ id: number }[]>(ornamentIdsSql())).map((r) => r.id);
   const hidden = new Set(await hiddenOrnamentIds(ornamentIds));
@@ -687,7 +697,7 @@ export async function getOwnedOrnaments(userIds: number[]) {
     FROM "UserCosmetic" uc
     JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
     WHERE uc."userId" = ANY(${userIds}::int[])
-      AND c.type = 'Sticker'::"CosmeticType" AND ${ornamentCosmeticSql()}
+      AND ${stickerOrnamentSql()}
     GROUP BY uc."userId", c.id
     ORDER BY uc."userId", min(uc."obtainedAt"), c.id
   `;
@@ -709,7 +719,7 @@ export const showcasePicksSql = (userIds: number[]) => {
     JOIN "Cosmetic" c
       ON c.id = CASE WHEN ${pick} ~ '^[0-9]{1,9}$' THEN (${pick})::int END
     WHERE u.id = ANY(${userIds}::int[])
-      AND c.type = 'Sticker'::"CosmeticType" AND ${ornamentCosmeticSql()}
+      AND ${stickerOrnamentSql()}
       AND EXISTS (
         SELECT 1 FROM "UserCosmetic" uc WHERE uc."userId" = u.id AND uc."cosmeticId" = c.id
       )
@@ -727,17 +737,13 @@ export async function getShowcaseOrnaments(userIds: number[]) {
   if (!userIds.length) return new Map<number, TreeFarmShowcaseOrnament>();
   const picks = await dbRead.$queryRaw<ShowcasePick[]>(showcasePicksSql(userIds));
   if (!picks.length) return new Map<number, TreeFarmShowcaseOrnament>();
-  const ids = [...new Set(picks.map((p) => p.cosmeticId))];
-  const [cosmetics, withheld] = await Promise.all([
-    cosmeticCache.fetch(ids, { bypassLocal: true }),
-    getWithheldCosmeticIds(ids),
+  const { cosmetics, withheld } = await loadOrnamentRules([
+    ...new Set(picks.map((p) => p.cosmeticId)),
   ]);
   return shownOrnaments(picks, cosmetics, withheld);
 }
 
 type ShowcasePick = { userId: number; cosmeticId: number };
-type OrnamentLookup = { name: string; data: unknown; flags?: number | null };
-
 export function shownOrnaments(
   picks: ShowcasePick[],
   cosmetics: Record<number, OrnamentLookup | undefined>,
@@ -747,8 +753,8 @@ export function shownOrnaments(
   for (const { userId, cosmeticId } of picks) {
     const cosmetic = cosmetics[cosmeticId];
     const url = (cosmetic?.data as { url?: unknown } | null)?.url;
-    if (!cosmetic || typeof url !== 'string' || withheld.has(cosmeticId)) continue;
-    if (Flags.intersects(cosmetic.flags ?? 0, STICKER_PLACEMENT_RATING_MASK)) continue;
+    if (!cosmetic || typeof url !== 'string') continue;
+    if (isOrnamentHidden(cosmeticId, cosmetics, withheld)) continue;
     shown.set(userId, { cosmeticId, name: cosmetic.name, url });
   }
   return shown;

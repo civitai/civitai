@@ -463,6 +463,26 @@ describe('the roster', () => {
     ]);
   });
 
+  it('leaves an ornament withheld from the shop out of the owned count and the shelf', async () => {
+    dbMock.dbRead.cosmeticShopItem.findMany.mockResolvedValue([
+      {
+        cosmeticId: O4,
+        addedById: 7,
+        status: 'Rejected',
+        meta: { displayApproved: false },
+        rejectionReason: 'withheld',
+        cosmetic: { createdById: 7 },
+      },
+    ] as never);
+    await refreshTreeFarmBoards(AFTER_START, gates(false));
+    expect((await roster('owned')).items.map((i) => [i.userId, i.stats[0]])).toEqual([
+      [2, 2],
+      [1, 2],
+    ]);
+    await h.recover();
+    expect((await getOwnedOrnaments([2])).get(2)?.map((o) => o.cosmeticId)).toEqual([O1, O2]);
+  });
+
   // A job run that read before the opt-out, or a lagging replica, writes them back onto the boards.
   it('leaves off a player whose opt-out the boards have not caught up with', async () => {
     await h.pg.exec(`UPDATE "User" SET settings = '{}' WHERE id = 2`);
