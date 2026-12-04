@@ -149,8 +149,6 @@ const STALE_CLAIM_MS = 60_000;
  * provision half-failed leaving a Forgejo user but no DB row): createForgejoUser
  * returns `created:false`/`password:null` (the password is unrecoverable). We
  * delete + recreate the Forgejo user to control a fresh password, then mint.
- * The minter path recreates too: no password is needed there, but the orphan
- * may still hold tokens (one of them under our token name, which blocks a mint).
  * This is now SAFE under concurrency because we hold the claim — no other caller
  * can be minting against the same Forgejo user. The deleted user owns no repos
  * (it's only ever a collaborator on platform-owned civitai-apps/<slug>), so the
@@ -249,8 +247,8 @@ export async function ensureForgejoIdentity(userId: number): Promise<ForgejoIden
     let { password, created } = await createForgejoUser({ username: forgejoUsername, email });
     if (!created || (!useMinter && !password)) {
       // True orphan — safe to recreate: we hold the claim, no concurrent minter.
-      // Recreated on the minter path too: it clears any tokens the orphan still
-      // holds (including one under FORGEJO_TOKEN_NAME, which would block a mint).
+      // Recreate on the minter path too: it clears tokens the orphan still holds,
+      // one of which may use FORGEJO_TOKEN_NAME and block the mint.
       await deleteForgejoUser(forgejoUsername);
       const recreated = await createForgejoUser({ username: forgejoUsername, email });
       if (!recreated.created || (!useMinter && !recreated.password)) {

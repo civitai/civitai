@@ -103,7 +103,8 @@ describe('mintForgejoUserTokenViaMinter', () => {
 
   it('rejects on 401 (wrong secret) without echoing the secret', async () => {
     const { mintForgejoUserTokenViaMinter } = await import('../forgejo.service');
-    respond(401, { error: 'unauthorized' });
+    // A minter that echoes the header back: the secret must still not reach the message.
+    respond(401, { error: 'unauthorized', got: MINTER_SECRET });
     const err = await mintForgejoUserTokenViaMinter(mintArgs).then(
       () => null,
       (e: Error) => e
@@ -111,6 +112,7 @@ describe('mintForgejoUserTokenViaMinter', () => {
     expect(err).toBeInstanceOf(Error);
     expect(err!.message).toMatch(/^Forgejo token minter 401/);
     expect(err!.message).not.toContain(MINTER_SECRET);
+    expect(err!.message).toContain('[redacted]');
   });
 
   it('rejects on 400 (username refused by the minter)', async () => {

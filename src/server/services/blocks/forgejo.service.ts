@@ -1184,12 +1184,7 @@ export async function mintForgejoUserToken(opts: {
   return token.sha1;
 }
 
-/**
- * True when the internal token minter is configured: FORGEJO_TOKEN_MINTER_URL
- * AND FORGEJO_TOKEN_MINTER_SECRET are both set. While true, dev tokens are minted
- * through the minter (mintForgejoUserTokenViaMinter) and no per-user password is
- * needed; while false, the password path (mintForgejoUserToken) is used unchanged.
- */
+/** True when both FORGEJO_TOKEN_MINTER_URL and FORGEJO_TOKEN_MINTER_SECRET are set. */
 export function isForgejoTokenMinterConfigured(): boolean {
   return !!env.FORGEJO_TOKEN_MINTER_URL && !!env.FORGEJO_TOKEN_MINTER_SECRET;
 }
@@ -1230,7 +1225,8 @@ export async function mintForgejoUserTokenViaMinter(opts: {
     timeoutMs: apiTimeoutMs(),
   });
   if (!res.ok) {
-    const body = await res.text().catch(() => '');
+    // The body reaches logs: never let an echoed secret through.
+    const body = (await res.text().catch(() => '')).split(secret).join('[redacted]');
     throw new Error(`Forgejo token minter ${res.status} ${res.statusText}: ${body.slice(0, 240)}`);
   }
   const text = await res.text();
