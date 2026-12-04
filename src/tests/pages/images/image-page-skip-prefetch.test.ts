@@ -8,8 +8,7 @@ import { OUTSIDE_TRIAL, recordingSsg, SIGNED_IN, trialRequest } from '../ssr-ski
  *   details (the rating the page gates on) and the hidden preferences (NotFound for a blocked
  *   creator), no `image.getGenerationData`; the page gets `deferredSsr: true`.
  * - Flag OFF, the model page's flag, anonymous, a verified bot, a bot-cache candidate or a
- *   `/_next/data` request: the full prefetch set for that viewer (anonymous: no contest details and
- *   no generation data) and the props exactly as before (no `deferredSsr`).
+ *   `/_next/data` request: the full prefetch set and the props exactly as before (no `deferredSsr`).
  * - The 404 and the ad gating are the same in every arm.
  */
 
@@ -72,9 +71,10 @@ const FULL_SIGNED_IN = [
   'prefetch hiddenPreferences.getHidden',
   'prefetch image.getGenerationData',
 ];
-// A signed-out viewer's contest details and generation data are never fetched
-// (`~/server/page-data/image-detail`).
-const FULL_ANONYMOUS = ['fetch image.get', 'prefetch hiddenPreferences.getHidden'];
+// A signed-out viewer's contest details are never fetched (`~/server/page-data/image-detail`).
+const FULL_ANONYMOUS = FULL_SIGNED_IN.filter(
+  (p) => p !== 'fetch image.getContestCollectionDetails'
+);
 const SKIP = FULL_SIGNED_IN.filter((p) => p !== 'prefetch image.getGenerationData');
 
 const page = (deferredSsr: boolean) => ({
@@ -118,6 +118,24 @@ describe('image page getServerSideProps — ssrSignedInSkipPrefetchImages', () =
     expect(procs).toEqual(FULL_ANONYMOUS);
     expect(result).toEqual(page(false));
     expect(cohort).toBeUndefined();
+  });
+
+  // `generationDataRequiresLogin` on: the procedure would refuse a signed-out viewer, whose page
+  // shows a sign-in prompt instead, so it is not prefetched. A signed-in viewer is unaffected.
+  it('generationDataRequiresLogin + anonymous: no generation data prefetch', async () => {
+    const { result, procs } = await run({
+      features: { generationDataRequiresLogin: true },
+      viewer: 'anonymous',
+    });
+
+    expect(procs).toEqual(['fetch image.get', 'prefetch hiddenPreferences.getHidden']);
+    expect(result).toEqual(page(false));
+  });
+
+  it('generationDataRequiresLogin + signed in: the full prefetch set', async () => {
+    const { procs } = await run({ features: { generationDataRequiresLogin: true } });
+
+    expect(procs).toEqual(FULL_SIGNED_IN);
   });
 
   it.each(OUTSIDE_TRIAL)('ON + signed in, but $name: the full prefetch set', async (outside) => {

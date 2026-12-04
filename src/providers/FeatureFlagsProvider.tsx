@@ -20,6 +20,7 @@ import { setSiteSearchProxyEnabled } from '~/components/Search/site-search-trans
 import { setSemanticArticleSearchEnabled } from '~/components/Search/semanticArticleSearchFlag';
 import { setSemanticComicSearchEnabled } from '~/components/Search/semanticComicSearchFlag';
 import { OverlayFastPathContext } from '~/components/MantineOverlays/overlayFastPathContext';
+import { setGenerationDataRequiresLogin } from '~/store/generation-data-login-flag';
 
 const FeatureFlagsCtx = createContext<FeatureAccess | null>(null);
 // Whether the per-user `getFeatureFlags` overlay has resolved. SSR seeds
@@ -138,6 +139,7 @@ export const FeatureFlagsProvider = ({
     setFeedGoTransportRemixVisibilityEnabled(!!featureFlags.feedGoTransportRemixVisibility);
     setClientShadowCompareEnabled(!!featureFlags.clientShadowCompare);
     setFeedEventsEnabled(impressionTelemetryOn(featureFlags));
+    setGenerationDataRequiresLogin(!!featureFlags.generationDataRequiresLogin);
   }
 
   // Bridge `trpcBatching` to the module-scope tRPC link (see `shouldBatch` in

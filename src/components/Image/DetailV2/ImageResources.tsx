@@ -25,7 +25,7 @@ export function ImageResources({ imageId }: { imageId: number }) {
     defaultValue: false,
   });
 
-  const { data, isLoading, signedOut } = useImageGenerationData(imageId);
+  const { data, isLoading, signInRequired } = useImageGenerationData(imageId);
 
   const resources = useMemo(() => {
     return (
@@ -45,7 +45,7 @@ export function ImageResources({ imageId }: { imageId: number }) {
     );
   }, [data]);
 
-  if (signedOut)
+  if (signInRequired)
     return (
       <div className="flex flex-col gap-1.5">
         <Text className="text-lg font-semibold">Resources used</Text>

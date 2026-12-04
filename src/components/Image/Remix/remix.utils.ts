@@ -13,6 +13,7 @@ import {
   fetchGenerationData,
   generationGraphPanel,
   generationGraphStore,
+  mediaGenerationDataNeedsSignIn,
   withExternalFetch,
 } from '~/store/generation-graph.store';
 import { getImageDimensions } from '~/utils/image-utils';
@@ -187,6 +188,10 @@ let promptReuseSequence = 0;
  * generator.
  */
 export function startPromptReuse(image: RemixSourceImage) {
+  // Signed out while `generationDataRequiresLogin` is on: `open` sends the viewer to sign in, so
+  // there is no reuse to mint a link for.
+  if (mediaGenerationDataNeedsSignIn(image.type))
+    return generationGraphPanel.open({ type: image.type, id: image.id });
   const sequence = ++promptReuseSequence;
 
   const mint = trpcVanilla.orchestrator.mintPromptProvenance

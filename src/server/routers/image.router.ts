@@ -1,4 +1,5 @@
 import { usageLimits } from '~/shared/constants/usage-limits';
+import { assertGenerationDataAccess } from '~/server/utils/generation-data-access';
 import { TRPCError } from '@trpc/server';
 import {
   credentialViews,
@@ -255,8 +256,7 @@ export const imageRouter = router({
     .meta({ requiredScope: TokenScope.Full })
     .input(updateImageNsfwLevelSchema)
     .mutation(handleUpdateImageNsfwLevel),
-  // Signed-in only: generation data (prompt, settings, resources) is shown to signed-in users.
-  getGenerationData: protectedProcedure
+  getGenerationData: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)
     // TODO: Add edgeCacheIt back after fixing the cache invalidation.
@@ -266,7 +266,11 @@ export const imageRouter = router({
     //     tags: (i) => ['image-generation-data', `image-generation-data-${i.id}`],
     //   })
     // )
-    .query(({ input, ctx }) => getImageGenerationData({ id: input.id, viewer: ctx })),
+    .query(({ input, ctx }) => {
+      // `generationDataRequiresLogin`: a signed-out viewer is refused before anything is read.
+      assertGenerationDataAccess(ctx);
+      return getImageGenerationData({ id: input.id, viewer: ctx });
+    }),
 
   // #region [tools]
   addTools: verifiedProcedure

@@ -7,6 +7,7 @@ import {
 import { STORYLINE_CHAPTER_PARAM } from '~/components/Storyline/storyline-mode.utils';
 import type { getServerProxySSGHelpers } from '~/server/utils/server-side-helpers';
 import type { Session } from '~/types/session';
+import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
 import { isNumber } from '~/utils/type-guards';
 
 type Ssg = Awaited<ReturnType<typeof getServerProxySSGHelpers>>;
@@ -20,6 +21,8 @@ type ImageDetailResolverArgs = {
    * which only the content reads (the client fetches it after mount). Never set by the endpoint.
    */
   deferred?: boolean;
+  /** The request's evaluated flags: `generationDataRequiresLogin` skips the generation data. */
+  features?: { generationDataRequiresLogin?: boolean } | null;
 };
 
 /** The page's image id, or `null` when the URL's is not a number (the page is then a 404). */
@@ -70,10 +73,17 @@ export type ImageDetailMainImage = {
  * read — where the page is a 404; once it is not, the page is a 200 whatever the reads answer
  * (an image the viewer cannot get is a page without one, not a 404).
  *
- * Start all four prefetches (three under `deferred` or for a signed-out viewer) synchronously, in
- * the page's `trpcState` order: the dehydrated query order must match the page's.
+ * Start all four prefetches (three under `deferred`, or for a signed-out viewer while
+ * `generationDataRequiresLogin` is on) synchronously, in the page's `trpcState` order: the
+ * dehydrated query order must match the page's.
  */
-export function startImageDetailPageData({ ctx, ssg, session, deferred }: ImageDetailResolverArgs):
+export function startImageDetailPageData({
+  ctx,
+  ssg,
+  session,
+  deferred,
+  features,
+}: ImageDetailResolverArgs):
   | { notFound: true }
   | {
       mainImage: Promise<ImageDetailMainImage>;
@@ -83,9 +93,13 @@ export function startImageDetailPageData({ ctx, ssg, session, deferred }: ImageD
   if (id === null) return { notFound: true };
 
   const image = readImageDetailImage({ id, ssg });
-  // Signed-in only: the procedure refuses a signed-out viewer, whose page shows a sign-in prompt.
-  const generationData =
-    deferred || !session?.user ? undefined : ssg?.image.getGenerationData.prefetch({ id });
+  // With `generationDataRequiresLogin` on, the procedure refuses a signed-out viewer, whose page
+  // shows a sign-in prompt instead: nothing to prefetch.
+  const skipGenerationData =
+    deferred || generationDataSignInRequired({ signedIn: !!session?.user, features });
+  const generationData = skipGenerationData
+    ? undefined
+    : ssg?.image.getGenerationData.prefetch({ id });
   const forcedBrowsingLevel = readImageDetailForcedBrowsingLevel({ id, ssg, session });
   const hidden = ssg?.hiddenPreferences.getHidden.prefetch();
 

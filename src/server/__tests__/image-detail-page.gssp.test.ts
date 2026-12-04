@@ -145,14 +145,12 @@ describe('/images/[imageId] getServerSideProps', () => {
     ]);
   });
 
-  it('skips the contest and generation-data prefetches for a signed-out viewer and withholds R media', async () => {
+  it('skips the contest prefetch for a signed-out viewer and withholds R media', async () => {
     const result = await renderPage({ user: null, imageId: 101, host: 'civitai.com' });
 
     expect(result.props?.adsGated).toBe(true);
     expect(result.props?.session).toBeNull();
     expect(procedureCalls).not.toContain('image.getContestCollectionDetails');
-    // Generation data is signed-in only: the procedure would refuse this viewer.
-    expect(procedureCalls).not.toContain('image.getGenerationData');
     expect(queriesOf(result.props?.trpcState)).toEqual([
       {
         queryKey: [['image', 'get'], { input: { id: 101, browsingLevel: 1 }, type: 'query' }],
@@ -166,6 +164,13 @@ describe('/images/[imageId] getServerSideProps', () => {
           url: null,
           viewer: viewer(null),
         },
+      },
+      {
+        queryKey: [
+          ['image', 'getGenerationData'],
+          { input: { id: 101, browsingLevel: 1 }, type: 'query' },
+        ],
+        data: { id: 101, meta: { prompt: 'prompt-101' }, viewer: viewer(null) },
       },
       {
         queryKey: [['hiddenPreferences', 'getHidden'], { type: 'query' }],

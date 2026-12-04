@@ -1,4 +1,6 @@
 import { gateRuleSchema } from '~/shared/generation/gates';
+import { assertGenerationDataAccess } from '~/server/utils/generation-data-access';
+import { isMediaGenerationDataType } from '~/shared/utils/generation-data-access';
 import { getByIdSchema } from './../schema/base.schema';
 import {
   checkResourcesCoverageSchema,
@@ -84,6 +86,9 @@ export const generationRouter = router({
     .meta({ requiredScope: TokenScope.AIServicesRead })
     .input(getGenerationDataSchema)
     .query(async ({ input, ctx }) => {
+      // `generationDataRequiresLogin`: an image's or video's generation data is refused to a
+      // signed-out viewer before anything is read. Model versions stay public.
+      if (isMediaGenerationDataType(input.type)) assertGenerationDataAccess(ctx);
       const data = await getGenerationData({
         query: input,
         user: ctx.user,

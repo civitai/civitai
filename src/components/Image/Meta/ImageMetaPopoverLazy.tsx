@@ -42,14 +42,14 @@ const sharedButtonProps: ButtonProps = {
 };
 
 export default function ImageMetaPopoverLazy({ imageId }: { imageId: number }) {
-  const { data, isLoading, signedOut } = useImageGenerationData(imageId);
+  const { data, isLoading, signInRequired } = useImageGenerationData(imageId);
   const { meta, canRemix, type = 'image' } = data ?? {};
   const { copy, copied } = useMetadataCopy(meta);
   const { trackAction } = useTrackEvent();
 
   return (
     <Card withBorder className="flex w-96 max-w-full flex-col gap-3 rounded-xl">
-      {signedOut ? (
+      {signInRequired ? (
         <GenerationDataSignIn />
       ) : isLoading ? (
         <div className="flex animate-pulse flex-col gap-3">

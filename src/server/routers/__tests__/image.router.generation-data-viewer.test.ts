@@ -32,7 +32,10 @@ const features = { canViewNsfw: true };
 const req = { headers: {} };
 const cache = { edgeTTL: 0 };
 
-function callerFor(user: { id: number; isModerator?: boolean } | undefined) {
+function callerFor(
+  user: { id: number; isModerator?: boolean } | undefined,
+  flags: Record<string, boolean> = features
+) {
   return imageRouter.createCaller({
     user,
     acceptableOrigin: true,
@@ -41,7 +44,7 @@ function callerFor(user: { id: number; isModerator?: boolean } | undefined) {
     req,
     res: { setHeader: () => undefined },
     cache,
-    features,
+    features: flags,
     track: { action: vi.fn(() => Promise.resolve(true)) },
   } as never);
 }
@@ -84,20 +87,36 @@ describe('image.getGenerationData viewer', () => {
     expect(Object.keys(viewerOf())).toEqual(['id', 'viewer']);
     expect(viewerOf().viewer.user).toEqual({ id: 7 });
   });
+
+  it('passes no user when signed out', async () => {
+    await callerFor(undefined).getGenerationData({ id: 3 });
+    expect(viewerOf().viewer.user).toBeUndefined();
+  });
 });
 
-describe('image.getGenerationData sign-in requirement', () => {
-  it('refuses a signed-out caller with UNAUTHORIZED, without reading the data', async () => {
-    await expect(callerFor(undefined).getGenerationData({ id: 3 })).rejects.toMatchObject({
+describe('image.getGenerationData with generationDataRequiresLogin', () => {
+  const ON = { canViewNsfw: true, generationDataRequiresLogin: true };
+  const data = { meta: { prompt: 'a lighthouse at dusk' }, resources: [] };
+
+  it('ON, signed out: UNAUTHORIZED, without reading the data', async () => {
+    await expect(callerFor(undefined, ON).getGenerationData({ id: 3 })).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });
     expect(mockGetImageGenerationData).not.toHaveBeenCalled();
   });
 
-  it('answers a signed-in caller with what the service returns', async () => {
-    const data = { meta: { prompt: 'a lighthouse at dusk' }, resources: [] };
+  it('OFF, signed out: served', async () => {
     mockGetImageGenerationData.mockResolvedValueOnce(data);
-    await expect(callerFor({ id: 7 }).getGenerationData({ id: 3 })).resolves.toEqual(data);
+    await expect(callerFor(undefined).getGenerationData({ id: 3 })).resolves.toEqual(data);
+    expect(mockGetImageGenerationData).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['ON', ON],
+    ['OFF', features],
+  ])('%s, signed in: served', async (_label, flags) => {
+    mockGetImageGenerationData.mockResolvedValueOnce(data);
+    await expect(callerFor({ id: 7 }, flags).getGenerationData({ id: 3 })).resolves.toEqual(data);
     expect(mockGetImageGenerationData).toHaveBeenCalledTimes(1);
   });
 });

@@ -19,9 +19,9 @@ export function ImageGenerationData({
    * Off everywhere else, so no other surface gains a fold nobody asked for. */
   collapsible?: boolean;
 }) {
-  const { data, signedOut } = useImageGenerationData(imageId);
+  const { data, signInRequired } = useImageGenerationData(imageId);
 
-  if (signedOut) {
+  if (signInRequired) {
     const signIn = <GenerationDataSignIn />;
     return collapsible ? (
       <CollapsibleCard
