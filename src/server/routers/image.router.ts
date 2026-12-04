@@ -52,6 +52,7 @@ import { getSongGenreTagIds } from '~/server/services/song-genre.service';
 import { getRisingSongIds } from '~/server/services/song-rising.service';
 import { searchSongs } from '~/server/services/song-search.service';
 import { searchSongsSchema } from '~/server/schema/song-search.schema';
+import { refuseProfaneSearch } from '~/server/utils/refuse-profane-search';
 import { getSongLyrics } from '~/server/services/track-lyrics.service';
 import { rescanImageById } from '~/server/services/image-rescan.service';
 import {
@@ -407,6 +408,7 @@ export const imageRouter = router({
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(searchSongsSchema)
     .use(rateLimit(usageLimits('music.search')))
+    .use(refuseProfaneSearch)
     .query(({ input, ctx }) =>
       searchSongs({
         input,
@@ -416,6 +418,22 @@ export const imageRouter = router({
         servableLevels: requestServableLevels(ctx),
         isGreen: !!ctx.features.isGreen,
         track: ctx.track,
+      })
+    ),
+  // The search bar's dropdown, one call per keystroke: text matches only, so its own, higher limit.
+  searchSongsAsYouType: publicProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(searchSongsSchema)
+    .use(rateLimit(usageLimits('music.search-as-you-type')))
+    .use(refuseProfaneSearch)
+    .query(({ input, ctx }) =>
+      searchSongs({
+        input: { ...input, textOnly: true },
+        features: ctx.features,
+        user: ctx.user,
+        ownerView: credentialViews(ctx).asOwner,
+        servableLevels: requestServableLevels(ctx),
+        songCovers: (ids) => getSongCoversForPlayer({ ids, ctx }),
       })
     ),
   // Per viewer (the music flag), so no `edgeCacheIt`.

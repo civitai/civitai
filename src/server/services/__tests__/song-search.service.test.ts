@@ -10,10 +10,18 @@ import type { SessionUser } from '~/types/session';
 /** A Meilisearch stand-in: records each search and answers the ids it was given. */
 const h = vi.hoisted(() => ({
   hits: [] as number[],
+  /** The stored document per id; a bare `{ id }` when absent. */
+  docs: {} as Record<number, Record<string, unknown>>,
   calls: [] as {
     index: string;
     query: string;
-    options: { filter: string[]; sort: string[]; offset: number; limit: number };
+    options: {
+      filter: string[];
+      sort: string[];
+      offset: number;
+      limit: number;
+      attributesToRetrieve: string[];
+    };
   }[],
   reread: [] as Prisma.Sql[],
 }));
@@ -21,12 +29,9 @@ vi.mock('~/server/meilisearch/client', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   searchClient: {
     index: (index: string) => ({
-      search: async (
-        query: string,
-        options: { filter: string[]; sort: string[]; offset: number; limit: number }
-      ) => {
+      search: async (query: string, options: (typeof h.calls)[number]['options']) => {
         h.calls.push({ index, query, options });
-        return { hits: h.hits.map((id) => ({ id })) };
+        return { hits: h.hits.map((id) => h.docs[id] ?? { id }) };
       },
     }),
   },
@@ -56,6 +61,7 @@ const search = (
 
 beforeEach(() => {
   h.hits = [1, 2, 3];
+  h.docs = {};
   h.calls = [];
   // The visibility re-read: every searched song is still visible. Its statement is kept.
   h.reread = [];
@@ -167,5 +173,88 @@ describe('the songs query', () => {
     h.reread = [];
     await search({ user: { id: 99, isModerator: true } });
     expect(h.reread[0].sql).not.toContain('"needsReview" IS NULL');
+  });
+});
+
+// The top search bar's dropdown: `image.searchSongsAsYouType` (docs/features/music.md).
+describe('text-only search for the search bar', () => {
+  const FLAG = { music: true, user: { id: 99 } };
+  const song = (id: number) => ({
+    id,
+    title: `Song ${id}`,
+    user: { id: OWNER, username: 'composer' },
+    duration: 180,
+    nsfwLevel: NsfwLevel.PG,
+    tagIds: [40],
+    lyrics: 'every word of the song',
+    genre: 'Synthwave',
+  });
+  const textOnly = (
+    viewer: Parameters<typeof search>[0],
+    songCovers?: (ids: number[]) => Promise<{ songId: number; id: number; url: string }[]>
+  ) =>
+    searchSongs({
+      input: { ...input, textOnly: true, sort: 'relevance' },
+      features: { music: viewer.music, songSemanticSearch: true },
+      user: viewer.user as SessionUser | undefined,
+      ownerView: viewer.ownerView ?? !!viewer.user,
+      servableLevels: allBrowsingLevelsFlag,
+      songCovers: songCovers as never,
+    });
+
+  beforeEach(() => {
+    h.docs = { 1: song(1), 2: song(2), 3: song(3) };
+  });
+
+  it('returns each visible song with what the dropdown row shows, and never its lyrics', async () => {
+    const { hits } = await textOnly(FLAG);
+    expect(hits?.map((hit) => hit.id)).toEqual([1, 2, 3]);
+    expect(hits?.[0]).toMatchObject({
+      title: 'Song 1',
+      user: { id: OWNER, username: 'composer' },
+      duration: 180,
+      nsfwLevel: NsfwLevel.PG,
+      tagIds: [40],
+    });
+    expect(JSON.stringify(hits)).not.toContain('every word of the song');
+    expect(h.calls[0].options.attributesToRetrieve).not.toContain('lyrics');
+  });
+
+  it('leaves out a song the visibility re-read drops', async () => {
+    dbMock.dbRead.$queryRaw.mockImplementation((async () => [
+      { id: 1, userId: OWNER },
+      { id: 3, userId: OWNER },
+    ]) as never);
+    const { hits } = await textOnly(FLAG);
+    expect(hits?.map((hit) => hit.id)).toEqual([1, 3]);
+  });
+
+  it('gives a signed-out viewer without the music flag no hits, and searches nothing', async () => {
+    expect((await textOnly({})).hits ?? []).toEqual([]);
+    expect(h.calls).toEqual([]);
+  });
+
+  it("attaches each song's player cover for a music viewer, and asks only for visible songs", async () => {
+    dbMock.dbRead.$queryRaw.mockImplementation((async () => [
+      { id: 1, userId: OWNER },
+      { id: 2, userId: OWNER },
+    ]) as never);
+    const songCovers = vi.fn(async (ids: number[]) =>
+      ids.filter((id) => id === 2).map((songId) => ({ songId, id: 500, url: 'cover-url' }))
+    );
+    const { hits } = await textOnly(FLAG, songCovers);
+    expect(songCovers).toHaveBeenCalledWith([1, 2]);
+    expect(hits?.find((hit) => hit.id === 2)?.cover).toMatchObject({ id: 500, url: 'cover-url' });
+    expect(hits?.find((hit) => hit.id === 1)?.cover).toBeUndefined();
+  });
+
+  // The player-cover read throws without the music flag (post.service.ts getSongCoversForPlayer).
+  it('an owner without the music flag gets their songs without covers, never the cover read', async () => {
+    const songCovers = vi.fn(async () => {
+      throw new Error('Songs are not available');
+    });
+    const { hits } = await textOnly({ user: { id: OWNER } }, songCovers);
+    expect(hits?.map((hit) => hit.id)).toEqual([1, 2, 3]);
+    expect(songCovers).not.toHaveBeenCalled();
   });
 });

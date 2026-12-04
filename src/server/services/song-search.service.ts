@@ -17,6 +17,7 @@ import {
   type CandidateSource,
 } from '~/server/services/semantic-search-client';
 import type { SessionUser } from '~/types/session';
+import type { PlayerSongCover } from '~/server/services/post.service';
 
 /** The image feed's period bound (`date_trunc('day', now()) - interval '1 <period>'`). */
 function periodStart(period: Exclude<MetricTimeframe, 'AllTime'>) {
@@ -38,6 +39,27 @@ const TEXT_HEAD = 100;
 const BLEND_DEPTH = 500;
 
 const searchServiceSongs = searchServiceSource('songs');
+
+type SongDocument = {
+  id: number;
+  title: string | null;
+  user: { id: number; username: string | null };
+  duration: number | null;
+  nsfwLevel: number;
+  tagIds: number[];
+};
+const SONG_HIT_ATTRIBUTES: (keyof SongDocument)[] = [
+  'id',
+  'title',
+  'user',
+  'duration',
+  'nsfwLevel',
+  'tagIds',
+];
+
+export type SongSearchHit = SongDocument & {
+  cover?: Omit<PlayerSongCover, 'songId'>;
+};
 
 /**
  * Semantic matches for a relevance search, through the query guard every semantic search runs:
@@ -105,7 +127,8 @@ async function semanticSongIds({
 /**
  * Song ids matching a text search, in rank order. Per viewer: without the `music` flag (and not a
  * moderator) only the viewer's own songs, and nothing signed out. Ids only, narrowed to the songs
- * the viewer may open; the client hydrates them through the image feed, as Rising does.
+ * the viewer may open; the client hydrates them through the image feed, as Rising does. `textOnly`
+ * also returns those songs as `hits`, with their player covers, for the search bar.
  */
 export async function searchSongs({
   input,
@@ -117,6 +140,7 @@ export async function searchSongs({
   track,
   semanticSource = searchServiceSongs,
   semanticPrelude = semanticSearchPrelude,
+  songCovers,
 }: {
   input: SearchSongsInput;
   features: { music?: boolean; songSemanticSearch?: boolean };
@@ -128,7 +152,9 @@ export async function searchSongs({
   track?: QueryTracker;
   semanticSource?: CandidateSource;
   semanticPrelude?: typeof semanticSearchPrelude;
-}): Promise<{ ids: number[]; nextCursor?: number }> {
+  /** `getSongCoversForPlayer` for this request; it throws without the `music` flag. */
+  songCovers?: (ids: number[]) => Promise<PlayerSongCover[]>;
+}): Promise<{ ids: number[]; nextCursor?: number; hits?: SongSearchHit[] }> {
   const isModerator = !!user?.isModerator;
   const ownerId = ownerViewerId(user?.id, ownerView);
   const music = !!features.music || isModerator;
@@ -153,7 +179,13 @@ export async function searchSongs({
   // matches, as model search does. The head comes from the songs text index, not the vectors'
   // search_text, because it also matches creator and genre with typo tolerance. Only for `music`
   // viewers; an owner-only search stays textual.
-  if (input.sort === 'relevance' && input.query && music && features.songSemanticSearch) {
+  if (
+    !input.textOnly &&
+    input.sort === 'relevance' &&
+    input.query &&
+    music &&
+    features.songSemanticSearch
+  ) {
     if (offset >= BLEND_DEPTH) return { ids: [] };
     const end = offset + input.limit + 1;
     const text = await withMeili('search', () =>
@@ -187,15 +219,28 @@ export async function searchSongs({
   }
 
   const result = await withMeili('search', () =>
-    client.index(SONGS_SEARCH_INDEX).search<{ id: number }>(input.query, {
+    client.index(SONGS_SEARCH_INDEX).search<SongDocument>(input.query, {
       offset,
       limit: input.limit + 1,
       filter,
       sort: SORTS[input.sort === 'relevance' && !input.query ? 'newest' : input.sort],
-      attributesToRetrieve: ['id'],
+      attributesToRetrieve: input.textOnly ? SONG_HIT_ATTRIBUTES : ['id'],
     })
   );
-  return visiblePage(result.hits.map((hit) => hit.id));
+  const page = await visiblePage(result.hits.map((hit) => hit.id));
+  if (!input.textOnly) return page;
+
+  const covers = new Map(
+    features.music && songCovers && page.ids.length
+      ? (await songCovers(page.ids)).map(({ songId, ...cover }) => [songId, cover])
+      : []
+  );
+  const documents = new Map(result.hits.map((hit) => [hit.id, hit]));
+  const hits = page.ids.map((id): SongSearchHit => {
+    const { title, user, duration, nsfwLevel, tagIds } = documents.get(id) as SongDocument;
+    return { id, title, user, duration, nsfwLevel, tagIds, cover: covers.get(id) };
+  });
+  return { ...page, hits };
 
   /** `hits` is one page plus one: the extra only says whether another page follows. */
   async function visiblePage(hits: number[]) {

@@ -14,6 +14,8 @@ export const searchSongsSchema = z.object({
   limit: z.number().int().min(1).max(100).default(50),
   /** The offset to resume from: a previous page's `nextCursor`. */
   cursor: z.number().int().min(0).max(10_000).optional(),
+  /** The search bar's dropdown: title, creator and genre matches only, returned as hits. */
+  textOnly: z.boolean().default(false),
 });
 
 export type SearchSongsInput = z.infer<typeof searchSongsSchema>;

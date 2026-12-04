@@ -216,6 +216,14 @@ describe('relevance search with semantic matches', () => {
     expect(h.meili[2].options.sort).toEqual(['sortAtUnix:desc']);
   });
 
+  it('the text-only search never asks the semantic source, even with the flag on', async () => {
+    const { source, calls } = semanticSource([21, 22]);
+    const { ids } = await search(source, { textOnly: true });
+    expect(calls).toEqual([]);
+    // Control: the text matches still come back.
+    expect(ids).toEqual([11, 12]);
+  });
+
   it('a moderator gets semantic matches without the music flag', async () => {
     const { source, calls } = semanticSource([21]);
     await search(source, {}, { music: false, user: MOD });
