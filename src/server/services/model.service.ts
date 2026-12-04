@@ -214,6 +214,7 @@ import {
 } from '~/server/services/base-model-attestation.service';
 import { assertNonCommercialVersionsUnmonetized } from '~/server/services/non-commercial-publish.service';
 import { getFilesForModelVersionCache } from '~/server/services/model-file.service';
+import { queueTensorSummaryReads } from '~/server/services/tensor-metadata.service';
 import { buildRepublishImageIndexTouch } from '~/server/services/model-republish-image-index.sql';
 import { recordStatusAtDelete } from '~/server/services/model-status-at-delete';
 import {
@@ -5101,6 +5102,9 @@ export const upsertModel = async (
     }
     await preventReplicationLag('model', id);
     await userModelCountCache.refresh(userId);
+    // Becoming a Checkpoint brings the model's weight files into the ones pricing reads precision from.
+    if (typeBeforeUpdate !== undefined && data.type !== typeBeforeUpdate)
+      await queueTensorSummaryReads({ modelId: id as number });
 
     if (tracker) {
       const changeRows = diffEntityChanges({
