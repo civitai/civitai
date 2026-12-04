@@ -44,7 +44,17 @@ vi.mock('~/server/utils/server-side-helpers', () => ({
 }));
 // The site shell, mounted by the page's `getLayout` — not by the component rendered here.
 vi.mock('~/components/AppLayout/AppLayout', () => ({
-  AppLayout: ({ children }: { children: ReactNode }) => children,
+  AppLayout: ({
+    children,
+    collapseSubnavWhenHidden,
+  }: {
+    children: ReactNode;
+    collapseSubnavWhenHidden?: boolean;
+  }) => (
+    <div data-testid="site-layout" data-collapse-subnav={String(collapseSubnavWhenHidden)}>
+      {children}
+    </div>
+  ),
 }));
 vi.mock('~/components/Apps/AppAssistant/AppAssistantWorkspace', async () => {
   await mocks.workspaceImport;
@@ -241,17 +251,39 @@ describe('/apps/build — which view the page mounts', () => {
 });
 
 /**
- * 🔴 Only the assistant view gives the hidden subnav's space away: its workspace fills the screen
- * and never scrolls, so a bar that kept its box would leave an empty band above it for good. What
- * the opt-in does is measured in `MainContent.collapseSubnavWhenHidden.geometry.test.tsx`.
+ * 🔴 Only the workspace gives the hidden subnav's space away: it fills the screen and never
+ * scrolls, so a bar that kept its box would leave an empty band above it for good. The author's
+ * app list (the assistant view's `?view=apps`) scrolls, so there the bar slides as on every other
+ * page. What the opt-in does is measured in `MainContent.collapseSubnavWhenHidden.geometry.test.tsx`.
  */
 describe('/apps/build — the site layout getLayout mounts', () => {
+  async function collapseFor(props: Parameters<typeof AppsBuildPage>[0]) {
+    mocks.releaseWorkspace();
+    renderWithProviders((AppsBuildPage as CustomNextPage).getLayout!(<AppsBuildPage {...props} />));
+    await expect.element(page.getByTestId('site-layout')).toBeInTheDocument();
+    return page.getByTestId('site-layout').element().getAttribute('data-collapse-subnav');
+  }
+
   test.each([
-    ['assistant', true, ASSISTANT],
-    ['build', false, { mode: 'build' as const }],
-    ['request', false, { mode: 'request' as const }],
-  ])('the %s view: collapseSubnavWhenHidden is %s', (_view, collapse, props) => {
-    const layout = (AppsBuildPage as CustomNextPage).getLayout!(<AppsBuildPage {...props} />);
-    expect(layout.props.collapseSubnavWhenHidden).toBe(collapse);
+    ['assistant', 'true', ASSISTANT],
+    ['build', 'false', { mode: 'build' as const }],
+    ['request', 'false', { mode: 'request' as const }],
+  ])('the %s view: collapseSubnavWhenHidden is %s', async (_view, collapse, props) => {
+    expect(await collapseFor(props)).toBe(collapse);
+  });
+
+  test("🔴 an author's app list (?view=apps) does not collapse it", async () => {
+    mocks.flags = { appBlocksAuthor: true };
+    (Router as unknown as { query: Record<string, string> }).query = { view: 'apps' };
+    expect(await collapseFor(ASSISTANT)).toBe('false');
+    // The control: the same viewer and query show the list, not the workspace.
+    expect(seen('build-body')).toBe(1);
+    expect(seen('workspace')).toBe(0);
+  });
+
+  test('a non-author with ?view=apps still gets the workspace, so it does collapse', async () => {
+    (Router as unknown as { query: Record<string, string> }).query = { view: 'apps' };
+    expect(await collapseFor(ASSISTANT)).toBe('true');
+    await expect.element(page.getByTestId('workspace')).toBeInTheDocument();
   });
 });
