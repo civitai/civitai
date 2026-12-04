@@ -147,6 +147,11 @@ model statement) to equal what that code produces. A new fixture starts with `ex
 that test fails with `GOLDEN-ACTUAL <file> <json>`, the real answer, which is copied into the fixture.
 `internal/v1models/golden_test.go` then requires the same bytes and statement from Go.
 
+The `[id]` route's Node implementation (`GET /api/v1/models/[id]`) is deleted (DESIGN.md §20.7): the
+Node test runs only the list's fixtures (path `/api/v1/models`) and their header cases. The `[id]`
+fixtures and their header cases are a frozen record of Node's answers, still required from Go; a new
+`[id]` fixture has no Node answer to take, so its expectation cannot be set this way any more.
+
 ```bash
 GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-v1-models.mjs
 ```
@@ -275,6 +280,27 @@ rows, matched by text (whitespace aside) and parameters, and requires every reco
 once and the same answer (Node's "bad cursor" is a hand-back); `integration_test.go` runs the cases
 on real Postgres over `seed.sql`.
 
+## `comment-section-route/`
+
+`comment-section-route/cases.json` holds the REAL `commentv3.getSection` handler
+(`getCommentSectionHandler`) on the image and model sections for signed-in sessions, over the
+`comment-section/` seed: per case the input, the viewer, their `music` flag, the masking state and
+hidden-preferences lists, every statement sent (the CommentV3 reads on PGlite, the image visibility
+read with its recorded row), the Prisma reads, the cache entries feed-go reads (the hidden-preferences
+hash and the profile-picture, user-cosmetics and cosmetics entries, msgpackr-packed; an author with no
+record holds a notFound marker), and the answer as superjson and devalue, or Node's error.
+`gen-comment-section-route.mjs` runs the handler outside vitest with only the process boundaries
+replaced (see its header); it needs the repo's node_modules and the event-engine-common submodule:
+
+```bash
+TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-comment-section-route.mjs   # from the repo root
+```
+
+`src/server/__tests__/feed-go-comment-section-route.test.ts` runs the handler again in the app's tests
+over the same cache entries. `internal/server/commentv3_golden_test.go` takes every case through the
+public route (devalue byte for byte, superjson by value; NOT_FOUND as a named hand-back);
+`internal/commentv3/route_golden_test.go` and `route_test.go` hold Serve and the visibility statement.
+
 ## `profanity-unicode/`
 
 `profanity-unicode/cases.json` holds the site-search profanity check past ASCII
@@ -338,6 +364,20 @@ spread, the cache key and `edgeCacheIt`'s assignments are transcribed (each name
 
 ```bash
 TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-home-block.mjs   # from the repo root
+```
+
+## `home-block-viewer/`
+
+`homeBlock.getHomeBlock` for the shapes whose answer or cache policy could depend on the caller
+(DESIGN.md §21.5): a signed-in caller on an ungated block, and a user's Public and own-Unlisted
+Collection blocks. Each file holds the viewer, the request (with its headers), the HomeBlock and
+Collection rows, the cache entry and Node's answer. `gen-home-block-viewer.mjs` writes them through the
+real msgpackr, superjson, tRPC `resolveResponse`, input schema, host mapping, `buildTrpcCacheHeaders`
+and `PRIVATE_CACHE_CONTROL`; createContext's cache, edgeCacheIt and the audience are transcribed.
+`internal/server/homeblock_viewer_golden_test.go` compares body and headers byte for byte.
+
+```bash
+TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-home-block-viewer.mjs   # from the repo root
 ```
 
 ## remix-gallery

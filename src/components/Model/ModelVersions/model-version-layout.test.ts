@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { getModelVersionActionLayout, showRequestReviewFor } from './model-version-layout';
+import {
+  getDownloadAvailability,
+  getModelVersionActionLayout,
+  showRequestReviewFor,
+} from './model-version-layout';
 
 // A downloadable version with visible files — the inputs that decide the branch are varied per test.
 const downloadable = {
@@ -94,5 +98,36 @@ describe('showRequestReviewFor', () => {
     expect(showRequestReviewFor({ ...owner, isModerator: true })).toBe(false);
     expect(showRequestReviewFor({ ...owner, isOwner: false })).toBe(false);
     expect(showRequestReviewFor({ ...owner, violation: false })).toBe(false);
+  });
+});
+
+describe('getDownloadAvailability', () => {
+  const genOnly = { downloadsDisabled: true };
+
+  it('keeps the download section for a moderator on a Generation-Only version, with the moderator notice', () => {
+    expect(getDownloadAvailability({ ...genOnly, isDownloadable: true, isOwner: false })).toEqual({
+      hideDownload: false,
+      notice: 'moderator',
+    });
+  });
+
+  it('keeps the download section for the owner, with the owner notice', () => {
+    expect(getDownloadAvailability({ ...genOnly, isDownloadable: true, isOwner: true })).toEqual({
+      hideDownload: false,
+      notice: 'owner',
+    });
+  });
+
+  it('still hides it from a viewer who is neither owner nor moderator', () => {
+    expect(getDownloadAvailability({ ...genOnly, isDownloadable: false, isOwner: false })).toEqual({
+      hideDownload: true,
+      notice: 'viewer',
+    });
+  });
+
+  it('shows no notice on a downloadable version', () => {
+    expect(
+      getDownloadAvailability({ downloadsDisabled: false, isDownloadable: true, isOwner: false })
+    ).toEqual({ hideDownload: false, notice: null });
   });
 });

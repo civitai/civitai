@@ -1,6 +1,7 @@
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { Prisma } from '@prisma/client';
 import { isGenerationEligible } from '@civitai/shared/generation-eligibility';
+import type { PrepareResourceStepTemplateWritable } from '@civitai/orchestration-client';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 import { dbRead } from '~/server/db/client';
 import { getResourceLoadCallbacks } from '~/server/orchestrator/orchestrator.utils';
@@ -221,7 +222,7 @@ async function resolveLoadable(modelVersionId: number) {
   return state;
 }
 
-function prepareResourceStep(air: string) {
+function prepareResourceStep(air: string): PrepareResourceStepTemplateWritable {
   return { $type: 'prepareResource', name: PREPARE_STEP_NAME, input: { resource: air } };
 }
 

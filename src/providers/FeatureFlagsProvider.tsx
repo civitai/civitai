@@ -6,6 +6,7 @@ import { setFeedEventsEnabled } from '~/utils/feed-events';
 import { impressionTelemetryOn } from '~/components/TrackView/impressionBuffer';
 import {
   setFeedGoTransportEnabled,
+  setFeedGoTransportHomeBlockEnabled,
   setFeedGoTransportInfiniteEnabled,
   setFeedGoTransportModelGetAllEnabled,
   setFeedGoTransportRemixCardsEnabled,
@@ -114,8 +115,8 @@ export const FeatureFlagsProvider = ({
   );
 
   // Bridge `siteSearchProxy` to the module-scope search clients, and `feedGoTransport` /
-  // `feedGoTransportModelGetAll` / `feedGoTransportInfinite` / `feedGoTransportRemixCards` /
-  // `feedGoTransportResourceSelect` /
+  // `feedGoTransportModelGetAll` / `feedGoTransportInfinite` / `feedGoTransportHomeBlock` /
+  // `feedGoTransportRemixCards` / `feedGoTransportResourceSelect` /
   // `clientShadowCompare` to the tRPC
   // link. Written while rendering, so the searches InstantSearch starts from the first commit's
   // effects already go the right way. Browser only: on the server this module flag would be shared
@@ -127,6 +128,7 @@ export const FeatureFlagsProvider = ({
     setFeedGoTransportEnabled(!!featureFlags.feedGoTransport);
     setFeedGoTransportModelGetAllEnabled(!!featureFlags.feedGoTransportModelGetAll);
     setFeedGoTransportInfiniteEnabled(!!featureFlags.feedGoTransportInfinite);
+    setFeedGoTransportHomeBlockEnabled(!!featureFlags.feedGoTransportHomeBlock);
     setFeedGoTransportRemixCardsEnabled(!!featureFlags.feedGoTransportRemixCards);
     setFeedGoTransportResourceSelectEnabled(!!featureFlags.feedGoTransportResourceSelect);
     setClientShadowCompareEnabled(!!featureFlags.clientShadowCompare);

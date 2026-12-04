@@ -26,11 +26,7 @@ export type SearchUploadScan =
 
 const FAILED_STATUSES = new Set(['failed', 'expired', 'canceled']);
 
-// The client package predates these fields.
-type ScanOutput = Partial<ImageScanningOutput> & {
-  blockedReason?: string | null;
-  csam?: boolean | null;
-};
+type ScanOutput = Partial<ImageScanningOutput>;
 
 export const NO_HUMAN_SKIP_REASON = 'no_human_detection';
 export const NO_HUMAN_LABEL = 'no_human';

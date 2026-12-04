@@ -15,6 +15,7 @@
 
 import type {
   PreprocessVideoInput,
+  StepReference,
   PreprocessVideoStepTemplate,
 } from '@civitai/orchestration-client';
 import type { VideoControlNetPreprocessorKey } from '~/shared/constants/controlnets.constants';
@@ -31,12 +32,9 @@ export interface BuildControlVideoResult {
    * Empty when the control map was already preprocessed.
    */
   preprocessSteps: PreprocessVideoStepTemplate[];
-  /**
-   * Spread onto the gen step's input. `video` is a `$ref` object in `auto`
-   * mode; the SDK types it `string`, hence the cast.
-   */
+  /** Spread onto the gen step's input. */
   control: {
-    video: string;
+    video: string | StepReference;
     strength: number;
     startPercent: number;
     endPercent: number;
@@ -73,6 +71,6 @@ export function buildControlVideoStep(
   const ref = buildStepRef(baseStepIndex, PREPROCESS_OUTPUT_REF_PATH);
   return {
     preprocessSteps: [preprocessStep],
-    control: { ...shared, video: ref as unknown as string },
+    control: { ...shared, video: ref },
   };
 }

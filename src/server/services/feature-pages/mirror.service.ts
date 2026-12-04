@@ -31,6 +31,7 @@ import {
   recordFpPush,
   recordFpScanAttempt,
   releaseFpLeases,
+  unclearFpScan,
 } from '@civitai/db-queries/feature-page-comments';
 import { constants } from '~/server/common/constants';
 import { dbKV } from '~/server/db/db-helpers';
@@ -720,12 +721,29 @@ const finishedFor = (
 
 /**
  * The scan of the comment's current text: clean, finished and not clean (flagged, or failed), or
- * not yet in (none, in flight, or for older text).
+ * not yet in (none, in flight, for older text, or clean but not yet recorded as cleared for an
+ * author in standing). A clean verdict the verdict path never recorded, as after an edit that left
+ * the scanned text unchanged, is recorded here first.
  */
-async function currentTextScan(commentId: number) {
+async function currentTextScan(row: FpMirrorFactsRow) {
+  const { commentId, version } = row;
   const hash = (await currentScanContentHashes('CommentV3', [commentId])).get(commentId);
   if (!hash) return 'pending' as const;
+  try {
+    await clearFpScans(kyselyWrite, [{ commentId, version, hash }]);
+  } catch (error) {
+    // Best effort: the push must not fail on the clear; the next push retries.
+    log('error', 'scan clear failed', { commentId, error: (error as Error).message });
+  }
   return readFpTextScan(kyselyWrite, commentId, hash);
+}
+
+/** The mirror row's text version and its text's scan hash; undefined with no row or no hash. */
+async function currentFpScanKey(commentId: number) {
+  const version = await readFpMirrorVersion(kyselyWrite, commentId);
+  if (version === undefined) return undefined;
+  const hash = (await currentScanContentHashes('CommentV3', [commentId])).get(commentId);
+  return hash ? { version, hash } : undefined;
 }
 
 /**
@@ -735,16 +753,29 @@ async function currentTextScan(commentId: number) {
  */
 export async function clearFpScanAfterVerdict(commentId: number) {
   try {
-    const version = await readFpMirrorVersion(kyselyWrite, commentId);
-    if (version === undefined) return;
-    const hash = (await currentScanContentHashes('CommentV3', [commentId])).get(commentId);
-    if (!hash) return;
+    const current = await currentFpScanKey(commentId);
     // The version bound refuses a stale clear.
-    await clearFpScans(kyselyWrite, [{ commentId, version, hash }]);
+    if (current) await clearFpScans(kyselyWrite, [{ commentId, ...current }]);
   } catch (error) {
     if (isMissingColumnError(error))
       return log('warning', 'scan clear skipped: column not migrated', { commentId });
     log('error', 'scan clear failed', { commentId, error: (error as Error).message });
+  }
+}
+
+/**
+ * Withdraws the clear of the comment's current text when a later verdict on it is not clean. Throws
+ * on failure (except an unmigrated column), so the verdict's apply is retried.
+ */
+export async function unclearFpScanAfterVerdict(commentId: number) {
+  try {
+    const current = await currentFpScanKey(commentId);
+    if (current && (await unclearFpScan(kyselyWrite, { commentId, ...current })))
+      log('info', 'scan clear withdrawn', { commentId, version: current.version });
+  } catch (error) {
+    if (isMissingColumnError(error))
+      return log('warning', 'scan unclear skipped: column not migrated', { commentId });
+    throw error;
   }
 }
 
@@ -1085,7 +1116,7 @@ async function readDecidingVerdict(
 async function visibleGate(row: FpMirrorFactsRow) {
   if ((await getTextScanMode('CommentV3', row.commentId)) !== 'active')
     return { minutes: SCAN_INACTIVE_WAIT_MINUTES, why: 'text scan not active' };
-  const scan = await currentTextScan(row.commentId);
+  const scan = await currentTextScan(row);
   if (scan === 'not clean' && row.liftGrantedVersion !== row.version)
     return { minutes: UNRESOLVED_WAIT_MINUTES, why: 'current text scanned, not clean' };
   if (scan === 'pending')

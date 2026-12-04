@@ -8,7 +8,6 @@ import type { ModelTextModerationOutcome } from '~/server/prom/model-moderation.
 import type { ModelMeta, RestrictedNsfwVerdict } from '~/server/schema/model.schema';
 import { bustModelGallerySettings } from '~/server/services/creator-gallery-hidden-users.service';
 import { enqueueJobs } from '~/server/services/job-queue.service';
-import { bustPublicModelResponseCache } from '~/server/services/model-version.service';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { updateModelNsfwLevels } from '~/server/services/nsfwLevels.service';
 import type { ApplyTextScanArgs } from '~/server/services/text-scan/actions/types';
@@ -127,9 +126,6 @@ export async function applySystemModelNsfwFlag({
     }).catch(() => null);
 
   await updateModelNsfwLevels([model.id]);
-  // The origin-side public response cache keys off browsing level and is otherwise only
-  // busted by `upsertModel`.
-  await bustPublicModelResponseCache(model.id);
   // The flip clears sfwOnly, which the cached gallery hold carries.
   await bustModelGallerySettings([model.id]);
 
@@ -518,20 +514,18 @@ export async function applyHeldVerdictLeavingPrivate(db: RawDb, modelId: number)
 export async function finishHeldVerdictApply(modelId: number) {
   // The flip clears sfwOnly, which the cached gallery hold carries.
   await bustModelGallerySettings([modelId]).catch(() => null);
-  await updateModelNsfwLevels([modelId])
-    .then(() => bustPublicModelResponseCache(modelId))
-    .catch(async (error: Error) => {
-      await enqueueJobs([
-        { entityId: modelId, entityType: EntityType.Model, type: JobQueueType.UpdateNsfwLevel },
-      ]).catch(() => null);
-      logToAxiom({
-        name: 'text-scan',
-        type: 'error',
-        message: 'held restricted nsfw verdict applied; level refresh queued',
-        modelId,
-        error: error.message,
-      });
+  await updateModelNsfwLevels([modelId]).catch(async (error: Error) => {
+    await enqueueJobs([
+      { entityId: modelId, entityType: EntityType.Model, type: JobQueueType.UpdateNsfwLevel },
+    ]).catch(() => null);
+    logToAxiom({
+      name: 'text-scan',
+      type: 'error',
+      message: 'held restricted nsfw verdict applied; level refresh queued',
+      modelId,
+      error: error.message,
     });
+  });
 }
 
 /**

@@ -5,7 +5,7 @@ import type {
   SubmitWorkflowData,
   UpdateWorkflowRequest,
   Workflow,
-  WorkflowTemplate,
+  WorkflowTemplateWritable,
 } from '@civitai/orchestration-client';
 import {
   addWorkflowTag,
@@ -954,8 +954,7 @@ export async function liftWorkflowMatureRestriction({
 
 /**
  * Moves the workflow's pending downloads to the high lane. With `whatif` the orchestrator prices the
- * change without charging for it. `@civitai/orchestration-client`, which every call here goes through, predates
- * `downloadPriority` and this route's `whatif` query, hence the casts.
+ * change without charging for it.
  */
 export async function setWorkflowDownloadPriority({
   token,
@@ -970,8 +969,8 @@ export async function setWorkflowDownloadPriority({
   const { data, error, response } = await clientUpdateWorkflow({
     client,
     path: { workflowId },
-    body: { downloadPriority: 'high' } as UpdateWorkflowRequest,
-    ...(whatif ? { query: { whatif: true } as never } : {}),
+    body: { downloadPriority: 'high' },
+    ...(whatif ? { query: { whatif: true } } : {}),
   });
 
   if (!response?.ok)
@@ -1121,7 +1120,7 @@ const MAX_BLOB_DEPTH = 20;
 type BlobRef = { blobId: string; apply: (url: string) => void };
 
 export async function refreshBlobUrlsInBody(
-  body: WorkflowTemplate,
+  body: WorkflowTemplateWritable,
   client: ReturnType<typeof createOrchestratorClient>
 ) {
   const refs = collectBlobRefs(body);

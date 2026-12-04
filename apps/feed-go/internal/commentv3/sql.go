@@ -275,6 +275,9 @@ func lockStmt(e Entity) *stmt {
 	return s
 }
 
+// NormalizeSQL is normalizeSQL, for a test holding a statement this package sends to Node's text.
+func NormalizeSQL(sql string) string { return normalizeSQL(sql) }
+
 // normalizeSQL folds the whitespace a template's line breaks and empty fragments leave, so two texts
 // that differ only there compare equal: runs of whitespace become one space, none after "(" or
 // before ")", none at either end.

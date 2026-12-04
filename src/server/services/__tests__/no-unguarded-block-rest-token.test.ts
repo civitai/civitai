@@ -316,7 +316,7 @@ const REST_ROUTE_RATIONALE: Record<string, { exposure: RestExposure; why: string
   },
   'src/pages/api/v1/models/[id].ts': {
     exposure: 'READ_PUBLIC',
-    why: 'Dual-auth. With no block JWT this is a plain PublicEndpoint, so the body a block receives here is byte-for-byte what an unauthenticated caller can already fetch: refusing it removes NO exposure. It inherits the gate to keep one rule in one place.',
+    why: 'Dual-auth. With no block JWT this is a plain PublicEndpoint, and with one the request is forwarded to the Go feed service exactly as an anonymous one (its Node implementation is deleted), so the body a block receives here is never more than what an unauthenticated caller can already fetch: refusing it removes NO exposure. It inherits the gate to keep one rule in one place.',
   },
 };
 
@@ -374,7 +374,7 @@ const LOOKUP_FAILURE_SERVE_RATIONALE: Record<string, string> = {
   'src/pages/api/v1/blocks/tools.ts':
     'GET is a static in-process registry; POST is a catalog search on the same clamped path models.ts serves. No requiredScope, nothing viewer-scoped, nothing written.',
   'src/pages/api/v1/models/[id].ts':
-    'Dual-auth: the block-JWT branch differs from the anonymous one only in skipping the origin cache — same builder, same arguments, same body. An unauthenticated caller already gets this at 200, so refusing it on a replica blip removes NO exposure and costs a 503.',
+    'Dual-auth: the block-JWT branch is forwarded to the Go feed service exactly as the anonymous one (its Node implementation is deleted), so it answers nothing an unauthenticated caller does not already get at 200. Refusing it on a replica blip removes NO exposure and costs a 503.',
 };
 
 /**

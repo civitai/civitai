@@ -8,6 +8,7 @@ export const FEED_GO_REWRITE_PROCEDURES = [
   'image.getImagesAsPostsInfinite',
   'model.getAll',
   'image.getInfinite',
+  'homeBlock.getHomeBlock',
   'placement.getRemixGalleryCardSummaries',
   'model.getResourceSelect',
 ];

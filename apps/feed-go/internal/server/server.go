@@ -27,6 +27,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
+	"github.com/civitai/civitai/apps/feed-go/internal/commentv3"
 	"github.com/civitai/civitai/apps/feed-go/internal/config"
 	"github.com/civitai/civitai/apps/feed-go/internal/dbpool"
 	"github.com/civitai/civitai/apps/feed-go/internal/devalue"
@@ -428,6 +429,18 @@ type Server struct {
 	// `resource-select-off` fallback (proxied to the Node app) before anything is computed or a serve
 	// slot taken.
 	ServeResourceSelect bool
+	// CommentSection serves the public `commentv3.getSection` route with ServeCommentSection
+	// (commentv3.go); nil = every request there is the `comment-section-unconfigured` fallback.
+	CommentSection *commentv3.Deps
+	// ServeCommentSection is FEED_GO_SERVE_COMMENT_SECTION (default off): compute `commentv3.getSection`
+	// on the public route. Off, every request there is the `comment-section-off` fallback (proxied to the
+	// Node app) before anything is computed or a serve slot taken.
+	ServeCommentSection bool
+	// CommentProfanity is the masking filter of the comment section's `maskedContent`
+	// (profanity.Checker.Masking): the lists and the `profanity-managed-list` flag
+	// maskProfanityInHtml reads. nil = every comment-section request is the
+	// `comment-mask-unconfigured` fallback.
+	CommentProfanity *profanity.Checker
 	// PersonalHotLead reads the `personal-hot-lead` flag per viewer (personal_lead.go); nil = every
 	// request that flag could lead is the model-getall-personal-hot-lead-unknown fallback.
 	PersonalHotLead UserFlagReader
@@ -781,6 +794,8 @@ type Server struct {
 	computeHomeBlockFn func(context.Context, *http.Request) (*computed, error)
 	// computeRemixCardsFn replaces computeRemixCards (tests only).
 	computeRemixCardsFn func(context.Context, *http.Request) (*computed, error)
+	// computeCommentSectionFn replaces computeCommentSection (tests only).
+	computeCommentSectionFn func(context.Context, *http.Request) (*computed, error)
 	// computeResourceSelectFn replaces computeResourceSelect (tests only).
 	computeResourceSelectFn func(context.Context, *http.Request) (*computed, error)
 }
@@ -854,8 +869,9 @@ type computed struct {
 	// modelfeed.ViewerClasses; the tRPC feeds: FeedViewerClasses); "" = not reported. The body's
 	// comparison result, and the headers' for the tRPC feeds, are also counted under it.
 	viewerClass string
-	// cached: the answer is a cached response body read as Node read it (v1models.Answer.Cached), no
-	// build. Recorded as outcome served_cached and result match_cached, apart for the same reason.
+	// cached: the answer is a cached response body, no build. Recorded as outcome served_cached and
+	// result match_cached, apart for the same reason. No compute sets it since the `[id]` origin
+	// response cache read was dropped (DESIGN.md §20.7); replays carry it through as before.
 	cached bool
 	// notFound: the `/api/v1/models/[id]` not-found body, which Node answers with a 404
 	// (v1models.Answer.NotFound). Compared in the shadow. The public route writes it as Node's 404 only
@@ -1978,7 +1994,7 @@ func (s *Server) handBack(upstream http.Handler, w http.ResponseWriter, r *http.
 		w.WriteHeader(HandbackStatus)
 		return
 	}
-	if s.handBackOff(r, endpoint) {
+	if s.handBackOff(r, endpoint) && !nodeOwnedReason(r, endpoint, reason) {
 		writeHandBackOff(w, r, endpoint, reason)
 		return
 	}

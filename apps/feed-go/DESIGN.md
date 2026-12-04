@@ -4202,7 +4202,7 @@ The public model API: `src/pages/api/v1/models/index.ts` (a `MixedAuthEndpoint`)
 |---|---|---|
 | `generation-coverage-next` | which coverage column `supportsGeneration` reads | `FEED_GO_GENERATION_COVERAGE_NEXT`, the mirror model.getAll reads (§15.3; default on, its production value) |
 | `base-model-feed-metrics` | the base-model statement forms | `FEED_GO_BASE_MODEL_FEED_METRICS`, likewise shared with §15.3 (default on) |
-| `IS_DATAPACKET` | the `[id]` origin cache (180 s) | `FEED_GO_MODEL_RESPONSE_CACHE` (default on): read, never written |
+| `IS_DATAPACKET` | the `[id]` origin cache (180 s) | **Removed** (§20.7): the Node writer is deleted, and this service no longer reads the cache |
 | `kysely-hot-reads-11`, `model-version-images-skip-tags` | the same rows by another route; an entry-level field no consumer reads | nothing to do |
 | `NEXTAUTH_URL`, `NEXT_PUBLIC_IMAGE_LOCATION` | download and edge URL prefixes | the same variables |
 | `FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE`, `_PAID_ACCESS`, `_SUPPORTS_GENERATION` (feed-go only, default off) | the list's `allowCommercialUse`, `paidAccess` and `supportsGeneration` filters (getModelsRaw's clauses; `supportsGeneration` also runModelSearch's covered-version filter and, on a text query, the search's `canGenerate`/`canGenerateNext` filter) | a shadow sample always computes them (they read no cache, write nothing); a public request only with its switch, off the key falls back with its `v1-models-<key>` reason as before |
@@ -4225,6 +4225,10 @@ The public model API: `src/pages/api/v1/models/index.ts` (a `MixedAuthEndpoint`)
 | `FEED_GO_V1_MODELS_SERVE_USERNAME_MISS` (feed-go only, default off; needs the primary open: `FEED_GO_COMPUTE_MISSES` and a `FEED_GO_CACHE_WRITEBACK` cache that reads it) | getModelsRaw reads the username on dbRead, then dbWrite, and throws its 404 when neither has it | the primary is read after a replica miss: a user found there is listed, none found is the 404 (fixed answer `v1-models-user-not-found`); with a text query that 404 is `v1-models-username-miss-query` |
 
 ### 16.4 The Node sampler (flag `feed-go-shadow-v1-models`, default OFF)
+
+**Historical for `[id]`:** the Node implementation of `GET /api/v1/models/[id]` is deleted (§20.7), and
+its sample with it (its credential descriptions, `FEED_GO_SHADOW_V1_MODELS_CREDENTIALS`, and its REST
+corpus-only samples). What follows still holds for the list, and describes `[id]`'s sample as it ran.
 
 One flag for both routes, sampled through the REST sampler of §13.4 (`beginFeedGoShadowV1Models`,
 `captureFeedGoShadowRest`), with its own per-second bucket per route and the shared rate and
@@ -6353,6 +6357,90 @@ Node implementation.
 **Counted as public traffic.** A forwarded request is a public request here: it is counted under
 `mode="serve"` like any other (its `trpc_entry` is `node-path`, as it carries no rewritten path).
 
+### 20.7 Deleted: `GET /api/v1/models/[id]` (`v1-models-id`)
+
+The Node app's implementation of the public single-model route is deleted: its builder
+(`buildPublicModelResponse`), its origin response cache read and write (`fetchModelResponseCached`),
+its Training Data listing step (`withListableTrainingData`), its shadow sample and its per-request
+`publishTrainingDataRulesLive()` call. The route keeps its wrappers (`withBlockScope` over
+`PublicEndpoint`: the block-app CORS and block-token refusals, the request metrics, the CORS preflight,
+Vary, the default cache headers) and the id's 400 (its zod schema, which reads no database), and
+answers everything else through the app's REST forwarder (`src/pages/api/v1/models/[id].ts`), so the
+app's middleware (the region policy, the `/api/v1` cache headers) still runs first. The list
+(`GET /api/v1/models`) is not deleted here: it shares the model service code (`getModelsWithVersions`,
+`getModelsRaw`), the `feed-go-shadow-v1-models` flag and the serve-parity upstream with `[id]`, and has
+its own deletion change. With `[id]` went:
+
+- the app's shadow sample of it (`beginFeedGoShadowV1Models` samples the list only; the credential
+  descriptions of §16.10 and `FEED_GO_SHADOW_V1_MODELS_CREDENTIALS` are gone, and the app sends no REST
+  corpus-only sample, §19.6 T4: `image.getInfinite` is the one endpoint it still sends them for), and
+  this service's shadow endpoint for it (`/internal/shadow/api/v1/models/id` is no longer mounted;
+  `ShadowV1ModelsIDHandler` stays, the golden and port tests drive it with Node's recorded answers);
+- its serve-side parity replay (§7.2: `ParityEndpoints`), including the `?token=` replay of §16.10.
+  The list is still replayed through the same `V1Upstream` (`FEED_GO_V1_FALLBACK_URL`).
+  `parityReplaysCredential`'s `[id]` classes and `parityReplaysQueryToken` stay, unreached;
+- the eval harness's replay of its cases (`internal/evalharness`: `node-deleted`, not replayable). It was
+  the corpus's only REST endpoint; the harness's REST path stays, driven by its unit tests;
+- the Node golden run of the `[id]` fixtures (`src/server/__tests__/feed-go-v1-models.golden.test.ts`
+  now runs the list's only). This service's golden tests still run every fixture, which for `[id]` are
+  now a frozen record of Node's answers.
+
+Every call that reaches the app carrying a credential (an Authorization header of any value, or a
+non-empty `token`) is forwarded WITHOUT it, as the anonymous public request: no Authorization header, no
+`token` pair, no Origin. Only an empty `token=`, which is no credential to the app, passes through as
+received; no `?token=` is ever converted to a bearer (`FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES` does not
+list `v1-models-id`). A block-scoped call (a block JWT, or a block's hub OAuth token) is first checked by
+the app's `withBlockScope` (claims, approval, scope, rate limits; its refusals are the app's own
+answers): operator decision 2026-12-01, "Node checks, Go serves". For every other credential the
+deleted handler never used it (`PublicEndpoint` reads no session), so the body is the anonymous one
+either way. The app keeps the response headers its wrappers wrote over this service's
+(`keepResponseHeaders`): the block path's Cache-Control and CORS, or `PublicEndpoint`'s credentialed
+`Vary`; Cache-Control is otherwise this service's `private, no-store`.
+
+**Credential fallbacks are always handed back on this route** (`nodeOwnedReason`, beside
+`nodeKeptPath`). A public request that reaches this service directly with a credential (the deployment
+routes credentialed `[id]` requests here) and ends in a credential reason is handed back to the app even
+with `v1-models-id` in `FEED_GO_HANDBACK_OFF`, because the app still owns the credential decision there:
+`withBlockScope` verifies a block token and reads a hub token, then forwards the anonymous request. The
+reasons, a literal list scoped to `v1-models-id` alone (`nodeOwnedReasons`): `v1-models-block-token`,
+`bearer-token`, `bearer-multiple-headers`, `bearer-malformed`, `bearer-unconfigured`,
+`bearer-key-cache-miss`, `bearer-key-unknown`, `bearer-key-miss-failed`, `bearer-key-revoked`,
+`bearer-key-expiry`, `bearer-key-uncacheable`, `bearer-key-cache-shape`, `bearer-last-used`,
+`bearer-last-used-busy`. `X-Feed-Go-No-Handback` still wins and gets the 503: the app's own forward
+carries that header and no credential, so it can never end in one of these reasons, and there is no
+loop; the header grants nothing new. The route decides the Origin before the credential, so a
+credentialed request whose Origin this service cannot decide ends in `v1-models-origin-session`,
+`v1-models-origin-unparsed` or `v1-models-origin-list` first: those three are handed back too, but only
+on a request carrying a credential as the app's route reads one (an Authorization header of any value,
+or a non-empty `token` value; `nodeOwnedCredentialedReasons`). The app forwards it without its
+credential and its Origin. Every other fallback on `[id]`, those Origin reasons on a request with no
+credential, and all of these reasons on any other route, still get the 503.
+`TestNodeOwnedReasonsCoverTheCredentialSources` scans the auth and v1 models sources for credential
+reason literals and fails on one that is neither handed back here nor listed as off the `[id]` serve
+path. 🔴 A release of this service containing the exemption must be live before
+`v1-models-id` goes into `FEED_GO_HANDBACK_OFF`; before that, every block-token request on `[id]` would
+get the 503 instead of the app's check.
+
+The deploy lists `v1-models-id` in `FEED_GO_HANDBACK_OFF`, only once this service's release with the
+credential exemption above is live (keeping `FEED_GO_V1_FALLBACK_URL` set: the list
+shares it, and `/api/v1/models/com-face` is still handed back through it, `nodeKeptPath`). The keys the
+deleted implementation wrote or rebuilt on a miss keep a Node writer on a surviving path
+(`getModelsWithVersions`, through `runModelSearch` for the list, `/api/v1/blocks/models` and
+`/api/v1/blocks/tools`), or are written by this service itself (`FEED_GO_CACHE_WRITEBACK`). The
+`[id]` origin response cache (`packed:caches:public-model-response:v2:<id>:<level>`) is removed outright
+(operator 2026-12-02, "Drop the read"): its only writer was the deleted handler, so this service no
+longer reads it (`cachedDetail`, `FEED_GO_MODEL_RESPONSE_CACHE` and its TTL are gone, with the three
+origin-cache golden fixtures) and builds every request, and the app's bust of it is gone with its
+callers. `served_cached` and `match_cached` stay seeded for `v1-models-id` but no longer occur. The
+Training Data rule-set hash (`feed-go:training-data-rules-live`, §16.8) is written only by the
+scheduled rule-set writer (`training-data-rules-live-writer`, every minute; civitai#11238), which
+removed the handlers' per-request publisher calls. A release of this service that drops the origin
+cache read ships before the app's release that drops the bust, so no stale cached `[id]` body is read
+after its bust stops. The keys whose writer this
+deletion changes are pinned in `src/server/__tests__/v1-models-id-node-deleted.ledger.test.ts`. With
+hand-back off, every fallback of §16.2 and §16.10 on `[id]` is a 503, except the credential and
+credentialed-Origin reasons above, which are handed back to the app.
+
 ## 21. `homeBlock.getHomeBlock` (tRPC; served only behind `FEED_GO_SERVE_HOME_BLOCK`, default off)
 
 One home-page block by id. Its Node CPU is payload handling, not a build: the large majority of calls
@@ -6409,8 +6497,10 @@ collection id). The answer is the entry's object with the row's `id`, `type`, `u
 (the clone's own) and the resolved `metadata` assigned in place (appended when the entry lacks one),
 in JS own-key order, written as
 superjson (the edge-cacheable answer is never devalue), with the public TTL above (private for a
-verified crawler with `FEED_GO_SERVE_CRAWLERS`). The viewer is resolved only so a credential the app
-would refuse or read differently is handed back (`bearer-*`); the answer does not depend on it.
+verified crawler with `FEED_GO_SERVE_CRAWLERS`). The viewer is resolved so a credential the app
+would refuse or read differently is handed back (`bearer-*`); the answer does not depend on it, except
+for the user's own Collection block of §21.5 (decided without the viewer too). A signed-in caller (a session cookie, or a full-scope API key) is
+served the same answer under the same public TTL as a signed-out one: edgeCacheIt sets it for both.
 
 Handed back, each under its own reason:
 
@@ -6428,7 +6518,8 @@ Handed back, each under its own reason:
 | `home-block-source-stale` | the system-metadata entry is past its ttl (`now - 180 s > cachedAt`): Node refreshes it from the replica, or serves it on losing the refresh lock |
 | `home-block-source-failed`, `home-block-source-decode` | the read failed (Node reads the replica); not msgpack, not `{ data, cachedAt }` with an object `data` and a number `cachedAt` |
 | `home-block-metadata` | a metadata that is not an object |
-| `home-block-gated` | a `featureFlag` member (any value) or an Event block: per-viewer, and kept off the edge |
+| `home-block-gated` | a `featureFlag` member (any value): per-viewer, and kept off the edge; handed back for every viewer |
+| `home-block-event` | an Event block: its access is the event's own (`getEventAccess`), not ported |
 | `home-block-announcement`, `home-block-cosmetic-shop`, `home-block-type` | kept off the edge; a section entry with a per-request rotation (always a miss in production); Social (no identifier) or an unknown type |
 | `home-block-collection-audience` | a user's own Collection block: its audience reads the collection and may be this viewer only. A system block's, and a clone of one (`fromSystem`), is `shared` without a read, so it is served |
 | `home-block-identifier` | a Collection with no collection id, or one that is not a positive integer |
@@ -6440,6 +6531,11 @@ rotation check is needed: CosmeticShop is handed back before any entry is read, 
 carries its type, so no other type's entry holds a shop section.
 
 ### 21.3 Flags and settings
+
+`FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS` (default off) turns on §21.5; the web client's `feedGoTransportHomeBlock` flag (Flipt key
+`feed-go-transport-home-block`, dark) sends a signed-in browser's call to
+`/api/trpc-go/homeBlock.getHomeBlock`, which needs an exact-path edge route to reach this service (as
+`model.getAll`'s does).
 
 `FEED_GO_SERVE_HOME_BLOCK` (default off). Off, the route is the `home-block-off` fallback before
 anything else, like the other routes' `*-off`. It shares the serve slots (`FEED_GO_MAX_IN_FLIGHT`),
@@ -6478,6 +6574,28 @@ Known divergences, none in the body, each accepted:
   the entry is the one Node reads, so the two differ only if a system block's metadata changed in that
   window without a bust. A bust (`bustSystemHomeBlockCaches`, on the system-block writers) sets
   `cachedAt` to 0, which reads as stale here (`home-block-source-stale`) at once.
+
+### 21.5 A user's own Collection block (`FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS`, default off)
+
+Signed-in callers are already served (§21.2): the body does not depend on the viewer and edgeCacheIt
+gives them the public TTL. One more shape is answered where the decision can be read from code without
+the viewer: a user's own Collection block. getCollectionBlockAudience with `blockUserId` the row's owner
+reads the collection (`read`, `userId`) and is `shared`, whoever asks, for a Public collection or an
+Unlisted one the block's owner owns; that answer is the shared entry under the public TTL. The
+collection is read from the replica (`SELECT "read"::text, "userId" FROM "Collection" WHERE "id" =
+$1`). Handed back: `home-block-collection-audience` (the switch off), `home-block-collection-miss` (no
+row: Node asks the primary), `home-block-collection-failed`, `home-block-collection-viewer` (any other
+audience: Node reads the viewer's permissions, then builds the block for that viewer alone, uncached,
+or answers NOT_FOUND).
+
+Not ported, and handed back for every viewer, signed in or not: a `featureFlag` block
+(`home-block-gated`: canViewHomeBlock decides it per viewer through Flipt, and the controller keeps the
+answer off the edge), an Event block (`home-block-event`: the event's own access), Announcements,
+CosmeticShop, a viewer-only Collection, every miss. `TestHomeBlockFlaggedHandedBackForEveryViewer`
+pins the first for a signed-in viewer, a moderator, a signed-out caller, a banned session and an API key.
+
+`testdata/golden/home-block-viewer/` (README "home-block-viewer") pins the bodies and headers: a
+signed-in caller on an ungated block, and a user's Public and own-Unlisted Collection blocks.
 
 ## 22. `placement.getRemixGalleryCardSummaries` (tRPC; served only behind `FEED_GO_REMIX_GALLERY_SERVE_CARDS`, default off)
 
@@ -6658,3 +6776,79 @@ generator (served), 1 featured (handed back), 20 default first pages (`all`, no 
 6 asked for Checkpoints (handed back while an official Checkpoint exists) and the rest for LoRA-family or
 other types, and every other call a query, filter or later page (served). About 7% of calls are handed
 back by shape; the fallback counter by reason measures it after the flip.
+
+## 24. `commentv3.getSection` (tRPC; served only behind `FEED_GO_SERVE_COMMENT_SECTION`, default off)
+
+The comment section under an image or a model: one page of comments, their reply trees, the section's
+lock and (a model's first page) its counts. Image sections are 57% of the procedure's calls, model
+sections 39%, every other entity type under 4%. The read core (`internal/commentv3`, getCommentSection,
+countSectionComments, getCommentLock) came first (#11551); this is the route.
+
+### 24.1 What the Node path does
+
+Router `src/server/routers/commentv3.router.ts` (`getSection`: `publicProcedure`,
+`getCommentSectionSchema`), `getCommentSectionHandler` (`src/server/controllers/commentv3.controller.ts`):
+concurrently, `assertSectionReadable` (the entity's `commentSurfaces` rule: image,
+`assertImageVisibleToViewer` with `ownerSeesHeld` for a session and the viewer's `music` flag, then the
+owner block check; model, `getModelVisibleToViewer`) and `viewerFor` (`getCommentExcludedUserIds`: the
+hidden, blocked-by and blocked caches, `isViewerContentOwner`, `boundExcludedUserIds`); then the page
+(image: budget 10, three reply levels, hidden comments folded in; model: budget 8, no reply levels,
+hidden comments left out, or only them with `hidden: true`), the lock, and on a model's first page the
+counts; then `withAuthors` (`getCosmeticsAndProfilePicturesForUsers` with the showcase hat). The answer is
+`{ comments, rootIds, children, nextCursor, locked, counts }`, `counts` undefined on an image and past a
+cursor, each comment's `maskedContent` undefined with masking off.
+
+### 24.2 What is served, and what is handed back
+
+Served (`internal/commentv3` Serve, `computeCommentSection`): image and model sections for a signed-in
+session that is not a moderator, an API key's user or banned, on an entity the viewer does not own (the
+chosen rollout leaves moderator and owner views to Node at first). The image visibility statement is Node's own
+text (`visibility.go`, held to the golden); the model read is a plain `SELECT status, "userId", poi`
+(Prisma's `findUnique` in Node). The entity's owner is the visibility read's `userId`, the row Node's
+`getThreadEntityOwnerId` reads again. Authors come from the image pages' caches
+(`hydrate.Sources.CommentAuthors`): the profile picture with imageForViewer's metadata strip, the
+equipped cosmetics with a record and not a sidebar background, `{ data, cosmetic: { id, data, type,
+source, name } }`. `showcaseHat` is null: outside SHOWCASE_EVENT's window (the last ended 2026-12-01)
+Node answers none for anyone; inside it (with five minutes of skew) the request is handed back.
+A session's answer is never cacheable, so it carries no TTL.
+
+| Reason | Why |
+|---|---|
+| `comment-section-off`, `comment-section-unconfigured` | the switch is off (nothing read); no stores wired |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | as every tRPC route; also a cursor past ASCII |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the shared gates |
+| `comment-signed-out`, `comment-api-key`, `comment-banned`, `comment-moderator` | viewers not answered here (signed out is edge-cached in Node; a moderator's visibility branch is not ported) |
+| `comment-entity-other`, `comment-entity-id-range` | an entity type other than image and model; an id past int4 |
+| `comment-music-flag-unknown` | the viewer's `music` flag unread (no Flipt, or a failed read): the image rule depends on it |
+| `comment-mask-*` | the masking filter's flag or lists unread, or a text it does not prove (§18's reasons, prefixed) |
+| `comment-image-not-visible`, `comment-owner-blocked`, `comment-model-not-visible` | every visibility failure (Node answers NOT_FOUND) |
+| `comment-owner-view` | the viewer owns the image or model (their held image, their draft or poi model): owner views are Node's in this cut |
+| `comment-prefs-miss`, `comment-prefs-unread` | the hidden-preferences hash lacks a list (Node fills it from the database) or failed |
+| `user-cosmetics-miss` | an author's user-cosmetics entry is not cached (its lookup reads the primary) |
+| `comment-showcase-window` | a showcase event may be live |
+| `comment-cursor`, `comment-options` | the read core's (§ its package doc): a cursor outside the plain spellings |
+
+`X-Feed-Go-No-Handback` changes none of these.
+
+### 24.3 Flags and settings
+
+`FEED_GO_SERVE_COMMENT_SECTION` (default off). Every env name of this route starts
+`FEED_GO_COMMENT_SECTION_` or is that switch. The `music` flag is read per viewer from Flipt (the reader
+the image feeds use); the masking filter is the site-search check's (the same lists and
+`profanity-managed-list` switch maskProfanityInHtml reads).
+
+### 24.4 Parity evidence and known divergences
+
+`testdata/golden/comment-section-route/cases.json` (written by `gen-comment-section-route.mjs`) runs the
+REAL handler for fourteen cases (image and model, music on and off, masking off and on, the viewer's own
+content (handed back here), a cursor, every NOT_FOUND shape) over the comment-section seed, recording every statement, the
+Prisma reads, the cache entries (packed, as feed-go reads them) and the answer as superjson and devalue.
+`src/server/__tests__/feed-go-comment-section-route.test.ts` runs the handler again in the app's tests.
+`TestCommentSectionGolden` (internal/server) takes every case through the public route: devalue byte for
+byte (object identity included), superjson by value; `TestServeGolden` and `TestImageVisibleStmtIsNodes`
+(internal/commentv3) hold the package and the statement; `TestIntegrationSectionVisibility` runs both
+visibility reads on Postgres.
+
+Known divergences: superjson's `meta.referentialEqualities` are not written (§9); the per-caller headers
+every Go-served tRPC route lacks (§9). The route has no shadow: the fallback ledger by reason is what
+reads the flip.
