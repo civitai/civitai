@@ -6788,3 +6788,79 @@ generator (served), 1 featured (handed back), 20 default first pages (`all`, no 
 6 asked for Checkpoints (handed back while an official Checkpoint exists) and the rest for LoRA-family or
 other types, and every other call a query, filter or later page (served). About 7% of calls are handed
 back by shape; the fallback counter by reason measures it after the flip.
+
+## 24. `commentv3.getSection` (tRPC; served only behind `FEED_GO_SERVE_COMMENT_SECTION`, default off)
+
+The comment section under an image or a model: one page of comments, their reply trees, the section's
+lock and (a model's first page) its counts. Image sections are 57% of the procedure's calls, model
+sections 39%, every other entity type under 4%. The read core (`internal/commentv3`, getCommentSection,
+countSectionComments, getCommentLock) came first (#11551); this is the route.
+
+### 24.1 What the Node path does
+
+Router `src/server/routers/commentv3.router.ts` (`getSection`: `publicProcedure`,
+`getCommentSectionSchema`), `getCommentSectionHandler` (`src/server/controllers/commentv3.controller.ts`):
+concurrently, `assertSectionReadable` (the entity's `commentSurfaces` rule: image,
+`assertImageVisibleToViewer` with `ownerSeesHeld` for a session and the viewer's `music` flag, then the
+owner block check; model, `getModelVisibleToViewer`) and `viewerFor` (`getCommentExcludedUserIds`: the
+hidden, blocked-by and blocked caches, `isViewerContentOwner`, `boundExcludedUserIds`); then the page
+(image: budget 10, three reply levels, hidden comments folded in; model: budget 8, no reply levels,
+hidden comments left out, or only them with `hidden: true`), the lock, and on a model's first page the
+counts; then `withAuthors` (`getCosmeticsAndProfilePicturesForUsers` with the showcase hat). The answer is
+`{ comments, rootIds, children, nextCursor, locked, counts }`, `counts` undefined on an image and past a
+cursor, each comment's `maskedContent` undefined with masking off.
+
+### 24.2 What is served, and what is handed back
+
+Served (`internal/commentv3` Serve, `computeCommentSection`): image and model sections for a signed-in
+session that is not a moderator, an API key's user or banned, on an entity the viewer does not own (the
+chosen rollout leaves moderator and owner views to Node at first). The image visibility statement is Node's own
+text (`visibility.go`, held to the golden); the model read is a plain `SELECT status, "userId", poi`
+(Prisma's `findUnique` in Node). The entity's owner is the visibility read's `userId`, the row Node's
+`getThreadEntityOwnerId` reads again. Authors come from the image pages' caches
+(`hydrate.Sources.CommentAuthors`): the profile picture with imageForViewer's metadata strip, the
+equipped cosmetics with a record and not a sidebar background, `{ data, cosmetic: { id, data, type,
+source, name } }`. `showcaseHat` is null: outside SHOWCASE_EVENT's window (the last ended 2026-12-01)
+Node answers none for anyone; inside it (with five minutes of skew) the request is handed back.
+A session's answer is never cacheable, so it carries no TTL.
+
+| Reason | Why |
+|---|---|
+| `comment-section-off`, `comment-section-unconfigured` | the switch is off (nothing read); no stores wired |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | as every tRPC route; also a cursor past ASCII |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the shared gates |
+| `comment-signed-out`, `comment-api-key`, `comment-banned`, `comment-moderator` | viewers not answered here (signed out is edge-cached in Node; a moderator's visibility branch is not ported) |
+| `comment-entity-other`, `comment-entity-id-range` | an entity type other than image and model; an id past int4 |
+| `comment-music-flag-unknown` | the viewer's `music` flag unread (no Flipt, or a failed read): the image rule depends on it |
+| `comment-mask-*` | the masking filter's flag or lists unread, or a text it does not prove (§18's reasons, prefixed) |
+| `comment-image-not-visible`, `comment-owner-blocked`, `comment-model-not-visible` | every visibility failure (Node answers NOT_FOUND) |
+| `comment-owner-view` | the viewer owns the image or model (their held image, their draft or poi model): owner views are Node's in this cut |
+| `comment-prefs-miss`, `comment-prefs-unread` | the hidden-preferences hash lacks a list (Node fills it from the database) or failed |
+| `user-cosmetics-miss` | an author's user-cosmetics entry is not cached (its lookup reads the primary) |
+| `comment-showcase-window` | a showcase event may be live |
+| `comment-cursor`, `comment-options` | the read core's (§ its package doc): a cursor outside the plain spellings |
+
+`X-Feed-Go-No-Handback` changes none of these.
+
+### 24.3 Flags and settings
+
+`FEED_GO_SERVE_COMMENT_SECTION` (default off). Every env name of this route starts
+`FEED_GO_COMMENT_SECTION_` or is that switch. The `music` flag is read per viewer from Flipt (the reader
+the image feeds use); the masking filter is the site-search check's (the same lists and
+`profanity-managed-list` switch maskProfanityInHtml reads).
+
+### 24.4 Parity evidence and known divergences
+
+`testdata/golden/comment-section-route/cases.json` (written by `gen-comment-section-route.mjs`) runs the
+REAL handler for fourteen cases (image and model, music on and off, masking off and on, the viewer's own
+content (handed back here), a cursor, every NOT_FOUND shape) over the comment-section seed, recording every statement, the
+Prisma reads, the cache entries (packed, as feed-go reads them) and the answer as superjson and devalue.
+`src/server/__tests__/feed-go-comment-section-route.test.ts` runs the handler again in the app's tests.
+`TestCommentSectionGolden` (internal/server) takes every case through the public route: devalue byte for
+byte (object identity included), superjson by value; `TestServeGolden` and `TestImageVisibleStmtIsNodes`
+(internal/commentv3) hold the package and the statement; `TestIntegrationSectionVisibility` runs both
+visibility reads on Postgres.
+
+Known divergences: superjson's `meta.referentialEqualities` are not written (§9); the per-caller headers
+every Go-served tRPC route lacks (§9). The route has no shadow: the fallback ledger by reason is what
+reads the flip.
