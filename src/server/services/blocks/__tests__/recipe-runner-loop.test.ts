@@ -5,6 +5,7 @@ import type { RecipeRunsReader } from '~/server/services/blocks/recipe-runs.read
 import {
   mirrorFinalAttempt,
   mirrorFinalFromLedger,
+  GONE_CONFIRM_MS,
   pipeAuthorizationsFromEnv,
   runKeyFor,
   runRecipeRunnerLoop,
@@ -794,12 +795,61 @@ describe('mirrorFinalAttempt', () => {
     expect(calls.map((c) => c.fn)).toEqual(['run-update', 'verdict-post']);
   });
 
-  it('mirrors a settled attempt whose workflow is gone, without output, instead of retrying it forever', async () => {
+  // A two-tick NOT_FOUND: the first only marks when it was seen; a later tick, a tick interval on,
+  // that still reads NOT_FOUND mirrors it as gone.
+  const goneMarker = () => {
+    const seen = new Map<string, number>();
+    return async (id: string, now: number) => {
+      if (!seen.has(id)) seen.set(id, now);
+      return seen.get(id)!;
+    };
+  };
+
+  it('mirrors a settled attempt whose workflow is gone only after a second NOT_FOUND a tick later', async () => {
     const { calls, deps } = setup({ urn, charged: 12 });
     const fetchWorkflow = vi.fn(async (): Promise<Workflow | null> => null);
-    await mirrorFinalFromLedger('att', 'settled', 'wf-1', { fetchWorkflow, mirror: deps });
+    const noteGone = goneMarker();
+    let now = 1_000_000;
+    const pass = () =>
+      mirrorFinalFromLedger('att', 'settled', 'wf-1', {
+        fetchWorkflow,
+        mirror: deps,
+        noteGone,
+        now: () => now,
+      });
+    await pass();
+    expect(calls).toEqual([]);
+    now += GONE_CONFIRM_MS - 1;
+    await pass();
+    expect(calls).toEqual([]);
+    now += 1;
+    await pass();
     expect(calls.map((c) => c.fn)).toEqual(['run-update']);
     expect(calls[0].input).toMatchObject({ run: urn, status: 'settled', workflowId: 'wf-1' });
+  });
+
+  it('posts the verdict when the workflow is back on the tick after a NOT_FOUND', async () => {
+    const { calls, deps } = setup({ urn, charged: 12 });
+    const fetchWorkflow = vi
+      .fn<(id: string) => Promise<Workflow | null>>()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(workflow(verdict));
+    const opts = { fetchWorkflow, mirror: deps, noteGone: goneMarker(), now: () => 0 };
+    await mirrorFinalFromLedger('att', 'settled', 'wf-1', opts);
+    expect(calls).toEqual([]);
+    await mirrorFinalFromLedger('att', 'settled', 'wf-1', opts);
+    expect(calls.map((c) => c.fn)).toEqual(['run-update', 'verdict-post']);
+  });
+
+  it('mirrors nothing on a NOT_FOUND when the marker cannot be read', async () => {
+    const { calls, deps } = setup({ urn, charged: 12 });
+    await mirrorFinalFromLedger('att', 'settled', 'wf-1', {
+      fetchWorkflow: async () => null,
+      mirror: deps,
+      noteGone: async () => null,
+      now: () => 10 * GONE_CONFIRM_MS,
+    });
+    expect(calls).toEqual([]);
   });
 
   it.each(['failed', 'refunded'] as const)(

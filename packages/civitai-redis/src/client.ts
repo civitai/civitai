@@ -2456,6 +2456,13 @@ export const REDIS_SYS_KEYS = {
      */
     FORK_SESSION: 'system:blocks:fork-session',
     /**
+     * RECIPE RUNNER — when the orchestrator first answered NOT_FOUND for a final attempt's workflow,
+     * keyed `system:blocks:recipe-runner-workflow-gone:${attemptId}`, value epoch ms. Written `SET NX`
+     * with a 1-day TTL by `mirrorFinalFromLedger`: the attempt is mirrored as gone only when a later
+     * tick still reads NOT_FOUND, so one transient NOT_FOUND never posts a run with no verdict.
+     */
+    RECIPE_RUNNER_WORKFLOW_GONE: 'system:blocks:recipe-runner-workflow-gone',
+    /**
      * APP HIBERNATE — one-time wake tickets, keyed `system:blocks:hibernation-wake-ticket:${sha256
      * of the ticket}` (the ticket itself is never stored). JSON: the user, the app and the archive
      * sha256 it releases secrets for. Written by `mintWakeTicket` on a wake the user started (TTL

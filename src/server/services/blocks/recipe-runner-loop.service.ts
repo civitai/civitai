@@ -802,12 +802,41 @@ export async function readWorkflowOrNull(workflowId: string): Promise<Workflow |
 
 const WORKFLOW_UNREAD: unique symbol = Symbol('workflow unread');
 
+/** One loop tick (`recipe-runner-loop`, every 2 minutes): a second NOT_FOUND must be this far on. */
+export const GONE_CONFIRM_MS = 2 * 60_000;
+const GONE_MARKER_TTL_S = 24 * 60 * 60;
+
+/**
+ * When the attempt's workflow was first read as NOT_FOUND: sets it to `now` if unset (`SET NX`), and
+ * answers the stored time. Null when Redis cannot answer, so nothing is mirrored on its word.
+ */
+export async function noteWorkflowGone(attemptId: string, now: number): Promise<number | null> {
+  try {
+    const { sysRedis, REDIS_SYS_KEYS } = await import('~/server/redis/client');
+    const key = `${REDIS_SYS_KEYS.BLOCKS.RECIPE_RUNNER_WORKFLOW_GONE}:${attemptId}` as const;
+    const set = await sysRedis.set(key, String(now), { NX: true, EX: GONE_MARKER_TTL_S });
+    if (set === 'OK') return now;
+    const stored = Number(await sysRedis.get(key));
+    return Number.isFinite(stored) && stored > 0 ? stored : null;
+  } catch (error) {
+    logToAxiom({
+      name: 'recipe-runner-loop',
+      type: 'warning',
+      message: 'workflow-gone marker not read',
+      payload: { attemptId },
+      error: safeError(error),
+    });
+    return null;
+  }
+}
+
 /**
  * Mirrors a final attempt from the ledger, re-reading its workflow for the output and timings. A
  * settled attempt whose workflow read fails is left for the next tick: mirroring it without the
  * output would post the final state with no verdict, and the run would then leave the scan for good.
  * A workflow the orchestrator no longer has is mirrored without its output, since no retry can
- * bring the verdict back.
+ * bring the verdict back, but only once a later tick, at least `GONE_CONFIRM_MS` on, reads
+ * NOT_FOUND again: the first NOT_FOUND only records when it was seen (`noteGone`).
  */
 export async function mirrorFinalFromLedger(
   attemptId: string,
@@ -816,6 +845,8 @@ export async function mirrorFinalFromLedger(
   deps: {
     fetchWorkflow?: (workflowId: string) => Promise<Workflow | null>;
     mirror?: Parameters<typeof mirrorFinalAttempt>[3];
+    noteGone?: (attemptId: string, now: number) => Promise<number | null>;
+    now?: () => number;
   } = {}
 ) {
   let workflow: Workflow | null = null;
@@ -834,6 +865,13 @@ export async function mirrorFinalFromLedger(
     );
     if (read === WORKFLOW_UNREAD && state === 'settled') return;
     if (read === null) {
+      if (state === 'settled') {
+        // Only a settled attempt has a verdict to lose. No marker (Redis down) or a fresh one:
+        // leave it for a later tick.
+        const now = (deps.now ?? Date.now)();
+        const firstSeen = await (deps.noteGone ?? noteWorkflowGone)(attemptId, now);
+        if (firstSeen === null || now - firstSeen < GONE_CONFIRM_MS) return;
+      }
       logToAxiom({
         name: 'recipe-runner-loop',
         type: 'warning',
