@@ -412,6 +412,32 @@ describe('approving an appeal while the image owner is deleted', () => {
       metadata: { keep: 1 },
     });
   });
+
+  it.each([
+    ['an array', '[1]'],
+    ['a scalar', '"x"'],
+  ])(
+    'with %s for metadata, records the lift and approves rather than reopens',
+    async (_shape, value) => {
+      await seed('2026-11-20 00:00:00');
+      await db.query(`UPDATE "Image" SET "metadata" = $2::jsonb WHERE "id" = $1`, [
+        IMAGE_ID,
+        value,
+      ]);
+
+      await expect(approve()).resolves.toBeDefined();
+
+      expect(await row()).toMatchObject({
+        ingestion: 'Blocked',
+        metadata: {
+          accountDeletionPriorIngestion: 'Scanned',
+          accountDeletionPriorBlockedFor: null,
+        },
+      });
+      const { rows } = await db.query<{ status: string }>(`SELECT "status" FROM "Appeal"`);
+      expect(rows).toEqual([{ status: 'Approved' }]);
+    }
+  );
 });
 
 describe('approving an appeal on an image whose metadata is not an object', () => {
@@ -571,6 +597,22 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
         metadata: BLOCKED_BY_RULE,
       });
       expect(ruleNotices()).toEqual([IMAGE_ID]);
+    });
+
+    it('an accept that applies the Block keeps the pHash on the blocklist', async () => {
+      await withRule(BLOCK, 'minor');
+      await db.query(`DELETE FROM "Appeal"`);
+      await live();
+      await accept();
+      expect(await blockState()).toMatchObject({ ingestion: 'Blocked' });
+      expect(unblocklisted()).toEqual([]);
+    });
+
+    it("an accept of the rule's own review takes the pHash off the blocklist", async () => {
+      await withRule(BLOCK, 'modRule');
+      await live();
+      await accept();
+      expect(unblocklisted()).toEqual([{ hash: PHASH, reason: 'TOS', disabled: true }]);
     });
 
     it('accepting a live row under appeal applies the Block and leaves the appeal pending', async () => {

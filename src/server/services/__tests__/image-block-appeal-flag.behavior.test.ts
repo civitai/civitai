@@ -861,6 +861,34 @@ describe('approving an appeal on an image an account deletion blocked', () => {
     ]);
     expect(level.rows).toEqual([{ nsfwLevel: 32 }]);
   });
+
+  it.each([
+    ['an array', '[1]'],
+    ['a scalar', '"x"'],
+  ])(
+    'with %s for metadata, records the lift and approves rather than reopens',
+    async (_shape, value) => {
+      await recorded('minor');
+      await holder.db.query(`UPDATE "Image" SET metadata = $2::jsonb WHERE id = $1`, [
+        APPEALED,
+        value,
+      ]);
+      await holder.db.query(`INSERT INTO "User" (id, "deletedAt") VALUES (7, now())`);
+
+      const row = await approved();
+      expect(row.ingestion).toBe('Blocked');
+      expect(row.metadata).toEqual({
+        accountDeletionPriorIngestion: 'Scanned',
+        accountDeletionPriorBlockedFor: null,
+        accountDeletionPriorNeedsReview: null,
+      });
+      const { rows } = await holder.db.query<{ status: string }>(
+        `SELECT status::text AS status FROM "Appeal" WHERE "entityId" = $1`,
+        [APPEALED]
+      );
+      expect(rows).toEqual([{ status: 'Approved' }]);
+    }
+  );
 });
 
 describe('an explicit unblock of an image an account deletion blocked', () => {
@@ -1029,7 +1057,14 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
 
     it('an unblock of a live row out of another review applies the Block and tells the owner', async () => {
       await withRule(FLAGGED, BLOCK, 'minor');
-      await handleUnblockImages({ csamReview: true, ids: [FLAGGED], moderatorId: 2 } as never);
+      const result = await handleUnblockImages({
+        csamReview: true,
+        ids: [FLAGGED],
+        moderatorId: 2,
+      } as never);
+      // Reported as kept, not restored: the restore route counts and tracks only `restored`.
+      expect(result.restored.map(({ id }) => id)).toEqual([]);
+      expect(result.kept.map(({ id }) => id)).toEqual([FLAGGED]);
       expect(await blockState(FLAGGED)).toEqual({
         ingestion: 'Blocked',
         blockedFor: 'moderated',

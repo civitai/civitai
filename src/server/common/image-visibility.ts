@@ -856,7 +856,7 @@ const ratingKeptWhenLiftedSql = Prisma.sql`(CASE
 export function liftedUnderGraceSql(stripped: Prisma.Sql, keptReview = reviewKeptWhenLiftedSql) {
   return Prisma.sql`(CASE WHEN ${ruleBlockAppliedOnLiftSql} THEN ${withoutGraceMarkersSql()}
   WHEN ${ownerDeletedSql}
-  THEN COALESCE(${stripped}, '{}'::jsonb) || jsonb_build_object(
+  THEN (CASE WHEN jsonb_typeof(${stripped}) = 'object' THEN ${stripped} ELSE '{}'::jsonb END) || jsonb_build_object(
     ${PRIOR_INGESTION_KEY}::text, ${RECORDED.ingestion}::text, ${PRIOR_BLOCKED_FOR_KEY}::text, ${
     RECORDED.blockedFor
   }::text,

@@ -144,7 +144,9 @@ vi.mock('~/server/clickhouse/client', () => ({
     // bulkRemoveBlockedImages queries blocked_images via clickhouse.$query — capture it so
     // the appeal-approve phash-unblock wiring is observable.
     $query: (strings: TemplateStringsArray, ..._values: unknown[]) => {
-      capturedClickhouse.push(Array.isArray(strings) ? strings.join(' ? ') : String(strings));
+      capturedClickhouse.push(
+        Array.isArray(strings) ? String.raw({ raw: strings }, ..._values) : String(strings)
+      );
       return Promise.resolve([]);
     },
     insert: async () => undefined,
@@ -401,6 +403,46 @@ describe('handleUnblockImages and a CSAM block', () => {
           .includes('DELETE FROM "ImageDeferredBlockEffect"')
       );
       expect(drops).toEqual([]);
+    } finally {
+      dbWrite.$queryRaw.mockImplementation(passthrough as never);
+    }
+  });
+});
+
+describe('handleUnblockImages and a row the unblock put under its rule Block', () => {
+  it('keeps that pHash on the blocklist and takes the restored one off', async () => {
+    vi.clearAllMocks();
+    capturedClickhouse.length = 0;
+    vi.mocked(createNotification).mockResolvedValue(undefined as never);
+    const image = {
+      userId: 1,
+      postId: null,
+      nsfwLevel: 32,
+      blockedFor: 'moderated',
+      needsReview: null,
+    };
+    mockFindMany.mockResolvedValue([
+      { ...image, id: 1, pHash: 111111n },
+      { ...image, id: 2, pHash: 222222n },
+    ] as never);
+    const passthrough = dbWrite.$queryRaw.getMockImplementation()!;
+    dbWrite.$queryRaw.mockImplementation(((strings: TemplateStringsArray, ...values: unknown[]) =>
+      /AS "keptBlocked"/.test(strings.join('?'))
+        ? Promise.resolve([
+            { id: 1, keptBlocked: true, ruleBlocked: true, ruleReason: 'held' },
+            { id: 2, keptBlocked: false, ruleBlocked: false, ruleReason: null },
+          ])
+        : passthrough(strings, ...values)) as never);
+    try {
+      await handleUnblockImages({ csamReview: true, ids: [1, 2], moderatorId: 2 } as any);
+
+      const disables = capturedClickhouse.filter((sql) => sql.includes('blocked_images'));
+      // The disable read and its CSAM check: each one names the restored hash only.
+      expect(disables.length).toBeGreaterThan(0);
+      for (const sql of disables) {
+        expect(sql).toContain('222222');
+        expect(sql).not.toContain('111111');
+      }
     } finally {
       dbWrite.$queryRaw.mockImplementation(passthrough as never);
     }

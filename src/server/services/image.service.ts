@@ -1558,7 +1558,8 @@ export async function handleUnblockImages({
     const restoredIds = rows.filter((row) => !row.keptBlocked).map((row) => row.id);
     const writtenIds = new Set(rows.map((row) => row.id));
     const ruleBlocked = rows.filter((row) => row.ruleBlocked);
-    ruleBlockedAll.push(...ruleBlocked.map((row) => row.id));
+    const ruleBlockedIds = new Set(ruleBlocked.map((row) => row.id));
+    ruleBlockedAll.push(...ruleBlockedIds);
     const lifted = images.filter((image) => writtenIds.has(image.id));
     const liftedIds = lifted.map((image) => image.id);
     liftedAll.push(...lifted);
@@ -1593,11 +1594,18 @@ export async function handleUnblockImages({
       // The unblock SQL above can rewrite "minor", which no trigger watches.
       queueDocumentsForImageMinorChanges({ minorImageIds: liftedIds }),
       deleteImagTagsForReviewByImageIds(liftedIds),
-      bulkRemoveBlockedImages(lifted.map(({ pHash }) => pHash).filter(isDefined), {
-        step: 'unblock',
-        imageIds: liftedIds,
-        actorUserId: moderatorId,
-      }),
+      // The rule Block keeps its pHash blocklisted, so a re-upload of the same image is blocked again.
+      bulkRemoveBlockedImages(
+        lifted
+          .filter(({ id }) => !ruleBlockedIds.has(id))
+          .map(({ pHash }) => pHash)
+          .filter(isDefined),
+        {
+          step: 'unblock',
+          imageIds: liftedIds,
+          actorUserId: moderatorId,
+        }
+      ),
       // Comic projects are gated on `Image.needsReview`/`ingestion`/
       // `tosViolation`. Unblock flips those, but `processImageScanWorkflow`
       // (where the standard re-queue lives) isn't on this code path —

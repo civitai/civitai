@@ -243,7 +243,7 @@ const liftedMetadata = (
   kept: RawBuilder<string | null> = reviewKeptWhenLifted
 ) => sql`(CASE WHEN ${RULE_BLOCK_APPLIED} THEN ${withoutGraceMarkers(sql`"metadata"`)}
   WHEN ${OWNER_DELETED}
-  THEN COALESCE(${stripped}, '{}'::jsonb) || jsonb_build_object(
+  THEN (CASE WHEN jsonb_typeof(${stripped}) = 'object' THEN ${stripped} ELSE '{}'::jsonb END) || jsonb_build_object(
     ${GRACE_PRIOR_INGESTION_KEY}::text, ${
   RECORDED.ingestion
 }::text, ${GRACE_PRIOR_BLOCKED_FOR_KEY}::text, ${RECORDED.blockedFor}::text,
@@ -618,7 +618,12 @@ async function acceptImageUnder(
       activity: updated.wasMinor && !updated.minor ? 'clearMinor' : 'minorQueueAccept',
     });
 
-  await applyAcceptSideEffects(img, imageId, userId);
+  // The rule Block keeps its pHash blocklisted, so a re-upload of the same image is blocked again.
+  await applyAcceptSideEffects(
+    updated.ruleBlocked ? { pHash: null, postId: img.postId } : img,
+    imageId,
+    userId
+  );
 
   // Drops its blocks' deferred effects unfired. Last and best-effort: the image is already restored.
   await dropDeferredBlockEffects(dbWrite, [imageId]).catch((e: Error) =>
