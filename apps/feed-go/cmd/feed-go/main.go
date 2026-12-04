@@ -505,8 +505,10 @@ func opensPrimary(cfg *config.Config) bool {
 	return cfg.OpensPrimary()
 }
 
-// primaryMaxConns bounds the primary pool, used only by the written-back miss lookups that read it
-// (hydrate.PrimaryCaches; DESIGN.md §3.1).
+// primaryMaxConns bounds the primary pool: the written-back miss lookups that read it
+// (hydrate.PrimaryCaches; DESIGN.md §3.1) and, with FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY on,
+// placement.getRemixGalleryVisibility's three sequential primary reads per request (DESIGN.md §25.4).
+// Size it before that switch serves real traffic.
 const primaryMaxConns = 4
 
 func run(log *slog.Logger) error {

@@ -3,6 +3,7 @@ package remixgallery
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
@@ -149,5 +150,45 @@ func TestVisibilityLevel(t *testing.T) {
 		if got := (VisibilityInput{ImageID: 1, Level: c.in}).VisibilityLevel(c.domainCap, c.green); got != c.want {
 			t.Errorf("level(%v, cap %d, green %v) = %d, want %d", c.in, c.domainCap, c.green, got, c.want)
 		}
+	}
+}
+
+// mergedContentRule is Object.assign({}, user, post, image).contentRule: the most specific level holding
+// the key wins whatever its value (a null included); settings that are not an object add nothing; a
+// __proto__ key (which Object.assign would make the merged object's prototype) is handed back.
+func TestMergedContentRule(t *testing.T) {
+	row := func(settings string) spaceRow {
+		return spaceRow{mode: "review", settings: []byte(settings)}
+	}
+	for _, c := range []struct {
+		name   string
+		rows   map[string]spaceRow
+		want   any
+		reason string
+	}{
+		{"none", map[string]spaceRow{}, nil, ""},
+		{"user any", map[string]spaceRow{"user": row(`{"contentRule":"any"}`)}, "any", ""},
+		{"image null over user any", map[string]spaceRow{"user": row(`{"contentRule":"any"}`), "image": row(`{"contentRule":null}`)}, nil, ""},
+		{"post over user, image without the key", map[string]spaceRow{"user": row(`{"contentRule":"any"}`), "post": row(`{"contentRule":"atOrBelow"}`), "image": row(`{"x":1}`)}, "atOrBelow", ""},
+		{"image any over post atOrBelow", map[string]spaceRow{"post": row(`{"contentRule":"atOrBelow"}`), "image": row(`{"contentRule":"any"}`)}, "any", ""},
+		{"non-object settings add nothing", map[string]spaceRow{"user": row(`{"contentRule":"any"}`), "image": row(`"any"`), "post": row(`[1]`)}, "any", ""},
+		{"null settings", map[string]spaceRow{"user": row(`{"contentRule":"any"}`), "image": row(`null`)}, "any", ""},
+		{"__proto__ handed back", map[string]spaceRow{"user": row(`{"__proto__":{"contentRule":"any"}}`)}, nil, "remix-visibility-settings"},
+	} {
+		got, err := mergedContentRule(c.rows)
+		if r := fallback.Reason(err); r != c.reason || (err == nil && got != c.want) {
+			t.Errorf("%s: %v, %v; want %v, %q", c.name, got, err, c.want, c.reason)
+		}
+	}
+}
+
+// A coerced number past float64 (Number() gives Infinity, which zod refuses) is not accepted.
+func TestProductMetadataOverflow(t *testing.T) {
+	huge := strings.Repeat("9", 400)
+	if productMetadataValid(map[string]any{"tier": "gold", "monthlyBuzz": huge}) {
+		t.Errorf("a %d-digit monthlyBuzz accepted", len(huge))
+	}
+	if !productMetadataValid(map[string]any{"tier": "gold", "monthlyBuzz": "5000"}) {
+		t.Errorf("control: 5000 refused")
 	}
 }

@@ -381,7 +381,10 @@ func productMetadataValid(m map[string]any) bool {
 			if !plainDecimal(t) {
 				return false
 			}
-			f, _ = strconv.ParseFloat(t, 64)
+			var err error
+			if f, err = strconv.ParseFloat(t, 64); err != nil || math.IsInf(f, 0) {
+				return false // past float64: Number() is Infinity, which zod refuses
+			}
 		default:
 			return false
 		}
