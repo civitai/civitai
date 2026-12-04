@@ -146,6 +146,8 @@ const BASELINE: string[] = [
   'src/server/services/generation/generation.service.ts',
   'src/server/services/huggingface-import-config.service.ts',
   'src/server/services/idempotency-key.service.ts',
+  // The queue of undecided no-source search uploads: an evicted entry would lose its refusal alert.
+  'src/server/services/image-search-upload.service.ts',
   'src/server/services/image-scan-pipeline.ts',
   'src/server/services/image-url-ownership.ts',
   'src/server/services/image.service.ts',

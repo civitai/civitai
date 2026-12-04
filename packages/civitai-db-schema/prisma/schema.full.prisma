@@ -2927,9 +2927,8 @@ model IdempotencyKey {
   @@index([expiresAt])
 }
 
-/// A search-by-image upload with no source that the scan refused (minor, blocked or blob-blocked),
-/// kept for the moderator read whether or not its Discord alert was delivered. Ids, the reason
-/// and the time only, never the image. Moderators read the recent rows; `search-upload-alert-purge` deletes old ones.
+/// A no-source search-by-image upload the scan refused or never finished, kept for the moderator
+/// read whether or not its Discord alert was delivered. Ids, the reason and the time only, never the image.
 model SearchUploadAlert {
   id         Int      @id @default(autoincrement())
   userId     Int

@@ -10,7 +10,13 @@ import type { SearchUploadSource } from '~/server/schema/semantic-image-search.s
 import { logToAxiom } from '~/server/logging/client';
 import { countSearchUpload } from '~/server/metrics/semantic-search.metrics';
 import { delIfValue } from '~/server/redis/atomic';
-import { redis, REDIS_KEYS, type RedisKeyTemplateCache } from '~/server/redis/client';
+import {
+  redis,
+  REDIS_KEYS,
+  REDIS_SYS_KEYS,
+  sysRedis,
+  type RedisKeyTemplateCache,
+} from '~/server/redis/client';
 import { notifyModAlert } from '~/server/common/mod-alert';
 import { uploadedSourceBlobId } from '~/server/services/blocks/block-generation-source.service';
 import { readBlobState } from '~/server/services/orchestrator/blobRatings';
@@ -253,6 +259,7 @@ export async function prepareSearchUpload({
     source: kept,
     urlHash: hashUrl(url),
   };
+  if (kept.kind === 'none') await enqueueNoSourceSweep({ uploadId, ...record });
   const ttl = secondsLeft(record.createdAt);
   await Promise.all([
     redis.packed.set(recordKey(uploadId), record, { EX: ttl }),
@@ -317,13 +324,15 @@ const NO_SOURCE_ALERT_REASONS: ReadonlySet<SearchUploadRefusal> = new Set([
   'blocked',
   'blob-blocked',
 ]);
+/** `scan-incomplete`: the sweep could not reach a verdict in time, so it alerts rather than drop it. */
+type NoSourceAlertReason = SearchUploadRefusal | 'scan-incomplete';
 export const NO_SOURCE_ALERT_TITLE = 'Upload search refusal (no source)';
 const NO_SOURCE_ALERT_READ_DAYS = 7;
 const NO_SOURCE_ALERTS_MAX = 1000;
 
 /** Ids, the reason and the time only: never the image's URL or blob id. */
 export type NoSourceRefusalAlert = {
-  reason: SearchUploadRefusal;
+  reason: NoSourceAlertReason;
   userId: number;
   workflowId: string;
   at: string;
@@ -373,7 +382,7 @@ export async function getNoSourceRefusalAlerts(): Promise<NoSourceRefusalAlert[]
     .limit(NO_SOURCE_ALERTS_MAX)
     .execute();
   return rows.map(({ createdAt, reason, ...ids }) => ({
-    reason: reason as SearchUploadRefusal,
+    reason: reason as NoSourceAlertReason,
     ...ids,
     at: createdAt.toISOString(),
   }));
@@ -430,6 +439,116 @@ async function decide(uploadId: string, record: SearchUploadRecord, isModerator:
     });
   }
   return { scan, decision };
+}
+
+const SWEEP_KEY = REDIS_SYS_KEYS.SYSTEM.SEARCH_UPLOAD_NO_SOURCE_SWEEP;
+/** The uploader's own poll usually decides first; the sweep leaves an upload this long. */
+export const NO_SOURCE_SWEEP_GRACE_MS = 60 * 1000;
+/** Past the scan timeout, so any upload still undecided here will not be decided by waiting. */
+export const NO_SOURCE_SWEEP_DEADLINE_MS = 20 * 60 * 1000;
+export const NO_SOURCE_SWEEP_BATCH = 200;
+
+/** Kept on the sweep entry itself, so an upload whose record is gone can still be alerted. */
+type NoSourceSweepEntry = {
+  uploadId: string;
+  userId: number;
+  workflowId: string;
+  createdAt: number;
+};
+
+async function enqueueNoSourceSweep({
+  uploadId,
+  userId,
+  workflowId,
+  createdAt,
+}: NoSourceSweepEntry) {
+  const entry: NoSourceSweepEntry = { uploadId, userId, workflowId, createdAt };
+  await sysRedis.zAdd(SWEEP_KEY, { score: createdAt, value: JSON.stringify(entry) });
+}
+
+function parseSweepEntry(member: string): NoSourceSweepEntry | undefined {
+  try {
+    const entry = JSON.parse(member) as Partial<NoSourceSweepEntry>;
+    if (
+      typeof entry.uploadId === 'string' &&
+      typeof entry.userId === 'number' &&
+      typeof entry.workflowId === 'string' &&
+      typeof entry.createdAt === 'number'
+    )
+      return entry as NoSourceSweepEntry;
+  } catch {}
+  return undefined;
+}
+
+/**
+ * Decides every no-source upload the uploader has not, so a refusal is kept and alerted without a
+ * poll. Oldest first, at most one batch a run. An upload with no verdict by the deadline, or whose
+ * record is gone, is alerted as `scan-incomplete`: only the run that removes its entry alerts it.
+ */
+export async function sweepNoSourceUploads(now = Date.now()) {
+  const due = now - NO_SOURCE_SWEEP_GRACE_MS;
+  const members = (
+    await sysRedis.zRange(SWEEP_KEY, -Infinity, due, {
+      BY: 'SCORE',
+      LIMIT: { offset: 0, count: NO_SOURCE_SWEEP_BATCH },
+    })
+  ).map((member) => (Buffer.isBuffer(member) ? member.toString('utf8') : String(member)));
+
+  const counts = { decided: 0, incomplete: 0, waiting: 0 };
+  for (const member of members) {
+    const entry = parseSweepEntry(member);
+    if (!entry) {
+      // Unreadable, so it can name no one; logged rather than left to block the oldest slot.
+      await sysRedis.zRem(SWEEP_KEY, member);
+      logToAxiom({
+        type: 'error',
+        name: 'search-upload-no-source-sweep-unreadable',
+        payload: { member },
+      });
+      continue;
+    }
+    let decided = false;
+    let vanished = false;
+    try {
+      const record = await redis.packed.get<SearchUploadRecord>(recordKey(entry.uploadId));
+      if (!record) vanished = true;
+      // The moderator view only skips the face rule, which never alerts.
+      else decided = (await decide(entry.uploadId, record, true)).decision.verdict !== 'pending';
+    } catch (error) {
+      logToAxiom({
+        type: 'error',
+        name: 'search-upload-no-source-sweep-failed',
+        message: error instanceof Error ? error.message : String(error),
+        userId: entry.userId,
+        workflowId: entry.workflowId,
+      });
+    }
+    if (decided) {
+      await sysRedis.zRem(SWEEP_KEY, member);
+      counts.decided++;
+    } else if (vanished || now - entry.createdAt >= NO_SOURCE_SWEEP_DEADLINE_MS) {
+      if (await sysRedis.zRem(SWEEP_KEY, member)) {
+        await alertNoSourceRefusal({
+          reason: 'scan-incomplete',
+          userId: entry.userId,
+          workflowId: entry.workflowId,
+          at: new Date(now).toISOString(),
+        });
+        counts.incomplete++;
+      }
+    } else counts.waiting++;
+  }
+  const left =
+    members.length < NO_SOURCE_SWEEP_BATCH
+      ? 0
+      : Math.max(0, (await sysRedis.zCount(SWEEP_KEY, -Infinity, due)) - counts.waiting);
+  if (left)
+    logToAxiom({
+      type: 'warning',
+      name: 'search-upload-no-source-sweep-backlog',
+      payload: { left },
+    });
+  return { ...counts, left };
 }
 
 export async function getSearchUploadStatus({

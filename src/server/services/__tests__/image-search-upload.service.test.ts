@@ -57,6 +57,10 @@ import {
   resolveSearchUploadAnchor,
   getNoSourceRefusalAlerts,
   NO_SOURCE_ALERT_TITLE,
+  NO_SOURCE_SWEEP_BATCH,
+  NO_SOURCE_SWEEP_DEADLINE_MS,
+  NO_SOURCE_SWEEP_GRACE_MS,
+  sweepNoSourceUploads,
   purgeNoSourceRefusalAlerts,
   SEARCH_UPLOAD_GLOBAL_DAILY_CAP,
   SEARCH_UPLOAD_GLOBAL_DAILY_SEARCH_CAP,
@@ -69,8 +73,32 @@ import {
 
 /** An in-memory stand-in for the cache the upload record lives in. */
 const store = new Map<string, unknown>();
+/** The no-source sweep's sorted set: member -> score. */
+const sweepSet = new Map<string, number>();
 beforeEach(() => {
   store.clear();
+  sweepSet.clear();
+  redisMock.sysRedis.zAdd.mockImplementation(
+    async (_key: string, { score, value }: { score: number; value: string }) => {
+      sweepSet.set(value, score);
+      return 1;
+    }
+  );
+  const due = (min: number, max: number) =>
+    [...sweepSet].filter(([, score]) => score >= min && score <= max).sort((a, b) => a[1] - b[1]);
+  redisMock.sysRedis.zRange.mockImplementation(
+    async (_key: string, min: number, max: number, opts?: { LIMIT?: { count: number } }) =>
+      due(min, max)
+        .slice(0, opts?.LIMIT?.count)
+        // The HA client hands back members as Buffers.
+        .map(([member]) => Buffer.from(member))
+  );
+  redisMock.sysRedis.zCount.mockImplementation(
+    async (_key: string, min: number, max: number) => due(min, max).length
+  );
+  redisMock.sysRedis.zRem.mockImplementation(async (_key: string, member: string) =>
+    sweepSet.delete(member) ? 1 : 0
+  );
   redisMock.redis.packed.get.mockImplementation(async (key: string) => store.get(key) ?? null);
   redisMock.redis.packed.set.mockImplementation(
     async (key: string, value: unknown, opts?: { NX?: boolean }) => {
@@ -713,9 +741,10 @@ describe('a refused upload with no source', () => {
   });
 
   it('is recorded against the uploader, needing no site item', async () => {
-    expect(dbMock.dbRead.image.findUnique).not.toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 5 } })
-    );
+    store.clear();
+    dbMock.dbRead.image.findUnique.mockClear();
+    ({ uploadId } = await prepare({ kind: 'none' }));
+    expect(dbMock.dbRead.image.findUnique).not.toHaveBeenCalled();
     expect(store.get(`packed:caches:search-upload:${uploadId}`)).toMatchObject({
       userId: 5,
       source: { kind: 'none', id: 5 },
@@ -810,6 +839,102 @@ describe('a refused upload with no source', () => {
         workflowId: 'wf-1',
       })
     );
+  });
+
+  describe('that the uploader never polls', () => {
+    const sweep = (at = Date.now() + NO_SOURCE_SWEEP_GRACE_MS) => sweepNoSourceUploads(at);
+    const queued = () => [...sweepSet.keys()].filter((m) => m.includes(uploadId));
+
+    it.each(TRIGGERS)('is decided by the sweep, kept and alerted for %s', async (reason, set) => {
+      set();
+      await expect(sweep()).resolves.toMatchObject({ decided: 1, incomplete: 0, left: 0 });
+      await vi.waitFor(() => expect(alertBodies()).toHaveLength(1));
+      await barrier();
+      expect(alertBodies()).toHaveLength(2);
+      expect(alertBodies()[0].embeds[0].description).toContain(`Reason: ${reason}`);
+      expect(await ownKept()).toEqual([{ userId: 5, reason, workflowId: 'wf-1' }]);
+      expect(queued()).toEqual([]);
+    });
+
+    it('is left to the uploader for the grace period', async () => {
+      minor();
+      await expect(sweep(Date.now())).resolves.toMatchObject({ decided: 0, waiting: 0 });
+      expect(wf.getWorkflow).not.toHaveBeenCalled();
+      expect(queued()).toHaveLength(1);
+    });
+
+    it('alerts once when the uploader polled first', async () => {
+      minor();
+      await status();
+      await expect(sweep()).resolves.toMatchObject({ decided: 1 });
+      await barrier();
+      expect(alertBodies()).toHaveLength(2);
+      expect(await ownKept()).toHaveLength(1);
+      expect(queued()).toEqual([]);
+    });
+
+    it('is dropped without an alert once it passes', async () => {
+      await expect(sweep()).resolves.toMatchObject({ decided: 1 });
+      await barrier();
+      expect(alertBodies()).toHaveLength(1);
+      expect(queued()).toEqual([]);
+    });
+
+    it('alerts scan-incomplete once when no verdict comes by the deadline', async () => {
+      wf.getWorkflow.mockRejectedValue(new Error('orchestrator down'));
+      await expect(sweep()).resolves.toMatchObject({ waiting: 1, incomplete: 0 });
+      expect(alertBodies()).toEqual([]);
+      const late = Date.now() + NO_SOURCE_SWEEP_DEADLINE_MS;
+      const runs = await Promise.all([sweep(late), sweep(late)]);
+      expect(runs.map((r) => r.incomplete).sort()).toEqual([0, 1]);
+      await expect(sweep(late)).resolves.toMatchObject({ incomplete: 0 });
+      expect(alertBodies()).toHaveLength(1);
+      expect(alertBodies()[0].embeds[0].description).toContain('Reason: scan-incomplete');
+      expect(await ownKept()).toEqual([
+        { userId: 5, reason: 'scan-incomplete', workflowId: 'wf-1' },
+      ]);
+      expect(queued()).toEqual([]);
+    });
+
+    it('alerts scan-incomplete when its record is gone', async () => {
+      store.delete(`packed:caches:search-upload:${uploadId}`);
+      await expect(sweep()).resolves.toMatchObject({ incomplete: 1 });
+      expect(await ownKept()).toEqual([
+        { userId: 5, reason: 'scan-incomplete', workflowId: 'wf-1' },
+      ]);
+    });
+
+    it('is not queued for an upload with a source', async () => {
+      sweepSet.clear();
+      store.clear();
+      await prepare(SOURCE);
+      expect(sweepSet.size).toBe(0);
+    });
+
+    it('takes one batch a run, oldest first, and logs what is left', async () => {
+      const { logToAxiom } = await import('~/server/logging/client');
+      wf.getWorkflow.mockRejectedValue(new Error('orchestrator down'));
+      const record = store.get(`packed:caches:search-upload:${uploadId}`) as { createdAt: number };
+      for (let i = 0; i < NO_SOURCE_SWEEP_BATCH; i++) {
+        const id = `later-${i}`;
+        store.set(`packed:caches:search-upload:${id}`, record);
+        const createdAt = record.createdAt + 1 + i;
+        sweepSet.set(
+          JSON.stringify({ uploadId: id, userId: 5, workflowId: `wf-${id}`, createdAt }),
+          createdAt
+        );
+      }
+      await expect(
+        sweep(record.createdAt + NO_SOURCE_SWEEP_BATCH + NO_SOURCE_SWEEP_GRACE_MS)
+      ).resolves.toMatchObject({ waiting: NO_SOURCE_SWEEP_BATCH, left: 1 });
+      expect(wf.getWorkflow).toHaveBeenCalledTimes(NO_SOURCE_SWEEP_BATCH);
+      expect(logToAxiom).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'search-upload-no-source-sweep-backlog',
+          payload: { left: 1 },
+        })
+      );
+    });
   });
 
   it('logs the refusal with its ids, and still alerts, when it cannot be kept', async () => {
