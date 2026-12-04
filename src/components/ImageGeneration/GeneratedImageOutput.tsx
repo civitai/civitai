@@ -25,7 +25,8 @@ export function GeneratedImageOutput({
   function handleDragImage(e: DragEvent<HTMLImageElement>) {
     const url = image.url;
     const meta = getStepMeta(step);
-    if (meta) mediaDropzoneData.setData(url, meta);
+    if (meta)
+      mediaDropzoneData.setData(url, meta, { workflowId: image.workflowId, blobId: image.id });
     e.dataTransfer.setData('text/uri-list', url);
 
     // Set only the drag-feedback "ghost" (the translucent preview under the cursor).

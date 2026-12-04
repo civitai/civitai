@@ -6,8 +6,11 @@ import {
   matchesMarkerTags,
   useGetTextToImageRequests,
 } from '~/components/ImageGeneration/utils/generationRequestHooks';
+import { usePostedOutputIds } from '~/components/ImageGeneration/utils/usePostedOutputIds';
 
-type GeneratedRequests = ReturnType<typeof useGetTextToImageRequests>;
+type GeneratedRequests = ReturnType<typeof useGetTextToImageRequests> & {
+  postedOutputIds: Set<string>;
+};
 
 const GeneratedRequestsContext = createContext<GeneratedRequests | null>(null);
 
@@ -33,9 +36,18 @@ export function GeneratedRequestsProvider({ children }: { children: ReactNode })
     )
   );
 
+  const postedOutputIds = usePostedOutputIds(data);
+
   return (
-    <GeneratedRequestsContext.Provider value={result}>{children}</GeneratedRequestsContext.Provider>
+    <GeneratedRequestsContext.Provider value={{ ...result, postedOutputIds }}>
+      {children}
+    </GeneratedRequestsContext.Provider>
   );
+}
+
+/** False outside the queue/feed (a picker, a lightbox opened elsewhere): no badge there. */
+export function useIsOutputPosted(blobId: string) {
+  return useContext(GeneratedRequestsContext)?.postedOutputIds.has(blobId) ?? false;
 }
 
 export function useGeneratedRequestsContext() {

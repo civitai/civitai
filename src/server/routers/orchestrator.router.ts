@@ -7,6 +7,8 @@ import { generatorAcceptsBoostRequired } from '~/server/services/generation/cove
 import { assertSourceMetadataWithinCap } from '~/server/services/orchestrator/source-metadata-cap';
 import { assertGenerationInputsUsable } from '~/server/services/generation-input-urls';
 import * as z from 'zod';
+import { getPostedOutputBlobIds } from '~/server/services/generated-image-source.service';
+import { POSTED_OUTPUTS_MAX_IDS } from '~/shared/constants/generation.constants';
 import {
   boostWorkflow,
   buildGenerationContext,
@@ -470,6 +472,12 @@ export const orchestratorRouter = router({
         // Self-serve feed: token belongs to ctx.user, so the per-user cache is safe.
         cache: true,
       })
+    ),
+  getPostedOutputs: protectedProcedure
+    .meta({ requiredScope: TokenScope.AIServicesRead })
+    .input(z.object({ blobIds: z.array(z.string().max(64)).max(POSTED_OUTPUTS_MAX_IDS) }))
+    .query(({ ctx, input }) =>
+      getPostedOutputBlobIds({ userId: ctx.user.id, blobIds: input.blobIds })
     ),
   // #region [Generation Graph V2 endpoints]
   acceptGenerationLicense: protectedProcedure
