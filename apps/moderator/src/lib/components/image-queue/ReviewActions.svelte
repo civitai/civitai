@@ -41,7 +41,7 @@
      *  the card's selection key on the reported queue, where cards key by report rather than image. */
     reportId?: number;
     /** The minor queue's extra button. Plain Accept keeps the flag for SFW and auto-clears it for R+,
-     *  which is decided server-side. */
+     *  which is decided server-side, except on an owner's own flag (`ownerSelfFlagged`). */
     minorQueue?: boolean;
     /** Which queue this is. Not inferred from `reportId`: they agree only by accident today, and a
      *  second report-carrying call site would then label the same gesture two different ways. */

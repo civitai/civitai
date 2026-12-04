@@ -354,7 +354,8 @@
 
 <!-- Accept / Remove for the review queues, Unaction / Remove for the reported one. A `reportId`
      couples the report status (accept → Unactioned, block → Actioned). `minor` adds the "Accept +
-     clear minor" button; plain Accept keeps the flag for SFW and auto-clears it for R+ (server-side). -->
+     clear minor" button; plain Accept keeps the flag for SFW and auto-clears it for R+ (server-side),
+     except on an R+ image its owner flagged, where only "Accept + clear minor" is offered. -->
 <!-- When the image is a Model3D's @unique thumbnail: link the parent + one-click unpublish it. -->
 {#snippet model3dAffordance(item: { model3d: { id: number; name: string; status: string } | null })}
   {#if item.model3d}
