@@ -41,6 +41,7 @@ import {
   apiModelFaceSite,
   neutralVersionText,
   resolveModelFace,
+  type ServedModelNames,
   servedVersionName,
   showsSfwFace,
 } from '~/shared/utils/model-sfw-face';
@@ -265,6 +266,20 @@ export async function showcaseVariesByRegion(
   return images.some((image) => withinSfw(image) !== withinAll(image));
 }
 
+/** The served names `prepareModelVersionResponse` reads, for both of the request's faces. */
+export async function getServedModelNamesForResponse(
+  modelIds: number[],
+  showSfwFace: boolean,
+  fileShowSfwFace: boolean
+) {
+  const served = await getServedModelNames(modelIds, apiModelFaceSite(showSfwFace), showSfwFace);
+  const fileServed =
+    fileShowSfwFace === showSfwFace
+      ? served
+      : await getServedModelNames(modelIds, apiModelFaceSite(fileShowSfwFace), fileShowSfwFace);
+  return { served, fileServed };
+}
+
 export async function prepareModelVersionResponse(
   modelVersion: ModelVersionApiReturn & { vaeId?: number | null },
   baseUrl: URL,
@@ -279,7 +294,9 @@ export async function prepareModelVersionResponse(
   browsingLevel = sfwBrowsingLevelsFlag,
   curate: typeof withCuratedShowcases = withCuratedShowcases,
   // `downloadNameShowsSfwFace` of the request: files carry the name the download route serves.
-  fileShowSfwFace = showSfwFace
+  fileShowSfwFace = showSfwFace,
+  // `getServedModelNames` for both faces, read once by a caller shaping many versions.
+  servedNames?: { served: ServedModelNames; fileServed: ServedModelNames }
 ) {
   // `availability` and the owner only decide visibility; they are not part of the response.
   const { files, model: modelRow, metrics, vaeId, availability, ...storedVersion } = modelVersion;
@@ -291,12 +308,9 @@ export async function prepareModelVersionResponse(
     ...storedModel
   } = modelRow;
   const modelId = storedVersion.modelId;
-  const served = await getServedModelNames([modelId], apiModelFaceSite(showSfwFace), showSfwFace);
+  const { served, fileServed } =
+    servedNames ?? (await getServedModelNamesForResponse([modelId], showSfwFace, fileShowSfwFace));
   const servedName = served.models.get(modelId);
-  const fileServed =
-    fileShowSfwFace === showSfwFace
-      ? served
-      : await getServedModelNames([modelId], apiModelFaceSite(fileShowSfwFace), fileShowSfwFace);
   const model = {
     ...resolveModelFace(storedModel, false),
     ...(servedName != null && { name: servedName }),

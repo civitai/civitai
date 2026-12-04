@@ -4,6 +4,7 @@ import type {
 } from '@civitai/orchestration-client';
 import { submitWorkflow } from '@civitai/orchestration-client';
 import { NsfwLevel } from '~/server/common/enums';
+import { publicModelVersionWhere } from '~/server/common/model-version-visibility';
 import { dbRead } from '~/server/db/client';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
@@ -85,15 +86,10 @@ export async function getServedModelNames(
   }
   if (!served.neutral.size) return served;
 
-  // Numbered among the versions the model page lists to a viewer who is not the owner: published
-  // and not scheduled, so both name a version alike.
+  // Numbered among the versions the model page lists to a viewer who is not the owner, by the
+  // rule the model page applies, so both name a version alike.
   const listed = await dbRead.modelVersion.findMany({
-    where: {
-      modelId: { in: [...served.neutral] },
-      status: 'Published',
-      model: { status: 'Published' },
-      OR: [{ publishedAt: null }, { publishedAt: { lte: new Date() } }],
-    },
+    where: { modelId: { in: [...served.neutral] }, ...publicModelVersionWhere() },
     orderBy: { index: 'asc' },
     select: { id: true, modelId: true },
   });

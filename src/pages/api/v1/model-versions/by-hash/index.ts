@@ -5,6 +5,7 @@ import { isRedCapableHost } from '~/server/utils/server-domain';
 import * as z from 'zod';
 import { isProd } from '~/env/other';
 import {
+  getServedModelNamesForResponse,
   getVersionShowcaseImages,
   prepareModelVersionResponse,
   showcaseVariesByRegion,
@@ -83,6 +84,12 @@ export default PublicEndpoint(
       isProd && req.headers.host ? `https://${req.headers.host}` : 'http://localhost:3000'
     );
     const showSfwFace = showsSfwFace(browsingLevel);
+    const fileShowSfwFace = downloadNameShowsSfwFace(req);
+    const servedNames = await getServedModelNamesForResponse(
+      files.map((file) => file.modelVersion.modelId),
+      showSfwFace,
+      fileShowSfwFace
+    );
     const imagesOf = (versionId: number) => images.filter((x) => x.modelVersionId === versionId);
     const modelVersions = await Promise.all(
       files.map((file) =>
@@ -95,7 +102,8 @@ export default PublicEndpoint(
           isRedCapableHost(req.headers.host),
           browsingLevel,
           undefined,
-          downloadNameShowsSfwFace(req)
+          fileShowSfwFace,
+          servedNames
         )
       )
     );
