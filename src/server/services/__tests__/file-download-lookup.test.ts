@@ -293,6 +293,8 @@ describe('getFileForModelVersion — orphan model relation + unresolvable URL', 
         noAuth: true,
         user: { id: 1 } as never,
         showSfwFace,
+        attribution: { caller: 'other', actor: 'internal' } as const,
+        redCapable: false,
       });
       expect(result.status).toBe('success');
 

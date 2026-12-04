@@ -664,7 +664,7 @@ describe('servedModelFileName', () => {
 
   it("serves a .com-face model's file without the creator's override", () => {
     const overridden = { ...naming, file: { ...naming.file, overrideName: 'Creator Pick' } };
-    // Without an override, the uploaded name is what the file is served as.
+    // Keeps the uploaded name today; changes with a follow-up that names the file under the face.
     expect(servedModelFileName(overridden, served({ name: 'Safe title' }))).toBe(
       'red_title_v1.safetensors'
     );
