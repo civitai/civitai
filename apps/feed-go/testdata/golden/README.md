@@ -420,3 +420,20 @@ transcriptions, checked in CI against the real service by
 ```bash
 TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-resource-select.mjs
 ```
+
+## user-creator
+
+`user-creator/cases.json` holds `user.getCreator` (DESIGN.md §26), written by `gen-user-creator.mjs`
+from the REAL handler (`getUserCreatorHandler`, its input schema, `getUserCreator`, `fetchUserCreator`
+and its Kysely read, the showcase hat outside its window). Each case runs twice: on an empty cache (the
+fill: the creator read's statements with their parameters and the rows the case answers them with, and
+the entry the cache builder writes, msgpackr-packed as `{ ...record, cachedAt }`), then on that entry
+(the hit: Node's answer as superjson and devalue). Only the process boundaries are replaced: the creator
+read's connection and the cache cluster (the builder's fetch for this cache is transcribed; see the
+script's header). `src/server/__tests__/feed-go-user-creator.test.ts` runs both again through the real
+cache builder over the shared redis mock. `internal/server/usercreator_golden_test.go` holds feed-go to
+the hit's bytes from the same entry, and to the named hand-back for the moderator and username cases.
+
+```bash
+TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-user-creator.mjs   # from the repo root
+```

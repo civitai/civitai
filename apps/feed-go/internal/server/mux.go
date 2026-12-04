@@ -16,7 +16,8 @@ import (
 // behind ServeResourceSelect (FEED_GO_RESOURCE_SELECT_SERVE; ServeResourceSelectHTTP), and
 // `placement.getRemixGalleryCardSummaries`, the same behind ServeRemixCards
 // (FEED_GO_REMIX_GALLERY_SERVE_CARDS; ServeRemixCardsHTTP), and `commentv3.getSection`, the same behind
-// ServeCommentSection (FEED_GO_SERVE_COMMENT_SECTION; ServeCommentSectionHTTP). With V1Fallback set (FEED_GO_V1_FALLBACK_URL), also
+// ServeCommentSection (FEED_GO_SERVE_COMMENT_SECTION; ServeCommentSectionHTTP), and `user.getCreator`,
+// the same behind ServeUserCreator (FEED_GO_SERVE_USER_CREATOR; ServeUserCreatorHTTP). With V1Fallback set (FEED_GO_V1_FALLBACK_URL), also
 // `GET /api/v1/models` and everything under `/api/v1/models/`, computed only with ServeV1Models
 // (FEED_GO_SERVE_V1_MODELS), else proxied to V1Fallback; without it those paths are not routed here.
 // With V1ImagesFallback set (FEED_GO_V1_IMAGES_FALLBACK_URL; V1Fallback alone does not mount it),
@@ -72,6 +73,7 @@ func publicRoutes(s *Server) []publicRoute {
 		{"/api/trpc/" + ProcedureRemixVisibility, s.countTRPCEntry(EndpointRemixVisibility, http.HandlerFunc(s.ServeRemixVisibilityHTTP))},
 		{"/api/trpc/" + ProcedureResourceSelect, s.countTRPCEntry(EndpointResourceSelect, http.HandlerFunc(s.ServeResourceSelectHTTP))},
 		{"/api/trpc/" + ProcedureCommentSection, s.countTRPCEntry(EndpointCommentSection, http.HandlerFunc(s.ServeCommentSectionHTTP))},
+		{"/api/trpc/" + ProcedureUserCreator, s.countTRPCEntry(EndpointUserCreator, http.HandlerFunc(s.ServeUserCreatorHTTP))},
 	}
 	// In eval mode every route is mounted, its upstream or not: the stub never dials one (handBack), and
 	// an unmounted route would answer the mux's 404, which a harness could read as Node's own 404.
