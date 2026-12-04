@@ -18,6 +18,8 @@ const {
   submitEntryHandler,
   toggleCrucibleFollowHandler,
 } = await import('~/server/controllers/crucible.controller');
+const { assertCrucibleCommentsVisible } = await import('~/server/services/commentv3/surfaces');
+const { getJudgingCrucibleIdsForImage } = await import('~/server/services/crucible.service');
 
 /**
  * A moderator gets past the crucible visibility gates (taken down, scan-held, blocked, off-site)
@@ -226,5 +228,60 @@ describe('crucible.getUserActiveCrucibles on green, for a moderator', () => {
 
   it('leaves it out on an app token', async () => {
     expect(await ids(APP_TOKEN)).toEqual([]);
+  });
+});
+
+describe('the crucible comment thread on a taken-down crucible, for a moderator', () => {
+  const read = (credential: Credential) => gate(assertCrucibleCommentsVisible(1, ctx(credential)));
+
+  it('is readable on a session', async () => {
+    expect(await read(SESSION)).toBe('read');
+  });
+
+  it('is not found on an app token', async () => {
+    expect(await read(APP_TOKEN)).toBe('not found');
+  });
+});
+
+describe('a crucible whose host blocked the moderator', () => {
+  const read = (credential: Credential) => {
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue(offGreen as never);
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([
+      { id: offGreen.userId, username: 'host' },
+    ] as never);
+    return gate(getJudgesCountHandler({ input: { crucibleId: 1 } as never, ctx: ctx(credential) }));
+  };
+
+  it('is past the block on a session', async () => {
+    expect(await read(SESSION)).not.toBe('not found');
+  });
+
+  it('is not found on an app token', async () => {
+    expect(await read(APP_TOKEN)).toBe('not found');
+  });
+});
+
+describe('getJudgingCrucibleIdsForImage for a moderator account', () => {
+  const judging = (crucible: object, asModerator: boolean) => {
+    dbMock.dbRead.$queryRaw.mockResolvedValue([{ crucibleId: 1 }] as never);
+    // No creator score: only the moderator role lets them judge.
+    dbMock.dbRead.user.findUnique.mockResolvedValue({ meta: {} } as never);
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible as never);
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([] as never);
+    return getJudgingCrucibleIdsForImage({
+      imageId: 9,
+      viewerId: MOD.id,
+      isModerator: true,
+      asModerator,
+    });
+  };
+
+  it('still judges a crucible anyone may see, without the moderator view', async () => {
+    expect(await judging(offGreen, false)).toEqual([1]);
+  });
+
+  it('sees a taken-down crucible only with the moderator view', async () => {
+    expect(await judging(takenDown, true)).toEqual([1]);
+    expect(await judging(takenDown, false)).toEqual([]);
   });
 });

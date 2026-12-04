@@ -15,6 +15,7 @@ import {
   queryVerdictLevel,
   refusedTextCandidates,
   resolveSemanticBrowsingLevel,
+  searchViewer,
 } from '~/server/services/semantic-query-guard';
 import {
   MAX_HITS_PER_USER,
@@ -72,8 +73,7 @@ export async function searchSemanticModels3D({
   track?: QueryTracker;
   candidateSource?: CandidateSource;
 }) {
-  // The moderator view follows the credential (`actsAsModerator`), never the account's role alone.
-  const user = sessionUser && { ...sessionUser, isModerator: asModerator };
+  const user = searchViewer(sessionUser, asModerator);
   const none = {
     items: [] as HydratedModel3D[],
     nextCursor: undefined,

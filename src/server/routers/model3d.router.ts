@@ -77,7 +77,9 @@ const reviewsRouter = router({
   getInfinite: publicProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(getModel3DReviewsSchema)
-    .query(({ input, ctx }) => getModel3DReviews({ input, user: ctx.user })),
+    .query(({ input, ctx }) =>
+      getModel3DReviews({ input, user: ctx.user, asModerator: actsAsModerator(ctx) })
+    ),
   getSummary: publicProcedure
     .input(getModel3DReviewSummarySchema)
     .query(({ input }) => getModel3DReviewSummary({ input })),

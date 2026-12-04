@@ -48,6 +48,7 @@ import { assertPostVisibleToViewer } from '~/server/services/post-viewer-visibil
 import { credentialViews, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { assertCommentActionable } from '~/server/controllers/commentv3.controller';
 import { getJudgingCrucibleIdsForImage } from '~/server/services/crucible.service';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 /**
  * The exact payload `Tracker.reaction` accepts.
  *
@@ -265,6 +266,7 @@ export const toggleReactionHandler = async ({
           imageId: input.entityId,
           viewerId: ctx.user.id,
           isModerator: ctx.user.isModerator,
+          asModerator: actsAsModerator(ctx),
           isGreen: !!ctx.features?.isGreen,
         });
         if (!judgingCrucibleIds.length) throw error;

@@ -67,6 +67,14 @@ export type QueryRefusal =
  * The viewer's own level; while `clamp` (the containment switch) is on, non-moderators get the safe
  * levels. Only an explicit `false` lifts it: pass `await isNonModClampOn(user)`.
  */
+/**
+ * The search viewer with its moderator view taken from the credential (`actsAsModerator`), never
+ * the account's role alone: every clamp, verdict and refusal mark downstream reads this.
+ */
+export function searchViewer(user: SessionUser | undefined, asModerator: boolean) {
+  return user && { ...user, isModerator: asModerator };
+}
+
 export function resolveSemanticBrowsingLevel(
   requested: number | undefined,
   user: SessionUser | undefined,

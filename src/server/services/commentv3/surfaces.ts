@@ -91,11 +91,12 @@ export async function assertStorylineThreadVisible(storylineId: number, ctx: Com
 
 export async function assertCrucibleCommentsVisible(crucibleId: number, ctx: CommentReadContext) {
   const { user } = ctx;
+  const isModerator = actsAsModerator(ctx);
   await assertCrucibleVisible(crucibleId, {
     viewerId: user?.id,
-    isModerator: !!user?.isModerator,
+    isModerator,
     isGreen: !!ctx.features?.isGreen,
-    blockedCreatorIds: user && !user.isModerator ? await getBlockedCreatorIds(user.id) : [],
+    blockedCreatorIds: user && !isModerator ? await getBlockedCreatorIds(user.id) : [],
   });
 }
 

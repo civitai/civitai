@@ -84,6 +84,10 @@ const getBlockedCreatorIds = async (user: Context['user']) => {
   return boundExcludedUserIds([], blockedBy, blocked);
 };
 
+/** Block lists are skipped only for a credential that acts as moderator. */
+const blockedCreatorIdsFor = (ctx: Context) =>
+  getAllBlockedCreatorIds(ctx.user && { id: ctx.user.id, isModerator: actsAsModerator(ctx) });
+
 export const getInfiniteCruciblesHandler = async ({
   input,
   ctx,
@@ -138,7 +142,7 @@ const crucibleForViewer = async ({
     userId: ctx.user?.id,
     isModerator: actsAsModerator(ctx),
     asOwner: isSessionOrFullUserKey(ctx),
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });
   const viewer = { viewerId: ctx.user?.id, isModerator: actsAsModerator(ctx) };
   if (crucible && isCrucibleTakenDownForViewer(crucible, viewer)) {
@@ -202,7 +206,7 @@ export const getCrucibleEntriesHandler = async ({
     isGreen: !!ctx.features?.isGreen,
     isModerator: actsAsModerator(ctx),
     seesEntrants: actsAsModerator(ctx),
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });
 };
 
@@ -220,7 +224,7 @@ export const getRequiredModelsHandler = async ({
       viewerId: ctx.user?.id,
       isModerator: actsAsModerator(ctx),
       isGreen: !!ctx.features?.isGreen,
-      blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+      blockedCreatorIds: await blockedCreatorIdsFor(ctx),
     },
   });
 
@@ -237,7 +241,7 @@ export const getMinVotesToPlaceHandler = async ({
       viewerId: ctx.user.id,
       isModerator: actsAsModerator(ctx),
       isGreen: !!ctx.features?.isGreen,
-      blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+      blockedCreatorIds: await blockedCreatorIdsFor(ctx),
     },
   });
 
@@ -253,7 +257,7 @@ export const createEntryPostHandler = async ({
     userId: ctx.user.id,
     isGreen: !!ctx.features?.isGreen,
     isModerator: actsAsModerator(ctx),
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });
 };
 
@@ -268,7 +272,7 @@ export const checkEntryEligibilityHandler = async ({
     ...input,
     userId: ctx.user.id,
     isModerator: actsAsModerator(ctx),
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });
 };
 
@@ -284,7 +288,7 @@ export const submitEntryHandler = async ({
     userId: ctx.user.id,
     isGreen: !!ctx.features?.isGreen,
     isModerator: actsAsModerator(ctx),
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });
 };
 
@@ -301,7 +305,7 @@ export const getJudgingPairHandler = async ({
     userId: ctx.user.id,
     isGreen: !!ctx.features?.isGreen,
     isModerator: actsAsModerator(ctx),
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });
 
   return blindJudgingPair(pair);
@@ -319,7 +323,7 @@ export const getJudgingProgressHandler = async ({
     userId: ctx.user.id,
     isGreen: !!ctx.features?.isGreen,
     isModerator: actsAsModerator(ctx),
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });
 
 export const getJudgingStatusesHandler = async ({
@@ -334,7 +338,7 @@ export const getJudgingStatusesHandler = async ({
     userId: ctx.user.id,
     isGreen: !!ctx.features?.isGreen,
     isModerator: actsAsModerator(ctx),
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });
 
 export const submitVoteHandler = async ({
@@ -348,7 +352,7 @@ export const submitVoteHandler = async ({
   return submitVote({
     ...input,
     userId: ctx.user.id,
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });
 };
 
@@ -453,7 +457,7 @@ export const getCrucibleStartingImagesHandler = async ({
     userId: ctx.user?.id,
     isModerator: actsAsModerator(ctx),
     isGreen: !!ctx.features?.isGreen,
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });
 
 export const setCrucibleStartingImagesHandler = ({
@@ -479,7 +483,7 @@ export const getUserCrucibleStatsHandler = async ({ ctx }: { ctx: ProtectedConte
 export const getUserActiveCruciblesHandler = async ({ ctx }: { ctx: ProtectedContext }) => {
   return getUserActiveCrucibles({
     userId: ctx.user.id,
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
     site: { isGreen: !!ctx.features?.isGreen, isModerator: actsAsModerator(ctx) },
     asOwner: isSessionOrFullUserKey(ctx),
     asModerator: actsAsModerator(ctx),
@@ -513,7 +517,7 @@ export const getJudgesCountHandler = async ({
     crucibleId: input.crucibleId,
     viewer: {
       isModerator: actsAsModerator(ctx),
-      blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+      blockedCreatorIds: await blockedCreatorIdsFor(ctx),
     },
   });
 
@@ -557,5 +561,5 @@ export const toggleCrucibleFollowHandler = async ({
     ...input,
     userId: ctx.user.id,
     isModerator: actsAsModerator(ctx),
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });

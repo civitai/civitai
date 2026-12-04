@@ -9,6 +9,7 @@ const {
   getModel3DFiles,
   getModel3DsInfinite,
 } = await import('~/server/services/model3d.service');
+const { getModel3DReviews } = await import('~/server/services/model3d-review.service');
 
 /**
  * The model3d reads give a moderator another user's draft, its files and the unrated feed only
@@ -94,5 +95,22 @@ describe('the unrated feed, for a moderator', () => {
 
   it('keeps them out without it', async () => {
     expect(await whereFor(false)).toContain('"nsfwLevel":{"not":0}');
+  });
+});
+
+describe('the reviews a moderator excluded', () => {
+  const whereFor = async (asModerator: boolean) => {
+    dbMock.dbRead.model3DReview.findMany.mockResolvedValue([] as never);
+    dbMock.dbRead.model3DReview.count.mockResolvedValue(0 as never);
+    await getModel3DReviews({ input: { model3dId: 3 } as never, user: MOD, asModerator });
+    return JSON.stringify(dbMock.dbRead.model3DReview.findMany.mock.calls.at(-1)![0]!.where);
+  };
+
+  it('are listed with the moderator view', async () => {
+    expect(await whereFor(true)).not.toContain('"exclude":false');
+  });
+
+  it('are left out without it', async () => {
+    expect(await whereFor(false)).toContain('"exclude":false');
   });
 });

@@ -8,6 +8,7 @@ import {
   withRefusal,
   type QueryRefusal,
   type QueryTracker,
+  searchViewer,
 } from '~/server/services/semantic-query-guard';
 import {
   auditedTextCandidates,
@@ -56,8 +57,7 @@ export async function searchSemanticCrucibles({
   track?: QueryTracker;
   candidateSource?: CandidateSource;
 }) {
-  // The moderator view follows the credential (`actsAsModerator`), never the account's role alone.
-  const user = sessionUser && { ...sessionUser, isModerator: asModerator };
+  const user = searchViewer(sessionUser, asModerator);
   const none = {
     items: [] as HydratedCrucible[],
     nextCursor: undefined,
