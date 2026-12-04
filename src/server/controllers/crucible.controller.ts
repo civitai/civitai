@@ -39,7 +39,7 @@ import { setCrucibleStartingImages } from '~/server/services/crucible-starting-i
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import { logToAxiom } from '~/server/logging/client';
 import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
-import { actsAsModerator } from '~/server/utils/image-media-visibility';
+import { actsAsModerator, credentialViewer } from '~/server/utils/image-media-visibility';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 import { boundExcludedUserIds } from '~/server/utils/excluded-user-ids';
 import {
@@ -78,17 +78,13 @@ import {
   getCrucibleStartingImagesForViewer,
 } from '~/server/services/crucible.service';
 
-/** The block-list viewer: block lists are skipped only for a credential that acts as moderator. */
-const blockListViewer = (ctx: Context) =>
-  ctx.user && { id: ctx.user.id, isModerator: actsAsModerator(ctx) };
-
 /** Bounded for a `notIn`; on overflow the viewer's own block list is dropped first. */
 const getBlockedCreatorIds = async (ctx: Context) => {
-  const { blockedBy, blocked } = await getBlockLists(blockListViewer(ctx));
+  const { blockedBy, blocked } = await getBlockLists(credentialViewer(ctx));
   return boundExcludedUserIds([], blockedBy, blocked);
 };
 
-const blockedCreatorIdsFor = (ctx: Context) => getAllBlockedCreatorIds(blockListViewer(ctx));
+const blockedCreatorIdsFor = (ctx: Context) => getAllBlockedCreatorIds(credentialViewer(ctx));
 
 export const getInfiniteCruciblesHandler = async ({
   input,

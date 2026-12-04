@@ -286,7 +286,8 @@ const modCtx = (credential: Credential) =>
 describe.each([
   [
     'the image comment thread',
-    (credential: Credential) => commentSurfaces.image.assertVisible(IMAGE, modCtx(credential)),
+    async (credential: Credential) =>
+      commentSurfaces.image.assertVisible?.(IMAGE, modCtx(credential)),
   ],
   [
     'an image reaction',

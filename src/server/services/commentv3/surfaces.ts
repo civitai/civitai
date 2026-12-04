@@ -1,5 +1,5 @@
 import { NotificationCategory } from '~/server/common/enums';
-import { actsAsModerator } from '~/server/utils/image-media-visibility';
+import { actsAsModerator, credentialViewer } from '~/server/utils/image-media-visibility';
 import type { CommentType } from '~/server/clickhouse/tracker';
 import type { Context, ProtectedContext } from '~/server/createContext';
 import { dbRead } from '~/server/db/client';
@@ -86,7 +86,7 @@ export async function assertCrucibleCommentsVisible(crucibleId: number, ctx: Com
     viewerId: user?.id,
     isModerator,
     isGreen: !!ctx.features?.isGreen,
-    blockedCreatorIds: await getAllBlockedCreatorIds(user && { id: user.id, isModerator }),
+    blockedCreatorIds: await getAllBlockedCreatorIds(credentialViewer(ctx)),
   });
 }
 
@@ -215,10 +215,7 @@ async function assertComicChapterVisible(chapterId: number, ctx: CommentReadCont
     (ctx.features?.isGreen &&
       chapter.project.nsfwLevel !== 0 &&
       Flags.intersects(chapter.project.nsfwLevel, nsfwBrowsingLevelsFlag)) ||
-    (await isComicProjectHidden(
-      chapter.project,
-      ctx.user && { id: ctx.user.id, isModerator: actsAsModerator(ctx) }
-    ))
+    (await isComicProjectHidden(chapter.project, credentialViewer(ctx)))
   )
     throw throwNotFoundError('Chapter not found');
   if (actsAsModerator(ctx) || chapter.project.userId === ctx.user?.id) return;
