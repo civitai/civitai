@@ -32,7 +32,6 @@ import {
   workResetNote,
 } from '~/shared/constants/app-work.constants';
 import { allFilesDigest, sourceFingerprint } from '~/shared/utils/app-source-fingerprint';
-import { forkSeedExclusionReason } from '~/shared/utils/fork-seed-exclusions';
 import { readExportedAppFiles } from '~/components/Apps/AppAssistant/assistantSubmit';
 import type { RouterOutput } from '~/types/router';
 import { trpc } from '~/utils/trpc';
@@ -131,19 +130,9 @@ export interface AppWorkOptions {
 /** The drift check of an arrival at an existing copy: whether it still holds the target. */
 export type WorkDrift = { app: string; status: 'checking' | 'same' | 'differs' | 'unknown' };
 
-/** Machine-written and regenerable: a running dev server rewrites them, and no backup needs them. */
-const REGENERATED = new Set(['build-output', 'dependencies', 'git']);
-
-/**
- * The files in an app's export the reset's backup must hold as they are: every one but the
- * regenerated ones (unlike the source fingerprint, `scratch/`, `*.zip` and the platform's build
- * files count).
- */
+/** Every file in an export, as the download holds it (none left out, unlike the fingerprint). */
 async function exportDigest(exported: Blob, app: string): Promise<string> {
-  const files = await readExportedAppFiles(exported, app);
-  return allFilesDigest(
-    files.filter((file) => !REGENERATED.has(forkSeedExclusionReason(file.path) ?? ''))
-  );
+  return allFilesDigest(await readExportedAppFiles(exported, app, { everyPath: true }));
 }
 
 /** A server refusal (tRPC error with a code) is in the user's words already; anything else is not. */
@@ -234,7 +223,7 @@ export function useAppWork({
     void router.replace({ pathname: router.pathname, query }, undefined, { shallow: true });
   }, [router]);
 
-  /** The whole decision, from fresh reads, on an arrival and again on every Try again. */
+  /** Decides from fresh reads, never cached ones. */
   const run = useCallback(async (slug: string, t: WorkTarget, deleteName: string | null) => {
     const d = deps.current;
     const fail = (p: WorkProblem, del: string | null = null) =>

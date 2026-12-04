@@ -1151,19 +1151,6 @@ describe('"Work on this app" drift and reset (?work= at an existing copy)', () =
     }
   );
 
-  test('build output a dev server rewrites meanwhile does not stop the reset', async () => {
-    exportFiles = { ...VERSION_FILES, 'src/extra.ts': 'export {};\n', 'dist/app.js': 'v1\n' };
-    await mountWork();
-    await expect.element(drift()).toBeInTheDocument();
-    m.events = [];
-    await userEvent.click(page.getByRole('button', { name: 'Load v0.1.2 instead' }));
-    await expect.element(confirmButton()).toBeInTheDocument();
-    exportFiles = { ...exportFiles, 'dist/app.js': 'v2\n' };
-    await userEvent.click(confirmButton());
-    await expect.poll(() => m.removed).toEqual(['sbx-work00000011']);
-    expect(page.getByTestId('app-work-reset-error').elements()).toHaveLength(0);
-  });
-
   test('a download that fails stops the reset before anything is deleted', async () => {
     exportFiles = { ...VERSION_FILES, 'src/extra.ts': 'export {};\n' };
     await mountWork();
