@@ -457,6 +457,31 @@ describe('backfill --no-embed', () => {
     ).toThrow(/--stamp-catalog cannot be combined with --no-embed/);
   });
 
+  test.each([['--no-embd'], ['--to=10'], ['10']])('refuses an unknown argument (%s)', (arg) => {
+    expect(() => parseBackfillArgs(['--to', '10', '--confirm', arg])).toThrow(
+      `Unknown argument: ${arg}`
+    );
+  });
+
+  test('takes a value that looks like a flag only after its own flag', () => {
+    expect(parseBackfillArgs(['--domain', 'confirm', '--to', '10', '--dry-run'])).toMatchObject({
+      domain: 'confirm',
+      to: 10,
+      dryRun: true,
+      confirm: false,
+    });
+  });
+
+  test('accepts the separator pnpm run passes through', () => {
+    expect(parseBackfillArgs(['--', '--to', '10', '--confirm'])).toMatchObject({ to: 10 });
+  });
+
+  test('refuses a flag where a value belongs', () => {
+    expect(() => parseBackfillArgs(['--domain', '--no-embed', '--to', '10'])).toThrow(
+      '--domain needs a value'
+    );
+  });
+
   test('without the flag, a write run still needs embedding on', async () => {
     const { config } = await import('@/config');
     const global = config.vectorSync.embedEnabled;
