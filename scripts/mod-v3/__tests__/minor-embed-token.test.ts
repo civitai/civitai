@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clientCredentials } from '../minor-embed';
+import { clientCredentials, redact } from '../minor-embed';
 
 // Desk, 2026-12-04: the run uses a service client whose tokens live 15 minutes, so it must re-mint itself.
 const opts = {
@@ -15,7 +15,8 @@ function fakeAuth(responses: { status: number; body: unknown }[]) {
   const fetchImpl = (async (_url: unknown, init: RequestInit) => {
     calls.push(init);
     const r = responses[Math.min(calls.length - 1, responses.length - 1)];
-    return new Response(JSON.stringify(r.body), { status: r.status });
+    const text = typeof r.body === 'string' ? r.body : JSON.stringify(r.body);
+    return new Response(text, { status: r.status });
   }) as typeof fetch;
   return { calls, fetchImpl };
 }
@@ -48,10 +49,32 @@ describe('clientCredentials', () => {
     expect((err as Error).message).toBe('token mint failed: HTTP 401');
   });
 
+  // 1e999 is how JSON carries Infinity: a token that would never be re-minted.
+  it.each([
+    ['infinite', '{"access_token":"a","expires_in":1e999}'],
+    ['negative', { access_token: 'a', expires_in: -5 }],
+    ['zero', { access_token: 'a', expires_in: 0 }],
+    ['missing', { access_token: 'a' }],
+    ['a string', { access_token: 'a', expires_in: '900' }],
+  ])('refuses an expires_in that is %s', async (_, body) => {
+    const { fetchImpl } = fakeAuth([{ status: 200, body }]);
+    await expect(clientCredentials(opts, fetchImpl)()).rejects.toThrow(
+      'no finite positive expires_in'
+    );
+  });
+
   it('refuses a token that would expire inside the margin', async () => {
     const { fetchImpl } = fakeAuth([{ status: 200, body: { access_token: 'a', expires_in: 60 } }]);
     await expect(clientCredentials(opts, fetchImpl)()).rejects.toThrow(
       'token lives 60s, under the 120s re-mint margin'
     );
+  });
+});
+
+describe('redact', () => {
+  it('hides a bearer or JWT an error body echoes back', () => {
+    const jwt = 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl';
+    const out = redact(`{"error":"unauthorized","auth":"Bearer opaque-tok","echo":"${jwt}"}`);
+    expect(out).toBe('{"error":"unauthorized","auth":"Bearer <token>","echo":"<jwt>"}');
   });
 });

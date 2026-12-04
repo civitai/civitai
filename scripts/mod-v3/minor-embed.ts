@@ -44,6 +44,8 @@ const num = (name: string, fallback?: number) => {
 export const redact = (value: unknown) =>
   (typeof value === 'string' ? value : JSON.stringify(value) ?? String(value))
     .replace(/https?:(?:\\?\/){2}[^\s"']+/g, '<url>')
+    .replace(/\bBearer\s+[^\s"',]+/gi, 'Bearer <token>')
+    .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]*/g, '<jwt>')
     .slice(0, 2000);
 
 export function imageUrl(base: string, key: string) {
@@ -147,8 +149,14 @@ export function clientCredentials(
     // The body is not echoed: an error response could carry the request back.
     if (!res.ok) throw new Error(`token mint failed: HTTP ${res.status}`);
     const { access_token, expires_in } = (await res.json()) as TokenResponse;
-    if (typeof access_token !== 'string' || !access_token || typeof expires_in !== 'number')
-      throw new Error('token mint returned no access_token/expires_in');
+    if (
+      typeof access_token !== 'string' ||
+      !access_token ||
+      typeof expires_in !== 'number' ||
+      !Number.isFinite(expires_in) ||
+      expires_in <= 0
+    )
+      throw new Error('token mint returned no access_token or no finite positive expires_in');
     // A token that expires inside the margin would be re-minted on every request.
     if (expires_in <= opts.marginS)
       throw new Error(`token lives ${expires_in}s, under the ${opts.marginS}s re-mint margin`);
