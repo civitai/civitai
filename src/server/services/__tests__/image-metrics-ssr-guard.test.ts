@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as FliptClient from '~/server/flipt/client';
-import type * as CachedFlagGate from '~/server/utils/cached-flag-gate';
 
 // `image-metrics-ssr-guard` on the image page's metric read, through getImageMetricsObject with
 // the REAL MetricService over a fake ClickHouse client: only process boundaries are mocked.
-// image-metrics-swr is ON throughout, as in production.
+// All three flags are ON throughout (image-metrics-swr is on in production), so a cached flag read
+// never decides a case. Flag-off cases live in image-metrics-anon-guard-off.test.ts and
+// image-metrics-anon-guard-needs-ssr-guard.test.ts.
 
 vi.hoisted(() => {
   // The event-engine logger is on at DEBUG under NODE_ENV=test and reads its level once, at import.
@@ -45,11 +46,6 @@ const { ch, isFliptSyncMock } = vi.hoisted(() => {
 
 vi.mock('~/server/clickhouse/client', () => ({ clickhouse: ch.client }));
 vi.mock('~/server/clickhouse/metrics-client', () => ({ clickhouseMetrics: undefined }));
-// The flag gates re-read Flipt on every call instead of once per 5s, so a case may turn a flag off.
-vi.mock('~/server/utils/cached-flag-gate', async (importOriginal) => ({
-  ...(await importOriginal<typeof CachedFlagGate>()),
-  createCachedFlagGate: (read: () => boolean | null) => () => read() === true,
-}));
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   isFliptSync: isFliptSyncMock,
@@ -63,6 +59,7 @@ import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 const FLAGS: Record<string, boolean> = {
   'image-metrics-ssr-guard': true,
   'image-metrics-swr': true,
+  'image-metrics-anon-guard': true,
 };
 // The schema defaults: 150ms for the server render, 3000ms otherwise, 4 server-render reads.
 const SSR_MAX_CONCURRENT = 4;
@@ -215,7 +212,6 @@ describe('image-metrics-anon-guard on the image page client read', () => {
     globalThis.__civitaiImageMetricsGuard = undefined;
     Object.assign(ch.state, { behaviour: 'answer', delayMs: 0, signals: [] });
     staleHashes.clear();
-    FLAGS['image-metrics-anon-guard'] = true;
     isFliptSyncMock.mockImplementation((key: string) => FLAGS[key] ?? null);
     redisMock.redis.hGetAll.mockImplementation(async (key: string) => staleHashes.get(key) ?? {});
     redisMock.redis.get.mockResolvedValue(null);
@@ -225,8 +221,6 @@ describe('image-metrics-anon-guard on the image page client read', () => {
   afterEach(() => {
     vi.useRealTimers();
     resetEnv();
-    delete FLAGS['image-metrics-anon-guard'];
-    FLAGS['image-metrics-ssr-guard'] = true;
   });
 
   it('a signed-out client read of a cold id answers unknown without querying ClickHouse', async () => {
@@ -252,20 +246,6 @@ describe('image-metrics-anon-guard on the image page client read', () => {
 
   it("the browser's fill-in still reads ClickHouse for a signed-out viewer", async () => {
     expect((await read(403, anonFillIn))[403]?.reactionLike).toBe(11);
-    expect(ch.query).toHaveBeenCalledTimes(1);
-  });
-
-  it('flag off: a signed-out client read reads ClickHouse as before', async () => {
-    FLAGS['image-metrics-anon-guard'] = false;
-
-    expect((await read(404, anonPageRead))[404]?.reactionLike).toBe(11);
-    expect(ch.query).toHaveBeenCalledTimes(1);
-  });
-
-  it('image-metrics-ssr-guard off: the anon guard does nothing, as the fill-in it relies on is off', async () => {
-    FLAGS['image-metrics-ssr-guard'] = false;
-
-    expect((await read(405, anonPageRead))[405]?.reactionLike).toBe(11);
     expect(ch.query).toHaveBeenCalledTimes(1);
   });
 });
