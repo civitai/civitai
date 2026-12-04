@@ -111,7 +111,6 @@ describe("the post editor's song covers", () => {
 
     const images = await read();
 
-    // 🔴 The owner learns that a cover is blocked, not why.
     expect(images.map((x) => [x.id, x.cover])).toEqual([
       [1, { id: 101, url: 'key-101', ingestion: 'Scanned', nsfwLevel: 1, blockedFor: null }],
       [2, { id: 102, url: 'key-102', ingestion: 'Blocked', nsfwLevel: 32, blockedFor: null }],
