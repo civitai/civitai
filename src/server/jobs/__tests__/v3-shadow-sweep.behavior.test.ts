@@ -22,7 +22,9 @@ beforeAll(async () => {
   await bootLabelStore(db.pg);
   await db.pg.exec(`CREATE TABLE "Article" ("id" integer PRIMARY KEY, "userId" integer NOT NULL);
     ALTER TABLE "Model" ADD COLUMN "status" text NOT NULL DEFAULT 'Published';
-    ALTER TABLE "ModelVersion" ADD COLUMN "status" text NOT NULL DEFAULT 'Published'`);
+    ALTER TABLE "ModelVersion" ADD COLUMN "status" text NOT NULL DEFAULT 'Published';
+    ALTER TABLE "ModelVersion" ADD COLUMN "trainingStatus" text;
+    ALTER TABLE "Model" ADD COLUMN "tosViolation" boolean NOT NULL DEFAULT false`);
 });
 
 afterAll(async () => {

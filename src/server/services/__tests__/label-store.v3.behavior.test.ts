@@ -28,6 +28,8 @@ beforeAll(async () => {
     ALTER TABLE "Model" ADD COLUMN "userId" integer;
     ALTER TABLE "Model" ADD COLUMN "status" text NOT NULL DEFAULT 'Published';
     ALTER TABLE "ModelVersion" ADD COLUMN "status" text NOT NULL DEFAULT 'Published';
+    ALTER TABLE "ModelVersion" ADD COLUMN "trainingStatus" text;
+    ALTER TABLE "Model" ADD COLUMN "tosViolation" boolean NOT NULL DEFAULT false;
     CREATE TABLE "ModelFile" ("id" integer PRIMARY KEY, "modelVersionId" integer NOT NULL);
     CREATE TABLE "Article" ("id" integer PRIMARY KEY, "userId" integer NOT NULL);
     CREATE TABLE "Bounty" ("id" integer PRIMARY KEY, "userId" integer);
@@ -663,7 +665,21 @@ describe('v3_text_held', () => {
     expect(await subjectAllowed('training_entry', '9:blob-1')).toBe(false);
   });
 
-  it.each(['minor', 'poi'])(
+  it.each(['Paused', 'Denied'])(
+    'refuses the training entries of a version whose training data is %s, and no other',
+    async (status) => {
+      await model();
+      await run(`UPDATE "ModelVersion" SET "trainingStatus" = 'Processing' WHERE "id" = 18`);
+      // The control: a version that never trained, and one in another training state, hold nothing.
+      expect(await subjectAllowed('training_entry', '9:blob-1')).toBe(true);
+      expect(await subjectAllowed('training_entry', '19:blob-1')).toBe(true);
+      await run(`UPDATE "ModelVersion" SET "trainingStatus" = '${status}' WHERE "id" = 8`);
+      expect(await subjectAllowed('training_entry', '9:blob-1')).toBe(false);
+      expect(await subjectAllowed('training_entry', '19:blob-1')).toBe(true);
+    }
+  );
+
+  it.each(['minor', 'poi', 'tosViolation'])(
     'refuses the text and training entries of a model marked %s',
     async (flag) => {
       await model();

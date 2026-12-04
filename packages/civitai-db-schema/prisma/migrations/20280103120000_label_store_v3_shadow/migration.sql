@@ -369,7 +369,8 @@ AS $$
 $$;
 
 -- A text or training subject held by its own state: a live CSAM text hold on the entity, or, for a model's text or a
--- training entry, a live CSAM text hold on the model, a model marked minor or poi (as the image rule reads it), or a
+-- training entry, a live CSAM text hold on the model, a model marked minor, poi or tosViolation, a training run in
+-- review or denied (training entries), or a
 -- model or, for a training entry, its version (for a model's text, any of its versions) taken down as a minor
 -- (v3_unpublished_minor). A missing model, version
 -- or file is held. The hold test is liveCsamTextHoldText('h') from held-url.ts; label-store.v3.behavior.test.ts pins
@@ -398,7 +399,10 @@ BEGIN
   IF p_subject_type = 'model_text' THEN
     v_model := v_id;
   ELSIF p_subject_type = 'training_entry' THEN
+    -- A training run held for review (Paused) or denied by a moderator holds its entries, as
+    -- trainingDataContentRestrictedSql (src/server/services/training-data-restricted.service.ts) holds its dataset.
     SELECT v."modelId", label_store.v3_unpublished_minor(v."status"::text, v."meta")
+        OR COALESCE(v."trainingStatus"::text IN ('Paused', 'Denied'), false)
     INTO v_model, v_version_held
     FROM public."ModelFile" f JOIN public."ModelVersion" v ON v."id" = f."modelVersionId"
     WHERE f."id" = v_id;
@@ -419,7 +423,7 @@ BEGIN
       )
       OR NOT EXISTS (
         SELECT 1 FROM public."Model" m
-        WHERE m."id" = v_model AND m."minor" IS FALSE AND m."poi" IS FALSE
+        WHERE m."id" = v_model AND m."minor" IS FALSE AND m."poi" IS FALSE AND m."tosViolation" IS FALSE
           AND NOT label_store.v3_unpublished_minor(m."status"::text, m."meta")
       )
     ))
