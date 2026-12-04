@@ -45,8 +45,6 @@ export const pushDiscordMetadata = createJob('push-discord-metadata', '14 1 * * 
     return;
   }
 
-  // Step 4 + 5: Get Discord metadata for active users (uses partial index on Account), in chunks
-  // so each query stays under the bind-variable limit, then enrich and push to Discord.
   for (const userIds of chunk(activeUserIds, USER_ID_CHUNK_SIZE)) {
     const discordUsers = await getDiscordUsers(userIds);
     for (const user of discordUsers) {
@@ -62,6 +60,7 @@ export const pushDiscordMetadata = createJob('push-discord-metadata', '14 1 * * 
   setLastUpdate();
 });
 
+// Uses the partial index on Account.
 async function getDiscordUsers(userIds: number[]) {
   return (await dbRead.$queryRaw`
     SELECT

@@ -1,10 +1,8 @@
 import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// push-discord-metadata looks up every user active since its last run. A single `IN (...)` over
-// all of them exceeds Postgres' 32,767 bind-variable limit once the list is large enough, the
-// query throws, the last-run marker never advances, and the list only grows. The lookup must be
-// issued in chunks that each stay under the limit and together cover every active user once.
+// A single IN (...) over all active users exceeds the 32,767 bind-variable limit; the lookup
+// must be chunked.
 
 const { state, mockDbRead, mockDbWrite, mockPushMetadata } = vi.hoisted(() => {
   const state = {
