@@ -100,6 +100,7 @@ const {
   datasetRatingFor,
   rateImage,
   DATASET_RATING_SYS_FALLBACK_UNTIL,
+  logSubmitMatureCount,
   runRatingJob,
   warmDatasetRating,
 } = await import('./dataset-rating');
@@ -516,6 +517,66 @@ describe('the daily allowance', () => {
       expect(store.get('rating:radio-alpha:m1:a.png')).toEqual({ mature: false })
     );
     expect(scan).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Axiom drops a top-level key that isn't a field on this dataset, so these counters must ride in payload.
+const PAYLOAD_ONLY = [
+  'rated',
+  'fallbacks',
+  'rateLimited',
+  'deadlineHit',
+  'overDailyCap',
+  'unrated',
+];
+const loggedAs = (message: string) =>
+  axiomLog.mock.calls.map(([d]) => d as Record<string, unknown>).find((d) => d.message === message);
+
+describe('what reaches Axiom', () => {
+  it('the job logs its counters in payload, counts only', async () => {
+    axiomLog.mockClear();
+    await claimDaily('calls', 12, DATASET_RATING_DAILY_CALLS - 1);
+    scan.mockResolvedValue(false);
+    warmDatasetRating('t', 12, 1, ['a.png', 'b.png', 'c.png', 'notes.txt'], 'c');
+    await vi.waitFor(() => expect(loggedAs('dataset rating job')).toBeDefined());
+    const log = loggedAs('dataset rating job')!;
+    for (const key of PAYLOAD_ONLY) expect(log).not.toHaveProperty(key);
+    expect(log).toMatchObject({ images: 4, skipped: 1, calls: 1 });
+    expect(log.payload).toEqual({
+      alreadySent: 0,
+      rerun: false,
+      rated: 1,
+      fallbacks: 0,
+      rateLimited: 0,
+      deadlineHit: false,
+      overDailyCap: 2,
+    });
+  });
+
+  it('the submit logs its counts in payload, never the unrated ids', () => {
+    axiomLog.mockClear();
+    logSubmitMatureCount(7, {
+      images: 5,
+      mature: 2,
+      failed: 1,
+      rated: 2,
+      unratedKeys: ['secretblob1', 'secretblob2'],
+      verdicts: { x: true },
+      levels: { x: 'R' },
+      v2NotMatureUploadMature: 1,
+      v2MatureUploadNotMature: 0,
+    });
+    const log = loggedAs('submit mature count')!;
+    for (const key of PAYLOAD_ONLY) expect(log).not.toHaveProperty(key);
+    expect(log).toMatchObject({ userId: 7, images: 5, failed: 1 });
+    expect(log.payload).toEqual({
+      mature: 2,
+      rated: 2,
+      unrated: 2,
+      v2NotMatureUploadMature: 1,
+      v2MatureUploadNotMature: 0,
+    });
+    expect(JSON.stringify(log)).not.toMatch(/secretblob|verdicts|levels/);
   });
 });
 
