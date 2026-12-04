@@ -247,7 +247,8 @@ async function requestRuns(
   // read would resend for every report: request nothing this tick. A full window is read as is.
   if (!runs.complete && runs.urns.length < RUN_SCAN) return 0;
   const runBodies = await deps.reader.getRecords(RECIPE_RUNS_SCHEMAS.run, runs.urns);
-  if (!runBodies.complete) return 0;
+  // A pending run body may be the run of any report, so with one pending no report is known runless.
+  if (!runBodies.complete || runBodies.pending.size > 0) return 0;
   const hasRun = new Set([...runBodies.records.values()].map((r) => String(r.report)));
 
   const noRun = (await reports.list()).urns.filter((u) => !hasRun.has(u));

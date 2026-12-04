@@ -147,6 +147,25 @@ describe('runRecipeRunnerLoop: requesting runs', () => {
     ]);
   });
 
+  it('requests nothing while a run body is pending its key, since it may be the run of any report', async () => {
+    const store: Store = {
+      [`${P}spam`]: pipe(),
+      [`${R}r1`]: report(),
+      [`${RUN}x`]: run('spam', 'r1', 'settled'),
+    };
+    const base = fakeReader(store);
+    const reader: RecipeRunsReader = {
+      ...base,
+      getRecords: async (schema, urns) =>
+        schema.includes('recipe-run@')
+          ? { records: new Map(), complete: true, pending: new Set(urns) }
+          : base.getRecords(schema, urns),
+    };
+    const { d, calls } = deps(store, { reader });
+    await runRecipeRunnerLoop(d);
+    expect(calls.filter((c) => c.fn === 'run-request')).toEqual([]);
+  });
+
   it('reaches a matching report behind more than a tick of reports of another reason', async () => {
     const store: Store = { [`${P}spam`]: pipe(), [`${R}old`]: report() };
     for (let i = 0; i < 12; i++) store[`${R}other${i}`] = report('Harassment');

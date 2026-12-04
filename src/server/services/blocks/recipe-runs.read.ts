@@ -56,8 +56,9 @@ export interface RecordRead {
   records: Map<string, Record<string, unknown>>;
   complete: boolean;
   /**
-   * URNs the relay sent whose signing kid the key set cannot judge yet (a key rotated in, or a kid
-   * waiting its turn for the refetch): left out of `records` for now, never to be read as absent.
+   * URNs the relay sent whose signing kid the key set cannot judge yet (a key rotated in since the
+   * last fetch): left out of `records` for now. A caller that acts on a record being absent must
+   * check this set first (`requestRuns` does; `stillShadow` reads any absent record as unread).
    */
   pending: Set<string>;
 }
