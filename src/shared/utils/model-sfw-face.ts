@@ -135,18 +135,52 @@ export function resolveModelFace<T extends ModelSfwFaceSource>(
 }
 
 /**
- * Swaps the model name on rows that name a model by id (image resources, version lists,
- * notification details) for its .com title. `sfwNames` holds only models with a face on, and is
- * empty for a viewer who gets the .red face.
+ * What `servedModelFace` names models and versions for one viewer, where that differs from the
+ * stored names: `models` by model id, `versions` (the listed versions of a `neutral` model) by
+ * version id.
  */
-export function withSfwModelNames<T extends { modelId: number; modelName: string }>(
+export type ServedModelNames = {
+  models: ReadonlyMap<number, string>;
+  versions: ReadonlyMap<number, string>;
+  neutral: ReadonlySet<number>;
+};
+
+/** The name a row that names a version by id serves it with. */
+export function servedVersionName(
+  served: ServedModelNames,
+  modelId: number,
+  versionId: number | null | undefined,
+  storedName: string
+) {
+  if (!served.neutral.has(modelId)) return storedName;
+  return (versionId != null && served.versions.get(versionId)) || neutralVersionName([], 0);
+}
+
+/**
+ * Swaps the model name on rows that name a model by id (image resources, version lists,
+ * notification details) for the served one, and the version name too when the row names it.
+ */
+export function withServedModelNames<T extends { modelId: number; modelName: string }>(
   rows: T[],
-  sfwNames: ReadonlyMap<number, string>
+  served: ServedModelNames,
+  version?: { id: keyof T; name: keyof T }
 ): T[] {
-  if (!sfwNames.size) return rows;
+  if (!served.models.size) return rows;
   return rows.map((row) => {
-    const sfwName = sfwNames.get(row.modelId);
-    return sfwName ? { ...row, modelName: sfwName } : row;
+    const name = served.models.get(row.modelId);
+    if (!name) return row;
+    const renamed: T = { ...row, modelName: name };
+    const storedVersionName = version && row[version.name];
+    if (version && typeof storedVersionName === 'string')
+      Object.assign(renamed, {
+        [version.name]: servedVersionName(
+          served,
+          row.modelId,
+          row[version.id] as number | null | undefined,
+          storedVersionName
+        ),
+      });
+    return renamed;
   });
 }
 
@@ -261,6 +295,17 @@ export function neutralFileName(
   return `${!fileType || fileType === 'Model' ? typeName : `${typeName} ${fileType}`}${ext}`;
 }
 
+const numberedVersionName = (at: number, count: number) => `V${count - at}`;
+
+/**
+ * A version's neutral name, by its place among the versions the model page lists (display order,
+ * the last shown is `V1`). A version the page does not list is named as if it were the only one.
+ */
+export function neutralVersionName(listedVersionIds: readonly number[], versionId: number) {
+  const at = listedVersionIds.indexOf(versionId);
+  return at === -1 ? numberedVersionName(0, 1) : numberedVersionName(at, listedVersionIds.length);
+}
+
 /**
  * Numbers versions in display order (the last shown is `V1`), drops trigger words and training
  * prompt text, and names files and linked components by type. The version description is
@@ -289,7 +334,7 @@ export function neutralVersionText<
   return versions.map(
     (version, i): V => ({
       ...version,
-      name: `V${versions.length - i}`,
+      name: numberedVersionName(i, versions.length),
       trainedWords: [],
       trainingDetails: version.trainingDetails
         ? {

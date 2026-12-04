@@ -67,34 +67,43 @@ describe('control', () => {
   });
 });
 
-describe('getSfwModelNames', () => {
+describe('getServedModelNames', () => {
   const load = async () =>
-    (await import('~/server/services/model-sfw-face.service')).getSfwModelNames;
+    (await import('~/server/services/model-sfw-face.service')).getServedModelNames;
+  const faced = {
+    name: 'Red title',
+    type: 'LORA',
+    nsfw: false,
+    nsfwLevel: 1,
+    sfwCoverImageId: null,
+    meta: null,
+  };
 
   it('OFF: one Prisma read on the replica', async () => {
-    dbMock.dbRead.model.findMany.mockResolvedValue([{ id: MODEL, sfwName: 'off' }]);
-    const names = await (await load())([MODEL, MODEL_2, MODEL], true);
-    expect([...names]).toEqual([[MODEL, 'off']]);
+    dbMock.dbRead.model.findMany.mockResolvedValue([{ id: MODEL, ...faced, sfwName: 'off' }]);
+    const served = await (await load())([MODEL, MODEL_2, MODEL], 'com', true);
+    expect([...served.models]).toEqual([[MODEL, 'off']]);
     expect(flag.mock.calls).toEqual([[FLAG]]);
-    expect(dbMock.dbRead.model.findMany.mock.calls[0][0]).toEqual({
-      where: { id: { in: [MODEL, MODEL_2] }, sfwName: { not: null } },
-      select: { id: true, sfwName: true },
+    expect(dbMock.dbRead.model.findMany.mock.calls[0][0]).toMatchObject({
+      where: { id: { in: [MODEL, MODEL_2] } },
     });
     expectNoKyselyRead();
   });
 
   it('ON: one Kysely read on the replica, whose rows are the result', async () => {
     flag.mockResolvedValue(true);
-    q.listModelSfwNames.mockResolvedValue([{ id: MODEL_2, sfwName: 'on' }] as never);
-    const names = await (await load())([MODEL, MODEL_2], true);
-    expect([...names]).toEqual([[MODEL_2, 'on']]);
-    expect(q.listModelSfwNames.mock.calls).toEqual([[kyselyRead, [MODEL, MODEL_2]]]);
-    expect(q.listModelSfwNames.mock.calls[0][0]).toBe(kyselyRead);
+    q.listModelFaces.mockResolvedValue([{ id: MODEL_2, ...faced, sfwName: 'on' }] as never);
+    const served = await (await load())([MODEL, MODEL_2], 'com', true);
+    expect([...served.models]).toEqual([[MODEL_2, 'on']]);
+    expect(q.listModelFaces.mock.calls).toEqual([[kyselyRead, [MODEL, MODEL_2]]]);
+    expect(q.listModelFaces.mock.calls[0][0]).toBe(kyselyRead);
     expect(dbMock.dbRead.model.findMany).not.toHaveBeenCalled();
   });
 
-  it('a viewer shown no .com face reads nothing and evaluates no flag', async () => {
-    await expect((await load())([MODEL], false)).resolves.toEqual(new Map());
+  it('a civitai.red viewer browsing mature content reads nothing and evaluates no flag', async () => {
+    await expect((await load())([MODEL], 'red', false)).resolves.toMatchObject({
+      models: new Map(),
+    });
     expect(flag).not.toHaveBeenCalled();
     expect(dbMock.dbRead.model.findMany).not.toHaveBeenCalled();
     expectNoKyselyRead();

@@ -1025,3 +1025,66 @@ describe('a flagged image on a single-image read', () => {
     });
   });
 });
+
+describe('getImageGenerationData: the resource names the model page serves', () => {
+  const MATURE_MODEL = 500;
+  const resource = (modelId: number, modelVersionId: number) => ({
+    imageId: 1,
+    modelId,
+    modelVersionId,
+    modelName: 'Red title',
+    versionName: 'Red version',
+    modelType: 'LORA',
+    strength: 1,
+    baseModel: 'SDXL 1.0',
+  });
+  const unlisted = {
+    id: MATURE_MODEL,
+    name: 'Red title',
+    type: 'LORA',
+    nsfw: true,
+    nsfwLevel: 28,
+    sfwName: null,
+    sfwCoverImageId: null,
+    meta: null,
+  };
+
+  beforeEach(async () => {
+    await seed({});
+    vi.spyOn(imageResourcesCache, 'fetch').mockResolvedValue({
+      1: { resources: [resource(MATURE_MODEL, 52)] },
+    } as never);
+    // Display order, newest first: version 52 is the second of three listed.
+    dbMock.dbRead.modelVersion.findMany.mockResolvedValue([
+      { id: 53, modelId: MATURE_MODEL },
+      { id: 52, modelId: MATURE_MODEL },
+      { id: 51, modelId: MATURE_MODEL },
+    ] as never);
+  });
+
+  const resourcesOn = async (viewer: Viewer, canViewNsfw: boolean) =>
+    (await getImageGenerationData({ id: 1, viewer: ctxFor(viewer, { canViewNsfw }) })).resources;
+
+  it('civitai.com names a mature model not listed there, and its version, neutrally', async () => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([unlisted] as never);
+    expect(await resourcesOn(ANON, false)).toEqual([
+      expect.objectContaining({ modelName: 'LoRA on Civitai', versionName: 'V2' }),
+    ]);
+  });
+
+  it('civitai.com shows a model whose .com face lists it there by its .com title', async () => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([
+      { ...unlisted, nsfwLevel: 29, sfwName: 'Com title', sfwCoverImageId: 5 },
+    ] as never);
+    expect(await resourcesOn(ANON, false)).toEqual([
+      expect.objectContaining({ modelName: 'Com title', versionName: 'Red version' }),
+    ]);
+  });
+
+  it('control: a model that is not mature and has no .com face keeps its stored names', async () => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([{ ...unlisted, nsfw: false }] as never);
+    expect(await resourcesOn(ANON, false)).toEqual([
+      expect.objectContaining({ modelName: 'Red title', versionName: 'Red version' }),
+    ]);
+  });
+});

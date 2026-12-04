@@ -120,6 +120,7 @@ import { getRequestBrowsingLevel } from '~/server/utils/browsing-level';
 import { canViewModelVersionStatus } from '~/server/common/model-version-visibility';
 import {
   modelFaceSite,
+  neutralVersionName,
   neutralVersionText,
   resolveModelFace,
   servedModelFace,
@@ -511,13 +512,15 @@ const loadModelVersion = async ({
         })
       )
       .map((sibling) => sibling.id);
-    const at = Math.max(listedIds.indexOf(id), 0);
-    const withFileList = { ...served, files: served.files ?? [] };
-    const neutral = neutralVersionText(
-      listedIds.length ? listedIds.map(() => withFileList) : [withFileList],
+    const [neutral] = neutralVersionText(
+      [{ ...served, files: served.files ?? [] }],
       getDisplayName(model.type)
-    )[at];
-    return { ...neutral, files: served.files && neutral.files };
+    );
+    return {
+      ...neutral,
+      name: neutralVersionName(listedIds, id),
+      files: served.files && neutral.files,
+    };
   } catch (e) {
     if (e instanceof TRPCError) throw e;
     else throw throwDbError(e);

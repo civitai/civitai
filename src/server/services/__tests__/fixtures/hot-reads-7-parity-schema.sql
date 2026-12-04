@@ -15,8 +15,14 @@ DROP SCHEMA IF EXISTS "hot_reads_7_parity" CASCADE;
 CREATE SCHEMA "hot_reads_7_parity";
 
 CREATE TABLE "hot_reads_7_parity"."Model" (
-  "id"      INTEGER NOT NULL PRIMARY KEY,
-  "sfwName" TEXT
+  "id"              INTEGER NOT NULL PRIMARY KEY,
+  "name"            TEXT    NOT NULL DEFAULT 'Red title',
+  "type"            TEXT    NOT NULL DEFAULT 'LORA',
+  "nsfw"            BOOLEAN NOT NULL DEFAULT false,
+  "nsfwLevel"       INTEGER NOT NULL DEFAULT 0,
+  "sfwName"         TEXT,
+  "sfwCoverImageId" INTEGER,
+  "meta"            JSONB
 );
 
 CREATE TABLE "hot_reads_7_parity"."Post" (
