@@ -37,8 +37,12 @@ const line = () => ({
 });
 
 describe('applyHungToLine', () => {
-  it('moves the hung tree only', () => {
-    expect(applyHungToLine(line(), push())?.trees.map((t) => t.ornaments)).toEqual([5, 9]);
+  it('moves the hung tree only, and leaves a tree that is not full on the line', () => {
+    const current = line();
+    const next = applyHungToLine(current, push());
+    expect(next?.trees.map((t) => t.ornaments)).toEqual([5, 9]);
+    expect(next?.trees[0]).toMatchObject({ status: 'line', shipsAt: null });
+    expect(next?.trees[1]).toBe(current.trees[1]);
   });
 
   it('marks a filled tree full with its ship time', () => {

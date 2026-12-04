@@ -465,7 +465,7 @@ export enum SignalTopic {
   NewOrderQueue = 'new-order-queue', // with :queueId
   Metric = 'metrics', // with :entityType:entityId
   EventPoints = 'event-points', // with :event:hat:topicId, :event:owner:topicId, or :event:teams
-  TreeFarm = 'tree-farm', // with :event:line
+  TreeFarm = 'tree-farm', // with :event:line, or :event:line:topicId before launch
   ContestScore = 'contest-score', // with :collectionId
 }
 
