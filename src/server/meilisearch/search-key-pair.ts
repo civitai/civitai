@@ -136,8 +136,8 @@ export class SearchKeyPair {
    * Checks the active key with `probe`, at most once per SEARCH_KEY_VERIFY_INTERVAL_MS (with
    * `force`, SEARCH_KEY_FORCED_VERIFY_INTERVAL_MS), so a key the backend no longer knows is noticed
    * before it signs anything. Refused as unknown, the other key is probed and the pair switches to
-   * it if it is accepted. Both refused, the pair stays as it is and logs it once (`logBothRefused`).
-   * Callers that arrive while a check runs wait for it.
+   * it if it is accepted. Both refused, the pair stays as it is and logs it once
+   * (`logBothRefused`). Callers that arrive while a check runs wait for it.
    */
   verify(
     probe: (key: string) => Promise<SearchKeyProbeResult>,
