@@ -38,6 +38,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
+	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
 	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
@@ -189,6 +190,12 @@ func (s *Server) verifiedBotFallback(r *http.Request) error {
 	return nil
 }
 
+// parseTRPCInput is trpc.ParseInput of r under this server's decode switches: every tRPC route reads
+// its input here, so a switch reaches each of them alike.
+func (s *Server) parseTRPCInput(r *http.Request) (map[string]any, error) {
+	return trpc.ParseInput(r, trpc.DecodeOptions{HandBackNestedUndefined: s.TRPCHandBackNestedUndefined})
+}
+
 // Server wires a request to the port.
 type Server struct {
 	// Version is this binary's release (main.version), sent as VersionHeader on every public answer
@@ -287,6 +294,11 @@ type Server struct {
 	// 400, as the app answers it, except a primitive `json` (the app's 500, measured). Off, each is its fallback,
 	// handed back as before.
 	TRPCAnswerMalformed bool
+	// TRPCHandBackNestedUndefined is FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED (default off): on every
+	// tRPC route reading an input (parseTRPCInput), a nested superjson `undefined` annotation over a
+	// value that is not null is the `input-envelope` hand-back (trpc.DecodeOptions, branch
+	// `annotation`). Off, the value there is read as it is, as before the switch.
+	TRPCHandBackNestedUndefined bool
 	// InfiniteServeInputEnvelope is FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE: on the public
 	// image.getInfinite route, the app's 400 (its ZodError) to an unbatched GET with no `input` that
 	// carries no credential (errNoInputFor). Off, it is the `input-envelope` fallback, as before.
@@ -395,6 +407,19 @@ type Server struct {
 	// public route. Off, every request there is the `home-block-off` fallback (proxied to the Node app)
 	// before anything is computed or a serve slot taken.
 	ServeHomeBlock bool
+	// RemixGallery serves the public `placement.getRemixGalleryCardSummaries` route with ServeRemixCards
+	// (remixgallery.go); nil = every request there is the `remix-gallery-unconfigured` fallback.
+	RemixGallery *remixgallery.Deps
+	// ServeRemixCards is FEED_GO_REMIX_GALLERY_SERVE_CARDS (default off): compute
+	// `placement.getRemixGalleryCardSummaries` on the public route. Off, every request there is the
+	// `remix-gallery-cards-off` fallback (proxied to the Node app) before anything is computed or a
+	// serve slot taken.
+	ServeRemixCards bool
+	// StorylinesReader and RemixGalleryReader read the `storylines` and `remix-gallery` Flipt flags
+	// per viewer (remixStorylines); nil = every card-summaries request is the
+	// `remix-gallery-flag-unknown` fallback.
+	StorylinesReader   UserFlagReader
+	RemixGalleryReader UserFlagReader
 	// ResourceSelect serves the public `model.getResourceSelect` route with ServeResourceSelect
 	// (resourceselect.go); nil = every request there is the `resource-select-unconfigured` fallback.
 	ResourceSelect *resourceselect.Deps
@@ -754,6 +779,8 @@ type Server struct {
 	computeAssociatedFn func(context.Context, *http.Request) (*computed, error)
 	// computeHomeBlockFn replaces computeHomeBlock (tests only).
 	computeHomeBlockFn func(context.Context, *http.Request) (*computed, error)
+	// computeRemixCardsFn replaces computeRemixCards (tests only).
+	computeRemixCardsFn func(context.Context, *http.Request) (*computed, error)
 	// computeResourceSelectFn replaces computeResourceSelect (tests only).
 	computeResourceSelectFn func(context.Context, *http.Request) (*computed, error)
 }
@@ -901,7 +928,7 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 	if r.Method != http.MethodGet {
 		return feed.Request{}, nil, fallback.New("method")
 	}
-	raw, err := trpc.ParseInput(r)
+	raw, err := s.parseTRPCInput(r)
 	if err != nil {
 		return feed.Request{}, nil, s.inputEnvelopeError(ctx, r, EndpointAsPosts, err)
 	}
@@ -971,7 +998,7 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 	if r.Method != http.MethodGet {
 		return feed.InfiniteRequest{}, nil, false, fallback.New("method")
 	}
-	raw, err := trpc.ParseInput(r)
+	raw, err := s.parseTRPCInput(r)
 	if err != nil {
 		// A GET with no input and no credential is the app's own 400 (errNoInputFor), answered with
 		// InfiniteServeInputEnvelope; any other refusal is inputEnvelopeError's (TRPCAnswerMalformed).
@@ -1084,7 +1111,7 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 	if r.Method != http.MethodGet {
 		return modelfeed.Request{}, nil, fallback.New("method")
 	}
-	raw, err := trpc.ParseInput(r)
+	raw, err := s.parseTRPCInput(r)
 	if err != nil {
 		return modelfeed.Request{}, nil, s.inputEnvelopeError(ctx, r, EndpointModelGetAll, err)
 	}

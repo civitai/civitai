@@ -9,6 +9,7 @@ import { logToAxiom, safeError } from '~/server/logging/client';
 import { cosmeticCache } from '~/server/redis/caches';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { cosmeticQueryPasses, isCosmeticWindowOpen } from '~/server/services/cosmetic.service';
+import type { TreeFarmMilestoneReason } from '~/shared/constants/treefarm2026.constants';
 import { toUtcTimestamp } from '~/server/services/creator-milestone-exclusions';
 import { getEventUserMap } from '~/server/services/event.service';
 import { getFeatureFlagsAsync, getFeatureFliptKey } from '~/server/services/feature-flags.service';
@@ -529,12 +530,13 @@ export async function getTreeFarmGoal({ onDegraded }: Degraded = {}) {
 export async function getMyTreeFarmMilestones(userId: number) {
   const rungs = revealedRungs(await getRungCosmetics());
   const ids = rungs.flatMap(({ cosmetic }) => (cosmetic ? [cosmetic.id] : []));
-  const owned = ids.length
-    ? await dbRead.userCosmetic.findMany({
-        where: { userId, cosmeticId: { in: ids } },
-        select: { cosmeticId: true },
-      })
-    : [];
+  const readOwned = () =>
+    // primary: read-your-write after a claim; the replica can still say unclaimed.
+    dbWrite.userCosmetic.findMany({
+      where: { userId, cosmeticId: { in: ids } },
+      select: { cosmeticId: true },
+    });
+  const owned = ids.length ? await readOwned() : [];
   const ownedIds = new Set(owned.map((row) => row.cosmeticId));
   const queryAnswers = new Map<string, Promise<boolean>>();
   const passes = (query: string | null) => {
@@ -548,13 +550,23 @@ export async function getMyTreeFarmMilestones(userId: number) {
   };
   return Promise.all(
     rungs.map(async ({ rung, cosmetic }) => {
-      const claimed = !!cosmetic && ownedIds.has(cosmetic.id);
-      const claimable =
-        !!cosmetic &&
-        !claimed &&
-        isCosmeticWindowOpen(cosmetic) &&
-        (await passes(cosmetic.availableQuery));
-      return { id: rung.id, cosmeticId: cosmetic?.id ?? null, claimed, claimable };
+      const reason: TreeFarmMilestoneReason =
+        !cosmetic || !hasOpened(cosmetic)
+          ? 'locked'
+          : ownedIds.has(cosmetic.id)
+          ? 'claimed'
+          : !isCosmeticWindowOpen(cosmetic)
+          ? 'closed'
+          : !(await passes(cosmetic.availableQuery))
+          ? 'not-eligible'
+          : 'claimable';
+      return {
+        id: rung.id,
+        cosmeticId: cosmetic?.id ?? null,
+        claimed: reason === 'claimed',
+        claimable: reason === 'claimable',
+        reason,
+      };
     })
   );
 }

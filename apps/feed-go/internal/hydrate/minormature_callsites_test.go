@@ -61,6 +61,8 @@ var minorRuleSites = map[string]minorRuleSite{
 		"profile pictures: Node's profile-picture reads do not apply the rule"},
 	"internal/hydrate/images.go": {2, 0, 0,
 		"video thumbnails of videos a filtered read already chose"},
+	"internal/remixgallery/sql.go": {9, 0, 0,
+		"placement.getRemixGalleryCardSummaries' reads (getRemixEntrySummaries, getSparkStorylineSummaries and their host fragments): Node's remix-gallery reads do not apply the rule; they drop minor and acceptableMinor entries outright and hold a minor host's entries to PG-13"},
 }
 
 // The relationship between the module's image reads and the minor content rule, as a ledger: every

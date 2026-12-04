@@ -22,6 +22,7 @@ scripts touch it; its CI is `.github/workflows/feed-go.yml`.
 | `FEED_GO_ADDR` (`:8080`)          | `GET /api/trpc/image.getImagesAsPostsInfinite`         | the procedure; only listens when `FEED_GO_FALLBACK_URL` is set                                                                                  |
 |                                   | `GET /api/trpc/model.getAll`                           | computed only with `FEED_GO_SERVE_MODEL_GETALL=true` (default off: proxied to the Node app as the `model-getall-off` fallback; DESIGN.md §15.8) |
 |                                   | `GET /api/trpc/homeBlock.getHomeBlock`                 | computed only with `FEED_GO_SERVE_HOME_BLOCK=true` (default off: proxied to the Node app as the `home-block-off` fallback); answers only the shared cache entry's hit for an ungated, shared block, never writes the cache, and hands everything else back under its own reason (DESIGN.md §21) |
+|                                   | `GET /api/trpc/placement.getRemixGalleryCardSummaries` | computed only with `FEED_GO_REMIX_GALLERY_SERVE_CARDS=true` (default off: proxied to the Node app as the `remix-gallery-cards-off` fallback); signed out and signed-in sessions (not moderators, API keys or banned sessions), the storylines flags read per viewer from Flipt; reads the replica and the shared caches, writes nothing (DESIGN.md §22) |
 |                                   | `GET /api/trpc/model.getResourceSelect`                | computed only with `FEED_GO_RESOURCE_SELECT_SERVE=true` (default off: proxied to the Node app as the `resource-select-off` fallback); the `all`, `official` and `mine` tabs and lookups, signed out and signed in, the search call Node makes; the pinned first page and the id-list tabs handed back (DESIGN.md §23) |
 |                                   | `GET /api/trpc/image.getInfinite`                      | computed only with `FEED_GO_SERVE_INFINITE=true` (default off: proxied to the Node app as the `infinite-off` fallback; DESIGN.md §14.8); a collection's Random sort only with `FEED_GO_INFINITE_SERVE_SORT_RANDOM=true` too (default off, §14.9) |
 |                                   | `GET /api/v1/models`, `GET /api/v1/models/{id}`        | mounted only with `FEED_GO_V1_FALLBACK_URL`; computed only with `FEED_GO_SERVE_V1_MODELS=true` (default off: proxied as `v1-models-off`; §16.8) |
@@ -105,6 +106,10 @@ fallback; DESIGN.md §14.13), and the tRPC routes'
 answer to a request the app certainly refuses, `FEED_GO_TRPC_ANSWER_MALFORMED` (the app's status and
 code, this service's message; a malformed envelope 400, as the app, but for a primitive `json`, which the
 app answers 500 (measured); DESIGN.md §6.3.1).
+`FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED` (default off) hands back, on every tRPC route, an input whose
+nested superjson `undefined` annotation lies over a value that is not null (the `input-envelope`
+fallback); off, a nested annotation is not applied and the value is read as it is
+(DESIGN.md §6.3.1).
 `FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS` (default off; needs the primary open) reads a
 `GET /api/v1/images` `username` the replica misses on the primary, as Node reads dbWrite next: a user
 there is the creator scope, none is the feed path's empty page and the legacy path's 404 `User not

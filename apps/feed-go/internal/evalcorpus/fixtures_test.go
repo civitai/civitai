@@ -78,7 +78,7 @@ var (
 		"as-posts": EndpointAsPosts, "infinite": EndpointInfinite, "model-getall": EndpointModelGetAll,
 		"v1-models": EndpointV1ModelsID, "v1-models-headers": EndpointV1ModelsID,
 	}
-	otherDirs = []string{"devalue", "home-block", "metrics", "model-assoc", "model-getall-zod", "profanity-mask", "profanity-unicode", "region-blocked", "resource-select", "site-search", "site-search-refusal", "v1-filenames", "v1-images", "v1-images-input", "v1-models-input", "v1-models-malformed", "zod-errors"}
+	otherDirs = []string{"devalue", "home-block", "metrics", "model-assoc", "model-getall-zod", "profanity-mask", "profanity-unicode", "region-blocked", "resource-select", "remix-gallery", "site-search", "site-search-refusal", "v1-filenames", "v1-images", "v1-images-input", "v1-models-input", "v1-models-malformed", "zod-errors"}
 )
 
 // goldenMinSigned is, per directory, how many fixtures at least must get a signature (the counts on

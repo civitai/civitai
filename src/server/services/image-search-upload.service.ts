@@ -377,5 +377,5 @@ export async function resolveSearchUploadAnchor({
           ? 'The image is still being checked.'
           : SEARCH_UPLOAD_REFUSED_MESSAGE,
     });
-  return { nsfwLevel: scan.nsfwLevel, imageUrl: url };
+  return { nsfwLevel: scan.nsfwLevel, imageUrl: url, pgOnly: scan.noHuman && !isModerator };
 }
