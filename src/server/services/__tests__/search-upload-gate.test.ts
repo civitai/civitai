@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  NO_HUMAN_LABEL,
+  NO_HUMAN_SKIP_REASON,
   faceScanAllows,
   parseFaceAnimeMin,
   readSearchUploadScan,
@@ -106,6 +108,95 @@ describe('reading the scan workflow', () => {
     expect(readSearchUploadScan(succeeded(output({ jointAgeClassification: age })))).toEqual({
       state: 'failed',
     });
+  });
+
+  describe('an age classifier that skipped the image', () => {
+    const noHumanSkip = (over: Record<string, unknown> = {}) => ({
+      ran: false,
+      status: 'skipped',
+      skipReason: NO_HUMAN_SKIP_REASON,
+      error: null,
+      detections: [],
+      minorDetected: false,
+      childDetected: false,
+      ...over,
+    });
+    const noHuman = { ran: true, status: 'ran', label: NO_HUMAN_LABEL };
+    /** `null` reads as a scan with no human recognition at all. */
+    const readSkip = (
+      over: Record<string, unknown> = {},
+      human: Record<string, unknown> | null = {}
+    ) =>
+      readSearchUploadScan(
+        succeeded(
+          output({
+            jointAgeClassification: noHumanSkip(over),
+            humanRecognition: human && { ...noHuman, ...human },
+          })
+        )
+      );
+    const verdictOf = (read: SearchUploadScan) =>
+      searchUploadVerdict(
+        read,
+        { verdict: 'rated', blockedReason: null },
+        { isModerator: false, faceAnimeMin: undefined, timedOut: false }
+      );
+
+    it('passes when it and the human recognizer both found no person, as no faces', () => {
+      const read = readSkip();
+      expect(read).toEqual({
+        state: 'done',
+        completedAt: null,
+        nsfwLevel: 1,
+        blocked: false,
+        minorDetected: false,
+        childDetected: false,
+        faceScan: { ran: true, faces: [] },
+      });
+      expect(verdictOf(read)).toEqual({ verdict: 'ready' });
+    });
+
+    it('passes an empty error string as no error', () => {
+      expect(verdictOf(readSkip({ error: '' }))).toEqual({ verdict: 'ready' });
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+      ['another skip reason', { skipReason: 'some-other-reason' }],
+      ['a missing skip reason', { skipReason: undefined }],
+      ['a null skip reason', { skipReason: null }],
+      ['an error set', { error: 'classifier unavailable' }],
+      ['a status other than skipped', { status: 'failed' }],
+      ['ran missing', { ran: undefined }],
+      ['a detection', { detections: [{ animeProbability: 0.9 }] }],
+      ['the minor flag', { minorDetected: true }],
+      ['the child flag', { childDetected: true }],
+    ])('is refused as scan-failed with %s', (_name, over) => {
+      const read = readSkip(over);
+      expect(read).toEqual({ state: 'failed' });
+      expect(verdictOf(read)).toEqual({ verdict: 'refused', reason: 'scan-failed' });
+    });
+
+    it.each<[string, Record<string, unknown> | null]>([
+      ['no human recognition', null],
+      ['a human label', { label: 'human' }],
+      ['a human recognizer that did not run', { ran: false }],
+    ])('is refused as scan-failed with %s', (_name, human) => {
+      const read = readSkip({}, human);
+      expect(read).toEqual({ state: 'failed' });
+      expect(verdictOf(read)).toEqual({ verdict: 'refused', reason: 'scan-failed' });
+    });
+  });
+
+  it('still refuses a classifier that ran and found a minor', () => {
+    const age = { ...output().jointAgeClassification, minorDetected: true };
+    const read = readSearchUploadScan(succeeded(output({ jointAgeClassification: age })));
+    expect(
+      searchUploadVerdict(
+        read,
+        { verdict: 'rated', blockedReason: null },
+        { isModerator: true, faceAnimeMin: undefined, timedOut: false }
+      )
+    ).toEqual({ verdict: 'refused', reason: 'minor' });
   });
 
   it('reads a block reason, a CSAM signal and the minor and child flags', () => {
