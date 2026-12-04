@@ -210,6 +210,35 @@ export function withServedResourceNames<
   });
 }
 
+/**
+ * Linked components keep the other model's names as they were when linked; serve them as that
+ * model is served now.
+ */
+export function withServedLinkedComponentNames<
+  T extends {
+    modelId: number;
+    modelName: string;
+    versionId: number;
+    versionName: string;
+    fileName?: string | null;
+    componentType?: string | null;
+  }
+>(components: T[], served: ServedModelNames): T[] {
+  return withServedModelNames(components, served, { id: 'versionId', name: 'versionName' }).map(
+    (component) =>
+      served.neutral.has(component.modelId) && component.fileName
+        ? {
+            ...component,
+            fileName: neutralFileName(
+              component.fileName,
+              null,
+              component.componentType ?? 'Component'
+            ),
+          }
+        : component
+  );
+}
+
 /** Normalises a write that carries the face. Clearing the title turns the face off, description included. */
 export function normalizeSfwFaceInput(data: {
   sfwName?: string | null;
@@ -324,11 +353,15 @@ export function neutralFileName(
   fileType: string | null | undefined,
   typeName: string
 ) {
+  const name = !fileType || fileType === 'Model' ? typeName : `${typeName} ${fileType}`;
+  return `${name}${plainFileExtension(fileName)}`;
+}
+
+/** The stored name comes from a client too, so an extension that is not plain is not kept. */
+export function plainFileExtension(fileName: string) {
   const dot = fileName.lastIndexOf('.');
   const ext = dot > 0 ? fileName.slice(dot) : '';
-  // The stored name comes from a client, so an extension that is not plain is not kept.
-  const plainExt = /^\.[A-Za-z0-9]{1,16}$/.test(ext) ? ext : '';
-  return `${!fileType || fileType === 'Model' ? typeName : `${typeName} ${fileType}`}${plainExt}`;
+  return /^\.[A-Za-z0-9]{1,16}$/.test(ext) ? ext : '';
 }
 
 const numberedVersionName = (at: number, count: number) => `V${count - at}`;

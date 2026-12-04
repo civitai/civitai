@@ -10,6 +10,12 @@ import { NsfwLevel } from '~/server/common/enums';
  */
 
 const { mockIsRegionRestricted } = vi.hoisted(() => ({ mockIsRegionRestricted: vi.fn() }));
+// As in production: civitai.red is both the blue and the red domain.
+vi.hoisted(() => {
+  vi.stubEnv('SERVER_DOMAIN_GREEN', 'civitai.com');
+  vi.stubEnv('SERVER_DOMAIN_BLUE', 'civitai.red');
+  vi.stubEnv('SERVER_DOMAIN_RED', 'civitai.red');
+});
 
 vi.mock('~/server/services/orchestrator/refreshBlobs', () => ({ refreshBlobsService: vi.fn() }));
 vi.mock('~/server/orchestrator/get-orchestrator-token', () => ({
@@ -117,7 +123,12 @@ const FILE = {
 };
 
 /** One request through the REAL `MixedAuthEndpoint`, from a restricted region or not. */
-async function call(row: object, restricted: boolean, authorization?: string) {
+async function call(
+  row: object,
+  restricted: boolean,
+  authorization?: string,
+  host = 'civitai.com'
+) {
   mockIsRegionRestricted.mockReturnValue(restricted);
   dbMock.dbWrite.$queryRaw.mockReset();
   dbMock.dbWrite.$queryRaw
@@ -126,7 +137,7 @@ async function call(row: object, restricted: boolean, authorization?: string) {
   const { req, res, header } = createRealApiPair({
     url: `/api/v1/model-versions/mini/${VERSION_ID}`,
     query: { id: String(VERSION_ID) },
-    headers: { host: 'civitai.com', ...(authorization ? { authorization } : {}) },
+    headers: { host, ...(authorization ? { authorization } : {}) },
   });
   let body: Record<string, unknown> | undefined;
   const json = res.json.bind(res);
@@ -204,6 +215,18 @@ describe('mini/[id] by region', () => {
     dbMock.dbRead.model.findMany.mockResolvedValue([faceRow({})] as never);
     const elsewhere = await call(versionRow(PG, 'Com Name'), false);
     expect(elsewhere.body).toMatchObject({ modelName: 'Red Name', versionName: 'v1' });
+  });
+
+  // The download route names a civitai.com request's file under the .com face, wherever the caller is.
+  it('names the file as the download route does: by the .com face on civitai.com, as stored on civitai.red', async () => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([faceRow({})] as never);
+    dbMock.dbRead.modelVersion.findMany.mockResolvedValue([
+      { id: VERSION_ID, modelId: 77 },
+    ] as never);
+    const com = await call(versionRow(PG, 'Com Name'), false);
+    const red = await call(versionRow(PG, 'Com Name'), false, undefined, 'civitai.red');
+    expect(com.body).toMatchObject({ modelName: 'Red Name', fileName: 'Checkpoint.safetensors' });
+    expect(red.body).toMatchObject({ modelName: 'Red Name', fileName: 'redName_v1.safetensors' });
   });
 
   // Until the version's level is restamped after the model is marked mature.

@@ -219,6 +219,7 @@ import {
   servedVersionName,
   showsSfwFace,
   type ServedModelFace,
+  withServedLinkedComponentNames,
 } from '~/shared/utils/model-sfw-face';
 import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import { getRegion, isRegionRestricted } from '~/server/utils/region-blocking';
@@ -569,9 +570,10 @@ export const getModelHandler = async ({
         // for everyone else.
         flags: ctx.user?.isModerator ? version.flags : undefined,
         wildcardSetId,
-        files: files as Array<
-          Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }
-        >,
+        // A file's custom download name is the owner's text, like the stored model name.
+        files: (withSfwFace
+          ? files.map((file) => ({ ...file, overrideName: null }))
+          : files) as Array<Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }>,
         baseModel: version.baseModel as BaseModel,
         baseModelType: version.baseModelType as BaseModelType,
         meta: version.meta
@@ -612,6 +614,22 @@ export const getModelHandler = async ({
         ),
       };
     });
+
+    // A neutral name renames every linked component; the editor keeps what the owner linked.
+    const linkedNames =
+      editorRead || servedFace === 'neutral'
+        ? null
+        : await getServedModelNames(
+            mappedVersions.flatMap((v) => v.linkedComponents.map((c) => c.modelId)),
+            site,
+            showsSfwFace(getRequestBrowsingLevel(ctx))
+          );
+    const servedVersions = linkedNames
+      ? mappedVersions.map((v) => ({
+          ...v,
+          linkedComponents: withServedLinkedComponentNames(v.linkedComponents, linkedNames),
+        }))
+      : mappedVersions;
 
     // Gated here to skip the query for the vast majority of page views (visitors);
     // resolveMinorAppeal below is the actual enforced boundary, independent of this.
@@ -705,7 +723,7 @@ export const getModelHandler = async ({
       modelVersions:
         servedFace === 'neutral'
           ? neutralVersionText(mappedVersions, getDisplayName(model.type))
-          : mappedVersions,
+          : servedVersions,
     };
   } catch (error) {
     if (error instanceof TRPCError) throw error;

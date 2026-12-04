@@ -7,6 +7,10 @@ const { mockIsRegionRestricted } = vi.hoisted(() => ({ mockIsRegionRestricted: v
 
 vi.hoisted(() => {
   process.env.NEXT_PUBLIC_CIVITAI_LINK ??= 'https://link.example.test';
+  // As in production: civitai.red is both the blue and the red domain.
+  vi.stubEnv('SERVER_DOMAIN_GREEN', 'civitai.com');
+  vi.stubEnv('SERVER_DOMAIN_BLUE', 'civitai.red');
+  vi.stubEnv('SERVER_DOMAIN_RED', 'civitai.red');
 });
 vi.mock('@civitai/next-axiom', () => ({
   withAxiom:
@@ -160,5 +164,62 @@ describe('GET /api/v1/model-versions/by-hash/[hash] by region', () => {
     const row = version(PG | PG13);
     const { elsewhere } = await bothRegions({ ...row, model: { ...row.model, nsfw: true } });
     expect(elsewhere.cacheControl).not.toMatch(/public|s-maxage/);
+  });
+});
+
+describe('GET /api/v1/model-versions/by-hash/[hash] file names', () => {
+  /** One unrestricted request on `host`, through the REAL `PublicEndpoint`. */
+  async function onHost(row: unknown, host: string) {
+    mockIsRegionRestricted.mockReturnValue(false);
+    dbMock.dbRead.modelFile.findFirst.mockResolvedValueOnce({
+      modelVersion: structuredClone(row),
+    } as never);
+    const { req, res, header } = createRealApiPair({
+      url: '/api/v1/model-versions/by-hash/AAAA',
+      query: { hash: 'AAAA' },
+      headers: { host },
+    });
+    let body: { model: { name: string }; files: { name: string }[] } | undefined;
+    const json = res.json.bind(res);
+    res.json = ((b: never) => {
+      body = b;
+      return json(b);
+    }) as typeof res.json;
+    await (handler as (req: unknown, res: unknown) => Promise<void>)(req, res);
+    return { body, cacheControl: header('Cache-Control') };
+  }
+
+  // A mature model titled for civitai.com, with no .com cover: the download route names its file
+  // under the .com face on a civitai.com request, and the API advertises that name.
+  const row = version(PG);
+  const mature = { ...row, model: { ...row.model, nsfw: true, sfwName: 'Com Name' } };
+
+  beforeEach(() => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([
+      {
+        id: 10,
+        name: 'Model 10',
+        type: 'Checkpoint',
+        nsfw: true,
+        nsfwLevel: 28,
+        sfwName: 'Com Name',
+        sfwCoverImageId: null,
+        meta: null,
+      },
+    ] as never);
+    dbMock.dbRead.modelVersion.findMany.mockResolvedValue([{ id: 100, modelId: 10 }] as never);
+  });
+
+  it('names the file as the download route does on civitai.com, outside a restricted region', async () => {
+    const { body, cacheControl } = await onHost(mature, 'civitai.com');
+    expect(body?.files.map((file) => file.name)).toEqual(['Checkpoint.safetensors']);
+    // The model itself is named by region alone.
+    expect(body?.model.name).toBe('Model 10');
+    expect(cacheControl).not.toMatch(/public|s-maxage/);
+  });
+
+  it('control: civitai.red keeps the stored file name', async () => {
+    const { body } = await onHost(mature, 'civitai.red');
+    expect(body?.files.map((file) => file.name)).not.toEqual(['Checkpoint.safetensors']);
   });
 });

@@ -85,7 +85,8 @@ export async function getServedModelNames(
   }
   if (!served.neutral.size) return served;
 
-  // As the model page lists them to a viewer who is not the owner.
+  // Numbered among the versions the model page lists to a viewer who is not the owner: published
+  // and not scheduled, so both name a version alike.
   const listed = await dbRead.modelVersion.findMany({
     where: {
       modelId: { in: [...served.neutral] },

@@ -45,7 +45,7 @@ import {
   showsSfwFace,
 } from '~/shared/utils/model-sfw-face';
 import { getDisplayName } from '~/utils/string-helpers';
-import { apiBrowsingLevel } from '~/server/utils/browsing-level';
+import { apiBrowsingLevel, downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
 import {
   hasCuratedShowcase,
   withCuratedShowcases,
@@ -277,7 +277,9 @@ export async function prepareModelVersionResponse(
   redCapable = false,
   // `apiBrowsingLevel` of the request: the showcase's levels, and the level its exclusions resolve at.
   browsingLevel = sfwBrowsingLevelsFlag,
-  curate: typeof withCuratedShowcases = withCuratedShowcases
+  curate: typeof withCuratedShowcases = withCuratedShowcases,
+  // `downloadNameShowsSfwFace` of the request: files carry the name the download route serves.
+  fileShowSfwFace = showSfwFace
 ) {
   // `availability` and the owner only decide visibility; they are not part of the response.
   const { files, model: modelRow, metrics, vaeId, availability, ...storedVersion } = modelVersion;
@@ -291,6 +293,10 @@ export async function prepareModelVersionResponse(
   const modelId = storedVersion.modelId;
   const served = await getServedModelNames([modelId], apiModelFaceSite(showSfwFace), showSfwFace);
   const servedName = served.models.get(modelId);
+  const fileServed =
+    fileShowSfwFace === showSfwFace
+      ? served
+      : await getServedModelNames([modelId], apiModelFaceSite(fileShowSfwFace), fileShowSfwFace);
   const model = {
     ...resolveModelFace(storedModel, false),
     ...(servedName != null && { name: servedName }),
@@ -390,7 +396,7 @@ export async function prepareModelVersionResponse(
           .map(({ hashes, url, visibility, metadata, modelVersionId, ...file }) => ({
             ...file,
             // Under a served face, `name` is the file's only name.
-            ...(served.models.has(modelId) ? { overrideName: null } : {}),
+            ...(fileServed.models.has(modelId) ? { overrideName: null } : {}),
             metadata: reduceToBasicFileMetadata(metadata),
             hashes: hashesAsObject(hashes),
             name: safeDecodeURIComponent(
@@ -403,7 +409,7 @@ export async function prepareModelVersionResponse(
                   file,
                   versionFiles: castedFiles,
                 },
-                served
+                fileServed
               )
             ),
             primary: primaryFile.id === file.id,
@@ -480,7 +486,9 @@ export async function resModelVersionDetails(
     undefined,
     showSfwFace,
     isRedCapableHost(req.headers.host),
-    browsingLevel
+    browsingLevel,
+    undefined,
+    downloadNameShowsSfwFace(req)
   );
   if (!body) return res.status(404).json({ error: 'Missing model file' });
   // Only its owner or a moderator gets here with a Private version: never let a cache keep it.

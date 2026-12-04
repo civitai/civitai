@@ -126,7 +126,9 @@ import {
   servedModelFace,
   servedModelText,
   showsSfwFace,
+  withServedLinkedComponentNames,
 } from '~/shared/utils/model-sfw-face';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { getDisplayName } from '~/utils/string-helpers';
 import {
@@ -459,6 +461,19 @@ const loadModelVersion = async ({
       { kind: 'viewer', showSfwFace: showsSfwFace(browsingLevel), editorRead: isOwnerOrMod }
     );
 
+    // A neutral name renames every linked component; the editor keeps what the owner linked.
+    const servedLinkedComponents =
+      isOwnerOrMod || servedFace === 'neutral'
+        ? linkedComponents
+        : withServedLinkedComponentNames(
+            linkedComponents,
+            await getServedModelNames(
+              linkedComponents.map((c) => c.modelId),
+              modelFaceSite(getRequestBoardDomainColor(ctx.req)),
+              showsSfwFace(browsingLevel)
+            )
+          );
+
     const served = {
       ...version,
       flags: ctx?.user?.isModerator ? version.flags : toPublicApiVersionFlags(version.flags),
@@ -498,8 +513,11 @@ const loadModelVersion = async ({
       >,
       settings: version.settings as RecommendedSettingsSchema | undefined,
       recommendedResources: generationResources,
-      linkedComponents,
+      linkedComponents: servedLinkedComponents,
     };
+    // A file's custom download name is the owner's text, like the stored model name.
+    if (servedFace === 'face')
+      return { ...served, files: served.files?.map((file) => ({ ...file, overrideName: null })) };
     if (servedFace !== 'neutral') return served;
 
     // Numbered among the versions the model page lists, so both give it the same name.

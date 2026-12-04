@@ -60,7 +60,7 @@ import {
 } from '~/server/utils/mini-moderation-state';
 import { stringifyAIR } from '~/shared/utils/air';
 import { Flags } from '~/shared/utils/flags';
-import { apiBrowsingLevel } from '~/server/utils/browsing-level';
+import { apiBrowsingLevel, downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
 import {
   allBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
@@ -376,6 +376,16 @@ async function handler(
     showSfwFace
   );
   const modelName = served.models.get(modelVersion.modelId) ?? modelVersion.modelName;
+  // Named as the download route names it for this request.
+  const fileShowSfwFace = downloadNameShowsSfwFace(req);
+  const fileServed =
+    fileShowSfwFace === showSfwFace
+      ? served
+      : await getServedModelNames(
+          [modelVersion.modelId],
+          apiModelFaceSite(fileShowSfwFace),
+          fileShowSfwFace
+        );
 
   const files = await dbWrite.$queryRaw<FileRow[]>`
     SELECT 
@@ -878,7 +888,7 @@ async function handler(
           file: targetFile,
           versionFiles: files,
         },
-        served
+        fileServed
       )
     ),
     // nullable - hashes (all available hash types)

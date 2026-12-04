@@ -9,7 +9,7 @@ import {
   prepareModelVersionResponse,
   showcaseVariesByRegion,
 } from '~/pages/api/v1/model-versions/[id]';
-import { apiBrowsingLevel } from '~/server/utils/browsing-level';
+import { apiBrowsingLevel, downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
@@ -93,7 +93,9 @@ export default PublicEndpoint(
           paidAccess[file.modelVersion.id] ?? null,
           showSfwFace,
           isRedCapableHost(req.headers.host),
-          browsingLevel
+          browsingLevel,
+          undefined,
+          downloadNameShowsSfwFace(req)
         )
       )
     );

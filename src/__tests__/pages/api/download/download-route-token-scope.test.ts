@@ -282,8 +282,8 @@ describe.each(ROUTES)('%s under enforce', (...route) => {
   });
 });
 
-// The file is named by the .com face for a caller in a restricted region or on a civitai.com host,
-// as API v1 and the model page list it (`servedModelFileName`).
+// The file is named by the .com face for a caller in a restricted region or on a civitai.com host
+// (`downloadNameShowsSfwFace`), which API v1 also uses to name the files it lists.
 describe.each(ROUTES)('%s names the file by the API face', (...route) => {
   afterEach(() => {
     region.restricted = false;

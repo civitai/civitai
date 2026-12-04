@@ -1,5 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { getRequestBoardDomainColor, isRedCapableHost } from '~/server/utils/server-domain';
+import { isRedCapableHost } from '~/server/utils/server-domain';
 import * as z from 'zod';
 import { Tracker } from '~/server/clickhouse/client';
 import {
@@ -10,8 +10,7 @@ import {
 import { logToAxiom } from '~/server/logging/client';
 import { REDIS_SYS_KEYS } from '~/server/redis/client';
 import { getFileForModelVersion } from '~/server/services/file.service';
-import { apiBrowsingLevel } from '~/server/utils/browsing-level';
-import { modelFaceSite, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import { downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
 import { bustUserDownloadsCache } from '~/server/services/user.service';
 import { PublicEndpoint } from '~/server/utils/endpoint-helpers';
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
@@ -300,10 +299,7 @@ export function createModelDownloadHandler(
             direct,
             attribution: { caller: 'download-route', actor: resolveActorFor(user) },
             redCapable: isRedCapableHost(req.headers.host),
-            // A restricted region, or a civitai.com request, which must name the file as the page lists it.
-            showSfwFace:
-              showsSfwFace(apiBrowsingLevel(req)) ||
-              modelFaceSite(getRequestBoardDomainColor(req)) === 'com',
+            showSfwFace: downloadNameShowsSfwFace(req),
           });
         const { fileResult, modelVersionId } = await request.pick(gate, user);
 

@@ -379,7 +379,7 @@ describe('modelVersion.getById: the model face the model page shows', () => {
       ]);
     });
 
-    it('control: a viewer the model is listed for gets the version text as stored', async () => {
+    it('a viewer the model is listed for gets the version text as stored, without the custom file name', async () => {
       const version = await loadVersion('civitai.com', null, {
         ...unlisted,
         sfwCoverImageId: 5,
@@ -388,7 +388,7 @@ describe('modelVersion.getById: the model face the model page shows', () => {
       expect(version.trainedWords).toEqual(['red trigger']);
       expect(version.files[0]).toMatchObject({
         name: 'red-file.safetensors',
-        overrideName: 'red-override.safetensors',
+        overrideName: null,
       });
     });
 
@@ -396,6 +396,7 @@ describe('modelVersion.getById: the model face the model page shows', () => {
       const version = await loadVersion('civitai.com', { id: OWNER_ID }, unlisted);
       expect(version.name).toBe('Red version');
       expect(version.trainingDetails).toMatchObject({ samplePrompts: ['red sample prompt'] });
+      expect(version.files[0].overrideName).toBe('red-override.safetensors');
     });
   });
 });
