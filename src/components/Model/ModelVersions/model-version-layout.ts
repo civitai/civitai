@@ -58,8 +58,7 @@ export type GenerationOnlyNotice = 'owner' | 'moderator' | 'viewer';
 
 /**
  * Whether the download section is hidden, and which Generation-Only notice to show. `isDownloadable`
- * already carries the usage-control rule per viewer (the server's file endpoint applies the same
- * one), so a Generation-Only version only hides the section from someone who cannot download it.
+ * already applies the usage-control rule per viewer, so `downloadsDisabled` only picks the notice.
  */
 export function getDownloadAvailability({
   isDownloadable,

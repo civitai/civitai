@@ -266,7 +266,6 @@ function ModelVersionDetailsContent({
     earnedAmount: version.rank?.earnedAmountAllTime ?? 0,
   });
 
-  // `isDownloadable` is per-viewer; `downloadsDisabled` is the version's own usage-control setting.
   const downloadsDisabled =
     !!version?.usageControl && version?.usageControl !== ModelUsageControl.Download;
 

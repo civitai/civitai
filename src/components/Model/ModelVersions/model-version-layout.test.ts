@@ -102,8 +102,6 @@ describe('showRequestReviewFor', () => {
 });
 
 describe('getDownloadAvailability', () => {
-  // `isDownloadable` is the per-viewer answer from useModelVersionPermission: true for the owner and
-  // moderators on any usage control, false for everyone else on a Generation-Only version.
   const genOnly = { downloadsDisabled: true };
 
   it('keeps the download section for a moderator on a Generation-Only version, with the moderator notice', () => {
