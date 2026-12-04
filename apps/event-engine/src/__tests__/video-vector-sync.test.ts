@@ -499,14 +499,13 @@ describe('backfill --no-embed', () => {
           ...videoDomain,
           store: () => ({
             exists: async () => exists,
+            // The collection is created here: record it and stop the run.
             bootstrap: async () => {
               bootstrapped = true;
+              throw new Error('past the guard');
             },
           }),
-          // The first step after the guard and the (unconnected) pool: stop the run there.
-          rejected: async () => {
-            throw new Error('past the guard');
-          },
+          rejected: async () => undefined,
         } as unknown as Parameters<typeof runBackfill>[0],
         parseBackfillArgs(['--to', '10', ...flags])
       );
