@@ -171,12 +171,12 @@ export async function runBackfill<P extends DomainPayload>(
   domain: Domain<P>,
   args: ReturnType<typeof parseBackfillArgs>
 ) {
-  assertVectorSyncConfig();
   const log = `${domain.name}-backfill`;
   logger.info(
     { dryRun: args.dryRun, noEmbed: args.noEmbed, from: args.from, to: args.to },
     `${log}: start`
   );
+  assertVectorSyncConfig();
   if (!args.dryRun && !args.confirm) throw new Error('Writing needs --confirm (or pass --dry-run)');
   const embedder = backfillEmbedder(domain, args, () => Embedder.fromConfig('low'));
 
