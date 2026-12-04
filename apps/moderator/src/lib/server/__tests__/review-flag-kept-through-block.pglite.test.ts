@@ -87,6 +87,7 @@ ${TEXT_SCAN_HOLD_TABLE_SQL}
 CREATE DOMAIN "ImageIngestionStatus" AS TEXT;
 CREATE TYPE "EntityType" AS ENUM ('Image', 'Post', 'Model');
 CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
+CREATE TABLE IF NOT EXISTS "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL);
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY,
   "type" TEXT NOT NULL DEFAULT 'image',

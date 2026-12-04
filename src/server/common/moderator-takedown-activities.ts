@@ -25,7 +25,8 @@
  * 'setNsfwLevelKono' and 'moderateTag', plus the flag activities the moderator app spells
  * dynamically as `poi:<bool>` / `minor:<bool>`, the moderator app's `clearMinor` /
  * `minorQueueAccept`, which its `acceptImage` writes beside a `review` row, and
- * `reviewOwnerDeleted` (`LIFT_KEPT_ACTIVITY`), which a lift kept blocked writes instead of `review`.
+ * `reviewOwnerDeleted` (`LIFT_KEPT_ACTIVITY`), which a lift kept blocked writes instead of `review`,
+ * and `appealKeptForReview` (`APPEAL_KEPT_FOR_REVIEW_ACTIVITY`), written beside an appeal approval.
  *
  * Adding a value here widens who can trigger a retraction. Say why, in the same commit.
  */

@@ -68,6 +68,8 @@ beforeAll(async () => {
       "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now()
     );
     CREATE TABLE "ComicPanel" ("projectId" INTEGER, "imageId" INTEGER);
+    CREATE TABLE "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL);
+    INSERT INTO "ModerationRule" (id, action) VALUES (1, 'Hold'), (2, 'Block');
     INSERT INTO "User" (id, username) VALUES (7, 'uploader');
     INSERT INTO "Model" (id, name, type, poi) VALUES (${POI_MODEL}, 'Some Actor', 'LORA', true), (${CHECKPOINT}, 'Base', 'Checkpoint', false);
     INSERT INTO "ModelVersion" (id, "modelId") VALUES (11, ${POI_MODEL}), (12, ${POI_MODEL}), (21, ${CHECKPOINT});
@@ -160,6 +162,30 @@ describe('dismissFromPoiQueue', () => {
       needsReview: 'poi',
     });
     expect((await pg.query(`SELECT 1 FROM "ModActivity"`)).rows).toHaveLength(0);
+  });
+
+  // Deliberate (civitai/civitai#11540): a lift keeps a rule's Hold unless the review being cleared is
+  // the Hold's own, and the PoI dismiss is a lift.
+  it.each([
+    ['keeps an image a Hold rule still holds under that Hold', 1, 'modRule'],
+    ['publishes as before under a Block rule', 2, null],
+    ['publishes as before under a deleted rule', 99, null],
+  ])('%s', async (_, ruleId, needsReview) => {
+    await pg.query(
+      `UPDATE "Image" SET metadata = jsonb_build_object('ruleId', $1::int, 'ruleReason', 'held') WHERE id = 1`,
+      [ruleId]
+    );
+    expect(
+      await dismissFromPoiQueue({
+        imageId: 1,
+        version: await versionOf(1),
+        userId: 9,
+        csamReview: false,
+      })
+    ).toEqual({ ok: true });
+    expect(
+      (await pg.query(`SELECT "needsReview", metadata FROM "Image" WHERE id = 1`)).rows[0]
+    ).toEqual({ needsReview, metadata: { ruleId, ruleReason: 'held' } });
   });
 
   it('refuses an image in another queue', async () => {
