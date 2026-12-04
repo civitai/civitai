@@ -902,6 +902,13 @@ function CrucibleReviewNotice({
         is left out of feeds. Change the cover to list it.
       </Alert>
     );
+  if (crucible.coverUnlisted && canManage)
+    return (
+      <Alert color="yellow" radius="md" className="mb-6">
+        The cover isn&apos;t shown to visitors and this crucible is left out of feeds. Change the
+        cover to list it.
+      </Alert>
+    );
   if (crucible.ingestion === CrucibleIngestionStatus.Scanned && !crucible.image) {
     // A visitor is sent no restricted cover. A manager sent none whose cover is stored falls through to
     // the review notice below.

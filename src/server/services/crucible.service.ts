@@ -40,6 +40,7 @@ import {
   crucibleCoverListedWhere,
   crucibleCoverScanSelect,
   crucibleScannedSql,
+  isCrucibleCoverListed,
   levelsIntersecting,
 } from '~/server/services/crucible-visibility.sql';
 import type { HomeBlockMetaSchema } from '~/server/schema/home-block.schema';
@@ -1879,6 +1880,9 @@ export type CrucibleDetail = CrucibleDetailRow & {
   /** The crucible and its cover passed their checks, but the cover is restricted by its base model. Set
    * for its owner and moderators only. */
   coverRestricted: boolean;
+  /** The cover passed its checks but fails the listed-cover rule for another reason, so the crucible
+   * is left out of feeds. Never set with `coverRestricted`; for its owner and moderators only. */
+  coverUnlisted: boolean;
   /** A cover is stored, whether or not this viewer is sent it. */
   hasCover: boolean;
   paidEntryCount: number;
@@ -1983,17 +1987,21 @@ export const getCrucibleDetail = async ({
   const isManager = isModerator || (!!userId && userId === crucible.userId);
   // Judged on the stored cover: a restricted one is withheld below, but the page still shows.
   const hiddenByScan = isCrucibleHiddenByScan(crucible, { viewerId: userId, isModerator });
-  // For the page's notice to its managers: the cover passed its checks but is restricted, so the
-  // crucible is left out of feeds. Never sent to anyone else.
+  // For the page's notices to its managers: the cover passed the checks crucibleScannedSql requires
+  // but fails a listing rule, so the crucible is left out of feeds. Never sent to anyone else.
   const stored = crucible.image;
-  const coverRestricted =
+  const coverChecked =
     (isModerator || userId === crucible.userId) &&
     crucible.ingestion === CrucibleIngestionStatus.Scanned &&
     !!stored &&
     stored.ingestion === ImageIngestionStatus.Scanned &&
+    stored.nsfwLevel !== 0 &&
+    stored.nsfwLevel !== NsfwLevel.Blocked &&
     stored.needsReview == null &&
-    !stored.tosViolation &&
-    isRestrictedImage(stored);
+    !stored.tosViolation;
+  const coverRestricted = coverChecked && isRestrictedImage(stored);
+  // Its reason is deliberately not named to the manager.
+  const coverUnlisted = coverChecked && !coverRestricted && !isCrucibleCoverListed(stored);
   // A moderator sees a restricted or Blocked-rated image, but a review hold as the rule has it: a
   // minor hold, never a csam one.
   const view = servableView({ asOwner, asModerator: isModerator });
@@ -2045,6 +2053,7 @@ export const getCrucibleDetail = async ({
     image,
     hiddenByScan,
     coverRestricted,
+    coverUnlisted,
     hasCover: !!crucible.image,
     heroImage,
     paidEntryCount,
