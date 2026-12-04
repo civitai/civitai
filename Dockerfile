@@ -275,6 +275,12 @@ COPY --from=builder --chown=nextjs:nodejs /app/scripts/feed-bench/server.cjs /ap
 COPY --from=builder /app/scripts/ci/assert-standalone-boot-graph.mjs /tmp/assert-standalone-boot-graph.mjs
 RUN node /tmp/assert-standalone-boot-graph.mjs /app server.js trpc-server/server.cjs trpc-server/next-compat.cjs && rm -f /tmp/assert-standalone-boot-graph.mjs
 
+# BUILD_ID arrives with the standalone COPY and the assets with the static COPY. If those two
+# layers come from different builds, the HTML names /_next/static/<BUILD_ID>/ paths that 404 and
+# every page loads blank while the server stays healthy. Fail the image instead.
+RUN id="$(cat .next/BUILD_ID)" && test -f ".next/static/$id/_buildManifest.js" \
+  || { echo "build-id gate: .next/static/<BUILD_ID>/_buildManifest.js missing for BUILD_ID '$(cat .next/BUILD_ID 2>/dev/null)'; found: $(ls .next/static | tr '\n' ' ')" >&2; exit 1; }
+
 # From the bundle-budget stage, and last on purpose: every step above runs while that stage
 # is still computing the report; only these two wait for it.
 # Bundle-budget report (report-only) — surfaced on the PR by the bundle-comment step,
