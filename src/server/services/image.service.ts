@@ -230,6 +230,7 @@ import {
 } from '~/server/redis/caches';
 import type { RedisKeyTemplateSys } from '~/server/redis/client';
 import { redis, REDIS_KEYS, REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
+import { bustAllOfficialPinRecords } from '~/server/services/official-pin-bust';
 import { bustCacheTag, createCachedObject, queryCacheRaw } from '~/server/utils/cache-helpers';
 import {
   bustVersionShowcasesForImages,
@@ -1904,12 +1905,7 @@ function imageBlockSteps(ids: number[], run: BlockStepRunner = (_step, fn) => fn
       if (postIds.length) await run('posts', () => bustCachesForPosts(postIds));
       // The resource picker's official pin caches its records for 60 s, images included: drop them
       // all (a handful), so a blocked image leaves the pin now rather than at the ttl.
-      await run('official-pin', async () => {
-        const { bustAllOfficialPinRecords } = await import(
-          '~/server/services/resource-select.service'
-        );
-        await bustAllOfficialPinRecords();
-      });
+      await run('official-pin', () => bustAllOfficialPinRecords());
       try {
         await beforeDocuments?.();
       } finally {

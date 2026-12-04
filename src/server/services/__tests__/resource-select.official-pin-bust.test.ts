@@ -9,7 +9,7 @@ import { REDIS_KEYS } from '~/server/redis/client';
  */
 
 const { bustAllOfficialPinRecords, bustOfficialPinRecords } = await import(
-  '~/server/services/resource-select.service'
+  '~/server/services/official-pin-bust'
 );
 
 const official = [
@@ -26,7 +26,7 @@ const markers = () =>
 const marker = (id: number) => ({
   key: `${REDIS_KEYS.CACHES.RESOURCE_SELECT_OFFICIAL_PIN}:${id}`,
   value: { id, debounce: true },
-  options: { EX: 2 },
+  options: { EX: 10 },
 });
 
 beforeEach(() => {
@@ -46,6 +46,19 @@ describe('official-pin record busts', () => {
   it('writes nothing when none of the models is official', async () => {
     await bustOfficialPinRecords([5, 99]);
     await bustOfficialPinRecords([]);
+    expect(markers()).toEqual([]);
+  });
+
+  it('never throws: a failed bust leaves the records to the ttl', async () => {
+    redisMock.redis.packed.set.mockReset().mockRejectedValue(new Error('cluster down'));
+    await expect(bustOfficialPinRecords([10])).resolves.toBeUndefined();
+    await expect(bustAllOfficialPinRecords()).resolves.toBeUndefined();
+  });
+
+  it('writes nothing without the official list cached (no page has read the pin since)', async () => {
+    redisMock.redis.packed.get.mockImplementation(async () => null);
+    await bustOfficialPinRecords([5, 30]);
+    await bustAllOfficialPinRecords();
     expect(markers()).toEqual([]);
   });
 

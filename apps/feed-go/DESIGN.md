@@ -6796,8 +6796,9 @@ The default browse's first page leads with the official models of the requested 
 their records from Postgres (`getModelSearchIndexRecords`: the index document builder, with its showcase
 holds, report-listed images and withheld attributes), and since this switch's PR through
 `officialPinRecordsCache`: a createCachedObject on `packed:caches:resource-select-official-pin`, per model
-id, 60 s, `staleWhileRevalidate` off (the key's EX is the ttl, so a present entry is fresh), msgpackr
-bytes. Node writes it; this service only reads it (`resourceselect.PackedPin`, one pipeline of GETs).
+id, 60 s, `staleWhileRevalidate` off (the key's EX is the ttl, so a present entry is fresh), filled
+with SET NX (`fillIfAbsent`: a fill whose read began before a bust cannot overwrite the bust's 10 s
+debounce marker), msgpackr bytes. Node writes it; this service only reads it (`resourceselect.PackedPin`, one pipeline of GETs).
 
 On, the page is served when the cache answers every pinned id: each entry read as fetch reads it
 (`jspack.DecodeBigInt`, then `jspack.Wire`): a record (`cachedAt` dropped), or a notFound marker (the id
@@ -6813,10 +6814,14 @@ staleness, the operator's call (2026-12-04, "Redis-cached records, 60 s"): a cha
 reaches the pin, Node's and this service's alike, up to 60 s later. A takedown (`updateModelById`'s mode
 change) and a showcase-hold change (`bustModelGallerySettings`) bust the model's entry
 (`bustOfficialPinRecords`, official ids only), and an image block, moderator or CSAM
-(`imageBlockSteps`), busts every official entry (`bustAllOfficialPinRecords`: the set is small). For
-those the 60 s is a worst case: a read in the bust's 2 s window is built and not cached, and a lagging
-replica read after it can still cache a pre-change record for one ttl. A report-listing that is not a
-block has no bust here: it reaches the pin at the ttl.
+(`imageBlockSteps`), busts every official entry (`bustAllOfficialPinRecords`: the set is small); both
+in `src/server/services/official-pin-bust.ts`, a leaf module so those paths' import cycles do not
+grow. For
+those the 60 s is a worst case: a read in the bust's 10 s window is built and not cached, and a lagging
+replica read after it can still cache a pre-change record for one ttl. The busts fail open (a cache
+error leaves the record to the ttl, never fails the takedown, hold or block). With no bust, the ttl
+applies: a report-listing that is not a block, an official model unpublished or deleted (still pinned
+up to 60 s), and one newly published (its notFound marker keeps it out up to 60 s).
 
 Parity: the two pinned fixtures in `testdata/golden/resource-select/` hold each id's cache bytes (packed
 by msgpackr) and Node's answer computed over what `unpack` reads back. The Node test runs the real

@@ -220,13 +220,13 @@ describe('feed-go resource-select golden: the service over each fixture', () => 
         }))
         .sort(byKey);
       expect(writes).toEqual(
-        fixture.pin!.entries
-          .map((e) => ({
-          key: `${fixture.pin!.key}:${e.id}`,
-          packed: Buffer.from(
-            pack(withoutCachedAt(unpack(Buffer.from(e.packed, 'base64'))))
-          ).toString('base64'),
-            options: e.value.notFound ? { EX: 60, NX: true } : { EX: 60 },
+        fixture
+          .pin!.entries.map((e) => ({
+            key: `${fixture.pin!.key}:${e.id}`,
+            packed: Buffer.from(
+              pack(withoutCachedAt(unpack(Buffer.from(e.packed, 'base64'))))
+            ).toString('base64'),
+            options: { EX: 60, NX: true },
           }))
           .sort(byKey)
       );

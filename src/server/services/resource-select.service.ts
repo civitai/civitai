@@ -24,6 +24,7 @@ import {
   type GetFeaturedModels,
 } from '~/server/services/model.service';
 import { getUserBookmarkedModels } from '~/server/services/user.service';
+import { OFFICIAL_PIN_BUST_SECONDS } from '~/server/services/official-pin-bust';
 import {
   getModelSearchIndexRecords,
   type ModelSearchIndexRecord,
@@ -284,8 +285,7 @@ export async function getOfficialModelIds() {
  * attributes), stays here.
  *
  * The cost is staleness: a change to an official model reaches the pin up to 60 s later.
- * `bustOfficialPinRecords` shortens that for the takedown and showcase-hold paths, and
- * `bustAllOfficialPinRecords` for an image block (moderator or CSAM: imageBlockSteps).
+ * The takedown, showcase-hold and image-block paths shorten that (./official-pin-bust.ts).
  *
  * `staleWhileRevalidate: false`: the key's EX is the ttl, so a present entry is always fresh, and
  * feed-go reads presence alone. Not compressed, no L1: feed-go reads the plain msgpackr bytes, and an
@@ -296,6 +296,10 @@ export const officialPinRecordsCache = createCachedObject<ModelSearchIndexRecord
   idKey: 'id',
   ttl: 60,
   staleWhileRevalidate: false,
+  // A fill whose read began before a bust must not overwrite the bust's marker with the pre-change
+  // record (SET NX), and the marker outlasts such a read (10 s, not the default 2 s).
+  fillIfAbsent: true,
+  debounceTime: OFFICIAL_PIN_BUST_SECONDS,
   lookupFn: async (ids) =>
     Object.fromEntries((await officialPinRecordsSource.build(ids)).map((r) => [r.id, r])),
 });
@@ -313,28 +317,6 @@ export async function getOfficialPinRecords(ids: number[]): Promise<ModelSearchI
   if (!ids.length) return [];
   const byId = await officialPinRecordsCache.fetch(ids);
   return ids.map((id) => byId[id]).filter(isDefined);
-}
-
-/**
- * Drops these models' official-pin records (a debounce marker each, so a read inside the window is
- * built from Postgres and not cached). Only ids currently official are touched: the pin holds no
- * other, and a creator-wide bust can name thousands of models.
- */
-export async function bustOfficialPinRecords(modelIds: number[]) {
-  if (!modelIds.length) return;
-  const official = new Set((await getOfficialModelIds()).map((m) => m.id));
-  const ids = modelIds.filter((id) => official.has(id));
-  if (ids.length) await officialPinRecordsCache.bust(ids);
-}
-
-/**
- * Drops every official-pin record. For an image block, whose images may sit in any official model's
- * record (its showcase, or a featured community cover): the official set is small, so mapping the
- * blocked images to their models would cost more than rebuilding the few records.
- */
-export async function bustAllOfficialPinRecords() {
-  const ids = (await getOfficialModelIds()).map((m) => m.id);
-  if (ids.length) await officialPinRecordsCache.bust(ids);
 }
 
 // Meilisearch only, never `getModelSearchIndexRecords`: the index holds published, searchable models
