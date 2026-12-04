@@ -1105,8 +1105,11 @@ parsers already read as the app reads its undefined) this service reads somethin
 With the switch on (`trpc.DecodeOptions.HandBackNestedUndefined`, read by every tRPC route through
 `Server.parseTRPCInput`), such an input is refused: branch `annotation`, not one the app certainly
 refuses, so it is the `input-envelope` hand-back on every route that reads a tRPC input, with
-`FEED_GO_TRPC_ANSWER_MALFORMED` on or off. Over a null, or at a path that does not resolve, it is read
-as before. Off, nothing differs from before the switch.
+`FEED_GO_TRPC_ANSWER_MALFORMED` on or off (safe detail `annotation` on `image.getImagesAsPostsInfinite`,
+`image.getInfinite` and `model.getAll`; `other`, fallback.Wrap's class, on `homeBlock.getHomeBlock`,
+`model.getResourceSelect` and the shadow-only `model.getAssociatedResourcesCardData`). Over a null, or
+at a path that does not resolve, it is read as before. Off, nothing differs from before the switch.
+`TestTRPCInputReadersLedger` pins `parseTRPCInput` as the only reader of a tRPC input.
 
 ## 7. Parity first: shadow mode
 
