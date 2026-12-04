@@ -35,9 +35,6 @@ export const FEED_TRANSPORT_SAMPLE_RATES: ReadonlyMap<string, number> = new Map(
   // ~85 signed-in calls a second: 2% is enough to compare the arms.
   ['placement.getRemixGalleryCardSummaries', 0.02],
   ['model.getResourceSelect', 1],
-  // Not measured: the section's call rate was not read before this was set. 10% is a starting rate;
-  // re-set it from the beacons' volume before a ramp.
-  ['commentv3.getSection', 0.1],
 ]);
 
 /**
