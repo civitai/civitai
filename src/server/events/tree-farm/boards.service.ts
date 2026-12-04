@@ -438,18 +438,21 @@ export async function getTreeFarmLeaderboard({
   );
   if (!updatedAt) onDegraded?.();
 
-  const userMap = await readOrEmpty(
-    'tree-farm-leaderboard-users',
-    new Map() as Awaited<ReturnType<typeof getEventUserMap>>,
-    () => getEventUserMap(entries.map((entry) => Number(entry.value))),
-    { onDegraded }
-  );
-  const ornaments = await readOrEmpty(
-    'tree-farm-leaderboard-ornaments',
-    new Map() as Awaited<ReturnType<typeof getShowcaseOrnaments>>,
-    () => getShowcaseOrnaments(entries.map((entry) => Number(entry.value))),
-    { onDegraded }
-  );
+  const userIds = entries.map((entry) => Number(entry.value));
+  const [userMap, ornaments] = await Promise.all([
+    readOrEmpty(
+      'tree-farm-leaderboard-users',
+      new Map() as Awaited<ReturnType<typeof getEventUserMap>>,
+      () => getEventUserMap(userIds),
+      { onDegraded }
+    ),
+    readOrEmpty(
+      'tree-farm-leaderboard-ornaments',
+      new Map() as Awaited<ReturnType<typeof getShowcaseOrnaments>>,
+      () => getShowcaseOrnaments(userIds),
+      { onDegraded }
+    ),
+  ]);
   // Competition rank: equal counts share a rank, the next distinct count skips past them.
   let rank = 0;
   return {
@@ -473,6 +476,7 @@ export const showcasePicksSql = (userIds: number[]) => {
   return Prisma.sql`
     SELECT u.id AS "userId", c.id AS "cosmeticId"
     FROM "User" u
+    -- Guard the cast: one user's non-numeric or out-of-int-range pick would otherwise fail the whole query.
     JOIN "Cosmetic" c
       ON c.id = CASE WHEN ${pick} ~ '^[0-9]{1,9}$' THEN (${pick})::int END
     WHERE u.id = ANY(${userIds}::int[])
@@ -505,7 +509,6 @@ export async function getShowcaseOrnaments(userIds: number[]) {
 type ShowcasePick = { userId: number; cosmeticId: number };
 type OrnamentLookup = { name: string; data: unknown; flags?: number | null };
 
-/** The picks that may show: not withheld, not rated off the trees, and with art to draw. */
 export function shownOrnaments(
   picks: ShowcasePick[],
   cosmetics: Record<number, OrnamentLookup | undefined>,
