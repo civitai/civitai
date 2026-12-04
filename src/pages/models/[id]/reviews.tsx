@@ -123,7 +123,7 @@ export const getServerSideProps = createServerSideProps({
       ssg?.model.getSimple.prefetch({ id: modelId }),
       ssg?.model.getVersions.prefetch({ id: modelId, excludeUnpublished: true }),
       ssg?.resourceReview.getRatingTotals.prefetch({ modelId, modelVersionId }),
-      prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session }),
+      prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),
     ]);
   },
 });

@@ -428,22 +428,6 @@ func musicReader(cfg *config.Config) (server.UserFlagReader, error) {
 	return flipt.NewUserFlag(fc, server.MusicFlag), nil
 }
 
-// hiddenPrefsCompactReader reads server.HiddenPrefsCompactFlag per viewer from FLIPT_URL for the
-// hiddenPreferences.getHidden SSR serve endpoint (nil without it: every request there is handed back
-// as hidden-prefs-flag-unknown). Answers are cached per viewer; a read is bounded as the personal hot
-// lead's is. Opened only with FEED_GO_HIDDEN_PREFS_SERVE_SSR on.
-func hiddenPrefsCompactReader(cfg *config.Config) (server.UserFlagReader, error) {
-	if cfg.FliptURL == "" || !cfg.HiddenPrefsServeSSR {
-		return nil, nil
-	}
-	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment,
-		Timeout: personalHotLeadTimeout})
-	if err != nil {
-		return nil, err
-	}
-	return flipt.NewUserFlag(fc, server.HiddenPrefsCompactFlag), nil
-}
-
 // lastUsedMaxConns bounds the pool the lastUsedAt writes use (auth.MaxLastUsedInFlight bounds the
 // writes themselves; a write waits for a connection inside its own timeout).
 const lastUsedMaxConns = 2
@@ -1155,11 +1139,6 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		log.Error("flag not read; only moderators see other users' songs", "flag", server.MusicFlag, "err", err)
 	}
-	hiddenPrefsCompact, err := hiddenPrefsCompactReader(cfg)
-	if err != nil {
-		log.Error("flag not read; every hiddenPreferences.getHidden SSR request is handed back",
-			"flag", server.HiddenPrefsCompactFlag, "err", err)
-	}
 	fallbackSet := map[string]bool{
 		"FEED_GO_FALLBACK_URL":           cfg.FallbackURL != "",
 		"FEED_GO_V1_FALLBACK_URL":        mc.FallbackURL != "",
@@ -1243,7 +1222,6 @@ func run(log *slog.Logger) error {
 		// viewer's hidden-preferences hash and the moderated-tags entry, never written.
 		HiddenPrefs:         &hiddenprefs.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix},
 		HiddenPrefsServeSSR: cfg.HiddenPrefsServeSSR,
-		HiddenPrefsCompact:  hiddenPrefsCompact,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR: a flagged viewer's later Hot pages, lead excluded.
 		ServePersonalLeadCursor: cfg.GetAllServePersonalLeadCursor,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1: a flagged viewer's Hot page 1, led by their lead.
@@ -1514,8 +1492,7 @@ func run(log *slog.Logger) error {
 	log.Info("public commentv3.getSection", "FEED_GO_SERVE_COMMENT_SECTION", cfg.ServeCommentSection, "flag_read", music != nil)
 	log.Info("public user.getCreator", "FEED_GO_SERVE_USER_CREATOR", cfg.ServeUserCreator,
 		"FEED_GO_USER_CREATOR_SERVE_SSR", cfg.UserCreatorServeSSR)
-	log.Info("ssr hiddenPreferences.getHidden", "FEED_GO_HIDDEN_PREFS_SERVE_SSR", cfg.HiddenPrefsServeSSR,
-		"flag_read", hiddenPrefsCompact != nil)
+	log.Info("ssr hiddenPreferences.getHidden", "FEED_GO_HIDDEN_PREFS_SERVE_SSR", cfg.HiddenPrefsServeSSR)
 	log.Info("public model.getResourceSelect", "FEED_GO_RESOURCE_SELECT_SERVE", cfg.ResourceSelectServe,
 		"FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", cfg.ResourceSelectServeOfficialPin,
 		"search configured", rawSearch != nil)

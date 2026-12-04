@@ -371,7 +371,7 @@ export const getServerSideProps = createServerSideProps({
       if (
         resolveSsrPrefetchCohort({ ctx, session, features, route: MODEL_PAGE_ROUTE }) === 'skip'
       ) {
-        await prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session });
+        await prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features });
         return pageResult(true);
       }
 
@@ -380,7 +380,7 @@ export const getServerSideProps = createServerSideProps({
       // max(latency).
       await Promise.all(
         [
-          prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session }),
+          prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),
           modelVersionIdParsed
             ? ssg.common.getEntityAccess.prefetch(
                 modelVersionAccessInput(modelVersionIdParsed as number)

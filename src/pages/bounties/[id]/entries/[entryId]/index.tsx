@@ -99,7 +99,7 @@ export const getServerSideProps = createServerSideProps({
       await Promise.all([
         ssg.bounty.getById.prefetch({ id: result.data.id }),
         ssg.bountyEntry.getById.prefetch({ id: result.data.entryId }),
-        prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session }),
+        prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),
       ]);
     }
 

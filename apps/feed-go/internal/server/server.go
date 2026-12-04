@@ -450,9 +450,6 @@ type Server struct {
 	// `/internal/serve/hiddenPreferences.getHidden`. Off, every request there is the
 	// `hidden-prefs-ssr-off` hand-back before anything is read or a serve slot taken.
 	HiddenPrefsServeSSR bool
-	// HiddenPrefsCompact reads the `hidden-prefs-compact` flag per viewer (on: Node answers the compact
-	// shape, handed back). nil = every request there is `hidden-prefs-flag-unknown`.
-	HiddenPrefsCompact UserFlagReader
 	// UserCreatorServeSSR is FEED_GO_USER_CREATOR_SERVE_SSR (default off): answer the SSR serve endpoint
 	// `/internal/serve/user.getCreator` (ssr_serve.go). Off, every request there is the
 	// `user-creator-ssr-off` hand-back before anything is read or a serve slot taken.

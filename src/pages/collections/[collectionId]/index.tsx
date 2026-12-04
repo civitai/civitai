@@ -33,7 +33,7 @@ export const getServerSideProps = createServerSideProps({
         ...(session
           ? [
               ssg.collection.getAllUser.prefetch(MY_COLLECTIONS_LIST_INPUT),
-              prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session }),
+              prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),
             ]
           : []),
       ]);

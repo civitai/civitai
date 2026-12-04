@@ -115,7 +115,7 @@ const querySchema = z.object({
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
   useSession: true,
-  resolver: async ({ ctx, ssg, session }) => {
+  resolver: async ({ ctx, ssg, session, features }) => {
     const result = querySchema.safeParse(ctx.query);
     if (!result.success) return { notFound: true };
 
@@ -186,7 +186,7 @@ export const getServerSideProps = createServerSideProps({
         }
       }
 
-      await prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session });
+      await prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features });
     }
 
     return { props: removeEmpty(result.data), gating, suppressAds };

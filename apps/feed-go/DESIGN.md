@@ -7157,17 +7157,17 @@ No moderator branch.
 
 Served (`internal/hiddenprefs`, `computeHiddenPrefs`): a page's prefetch with no input, for a signed-out
 viewer (the `-1` hash; a verified crawler likewise: the answer depends on the user id alone) or a
-signed-in session that is not an API key's user or banned, moderators included, whose
-`hidden-prefs-compact` flag reads off (evaluated as Node's feature flags evaluate it: the user id or
-`anonymous`, and buildFliptContext's context), when the hash holds all eight fields and the moderated
-list is there. It writes nothing.
+signed-in session that is not an API key's user or banned, moderators included, when the hash holds
+all eight fields and the moderated list is there, in the legacy shape. It writes nothing and reads no
+flag: the compact shape (`hidden-prefs-compact` on) is never asked for, because the app evaluates that
+feature for the request (the same `features` object the procedure's context reads) and, when it is on,
+runs Node's resolver without calling here (`skipped_shape` on the app's prefetch counter).
 
 | Reason | Why |
 |---|---|
 | `hidden-prefs-ssr-off`, `hidden-prefs-unconfigured` | the switch is off (nothing read); no cache wired |
 | `method`, `hidden-prefs-input` | not the synthetic GET; an input or a batch (the procedure takes none) |
 | `hidden-prefs-banned`, `hidden-prefs-api-key` | viewers not answered here |
-| `hidden-prefs-compact`, `hidden-prefs-flag-unknown` | the flag on (the compact shape is Node's); the flag unread |
 | `hidden-prefs-hash-failed` | the HGETALL failed (Node reads the database) |
 | `hidden-prefs-field-miss` | a field absent, empty, null or not unpacking (Node reads the database and writes it back) |
 | `hidden-prefs-moderated-miss` | the moderated list absent, unreadable or not unpacking (Node rebuilds it) |
@@ -7178,8 +7178,7 @@ list is there. It writes nothing.
 
 Two gates, both default off: the app's Flipt flag `feed-go-ssr-prefetch-hidden-prefs` (per request
 entity) and this service's `FEED_GO_HIDDEN_PREFS_SERVE_SSR`. Every env name of this route starts
-`FEED_GO_HIDDEN_PREFS_`. The compact flag is read from `FLIPT_URL` (opened only with the switch on;
-without Flipt every request is `hidden-prefs-flag-unknown`). The endpoint takes a serve slot from the
+`FEED_GO_HIDDEN_PREFS_`. The endpoint takes a serve slot from the
 shared pool (`feed_go_serve_in_flight{feed_endpoint="hidden-prefs"}`) and runs under the request budget.
 The app counts each prefetch on `civitai_app_feed_go_ssr_prefetch_total{procedure="hiddenPreferences.getHidden"}`;
 this service under `mode="ssr"` on `feed_go_requests_total` and `feed_go_fallback_total`. Rollback: the
@@ -7190,10 +7189,11 @@ app's flag off, or this switch.
 `testdata/golden/hidden-prefs/cases.json` (written by `gen-hidden-prefs.mjs`) runs the REAL
 `getAllHiddenForUser`, with the cache cluster and the database replaced by in-memory stores of the
 case's bytes, for seven cases: signed out, a full signed-in viewer, a moderator, nothing hidden, an
-entry already holding `hidden`, the compact flag on and a field missing (the last two handed back here;
-the miss case records Node's database read and write-back). `TestHiddenPrefsSSRGolden` requires the
-envelope inside Node's superjson body, byte for byte, from the same bytes, with and without the crawler
-header, and the flag read with Node's entity; `TestHiddenPrefsSSRGoldenHandBacks` and
+entry already holding `hidden`, the compact flag on and a field missing (the last handed back here;
+the miss case records Node's database read and write-back; the compact case is the app's to answer, and
+`feed-go-ssr-prefetch-query.test.ts` pins that the app does not ask then). `TestHiddenPrefsSSRGolden`
+requires the envelope inside Node's superjson body, byte for byte, from the same bytes, with and
+without the crawler header; `TestHiddenPrefsSSRGoldenHandBacks` and
 `TestHiddenPrefsSSRHandBacks` the named hand-backs.
 
 Known divergences: none in the body. Node's cache-health counters and spans count only the calls it

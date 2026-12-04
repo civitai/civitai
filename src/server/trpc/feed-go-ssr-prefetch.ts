@@ -184,6 +184,11 @@ export type SsrQueryHelper = {
 
 export type PrefetchQueryArgs<TInput> = {
   procedure: SsrQueryProcedure;
+  /**
+   * Set when the page itself knows feed-go would not write Node's answer for this request (an answer
+   * shape feed-go does not model): Node's resolver, without asking, counted as `skipped_shape`.
+   */
+  skipShape?: boolean;
   /** The page's helpers' query client, where `dehydrateSsgState` reads the query. */
   queryClient: { prefetchQuery(options: never): Promise<void> };
   helper: SsrQueryHelper;
@@ -400,6 +405,7 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
    */
   async function prefetchQuery<TInput>({
     procedure,
+    skipShape,
     queryClient,
     helper,
     req,
@@ -423,6 +429,10 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
       forwarded = { headers: req.headers, query: queryOf(req.url) };
       if (hasApiCredential(forwarded)) {
         note('skipped_credential');
+        return plain();
+      }
+      if (skipShape) {
+        note('skipped_shape');
         return plain();
       }
       if (!queryEnabled(procedure, ssrRolloutEntityId(session, random))) {
@@ -537,15 +547,21 @@ export type SsrHiddenPreferencesHelpers = {
  * A page's `hiddenPreferences.getHidden` prefetch: `ssg.hiddenPreferences.getHidden.prefetch()`, or the
  * same query answered by feed-go behind `feed-go-ssr-prefetch-hidden-prefs` (default off: exactly
  * `prefetch`). No `ssg` (a page whose helpers are not built): nothing, as `ssg?.…prefetch()` does.
+ *
+ * `features` are the request's evaluated flags, the same object the procedure's own context reads: with
+ * `hiddenPrefsCompact` on, Node answers the compact shape, which feed-go does not write, so the page
+ * runs Node's resolver without asking (`skipped_shape`). feed-go reads no flag of its own for this.
  */
 export function prefetchHiddenPreferencesForSsr(args: {
   ssg: SsrHiddenPreferencesHelpers | undefined | null;
   req: SsrPrefetchRequest;
   session?: Pick<Session, 'user'> | null;
+  features: { hiddenPrefsCompact?: boolean } | null | undefined;
 }): Promise<void> {
   if (!args.ssg) return Promise.resolve();
   return getInstance().prefetchQuery({
     procedure: 'hiddenPreferences.getHidden',
+    skipShape: !!args.features?.hiddenPrefsCompact,
     queryClient: args.ssg.queryClient,
     helper: args.ssg.hiddenPreferences.getHidden,
     req: args.req,

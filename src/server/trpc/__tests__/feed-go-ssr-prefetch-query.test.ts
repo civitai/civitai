@@ -341,7 +341,7 @@ describe('hiddenPreferences.getHidden (a procedure without input)', () => {
         session: null,
         input: undefined,
       });
-    return { newSsg, fetchMock, run, outcomes, resolverCalls: () => resolverCalls };
+    return { newSsg, fetchMock, run, outcomes, prefetch, resolverCalls: () => resolverCalls };
   }
 
   it("sends an empty input, and seeds the answer as the page's own prefetch() would", async () => {
@@ -381,6 +381,23 @@ describe('hiddenPreferences.getHidden (a procedure without input)', () => {
     });
     expect(helper.prefetch).toHaveBeenCalledTimes(1);
     expect(helper.prefetch.mock.calls[0]).toEqual([]);
+  });
+
+  it("skipShape (the compact shape on): Node's resolver without asking, counted as skipped_shape", async () => {
+    const h = hiddenHarness();
+    const ssg = h.newSsg();
+    await h.prefetch.prefetchQuery({
+      procedure: 'hiddenPreferences.getHidden',
+      skipShape: true,
+      queryClient: ssg.queryClient,
+      helper: ssg.hiddenPreferences.getHidden,
+      req: anonReq,
+      session: null,
+      input: undefined,
+    });
+    expect(h.fetchMock).not.toHaveBeenCalled();
+    expect(h.resolverCalls()).toBe(1);
+    expect(h.outcomes).toEqual([['skipped_shape', undefined, 'hiddenPreferences.getHidden']]);
   });
 
   it("a hand-back runs Node's resolver", async () => {

@@ -16,7 +16,7 @@ type Ssg = Awaited<ReturnType<typeof getServerProxySSGHelpers>>;
 
 type ImageDetailResolverArgs = {
   /** `req`: the page request (the hidden-preferences prefetch via feed-go reads its headers). */
-  ctx: { params?: ParsedUrlQuery; req?: SsrPrefetchRequest };
+  ctx: { params?: ParsedUrlQuery; req: SsrPrefetchRequest };
   ssg?: Ssg;
   session?: Session | null;
   /**
@@ -25,7 +25,7 @@ type ImageDetailResolverArgs = {
    */
   deferred?: boolean;
   /** The request's evaluated flags: `generationDataRequiresLogin` skips the generation data. */
-  features?: { generationDataRequiresLogin?: boolean } | null;
+  features?: { generationDataRequiresLogin?: boolean; hiddenPrefsCompact?: boolean } | null;
 };
 
 /** The page's image id, or `null` when the URL's is not a number (the page is then a 404). */
@@ -105,9 +105,7 @@ export function startImageDetailPageData({
     ? ssg?.image.getPublicProcessData.prefetch({ id })
     : ssg?.image.getGenerationData.prefetch({ id });
   const forcedBrowsingLevel = readImageDetailForcedBrowsingLevel({ id, ssg, session });
-  const hidden = ctx.req
-    ? prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session })
-    : ssg?.hiddenPreferences.getHidden.prefetch();
+  const hidden = prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features });
 
   const mainImage = Promise.all([image, forcedBrowsingLevel]).then(
     ([image, forcedBrowsingLevel]) => ({ image, forcedBrowsingLevel })

@@ -8,14 +8,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
-	"github.com/civitai/civitai/apps/feed-go/internal/fliptuser"
 	"github.com/civitai/civitai/apps/feed-go/internal/hiddenprefs"
 	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
 )
@@ -46,9 +44,13 @@ type hiddenPrefsCase struct {
 
 // hiddenPrefsHandBacks are the golden cases Node answers and this port hands back, by reason.
 var hiddenPrefsHandBacks = map[string]string{
-	"compact":    ReasonHiddenPrefsCompact,
 	"field-miss": hiddenprefs.ReasonFieldMiss,
 }
+
+// hiddenPrefsAppAnswers are the golden cases the app answers without asking this service: the compact
+// shape (the request's `hiddenPrefsCompact` feature on), which the app gates on before calling
+// (prefetchHiddenPreferencesForSsr, `skipped_shape`). This port writes the legacy shape only.
+var hiddenPrefsAppAnswers = map[string]bool{"compact": true}
 
 func loadHiddenPrefsGolden(t *testing.T) []hiddenPrefsCase {
 	t.Helper()
@@ -63,7 +65,7 @@ func loadHiddenPrefsGolden(t *testing.T) []hiddenPrefsCase {
 	// Positive control: served cases signed out and in, a moderator, both hand-backs.
 	served, signedOut, mod := 0, 0, 0
 	for _, c := range g.Cases {
-		if _, back := hiddenPrefsHandBacks[c.Name]; back {
+		if _, back := hiddenPrefsHandBacks[c.Name]; back || hiddenPrefsAppAnswers[c.Name] {
 			continue
 		}
 		served++
@@ -73,16 +75,15 @@ func loadHiddenPrefsGolden(t *testing.T) []hiddenPrefsCase {
 			mod++
 		}
 	}
-	if served != 5 || signedOut != 1 || mod != 1 || len(g.Cases) != served+len(hiddenPrefsHandBacks) {
-		t.Fatalf("%d cases, %d served (%d signed out, %d moderator); want 5 served, 1 signed out, 1 moderator and the %d hand-backs",
-			len(g.Cases), served, signedOut, mod, len(hiddenPrefsHandBacks))
+	if served != 5 || signedOut != 1 || mod != 1 || len(g.Cases) != served+len(hiddenPrefsHandBacks)+len(hiddenPrefsAppAnswers) {
+		t.Fatalf("%d cases, %d served (%d signed out, %d moderator); want 5 served, 1 signed out, 1 moderator, the %d hand-backs and the %d app-answered",
+			len(g.Cases), served, signedOut, mod, len(hiddenPrefsHandBacks), len(hiddenPrefsAppAnswers))
 	}
 	return g.Cases
 }
 
-// hiddenPrefsServer is a server with the SSR endpoint on over c's entries; the compact flag reads
-// c.Compact.
-func hiddenPrefsServer(t *testing.T, reg *prometheus.Registry, c hiddenPrefsCase) (*Server, *testkit.Redis, *stubUserFlag) {
+// hiddenPrefsServer is a server with the SSR endpoint on over c's entries.
+func hiddenPrefsServer(t *testing.T, reg *prometheus.Registry, c hiddenPrefsCase) (*Server, *testkit.Redis) {
 	t.Helper()
 	rdb := testkit.NewRedis()
 	fields := map[string]string{}
@@ -99,7 +100,6 @@ func hiddenPrefsServer(t *testing.T, reg *prometheus.Registry, c hiddenPrefsCase
 		t.Fatal(err)
 	}
 	rdb.SetString(c.ModeratedTags.Key, mod)
-	flag := &stubUserFlag{on: c.Compact}
 	s := &Server{
 		Metrics:             NewMetrics(reg),
 		Log:                 quietLog(),
@@ -107,9 +107,8 @@ func hiddenPrefsServer(t *testing.T, reg *prometheus.Registry, c hiddenPrefsCase
 		Resolver:            &auth.Resolver{},
 		HiddenPrefs:         &hiddenprefs.Deps{Cache: rdb},
 		HiddenPrefsServeSSR: true,
-		HiddenPrefsCompact:  flag,
 	}
-	return s, rdb, flag
+	return s, rdb
 }
 
 func (c hiddenPrefsCase) session() *auth.SessionUser {
@@ -139,11 +138,11 @@ func postHiddenPrefsSSR(t *testing.T, s *Server, user *auth.SessionUser, input s
 
 // The SSR serve endpoint answers a page's getHidden prefetch with exactly the superjson envelope of
 // Node's answer, from the same hash and moderated-tags bytes: signed out (the civitai account's hash),
-// signed in and as a moderator, a verified crawler's included. The flag is read with the entity and
-// context Node's feature flags use. Nothing is proxied and nothing is written.
+// signed in and as a moderator, a verified crawler's included. Nothing is proxied and nothing is
+// written.
 func TestHiddenPrefsSSRGolden(t *testing.T) {
 	for _, c := range loadHiddenPrefsGolden(t) {
-		if _, back := hiddenPrefsHandBacks[c.Name]; back {
+		if _, back := hiddenPrefsHandBacks[c.Name]; back || hiddenPrefsAppAnswers[c.Name] {
 			continue
 		}
 		t.Run(c.Name, func(t *testing.T) {
@@ -152,7 +151,7 @@ func TestHiddenPrefsSSRGolden(t *testing.T) {
 				{"host": "civitai.example", "x-civitai-verified-bot": "googlebot"},
 			} {
 				reg := prometheus.NewRegistry()
-				s, rdb, flag := hiddenPrefsServer(t, reg, c)
+				s, rdb := hiddenPrefsServer(t, reg, c)
 				before := homeBlockCacheState(rdb)
 				w := postHiddenPrefsSSR(t, s, c.session(), "", h)
 				if w.Code != http.StatusOK || w.Header().Get(ServedByHeader) != ServedByGo {
@@ -164,17 +163,6 @@ func TestHiddenPrefsSSRGolden(t *testing.T) {
 				}
 				if after := homeBlockCacheState(rdb); after != before {
 					t.Errorf("the cache changed:\n before %s\n after  %s", before, after)
-				}
-				asked := flag.asked()
-				wantEntity := fliptuser.AnonymousEntityID
-				if c.Viewer != nil {
-					wantEntity = strconv.Itoa(c.Viewer.ID)
-				}
-				if len(asked) != 1 || asked[0].entityID != wantEntity {
-					t.Errorf("flag asked %+v, want once for entity %q", asked, wantEntity)
-				}
-				if c.Viewer == nil && asked[0].ctx["isLoggedIn"] != "false" {
-					t.Errorf("signed out, the flag context is %v, want the anonymous context", asked[0].ctx)
 				}
 				l := map[string]string{"feed_endpoint": EndpointHiddenPrefs, "mode": ModeSSR, "outcome": "served"}
 				if v, _ := metricValue(t, reg, "feed_go_requests_total", l); v != 1 {
@@ -191,6 +179,9 @@ func TestHiddenPrefsSSRGoldenHandBacks(t *testing.T) {
 	back := 0
 	for _, c := range loadHiddenPrefsGolden(t) {
 		reason, isBack := hiddenPrefsHandBacks[c.Name]
+		if hiddenPrefsAppAnswers[c.Name] {
+			continue
+		}
 		for _, on := range []bool{false, true} {
 			if on && !isBack {
 				continue
@@ -200,7 +191,7 @@ func TestHiddenPrefsSSRGoldenHandBacks(t *testing.T) {
 				want = "hidden-prefs-ssr-off"
 			}
 			reg := prometheus.NewRegistry()
-			s, rdb, flag := hiddenPrefsServer(t, reg, c)
+			s, rdb := hiddenPrefsServer(t, reg, c)
 			s.HiddenPrefsServeSSR = on
 			w := postHiddenPrefsSSR(t, s, c.session(), "", map[string]string{"host": "civitai.example"})
 			if w.Code != http.StatusNoContent || w.Header().Get(ServedByHeader) != ServedByNode ||
@@ -208,8 +199,8 @@ func TestHiddenPrefsSSRGoldenHandBacks(t *testing.T) {
 				t.Errorf("%s (switch %v): %d served by %q reason %q, want 204 node %q", c.Name, on, w.Code,
 					w.Header().Get(ServedByHeader), w.Header().Get(HandbackReasonHeader), want)
 			}
-			if !on && (rdb.Calls != 0 || len(flag.asked()) != 0) {
-				t.Errorf("%s: the switch is off but %d cache calls and %d flag reads were made", c.Name, rdb.Calls, len(flag.asked()))
+			if !on && rdb.Calls != 0 {
+				t.Errorf("%s: the switch is off but %d cache calls were made", c.Name, rdb.Calls)
 			}
 			if on {
 				back++
@@ -233,23 +224,17 @@ func TestHiddenPrefsSSRHandBacks(t *testing.T) {
 		name   string
 		input  string
 		user   *auth.SessionUser
-		mutate func(*Server, *testkit.Redis, *stubUserFlag)
+		mutate func(*Server, *testkit.Redis)
 		want   string
 	}{
 		{name: "an input", input: `{"json":{}}`, want: ReasonHiddenPrefsInput},
 		{name: "banned", user: &auth.SessionUser{ID: 101, Banned: true}, want: "hidden-prefs-banned"},
 		{name: "api key", user: &auth.SessionUser{ID: 101, APIKey: true}, want: "hidden-prefs-api-key"},
-		{name: "no flag reader", mutate: func(s *Server, _ *testkit.Redis, _ *stubUserFlag) { s.HiddenPrefsCompact = nil },
-			want: ReasonHiddenPrefsFlagUnknown},
-		{name: "a failed flag read", mutate: func(_ *Server, _ *testkit.Redis, f *stubUserFlag) { f.err = errors.New("flipt down") },
-			want: ReasonHiddenPrefsFlagUnknown},
-		{name: "the flag on", mutate: func(_ *Server, _ *testkit.Redis, f *stubUserFlag) { f.on = true },
-			want: ReasonHiddenPrefsCompact},
-		{name: "no moderated tags", mutate: func(_ *Server, r *testkit.Redis, _ *stubUserFlag) { r.DelKey(full.ModeratedTags.Key) },
+		{name: "no moderated tags", mutate: func(_ *Server, r *testkit.Redis) { r.DelKey(full.ModeratedTags.Key) },
 			want: hiddenprefs.ReasonModeratedMiss},
-		{name: "no hash", mutate: func(_ *Server, r *testkit.Redis, _ *stubUserFlag) { r.DelKey(full.Hash.Key) },
+		{name: "no hash", mutate: func(_ *Server, r *testkit.Redis) { r.DelKey(full.Hash.Key) },
 			want: hiddenprefs.ReasonFieldMiss},
-		{name: "a failed hash read", mutate: func(_ *Server, r *testkit.Redis, _ *stubUserFlag) {
+		{name: "a failed hash read", mutate: func(_ *Server, r *testkit.Redis) {
 			r.KeyErr = func(k string) error {
 				if k == full.Hash.Key {
 					return errors.New("shard down")
@@ -257,22 +242,22 @@ func TestHiddenPrefsSSRHandBacks(t *testing.T) {
 				return nil
 			}
 		}, want: hiddenprefs.ReasonHashFailed},
-		{name: "a field that is not a list", mutate: func(_ *Server, r *testkit.Redis, _ *stubUserFlag) {
+		{name: "a field that is not a list", mutate: func(_ *Server, r *testkit.Redis) {
 			h := r.Hash(full.Hash.Key)
 			h[hiddenprefs.FieldHiddenModels] = "\x07" // msgpack 7
 			r.SetHash(full.Hash.Key, h)
 		}, want: hiddenprefs.ReasonShape},
-		{name: "a user entry that is not an object", mutate: func(_ *Server, r *testkit.Redis, _ *stubUserFlag) {
+		{name: "a user entry that is not an object", mutate: func(_ *Server, r *testkit.Redis) {
 			h := r.Hash(full.Hash.Key)
 			h[hiddenprefs.FieldHiddenUsers] = "\x91\x07" // msgpack [7]
 			r.SetHash(full.Hash.Key, h)
 		}, want: hiddenprefs.ReasonShape},
-		{name: "a field that does not unpack", mutate: func(_ *Server, r *testkit.Redis, _ *stubUserFlag) {
+		{name: "a field that does not unpack", mutate: func(_ *Server, r *testkit.Redis) {
 			h := r.Hash(full.Hash.Key)
 			h[hiddenprefs.FieldHiddenTags] = "\xc1"
 			r.SetHash(full.Hash.Key, h)
 		}, want: hiddenprefs.ReasonFieldMiss},
-		{name: "a null field", mutate: func(_ *Server, r *testkit.Redis, _ *stubUserFlag) {
+		{name: "a null field", mutate: func(_ *Server, r *testkit.Redis) {
 			h := r.Hash(full.Hash.Key)
 			h[hiddenprefs.FieldBlockedUsers] = "\xc0"
 			r.SetHash(full.Hash.Key, h)
@@ -281,9 +266,9 @@ func TestHiddenPrefsSSRHandBacks(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			reg := prometheus.NewRegistry()
-			s, rdb, flag := hiddenPrefsServer(t, reg, full)
+			s, rdb := hiddenPrefsServer(t, reg, full)
 			if tc.mutate != nil {
-				tc.mutate(s, rdb, flag)
+				tc.mutate(s, rdb)
 			}
 			user := tc.user
 			if user == nil {

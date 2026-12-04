@@ -96,7 +96,7 @@ export const getServerSideProps = createServerSideProps({
           });
       }
       await ssg?.post.getContestCollectionDetails.prefetch({ id: postId });
-      await prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session });
+      await prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features });
 
       // PostDetail gates on `forcedBrowsingLevel || nsfwLevel`; the forced level comes from
       // contest-collection details the client only resolves after hydration.

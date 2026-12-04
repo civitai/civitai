@@ -144,7 +144,7 @@ export const getServerSideProps = createServerSideProps({
         }
       }
 
-      await prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session });
+      await prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features });
     }
 
     return { props: removeEmpty(result.data), gating };
