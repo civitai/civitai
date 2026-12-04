@@ -81,11 +81,7 @@ export function workNoticeText(
 export const WORK_LOADING_MESSAGE = 'Loading your app’s code…';
 /** No target for this user (not on the team, gone, or the feature is off for them). */
 export const WORK_TARGET_MISSING_MESSAGE = 'This app isn’t available to work on.';
-/**
- * The fallback for a load that failed without a sentence of its own: an app list that couldn't be
- * read, an empty copy that couldn't be deleted, a server error without a code, or a seed or wake
- * failure with no message of its own.
- */
+/** The fallback for a load that failed without a sentence of its own. */
 export const WORK_CREATE_FAILED_MESSAGE = 'Your app’s code couldn’t be loaded. Try again.';
 /** The sleeping apps could not be read, so no copy was made (it might sleep there). */
 export const WORK_CHECK_FAILED =

@@ -79,7 +79,7 @@ export async function allFilesDigest(
 export async function sourceFingerprint(
   files: ReadonlyArray<{ path: string; content: Uint8Array }>
 ): Promise<string> {
-  const lines: string[] = [];
+  const counted: Array<{ path: string; content: Uint8Array }> = [];
   for (const file of files) {
     const path = file.path.replace(/^\/+/, '');
     if (!path || path.endsWith('/') || !countsTowardFingerprint(path)) continue;
@@ -105,8 +105,7 @@ export async function sourceFingerprint(
         // Not JSON: compared as bytes.
       }
     }
-    lines.push(`${path}\u0000${await sha256Hex(content)}`);
+    counted.push({ path, content });
   }
-  lines.sort();
-  return sha256Hex(new TextEncoder().encode(lines.join('\n')));
+  return allFilesDigest(counted);
 }

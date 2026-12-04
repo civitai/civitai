@@ -380,10 +380,9 @@ export function useAppWork({
   }, [checkFor, activeRunning]);
 
   /**
-   * "Load vX instead". The download runs inside the confirm click, for the user's gesture; a second
-   * export guards against a reply still writing; the record this copy was woken from goes first,
-   * so a failure there leaves the copy untouched; and the copy goes before the version loads,
-   * because a seeded create refuses an existing one.
+   * "Load vX instead". The download runs inside the confirm click, for the user's gesture; the
+   * record this copy was woken from goes first, so a failure there leaves the copy untouched; and
+   * the copy goes before the version loads, because a seeded create refuses an existing one.
    */
   const reset = useCallback(
     async (sandbox: Sandbox, ref: string, version: string) => {
