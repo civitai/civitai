@@ -184,6 +184,8 @@ import {
 } from '~/server/services/image-metrics-swr';
 import { readsDedicatedImageMetricsClickhouse } from '~/server/services/image-metrics-clickhouse';
 import {
+  countCacheOnlyImageMetricsRead,
+  imageMetricsAnonGuardEnabled,
   imageMetricsBreakerOpen,
   imageMetricsGuardEnabled,
   runGuardedImageMetricsRead,
@@ -4552,7 +4554,20 @@ const getImageMetricsObjectSwr = (
  * The image page's metric read (`getImage`), for `image-metrics-ssr-guard`. `ssr`: the page's
  * server render. `anonymous`: no signed-in viewer, the only reader a crawler walking ids can be.
  */
-export type ImageMetricsGuard = { mode: ImageMetricsReadMode; anonymous: boolean };
+export type ImageMetricsGuard = {
+  mode: ImageMetricsReadMode;
+  anonymous: boolean;
+  /**
+   * The page's own client read (`image.get` outside a server render), not the fill-in. Anonymous,
+   * with `image-metrics-anon-guard` on, it is answered from the metrics cache alone.
+   */
+  pageClientRead?: boolean;
+};
+
+// A signed-out client walking image ids reads cold ids nobody reads twice; the browser fills in
+// what the cache cannot answer through `image.getStats`, which keeps its own guarded read.
+const servesFromCacheOnly = (guard: ImageMetricsGuard) =>
+  guard.anonymous && !!guard.pageClientRead && imageMetricsAnonGuardEnabled();
 
 const guardedColdReadMs = (guard: ImageMetricsGuard | undefined, remainingMs: number) =>
   guard?.mode === 'ssr'
@@ -4701,6 +4716,10 @@ export const getImageMetricsObject = async (
   { guard: requestedGuard }: { guard?: ImageMetricsGuard } = {}
 ): Promise<ImageMetricsObject> => {
   const guard = requestedGuard && imageMetricsGuardEnabled() ? requestedGuard : undefined;
+  if (guard && servesFromCacheOnly(guard)) {
+    countCacheOnlyImageMetricsRead();
+    return getCachedImageMetricsObject(data.map((d) => d.id));
+  }
   if (imageMetricsSwrEnabled()) {
     // One budget for the whole call, the flag-OFF read's own: the SWR cache read and any
     // flag-OFF read after it (for the ids it could not answer, or all of them on a throw) share it.
