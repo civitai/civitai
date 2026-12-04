@@ -8,11 +8,6 @@ import * as metrics from '~/server/prom/meili-client.metrics';
 import { SearchKeyPair } from '~/server/meilisearch/search-key-pair';
 import { logToAxiom } from '~/server/logging/client';
 
-vi.mock('~/server/logging/client', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('~/server/logging/client')>()),
-  logToAxiom: vi.fn(),
-}));
-
 const { searchClientConfig } = searchHttpClient;
 const { meiliClientBackendCalls } = metrics;
 

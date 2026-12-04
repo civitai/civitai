@@ -32,10 +32,6 @@ import {
 } from '~/shared/constants/browsingLevel.constants';
 
 vi.mock('~/env/server', () => ({ env: { NEXT_PUBLIC_SEARCH_HOST: 'http://search.test' } }));
-vi.mock('~/server/logging/client', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('~/server/logging/client')>()),
-  logToAxiom: vi.fn(),
-}));
 
 describe('rotating search keys', () => {
   const mutableEnv = env as { SEARCH_API_KEY?: string; SEARCH_API_KEY_NEXT?: string };

@@ -3,8 +3,6 @@ import { logToAxiom } from '~/server/logging/client';
 import type { SearchKeyProbeResult } from '~/server/meilisearch/search-key-pair';
 import { SEARCH_KEY_VERIFY_INTERVAL_MS, SearchKeyPair } from '~/server/meilisearch/search-key-pair';
 
-vi.mock('~/server/logging/client', () => ({ logToAxiom: vi.fn() }));
-
 /** A probe for a backend that knows only the `known` keys. */
 const backendKnowing = (...known: string[]) =>
   vi.fn(
