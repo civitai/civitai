@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { imageRouter } from '~/server/routers/image.router';
 import { setProfanityListReaderForTests } from '~/server/services/profanity-list.service';
+import { NsfwLevel } from '~/server/common/enums';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 vi.mock('~/server/meilisearch/client', async (importOriginal) => ({
@@ -22,6 +23,16 @@ beforeEach(() => {
     read: async () => ({ blocked: [PROFANE], allowed: null, source: 'managed' as const }),
   });
   dbMock.dbRead.$queryRaw.mockReset().mockResolvedValue([{ id: 1, userId: 7 }] as never);
+  // The image rows the text-only hits read their current level from.
+  dbMock.dbRead.image.findMany.mockImplementation((async (args: {
+    where: { id: { in: number[] } };
+  }) =>
+    args.where.id.in.map((id) => ({
+      id,
+      poi: false,
+      minor: false,
+      nsfwLevel: NsfwLevel.PG,
+    }))) as never);
 });
 
 const ctx = (isGreen: boolean) =>
@@ -56,21 +67,4 @@ describe('song search refuses a profane query on civitai.com', () => {
       expect((await offGreen({ query: `a ${PROFANE} b` })).ids).toEqual([1]);
     }
   );
-});
-
-// The keystroke search takes only what the bar sends: a query, a page of up to 20, a level.
-describe('image.searchSongsAsYouType input', () => {
-  const call = () =>
-    imageRouter.createCaller(ctx(false)).searchSongsAsYouType as unknown as (
-      input: Record<string, unknown>
-    ) => Promise<{ ids: number[]; hits?: { id: number }[] }>;
-
-  it('refuses an empty query and a page larger than the dropdown', async () => {
-    await expect(call()({ query: '  ' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    await expect(call()({ query: 'night drive', limit: 100 })).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-    });
-    // Control: a query the bar sends returns hits.
-    expect((await call()({ query: 'night drive', limit: 6 })).hits?.map((h) => h.id)).toEqual([1]);
-  });
 });

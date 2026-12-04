@@ -143,7 +143,6 @@ const isOwnerOrModerator = middleware(async ({ ctx, next, input = {} }) => {
   });
 });
 
-/** Who a song search searches for: the same viewer on both song procedures. */
 const songSearchViewer = (ctx: MediaCredentialViewer) => ({
   features: ctx.features,
   user: ctx.user,

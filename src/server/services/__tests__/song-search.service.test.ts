@@ -203,8 +203,34 @@ describe('text-only search for the search bar', () => {
       songCovers: songCovers as never,
     });
 
+  // The image rows behind the hits: the level a song carries now, which can trail in the index.
+  let rowLevels: Record<number, number> = {};
   beforeEach(() => {
     h.docs = { 1: song(1), 2: song(2), 3: song(3) };
+    rowLevels = {};
+    dbMock.dbRead.image.findMany.mockImplementation((async (args: {
+      where: { id: { in: number[] } };
+    }) =>
+      args.where.id.in.map((id) => ({
+        id,
+        poi: false,
+        minor: false,
+        nsfwLevel: rowLevels[id] ?? NsfwLevel.PG,
+      }))) as never);
+  });
+
+  it("drops a song re-rated above the viewer's levels, though its index document still says PG", async () => {
+    rowLevels = { 2: NsfwLevel.R };
+    const { hits } = await searchSongs({
+      input: { ...input, sort: 'relevance', browsingLevel: NsfwLevel.PG },
+      textOnly: true,
+      features: { music: true, songSemanticSearch: true },
+      user: undefined,
+      ownerView: false,
+      servableLevels: allBrowsingLevelsFlag,
+    });
+    // Control: the songs still rated PG stay.
+    expect(hits?.map((hit) => hit.id)).toEqual([1, 3]);
   });
 
   it('returns each visible song with what the dropdown row shows, and never its lyrics', async () => {
@@ -252,9 +278,9 @@ describe('text-only search for the search bar', () => {
   // The bar's hidden-preferences filter hides POI and minor images by these flags.
   it("carries each song's poi and minor flags, from the image row", async () => {
     dbMock.dbRead.image.findMany.mockResolvedValueOnce([
-      { id: 1, poi: false, minor: true },
-      { id: 2, poi: true, minor: false },
-      { id: 3, poi: false, minor: false },
+      { id: 1, poi: false, minor: true, nsfwLevel: NsfwLevel.PG },
+      { id: 2, poi: true, minor: false, nsfwLevel: NsfwLevel.PG },
+      { id: 3, poi: false, minor: false, nsfwLevel: NsfwLevel.PG },
     ] as never);
     const { hits } = await textOnly(FLAG);
     expect(hits?.map(({ id, poi, minor }) => ({ id, poi, minor }))).toEqual([

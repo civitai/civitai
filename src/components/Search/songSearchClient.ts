@@ -12,18 +12,17 @@ import { SONG_SEARCH_AS_YOU_TYPE_MAX_QUERY } from '~/server/schema/song-search.s
 import type { SongSearchHit } from '~/server/services/song-search.service';
 import { trpcVanilla } from '~/utils/trpc';
 
-/**
- * The search bar's songs answer from `image.searchSongsAsYouType`, shaped as a Meilisearch
- * response. Every songs request goes there: the browser's search token and the `/api/search` proxy
- * grant no songs index, and the server applies the `music` flag.
- */
-
 type SearchClient = NonNullable<InstantSearchProps['searchClient']>;
 type SearchInput = Parameters<typeof trpcVanilla.image.searchSongsAsYouType.query>[0];
 type SearchOutput = Awaited<ReturnType<typeof trpcVanilla.image.searchSongsAsYouType.query>>;
 
 const toHit = (hit: SongSearchHit) => ({ ...hit, objectID: String(hit.id) });
 
+/**
+ * The search bar's songs answer from `image.searchSongsAsYouType`, shaped as a Meilisearch
+ * response. Every songs request goes there: the browser's search token and the `/api/search` proxy
+ * grant no songs index, and the server applies the `music` flag.
+ */
 export function createSongSearch({
   search = (input: SearchInput) => trpcVanilla.image.searchSongsAsYouType.query(input),
 }: { search?: (input: SearchInput) => Promise<SearchOutput> } = {}) {

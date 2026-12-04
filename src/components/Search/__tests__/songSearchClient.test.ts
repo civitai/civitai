@@ -4,6 +4,7 @@ import { transformItems } from '~/components/Search/search.utils2';
 import { buildBrowsingLevelFilters, joinFilterClauses } from '~/components/Search/search-filters';
 import { NsfwLevel } from '~/server/common/enums';
 import { MODELS_SEARCH_INDEX, SONGS_SEARCH_INDEX } from '~/server/common/constants';
+import { SONG_SEARCH_AS_YOU_TYPE_MAX_QUERY } from '~/server/schema/song-search.schema';
 
 type SearchClient = Parameters<typeof withSongSearch>[0];
 type SongSearch = NonNullable<Parameters<typeof createSongSearch>[0]>['search'];
@@ -127,8 +128,13 @@ describe('song search query length', () => {
   it('cuts a long query to what the server accepts', async () => {
     const search = vi.fn(async () => ({ ids: [], hits: [] }));
     const searchSongs = createSongSearch({ search: search as unknown as SongSearch });
-    await searchSongs(SONGS_SEARCH_INDEX, params({ query: 'a'.repeat(150) }));
+    await searchSongs(
+      SONGS_SEARCH_INDEX,
+      params({ query: 'a'.repeat(SONG_SEARCH_AS_YOU_TYPE_MAX_QUERY + 50) })
+    );
     expect(search).toHaveBeenCalledTimes(1);
-    expect((search.mock.calls[0] as unknown as [{ query: string }])[0].query).toHaveLength(100);
+    expect((search.mock.calls[0] as unknown as [{ query: string }])[0].query).toHaveLength(
+      SONG_SEARCH_AS_YOU_TYPE_MAX_QUERY
+    );
   });
 });

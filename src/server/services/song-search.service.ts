@@ -238,30 +238,34 @@ export async function searchSongs({
   if (!page.ids.length) return { ...page, hits: [] };
   const [playerCovers, flagRows] = await Promise.all([
     features.music && songCovers ? songCovers(page.ids) : [],
-    // The index carries neither; the bar's hidden-preferences filter reads both.
+    // The index carries neither flag, and its level can trail a re-rate until the next sync.
     dbRead.image.findMany({
       where: { id: { in: page.ids } },
-      select: { id: true, poi: true, minor: true },
+      select: { id: true, poi: true, minor: true, nsfwLevel: true },
     }),
   ]);
   const covers = new Map(playerCovers.map(({ songId, ...cover }) => [songId, cover]));
   const flags = new Map(flagRows.map((row) => [row.id, row]));
   const documents = new Map(result.hits.map((hit) => [hit.id, hit]));
-  const hits = page.ids.map((id): SongSearchHit => {
-    const { title, user, duration, nsfwLevel, tagIds } = documents.get(id) as SongDocument;
+  const ids = page.ids.filter((id) => {
+    const level = flags.get(id)?.nsfwLevel;
+    return level !== undefined && levels.includes(level);
+  });
+  const hits = ids.map((id): SongSearchHit => {
+    const { title, user, duration, tagIds } = documents.get(id) as SongDocument;
     return {
       id,
       title,
       user,
       duration,
-      nsfwLevel,
+      nsfwLevel: flags.get(id)?.nsfwLevel as number,
       tagIds,
       poi: !!flags.get(id)?.poi,
       minor: !!flags.get(id)?.minor,
       cover: covers.get(id),
     };
   });
-  return { ...page, hits };
+  return { ...page, ids, hits };
 
   /** `hits` is one page plus one: the extra only says whether another page follows. */
   async function visiblePage(hits: number[]) {

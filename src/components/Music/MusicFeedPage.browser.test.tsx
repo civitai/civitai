@@ -80,14 +80,17 @@ vi.mock('~/components/Music/useSongList', () => ({
     landing.imageReads.push(filters);
     if (landing.hydrationFails) return { songs: [], isLoading: false, isError: true };
     return {
-      songs: (filters.ids ?? []).map((id) => ({
-        id,
-        url: `song-${id}.mp3`,
-        type: 'audio',
-        metadata: { title: `Song ${id}`, duration: 120 },
-        user: { id: 100 + id, username: `artist${id}` },
-        stats: {},
-      })),
+      // The image feed answers by id, not in the order asked: sorted, as a real read can be.
+      songs: [...(filters.ids ?? [])]
+        .sort((a, b) => a - b)
+        .map((id) => ({
+          id,
+          url: `song-${id}.mp3`,
+          type: 'audio',
+          metadata: { title: `Song ${id}`, duration: 120 },
+          user: { id: 100 + id, username: `artist${id}` },
+          stats: {},
+        })),
       isLoading: false,
     };
   },

@@ -92,6 +92,16 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation((async () =>
       (h.visible ?? [11, 12, 13, 14, 21, 22, 23]).map((id) => ({ id, userId: 5 }))) as never);
+  // The image rows the text-only hits read their current level from.
+  dbMock.dbRead.image.findMany.mockImplementation((async (args: {
+    where: { id: { in: number[] } };
+  }) =>
+    args.where.id.in.map((id) => ({
+      id,
+      poi: false,
+      minor: false,
+      nsfwLevel: NsfwLevel.PG,
+    }))) as never);
 });
 
 describe('relevance search with semantic matches', () => {
