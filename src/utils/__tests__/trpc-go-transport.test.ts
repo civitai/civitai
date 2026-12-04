@@ -18,6 +18,7 @@ import {
   setFeedGoTransportResourceSelectEnabled,
   setFeedGoTransportCommentSectionEnabled,
   setFeedGoTransportRemixVisibilityEnabled,
+  setFeedGoTransportUserCreatorEnabled,
 } from '~/utils/trpc-go-transport';
 
 /**
@@ -48,6 +49,8 @@ const COMMENT_SECTION = 'commentv3.getSection';
 const COMMENT_SECTION_INPUT = { entityType: 'image', entityId: 12, sort: 'Oldest' };
 const REMIX_VISIBILITY = 'placement.getRemixGalleryVisibility';
 const REMIX_VISIBILITY_INPUT = { imageId: 42 };
+const USER_CREATOR = 'user.getCreator';
+const USER_CREATOR_INPUT = { id: 101 };
 /**
  * The Go-transport procedures outside NEVER_BATCH_PROCEDURES: their callers decide batching while the
  * flag is off (the card summaries, the gallery visibility and the comment section batch in the cohort;
@@ -64,6 +67,7 @@ const allTransport = (enabled: boolean) => {
   setFeedGoTransportResourceSelectEnabled(enabled);
   setFeedGoTransportCommentSectionEnabled(enabled);
   setFeedGoTransportRemixVisibilityEnabled(enabled);
+  setFeedGoTransportUserCreatorEnabled(enabled);
 };
 
 beforeEach(() => {
@@ -77,6 +81,7 @@ beforeEach(() => {
   setFeedGoTransportResourceSelectEnabled(false);
   setFeedGoTransportCommentSectionEnabled(false);
   setFeedGoTransportRemixVisibilityEnabled(false);
+  setFeedGoTransportUserCreatorEnabled(false);
   delete (globalThis as { window?: unknown }).window;
   vi.stubGlobal(
     'fetch',
@@ -100,6 +105,7 @@ afterEach(() => {
   setFeedGoTransportResourceSelectEnabled(false);
   setFeedGoTransportCommentSectionEnabled(false);
   setFeedGoTransportRemixVisibilityEnabled(false);
+  setFeedGoTransportUserCreatorEnabled(false);
   delete (globalThis as { window?: unknown }).window;
   vi.unstubAllGlobals();
 });
@@ -127,7 +133,7 @@ it('GO_TRANSPORT_URL is the edge route prefix /api/trpc-go', () => {
 
 // Literal: each of these has its own flag and its own exact edge route; a procedure added or dropped
 // here without its route (or route without it) must be a visible change.
-it('the Go-transport procedures are exactly these eight', () => {
+it('the Go-transport procedures are exactly these nine', () => {
   expect([...GO_TRANSPORT_PROCEDURES].sort()).toEqual([
     'commentv3.getSection',
     'homeBlock.getHomeBlock',
@@ -137,6 +143,7 @@ it('the Go-transport procedures are exactly these eight', () => {
     'model.getResourceSelect',
     'placement.getRemixGalleryCardSummaries',
     'placement.getRemixGalleryVisibility',
+    'user.getCreator',
   ]);
 });
 
@@ -144,7 +151,7 @@ it('the Go-transport procedures are exactly these eight', () => {
 // Go-transport procedure is batched while its own flag is on. The feed procedures are never batched
 // at all (NEVER_BATCH_PROCEDURES, for their own reasons); homeBlock.getHomeBlock is never batched by
 // being edge-cacheable (CACHEABLE_PROCEDURES, kept disjoint from NEVER_BATCH_PROCEDURES by
-// trpc-batching.test.ts); the card summaries and the resource picker batch as their callers ask while
+// trpc-batching.test.ts), and so is user.getCreator; the card summaries and the resource picker batch as their callers ask while
 // their flag is off, so turning a flag on changes nothing for anyone outside its cohort.
 it('no Go-transport procedure is batched while its flag is on', () => {
   (globalThis as { window?: unknown }).window = { isAuthed: true };
@@ -158,8 +165,9 @@ it('no Go-transport procedure is batched while its flag is on', () => {
   allTransport(false);
   for (const path of CALLER_BATCHED) expect(shouldBatch(op(path)), path).toBe(true);
   expect(shouldBatch(op(HOME_BLOCK)), HOME_BLOCK).toBe(false);
+  expect(shouldBatch(op(USER_CREATOR)), USER_CREATOR).toBe(false);
   for (const path of GO_TRANSPORT_PROCEDURES)
-    if (!CALLER_BATCHED.has(path) && path !== HOME_BLOCK)
+    if (!CALLER_BATCHED.has(path) && path !== HOME_BLOCK && path !== USER_CREATOR)
       expect(NEVER_BATCH_PROCEDURES.has(path), path).toBe(true);
 });
 
@@ -245,6 +253,17 @@ describe('the /api/trpc-go rewrite', () => {
     expect(
       rewriteFor(rewrites, `/api/trpc-go/model.getResourceSelect,${ORDINARY}`)
     ).toBeUndefined();
+  });
+
+  it('sends the creator card back to /api/trpc (literal paths), and aliases nothing near it', async () => {
+    const rewrites = await loadRewrites();
+    expect(rewriteFor(rewrites, '/api/trpc-go/user.getCreator')?.destination).toBe(
+      '/api/trpc/user.getCreator'
+    );
+    expect(rewriteFor(rewrites, '/api/trpc-go/user.getCreators')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/user.getCreatorShopFees')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/user.getById')).toBeUndefined();
+    expect(rewriteFor(rewrites, `/api/trpc-go/user.getCreator,${ORDINARY}`)).toBeUndefined();
   });
 
   it('sends the comment section back to /api/trpc (literal paths), and aliases nothing near it', async () => {
@@ -956,6 +975,82 @@ describe('feedGoTransportRemixVisibility', () => {
     expect(sent[0].url).toContain('/api/trpc/placement.getRemixGalleryCardSummaries?');
     expect(sent[1].url).toContain('/api/trpc-go/placement.getRemixGalleryVisibility?'); // positive control
     expect(sent[2].url).toContain('/api/trpc/placement.getRemixGalleryVisibility?');
+    expect(sent[2].url).not.toContain('/api/trpc-go');
+  });
+});
+
+/**
+ * `feedGoTransportUserCreator`: the same transport for `user.getCreator`, behind its OWN flag. The
+ * creator card is edge-cacheable (CACHEABLE_PROCEDURES), so it is never batched, flag on or off.
+ * Literal paths.
+ */
+describe('feedGoTransportUserCreator', () => {
+  it('OFF (the default): the card goes to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(USER_CREATOR, USER_CREATOR_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/user.getCreator?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: it goes to /api/trpc-go/user.getCreator as a GET', async () => {
+    signIn();
+    setFeedGoTransportUserCreatorEnabled(true);
+    await callQuery(USER_CREATOR, USER_CREATOR_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/user.getCreator?');
+    expect(sent[0].url).toContain('input=');
+  });
+
+  it('in the batch cohort: unbatched whether the flag is OFF or ON', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    await callQuery(USER_CREATOR, USER_CREATOR_INPUT);
+    setFeedGoTransportUserCreatorEnabled(true);
+    await callQuery(USER_CREATOR, USER_CREATOR_INPUT);
+    await callQuery(ORDINARY, ORDINARY_INPUT);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/user.getCreator?');
+    expect(sent[0].url).not.toContain('batch=1');
+    expect(sent[1].url).toContain('/api/trpc-go/user.getCreator?');
+    expect(sent[1].url).not.toContain('batch=1');
+    expect(sent[2].url).toContain('batch=1'); // positive control: the cohort does batch
+  });
+
+  it('ON, signed out: it stays on /api/trpc', async () => {
+    setFeedGoTransportUserCreatorEnabled(true);
+    await callQuery(USER_CREATOR, USER_CREATOR_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/user.getCreator?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: other procedures are not moved, and their flags do not move the card', async () => {
+    signIn();
+    setFeedGoTransportUserCreatorEnabled(true);
+    await callQuery(COMMENT_SECTION, COMMENT_SECTION_INPUT);
+    await callQuery(USER_CREATOR, USER_CREATOR_INPUT);
+    setFeedGoTransportUserCreatorEnabled(false);
+    setFeedGoTransportEnabled(true);
+    setFeedGoTransportModelGetAllEnabled(true);
+    setFeedGoTransportInfiniteEnabled(true);
+    setFeedGoTransportRemixCardsEnabled(true);
+    setFeedGoTransportResourceSelectEnabled(true);
+    setFeedGoTransportHomeBlockEnabled(true);
+    setFeedGoTransportCommentSectionEnabled(true);
+    setFeedGoTransportRemixVisibilityEnabled(true);
+    await callQuery(USER_CREATOR, USER_CREATOR_INPUT);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/commentv3.getSection?');
+    expect(sent[1].url).toContain('/api/trpc-go/user.getCreator?'); // positive control
+    expect(sent[2].url).toContain('/api/trpc/user.getCreator?');
     expect(sent[2].url).not.toContain('/api/trpc-go');
   });
 });

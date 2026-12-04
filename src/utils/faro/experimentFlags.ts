@@ -67,6 +67,7 @@ export const RUM_EXPERIMENT_FLAGS = [
   { flag: 'feedGoTransportResourceSelect', attr: 'exp_feed_go_transport_resource_select' },
   { flag: 'feedGoTransportCommentSection', attr: 'exp_feed_go_transport_comment_section' },
   { flag: 'feedGoTransportRemixVisibility', attr: 'exp_feed_go_transport_remix_visibility' },
+  { flag: 'feedGoTransportUserCreator', attr: 'exp_feed_go_transport_user_creator' },
   // Client shadow compare cohort, for `shadow_compare` (~/utils/faro/shadowCompare) and its cost.
   { flag: 'clientShadowCompare', attr: 'exp_client_shadow_compare' },
 ] as const satisfies ReadonlyArray<{ flag: FeatureFlagKey; attr: string }>;
