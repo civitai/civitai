@@ -146,8 +146,8 @@ describe('recipeRunsReader().getRecords over several chunks', () => {
   });
 });
 
-// The origin check (Moderation Lead ruling 12/04): a bad record is left out on its own and the read
-// stays complete; unreachable keys, or every record failing, make it incomplete.
+// The origin check: a bad record is left out on its own and the read stays complete; unreachable
+// keys, or every record failing, make it incomplete.
 describe('recipeRunsReader().getRecords origin check', () => {
   const A = `${RUN}a`;
   const B = `${RUN}b`;
@@ -161,6 +161,30 @@ describe('recipeRunsReader().getRecords origin check', () => {
     schemas: [],
     rev: 1,
     body,
+  });
+
+  it('verifies a record signed over hand-written canonical bytes, not over entityPayload', async () => {
+    // The signer side never calls entityPayload: the bytes are written out here, keys in UTF-16
+    // order at every level and seq a string, as signing.md defines them. A change to what
+    // entityPayload signs (a field dropped or added, another order, seq as a number) breaks this.
+    const e = {
+      urn: A,
+      schemas: ['s@v1'],
+      rev: 'r2',
+      body: { z: 1, status: 'requested', Z: [true] },
+    };
+    const bytes =
+      '{"body":{"Z":[true],"status":"requested","z":1},"rev":"r2","schemas":["s@v1"],"seq":"7","urn":"' +
+      A +
+      '"}';
+    const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', iss: ISS, kid: KID })).toString(
+      'base64url'
+    );
+    const payload = Buffer.from(bytes).toString('base64url');
+    const sig = sign(null, Buffer.from(`${header}.${payload}`), pair.privateKey);
+    const signed = { seq: '7', jws: `${header}..${sig.toString('base64url')}` };
+    const got = await get(frame({ ...e, meta: { signing: signed } }) + upsert(B, {}) + live);
+    expect(got.records.get(A)).toEqual(e.body);
   });
 
   it('keeps validly signed records (the control every refusal below is measured against)', async () => {

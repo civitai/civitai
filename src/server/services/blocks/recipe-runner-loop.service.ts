@@ -900,9 +900,10 @@ export async function mirrorFinalFromLedger(
         payload: { attemptId, workflowId, state },
       });
     }
-    // Read again after a NOT_FOUND: drop the marker, so a later miss waits a full tick again.
+    // Read again after a NOT_FOUND: drop the marker, so a later miss waits a full tick again. Not
+    // awaited: the key is almost always absent, and clearWorkflowGone never throws.
     if (read !== null && read !== WORKFLOW_UNREAD && state === 'settled') {
-      await (deps.clearGone ?? clearWorkflowGone)(attemptId);
+      void (deps.clearGone ?? clearWorkflowGone)(attemptId);
     }
     workflow = read === WORKFLOW_UNREAD ? null : read;
   }

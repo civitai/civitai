@@ -169,8 +169,8 @@ export const SEQ_PATTERN = /^\d{1,40}$/;
 /**
  * Per URN, the highest `seq` accepted; a lower one is refused, and an equal one only for the same
  * `rev` (two versions never share a seq). Seqs compare as integers, not strings, so `9` < `10` whatever
- * their width; one that is not a decimal integer is refused. In process only: a persisted guard is a
- * gate before the runner acts on what it reads.
+ * their width. It lives in process memory only, so a restart forgets it: it must be persisted before
+ * the runner's flag goes on.
  */
 export class SeqGuard {
   private readonly top = new Map<string, { seq: bigint; rev: string }>();

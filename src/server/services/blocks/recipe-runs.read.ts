@@ -249,7 +249,7 @@ export interface OriginCheck {
 
 /**
  * The bodies of `urns`, each checked against its origin signature:
- * - a record that fails its check is left out and counted (`recipe-runs record refused`, alerted on),
+ * - a record that fails its check is left out and counted (logged as `recipe-runs record refused` at error),
  *   but leaves the read complete, so one bad record cannot stall a pipe;
  * - an unreachable key set (or one too old to say a new kid is unknown), or every requested record
  *   the relay sent failing, makes the read incomplete;
