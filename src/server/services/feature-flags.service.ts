@@ -117,6 +117,13 @@ const featureFlags = createFeatureFlags({
   // do; its own flag. Enable only once the edge routes `/api/trpc-go/placement.getRemixGalleryCardSummaries`
   // to the Go feed service and it serves the procedure. `[]` = DARK, fails CLOSED when absent or Flipt is down.
   feedGoTransportRemixCards: { availability: [], fliptKey: 'feed-go-transport-remix-cards' },
+  // Sends `model.getResourceSelect` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
+  // Enable only once the edge routes `/api/trpc-go/model.getResourceSelect` to the Go feed service and
+  // it serves the procedure. `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportResourceSelect: {
+    availability: [],
+    fliptKey: 'feed-go-transport-resource-select',
+  },
   // Client shadow compare (`~/utils/faro/shadowCompare`): a signed-in browser sends an allowlisted
   // feed query to both the `/api/trpc` route and the Go transport path and beacons whether the two
   // raw responses were byte-identical; the app uses the `/api/trpc` answer. Only for a procedure

@@ -34,6 +34,7 @@ export const FEED_TRANSPORT_SAMPLE_RATES: ReadonlyMap<string, number> = new Map(
   ['image.getInfinite', 0.1],
   // ~85 signed-in calls a second: 2% is enough to compare the arms.
   ['placement.getRemixGalleryCardSummaries', 0.02],
+  ['model.getResourceSelect', 1],
 ]);
 
 /**
