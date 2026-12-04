@@ -204,6 +204,7 @@ import {
 import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import {
+  downloadNameShowsSfwFace,
   getRequestBrowsingLevel,
   relatedPostsBrowsingLevel,
   resolveRequestBrowsingLevels,
@@ -222,7 +223,6 @@ import {
   withServedLinkedComponentNames,
 } from '~/shared/utils/model-sfw-face';
 import { getServedModelNames } from '~/server/services/model-sfw-face.service';
-import { getRegion, isRegionRestricted } from '~/server/utils/region-blocking';
 import { servedModelFileName } from '~/utils/model-file-naming';
 import { getDisplayName, removeTags } from '~/utils/string-helpers';
 import { metaDescriptionText } from '~/components/Model/model-meta-description';
@@ -1506,10 +1506,8 @@ export const getDownloadCommandHandler = async ({
       }
     }
 
-    // The .com face on a civitai.com host or for a caller in a restricted region, as the download route.
-    const showSfwFace =
-      modelFaceSite(getRequestBoardDomainColor(ctx.req)) === 'com' ||
-      (!!ctx.req && isRegionRestricted(getRegion(ctx.req)));
+    // Named as the download route names it; a call with no request is a civitai.com one.
+    const showSfwFace = !ctx.req || downloadNameShowsSfwFace(ctx.req);
     const served = await getServedModelNames(
       [model.id],
       apiModelFaceSite(showSfwFace),

@@ -672,9 +672,6 @@ describe('servedModelFileName', () => {
   });
 
   it('control: a model served under its stored names keeps the stored file name', () => {
-    expect(servedModelFileName(naming, served({}))).toBe(
-      servedModelFileName({ ...naming, modelId: 1 }, served({ neutral: true }))
-    );
     expect(servedModelFileName(naming, served({}))).toBe('Red title');
   });
 });

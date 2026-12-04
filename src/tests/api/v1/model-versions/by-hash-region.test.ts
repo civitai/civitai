@@ -220,6 +220,6 @@ describe('GET /api/v1/model-versions/by-hash/[hash] file names', () => {
 
   it('control: civitai.red keeps the stored file name', async () => {
     const { body } = await onHost(mature, 'civitai.red');
-    expect(body?.files.map((file) => file.name)).not.toEqual(['Checkpoint.safetensors']);
+    expect(body?.files.map((file) => file.name)).toEqual(['a.safetensors']);
   });
 });
