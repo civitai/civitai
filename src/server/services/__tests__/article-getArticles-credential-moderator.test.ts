@@ -1,17 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type * as CosmeticService from '~/server/services/cosmetic.service';
-import { dbMock } from '~/__tests__/mocks/db.mock';
-
-vi.mock('~/server/services/cosmetic.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof CosmeticService>()),
-  getEventDecorationsForEntity: vi.fn(async () => ({})),
-  getCosmeticsForEntity: vi.fn(async () => ({})),
-}));
-vi.mock('~/server/services/system-cache', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  getCategoryTags: async () => [],
-}));
+import { dbMock, redisMock } from '~/__tests__/mocks';
 
 import { ArticleSort } from '~/server/common/enums';
 import { getArticles } from '~/server/services/article.service';
@@ -60,6 +49,10 @@ async function list(
   { rowOverrides = {}, cover = coverImage(), input = {} } = {}
 ) {
   dbMock.dbRead.$queryRaw.mockReset();
+  // No article categories: a cached empty list, read at the redis boundary.
+  redisMock.redis.get.mockImplementation(async (key: string) =>
+    key.startsWith('system:categories') ? '[]' : null
+  );
   dbMock.dbRead.$queryRaw
     .mockResolvedValueOnce([{ ...row, ...rowOverrides }])
     .mockResolvedValue([]);
