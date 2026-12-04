@@ -311,6 +311,10 @@ backend's `indexes.get` action counts `result="forbidden"`; `feed_go_search_pari
 failed read, an index that did not move, a zero-hit query, a facet search, and a facet value or count
 on one side only stay `membership` (DESIGN.md §18.6).
 
+The Node app counts every serve-side parity replay (it carries `X-Feed-Go-Parity-Replay`) in
+`civitai_app_api_route_requests_total` with `parity_replay="true"`, so a read of direct traffic to
+Node filters `parity_replay="false"` (its tRPC procedure and caller metrics skip replays entirely).
+
 Every `feed_go_*` series carries `feed_endpoint` (`as-posts` | `v1-images` | `infinite` |
 `model-getall` | `v1-models` | `v1-models-id` | `model-associated`), so parity and CPU per call read per endpoint (DESIGN.md §10, §13, §14, §15). The Node
 samplers for `image.getInfinite` and `model.getAll` are their own Flipt flags,

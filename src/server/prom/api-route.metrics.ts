@@ -9,6 +9,7 @@ import {
   registerInstrumentationMetric,
 } from '@civitai/telemetry/client';
 import { apiRouteLabel } from '~/server/utils/page-routes';
+import { isFeedGoParityReplay } from '~/server/trpc/feed-go-parity-replay';
 import { presentedCredential } from '~/server/utils/presented-credential';
 
 // Hooked on `http.Server`'s `emit('request')`, not an endpoint wrapper: the pages-API routes use
@@ -99,9 +100,9 @@ export function statusClassLabel(statusCode: number, finished: boolean): string 
 
 /** The `parity_replay` label: "true" for a feed-go parity replay, else "false". */
 export function parityReplayLabel(
-  _headers: Record<string, string | string[] | undefined> | undefined | null
+  headers: Record<string, string | string[] | undefined> | undefined | null
 ): 'true' | 'false' {
-  return 'false';
+  return isFeedGoParityReplay(headers) ? 'true' : 'false';
 }
 
 /**
