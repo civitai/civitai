@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sourceFingerprint, stableStringify } from '~/shared/utils/app-source-fingerprint';
+import { sourceFingerprint, stableManifestJson } from '~/shared/utils/app-source-fingerprint';
 
 /**
  * "Work on this app" drift: the server fingerprints a version's files, the App Assistant page its
@@ -94,9 +94,9 @@ describe('sourceFingerprint', () => {
   });
 });
 
-describe('stableStringify', () => {
+describe('stableManifestJson', () => {
   it('sorts keys at every depth and drops undefined values', () => {
-    expect(stableStringify({ b: 1, a: { d: [2, { z: 1, y: 2 }], c: undefined } })).toBe(
+    expect(stableManifestJson({ b: 1, a: { d: [2, { z: 1, y: 2 }], c: undefined } })).toBe(
       '{"a":{"d":[2,{"y":2,"z":1}]},"b":1}'
     );
   });

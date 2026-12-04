@@ -33,16 +33,16 @@ export function deleteIframeSrc(manifest: Record<string, unknown>): void {
   }
 }
 
-/** JSON with every object's keys sorted, so two equal values always serialise the same. */
-export function stableStringify(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+/** A manifest's JSON with every object's keys sorted (array order kept), for comparing. */
+export function stableManifestJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableManifestJson).join(',')}]`;
   if (value && typeof value === 'object') {
     const entries = Object.keys(value as Record<string, unknown>)
       .sort()
       .filter((key) => (value as Record<string, unknown>)[key] !== undefined)
       .map(
         (key) =>
-          `${JSON.stringify(key)}:${stableStringify((value as Record<string, unknown>)[key])}`
+          `${JSON.stringify(key)}:${stableManifestJson((value as Record<string, unknown>)[key])}`
       );
     return `{${entries.join(',')}}`;
   }
@@ -57,6 +57,19 @@ export function countsTowardFingerprint(path: string): boolean {
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes as BufferSource);
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * A digest of EVERY file given, path and bytes, leaving nothing out (unlike the fingerprint): two
+ * equal digests mean the same files with the same contents.
+ */
+export async function allFilesDigest(
+  files: ReadonlyArray<{ path: string; content: Uint8Array }>
+): Promise<string> {
+  const lines: string[] = [];
+  for (const file of files) lines.push(`${file.path}\u0000${await sha256Hex(file.content)}`);
+  lines.sort();
+  return sha256Hex(new TextEncoder().encode(lines.join('\n')));
 }
 
 /**
@@ -86,7 +99,7 @@ export async function sourceFingerprint(
             !Object.keys(iframe).length
           )
             delete manifest.iframe;
-          content = new TextEncoder().encode(stableStringify(parsed));
+          content = new TextEncoder().encode(stableManifestJson(parsed));
         }
       } catch {
         // Not JSON: compared as bytes.

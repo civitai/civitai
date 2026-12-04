@@ -31,7 +31,7 @@ import {
   workResetLabel,
   workResetNote,
 } from '~/shared/constants/app-work.constants';
-import { sourceFingerprint } from '~/shared/utils/app-source-fingerprint';
+import { allFilesDigest, sourceFingerprint } from '~/shared/utils/app-source-fingerprint';
 import { readExportedAppFiles } from '~/components/Apps/AppAssistant/assistantSubmit';
 import type { RouterOutput } from '~/types/router';
 import { trpc } from '~/utils/trpc';
@@ -104,11 +104,8 @@ export interface AppWorkOptions {
   onOpened: (sandbox: Sandbox, fresh: boolean) => void;
   /** The app open on the page: the drift check waits for the arrival's app to run. */
   active: Sandbox | null;
-  /** The app's export, as the page's Export makes it (`exportAppZip`, started first if paused). */
   exportApp: (sandbox: Sandbox) => Promise<Blob>;
-  /** Hands the export to the browser as `<app>.zip` (`saveBlob`). */
   saveExport: (blob: Blob, app: string) => void;
-  /** Deletes the app's sandbox, as the page's Delete does (without asking). */
   removeApp: (name: string) => Promise<unknown>;
   /**
    * The app's sleeping record, read now, against this copy (app hibernate): `none`; `woken-from`,
@@ -132,6 +129,18 @@ export interface AppWorkOptions {
 
 /** The drift check of an arrival at an existing copy: whether it still holds the target. */
 export type WorkDrift = { app: string; status: 'checking' | 'same' | 'differs' | 'unknown' };
+
+/** Every file in an export, as `allFilesDigest` reads it. */
+async function exportDigest(exported: Blob): Promise<string> {
+  const { default: JSZip } = await import('jszip');
+  const zip = await JSZip.loadAsync(await exported.arrayBuffer());
+  const files = await Promise.all(
+    Object.values(zip.files)
+      .filter((entry) => !entry.dir)
+      .map(async (entry) => ({ path: entry.name, content: await entry.async('uint8array') }))
+  );
+  return allFilesDigest(files);
+}
 
 /** A server refusal (tRPC error with a code) is in the user's words already; anything else is not. */
 function serverRefusal(error: unknown): WorkProblem {
@@ -352,8 +361,7 @@ export function useAppWork({
     void run(workSlug, t, null);
   }, [workSlug, target.isFetched, target.data, list, clearQuery, run]);
 
-  // DRIFT: on an arrival at an EXISTING copy (opened or woken) only, once it runs: its export's
-  // source fingerprint against the target version's. Nothing changes without the user's press.
+  // Drift, for an arrival at an existing copy once it runs. Nothing changes without a press.
   const checkFor = arrival && !arrival.fresh && drift?.app !== arrival.app ? arrival : null;
   const activeRunning =
     !!checkFor && active?.app === checkFor.app && active.state === 'running' ? active : null;
@@ -379,15 +387,10 @@ export function useAppWork({
   }, [checkFor, activeRunning]);
 
   /**
-   * "Load vX instead", only on the user's press and only after they confirm what it costs:
-   *   1. the app's sleeping records are read: a record this copy was not woken from (it may be the
-   *      app's only real copy) stops the reset, as do records that cannot be read;
-   *   2. the workspace is exported (a failure stops here);
-   *   3. the user confirms, and the confirm click itself downloads the export as `<app>.zip`;
-   *      the workspace is exported again, and a source that moved meanwhile stops the reset;
-   *   4. the record this copy was woken from, if any, is deleted (a failure stops here, the copy
-   *      untouched), then the copy (a seeded create refuses an existing one);
-   *   5. the version loads through the arrival's own decision, from fresh reads.
+   * "Load vX instead". The download runs inside the confirm click, for the user's gesture; a second
+   * export guards against a reply still writing; the record this copy was woken from goes first,
+   * so a failure there leaves the copy untouched; and the copy goes before the version loads,
+   * because a seeded create refuses an existing one.
    */
   const reset = useCallback(
     async (sandbox: Sandbox, ref: string, version: string) => {
@@ -414,14 +417,12 @@ export function useAppWork({
         if (!confirmed) return;
         // The download is the workspace as it was exported, before the user decided. A reply
         // still writing to it meanwhile would make it older than what is about to be deleted:
-        // export again and stop, deleting nothing, if the source moved.
+        // export again and stop, deleting nothing, if ANY file in it moved (the download holds
+        // files the source fingerprint leaves out).
         try {
           const [before, after] = await Promise.all([
-            readExportedAppFiles(blob, sandbox.app).then((files) => sourceFingerprint(files)),
-            d
-              .exportApp(sandbox)
-              .then((again) => readExportedAppFiles(again, sandbox.app))
-              .then((files) => sourceFingerprint(files)),
+            exportDigest(blob),
+            d.exportApp(sandbox).then(exportDigest),
           ]);
           if (before !== after) return setResetError(WORK_RESET_CHANGED);
         } catch {

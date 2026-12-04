@@ -1104,6 +1104,29 @@ describe('"Work on this app" drift and reset (?work= at an existing copy)', () =
     expect(m.workStarts).toEqual([]);
   });
 
+  // The download holds files the source fingerprint leaves out; a change to one is still a change.
+  test.each(['scratch/probe.ts', 'Dockerfile', 'notes/old.zip'])(
+    'a change only to %s while the confirm was open: nothing is deleted',
+    async (path) => {
+      exportFiles = { ...VERSION_FILES, 'src/extra.ts': 'export {};\n', [path]: 'before\n' };
+      await mountWork();
+      await expect.element(drift()).toBeInTheDocument();
+      m.events = [];
+      await userEvent.click(page.getByRole('button', { name: 'Load v0.1.2 instead' }));
+      await expect.element(confirmButton()).toBeInTheDocument();
+      exportFiles = { ...exportFiles, [path]: 'after\n' };
+      await userEvent.click(confirmButton());
+      await expect
+        .element(page.getByTestId('app-work-reset-error'))
+        .toHaveTextContent(
+          'Your workspace changed while you were deciding, so nothing was deleted. Your download is from before the change; press again to replace it.'
+        );
+      expect(m.events).toEqual(['export', 'save:tide-journal.zip', 'export']);
+      expect(m.removed).toEqual([]);
+      expect(m.workStarts).toEqual([]);
+    }
+  );
+
   test('a download that fails stops the reset before anything is deleted', async () => {
     exportFiles = { ...VERSION_FILES, 'src/extra.ts': 'export {};\n' };
     await mountWork();

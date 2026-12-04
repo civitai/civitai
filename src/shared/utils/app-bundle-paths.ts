@@ -15,8 +15,7 @@ export function cliLeavesOut(rel: string): boolean {
  * tenant-supplied Dockerfile/nginx.conf and builds with its own recipe, so approve does not commit
  * tenant copies to the app's build-source repo; they would be inert and misleading. Matched
  * case-insensitively at the repo root only. (The in-review snapshot and the diff summary keep the
- * full upload so moderators see what was sent.) Also left out of the "Work on this app" source
- * fingerprint, since an approved build's repo never holds them.
+ * full upload so moderators see what was sent.)
  */
 export function isPlatformOwnedPath(path: string): boolean {
   const lower = path.toLowerCase();

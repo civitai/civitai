@@ -124,7 +124,7 @@ export const WORK_RESET_CHANGED =
 /** The sleeping apps could not be read before the reset: nothing was changed. */
 export const WORK_RESET_CHECK_FAILED =
   'Your sleeping apps couldn’t be checked, so nothing was changed. Try again.';
-/** The reset stopped at its first step: nothing was deleted. */
+/** The reset's first export, before the confirm, failed: nothing was deleted. */
 export const WORK_RESET_EXPORT_FAILED =
   'Your workspace couldn’t be downloaded first, so nothing was changed.';
 /** The reset stopped after the download, before the copy was replaced. */
