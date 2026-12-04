@@ -930,7 +930,7 @@ func Load() (*Config, error) {
 		RemixGalleryServeVisibility:      boolEnv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", false),
 		RemixGalleryHostsWriteBack:       boolEnv("FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", false),
 		ResourceSelectServe:              boolEnv("FEED_GO_RESOURCE_SELECT_SERVE", false),
-		ResourceSelectServeOfficialPin:   false, // stub: read in the next commit
+		ResourceSelectServeOfficialPin:   boolEnv("FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", false),
 		ServeCommentSection:              boolEnv("FEED_GO_SERVE_COMMENT_SECTION", false),
 		ServeUserCreator:                 boolEnv("FEED_GO_SERVE_USER_CREATOR", false),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),

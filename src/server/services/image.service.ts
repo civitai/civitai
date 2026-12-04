@@ -1902,6 +1902,14 @@ function imageBlockSteps(ids: number[], run: BlockStepRunner = (_step, fn) => fn
       if (!markersCleared) await run('markers', () => clearAccountDeletionImageMarkers({ ids }));
       // After the write commits, so a concurrent reader can't refill with the pre-block state.
       if (postIds.length) await run('posts', () => bustCachesForPosts(postIds));
+      // The resource picker's official pin caches its records for 60 s, images included: drop them
+      // all (a handful), so a blocked image leaves the pin now rather than at the ttl.
+      await run('official-pin', async () => {
+        const { bustAllOfficialPinRecords } = await import(
+          '~/server/services/resource-select.service'
+        );
+        await bustAllOfficialPinRecords();
+      });
       try {
         await beforeDocuments?.();
       } finally {

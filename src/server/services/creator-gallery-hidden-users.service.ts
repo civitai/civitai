@@ -126,6 +126,10 @@ export async function bustModelGallerySettings(modelIds: number[]) {
     '~/server/services/version-showcase.service'
   );
   await bustVersionShowcasesForModels(modelIds);
+  // A showcase hold changes the images an official model's pin record carries (holdSearchShowcase):
+  // drop the 60 s record so the picker, Node's and feed-go's, rebuilds it.
+  const { bustOfficialPinRecords } = await import('~/server/services/resource-select.service');
+  await bustOfficialPinRecords(modelIds);
 }
 
 async function deleteModelGallerySettingsKeys(modelIds: number[]) {

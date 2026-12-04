@@ -2,10 +2,12 @@ package resourceselect
 
 import (
 	"context"
+	"strconv"
 
 	"github.com/redis/go-redis/v9"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/jspack"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
 
@@ -37,7 +39,41 @@ type PackedPin struct {
 
 // Records implements PinReader: one pipeline of GETs (the ids may sit on different cluster slots).
 func (p *PackedPin) Records(ctx context.Context, ids []int) (map[int]superjson.Object, bool) {
-	return nil, false // stub
+	if p == nil || p.Redis == nil {
+		return nil, false
+	}
+	distinct := make([]int, 0, len(ids))
+	seen := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			distinct = append(distinct, id)
+		}
+	}
+	cmds := make([]*redis.StringCmd, len(distinct))
+	_, _ = p.Redis.Pipelined(ctx, func(pipe redis.Pipeliner) error {
+		for i, id := range distinct {
+			cmds[i] = pipe.Get(ctx, p.Prefix+KeyOfficialPin+":"+strconv.Itoa(id))
+		}
+		return nil
+	})
+	out := make(map[int]superjson.Object, len(distinct))
+	for i, id := range distinct {
+		raw, err := cmds[i].Bytes()
+		if err != nil || len(raw) == 0 {
+			return nil, false
+		}
+		rec, notFound, ok := pinEntry(raw, id)
+		if !ok {
+			return nil, false
+		}
+		if notFound {
+			out[id] = nil
+		} else {
+			out[id] = rec
+		}
+	}
+	return out, true
 }
 
 // pinEntry is one cached value of id, read as fetch reads it after the packed read's `unpack`
@@ -47,7 +83,35 @@ func (p *PackedPin) Records(ctx context.Context, ids []int) (map[int]superjson.O
 // `cachedAt` removed, as the superjson and devalue writers take it (jspack.Wire: a value Node's
 // writers would write otherwise, a BigInt or -0 say, is a miss too, so Node answers it).
 func pinEntry(raw []byte, id int) (rec superjson.Object, notFound, ok bool) {
-	return nil, false, false // stub
+	v, err := jspack.DecodeBigInt(raw)
+	if err != nil {
+		return nil, false, false
+	}
+	obj, isObj := v.(jspack.Obj)
+	if !isObj {
+		return nil, false, false
+	}
+	if own, _ := obj.Get("id"); own != float64(id) {
+		return nil, false, false
+	}
+	if nf, _ := obj.Get("notFound"); jspack.Truthy(nf) {
+		return nil, true, true
+	}
+	if db, _ := obj.Get("debounce"); jspack.Truthy(db) {
+		return nil, false, false
+	}
+	rest := make(jspack.Obj, 0, len(obj))
+	for _, kv := range obj {
+		if kv.K != "cachedAt" {
+			rest = append(rest, kv)
+		}
+	}
+	w, err := jspack.Wire(rest)
+	if err != nil {
+		return nil, false, false
+	}
+	rec, _ = w.(superjson.Object)
+	return rec, false, true
 }
 
 // pinnedItems is the official pin of the first page (getResourceSelectModels): the records of ids in
@@ -55,7 +119,38 @@ func pinEntry(raw []byte, id int) (rec superjson.Object, notFound, ok bool) {
 // transformModelHits, then the per-request filter (keepPinned). Every id must be answered by the
 // cache, else the page is handed back (errOfficialPin).
 func pinnedItems(ctx context.Context, d *Deps, in Input, ids []int) ([]any, error) {
-	return nil, errOfficialPin // stub
+	if !d.ServeOfficialPin || d.Pin == nil {
+		return nil, errOfficialPin
+	}
+	records, all := d.Pin.Records(ctx, ids)
+	if !all {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errOfficialPin
+	}
+	items := make([]any, 0, len(ids))
+	for _, id := range ids {
+		rec, ok := records[id]
+		if !ok {
+			return nil, errOfficialPin
+		}
+		if rec == nil {
+			continue
+		}
+		item, err := transformHit(rec)
+		if err != nil {
+			return nil, err
+		}
+		keep, err := keepPinned(in, item)
+		if err != nil {
+			return nil, err
+		}
+		if keep {
+			items = append(items, item)
+		}
+	}
+	return items, nil
 }
 
 // errPinned is a pinned record the per-request filter would throw on, or read otherwise than here.
@@ -70,12 +165,89 @@ var errPinned = fallback.New("resource-select-hit")
 // Handed back (resource-select-hit): `versions` that is not an array of objects where it is read, a
 // `pricing` that is neither absent, null, undefined nor an array.
 func keepPinned(in Input, m superjson.Object) (bool, error) {
-	return false, nil // stub
+	versions := func() ([]superjson.Object, error) {
+		raw, _ := get(m, "versions")
+		list, ok := raw.([]any)
+		if !ok {
+			return nil, errPinned
+		}
+		out := make([]superjson.Object, 0, len(list))
+		for _, v := range list {
+			obj, ok := v.(superjson.Object)
+			if !ok {
+				return nil, errPinned
+			}
+			out = append(out, obj)
+		}
+		return out, nil
+	}
+	if in.HidePaid != nil && *in.HidePaid {
+		vs, err := versions()
+		if err != nil {
+			return false, err
+		}
+		free := false
+		for _, v := range vs {
+			ok, err := satisfiesPricing(v)
+			if err != nil {
+				return false, err
+			}
+			if ok {
+				free = true
+				break
+			}
+		}
+		if !free {
+			return false, nil
+		}
+	}
+	typ, _ := get(m, "type")
+	var baseModels []string
+	for _, r := range in.Resources {
+		if t, ok := typ.(string); ok && r.Type == t {
+			baseModels = append(baseModels, r.BaseModels...)
+		}
+	}
+	if len(baseModels) == 0 {
+		return true, nil
+	}
+	vs, err := versions()
+	if err != nil {
+		return false, err
+	}
+	for _, v := range vs {
+		bm, _ := get(v, "baseModel")
+		s, ok := bm.(string)
+		if !ok {
+			continue
+		}
+		for _, b := range baseModels {
+			if b == s {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // satisfiesPricing is versionSatisfiesPricingFilter(v.pricing, { hidePaid: true })
 // (src/shared/search/model-pricing-filter.ts): no signals (absent, null, undefined, empty) pass,
 // else the list must hold GenerationFree.
 func satisfiesPricing(v superjson.Object) (bool, error) {
-	return false, nil // stub
+	raw, _ := get(v, "pricing")
+	switch t := raw.(type) {
+	case nil, superjson.Undefined:
+		return true, nil
+	case []any:
+		if len(t) == 0 {
+			return true, nil
+		}
+		for _, p := range t {
+			if f, ok := p.(float64); ok && f == generationFree {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	return false, errPinned
 }

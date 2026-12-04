@@ -2516,6 +2516,10 @@ export const updateModelById = async ({
             : SearchIndexUpdateQueueAction.Update,
       },
     ]);
+    // The resource picker's official pin caches this model's record for 60 s (feed-go serves from
+    // the same entry): a takedown, or its reversal, drops it now.
+    const { bustOfficialPinRecords } = await import('~/server/services/resource-select.service');
+    await bustOfficialPinRecords([id]);
     // Collection covers drawn from its images change only when it enters or leaves TakenDown.
     // Not awaited: the lookup reads every image on the model.
     if (
