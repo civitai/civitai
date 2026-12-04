@@ -225,7 +225,7 @@ export const failedWorkflowDetail = (wf: Workflow) => detail(wf);
 const EVENT_KEYS = ['error', 'reason', 'message', 'external_generation_error_message'] as const;
 
 type JobEvent = { type?: unknown; context?: Record<string, unknown> | null };
-/** One job's last event from /v1/consumer/jobs/query: its type, the reason keys masked, and which keys were dropped. */
+/** One job's last event from /v1/consumer/jobs/query: its type, the reason keys masked, and how many keys were dropped. */
 export function jobEventDetail(event: JobEvent | undefined) {
   if (!event) return 'no last event';
   const kept: Record<string, string | number> = {};
@@ -234,12 +234,11 @@ export function jobEventDetail(event: JobEvent | undefined) {
   const context = event.context ?? {};
   for (const key of EVENT_KEYS)
     if (typeof context[key] === 'string') kept[key] = masked(context[key] as string);
-  const dropped = Object.keys(context)
-    .filter((k) => !(EVENT_KEYS as readonly string[]).includes(k))
-    .map((k) => (/^[A-Za-z_]{1,40}$/.test(k) ? k : '<key>'));
-  return `${JSON.stringify(kept)}${
-    dropped.length ? ` dropped context keys: ${dropped.join(',')}` : ''
-  }`;
+  // A count only: a key that appears only when a scan fires would label the image by its name alone.
+  const dropped = Object.keys(context).filter(
+    (k) => !(EVENT_KEYS as readonly string[]).includes(k) || typeof context[k] !== 'string'
+  ).length;
+  return `${JSON.stringify(kept)}${dropped ? ` (${dropped} other context keys dropped)` : ''}`;
 }
 
 /** Desk, 2026-12-04: this build sends exactly one chosen image. */
@@ -337,7 +336,7 @@ async function main() {
   await db.connect();
   await db.query('SET statement_timeout = 30000; SET default_transaction_read_only = on');
   const request = async <T = Workflow>(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'DELETE',
     path: string,
     token: string,
     body?: unknown
@@ -353,7 +352,7 @@ async function main() {
     });
     const text = await res.text();
     if (!res.ok) throw new Error(`HTTP ${res.status} ${method} ${redact(text)}`);
-    return JSON.parse(text) as T;
+    return (text ? JSON.parse(text) : undefined) as T;
   };
 
   // The cap is cumulative across resumes: a resumed run cannot spend past it without the file being edited.
@@ -454,18 +453,40 @@ async function main() {
         // One read of the jobs' last events: the v2 workflow hides its jobs, and only the job event carries a reason.
         // A failed read is logged and the batch is still recorded as failed below.
         try {
-          const { jobs } = await request<{ jobs?: { lastEvent?: JobEvent }[] }>(
+          // `detailed` returns each job's properties, so only this workflow's jobs are printed whatever the
+          // query matched; the job bodies themselves are never printed.
+          type Found = { job?: { properties?: Record<string, unknown> }; lastEvent?: JobEvent };
+          const { jobs = [] } = await request<{ jobs?: Found[] }>(
             'POST',
-            '/v1/consumer/jobs/query',
+            '/v1/consumer/jobs/query?detailed=true',
             await bearer(),
             { properties: { workflowId: wf.id } }
           );
-          if (!jobs?.length) console.error('job query: no jobs');
-          for (const job of (jobs ?? []).slice(0, 10))
+          const ours = jobs.filter((j) => j.job?.properties?.workflowId === wf.id);
+          if (ours.length !== jobs.length)
+            console.error(`job query: ${jobs.length} returned, ${ours.length} for this workflow`);
+          if (!ours.length) console.error('job query: no jobs for this workflow');
+          for (const job of ours.slice(0, 10))
             console.error(`job event: ${jobEventDetail(job.lastEvent)}`);
         } catch (error) {
           console.error(
             `job query failed: ${masked(error instanceof Error ? error.message : String(error))}`
+          );
+        }
+        // Desk, 2026-12-04: hide the stored workflow (its body holds the image url) once read. A soft delete:
+        // the orchestrator marks it deleted and does not purge it.
+        try {
+          await request(
+            'DELETE',
+            `/v2/consumer/workflows/${encodeURIComponent(wf.id!)}`,
+            await bearer()
+          );
+          console.error(`workflow ${wf.id} deleted (soft)`);
+        } catch (error) {
+          console.error(
+            `workflow delete failed: ${masked(
+              error instanceof Error ? error.message : String(error)
+            )}`
           );
         }
       }

@@ -162,7 +162,8 @@ describe('masked via failedStepDetail', () => {
 });
 
 describe('jobEventDetail (allow-list)', () => {
-  it('prints the event type and reason keys, and names but never prints every other context key', () => {
+  // SEC LOW-2, 2026-12-04: a count only, since a scan-flag key name alone would label the image.
+  it('prints the event type and reason keys, and only the count of every other context key', () => {
     expect(
       jobEventDetail({
         type: 'Failed',
@@ -174,9 +175,7 @@ describe('jobEventDetail (allow-list)', () => {
           'weird key/with path': 'v',
         },
       })
-    ).toBe(
-      '{"type":"Failed","reason":"download failed for <url>"} dropped context keys: prompt,is_csam,<key>'
-    );
+    ).toBe('{"type":"Failed","reason":"download failed for <url>"} (4 other context keys dropped)');
   });
 
   it('says so when the job has no last event', () => {

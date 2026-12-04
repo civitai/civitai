@@ -116,10 +116,11 @@ describe.skipIf(process.platform === 'win32')('minor-embed end to end', () => {
   // Desk, 2026-12-04: the step's reason sits only on its job's last event, which the v2 workflow hides.
   it('reads the failed workflow jobs once, printing only the masked reason keys', async () => {
     const h = await harness((req, res) => {
-      if (req.url === '/v1/consumer/jobs/query')
+      if (req.url === '/v1/consumer/jobs/query?detailed=true')
         return json(res, 200, {
           jobs: [
             {
+              job: { properties: { workflowId: 'wf-1' } },
               lastEvent: {
                 type: 'Failed',
                 context: {
@@ -128,6 +129,11 @@ describe.skipIf(process.platform === 'win32')('minor-embed end to end', () => {
                 },
               },
             },
+            // SEC, 2026-12-04: a job of another workflow must never be printed, whatever the query matched.
+            {
+              job: { properties: { workflowId: 'someone-else' } },
+              lastEvent: { type: 'Failed', context: { error: 'OTHER-CONSUMER-REASON' } },
+            },
           ],
         });
       json(res, 200, { id: 'wf-1', status: 'failed', steps: [{ name: '11', status: 'failed' }] });
@@ -135,24 +141,35 @@ describe.skipIf(process.platform === 'win32')('minor-embed end to end', () => {
     const [status, stderr] = await h.run(join(h.dir, 'vectors'));
 
     expect(status).toBe(0);
-    const queries = h.calls.filter((c) => c.url === '/v1/consumer/jobs/query');
+    const queries = h.calls.filter((c) => c.url === '/v1/consumer/jobs/query?detailed=true');
     expect(queries).toHaveLength(1);
     expect(JSON.parse(queries[0].body)).toEqual({ properties: { workflowId: 'wf-1' } });
     expect(stderr).toContain(
-      'job event: {"type":"Failed","error":"getaddrinfo ENOTFOUND <name>"} dropped context keys: prompt'
+      'job event: {"type":"Failed","error":"getaddrinfo ENOTFOUND <name>"} (1 other context keys dropped)'
     );
     expect(stderr).not.toContain('SECRET-PROMPT');
+    expect(stderr).not.toContain('prompt');
+    expect(stderr).not.toContain('OTHER-CONSUMER-REASON');
+    expect(stderr).toContain('job query: 2 returned, 1 for this workflow');
     expect(JSON.parse(h.calls[0].body).ephemeral).toBe(false);
+    // The soft delete comes after the read, so the read can still find the workflow's jobs.
+    const urls = h.calls.map((c) => `${c.method} ${c.url}`);
+    expect(urls.indexOf('DELETE /v2/consumer/workflows/wf-1')).toBeGreaterThan(
+      urls.indexOf('POST /v1/consumer/jobs/query?detailed=true')
+    );
+    expect(stderr).toContain('workflow wf-1 deleted (soft)');
   }, 60_000);
 
   it('still records the batch as failed when the job read itself fails', async () => {
     const h = await harness((req, res) => {
-      if (req.url === '/v1/consumer/jobs/query') return json(res, 403, { error: 'forbidden' });
+      if (req.url === '/v1/consumer/jobs/query?detailed=true')
+        return json(res, 403, { error: 'forbidden' });
       json(res, 200, { id: 'wf-1', status: 'failed', steps: [{ name: '11', status: 'failed' }] });
     });
     const out = join(h.dir, 'vectors');
     const [status, stderr] = await h.run(out);
     expect(stderr).toContain('job query failed: HTTP 403 POST');
+    expect(h.calls.some((c) => c.method === 'DELETE')).toBe(true);
     expect(status).toBe(0);
     expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe(
       'imageId,status\n11,pending\n11,failed\n'
