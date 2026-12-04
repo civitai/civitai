@@ -1,4 +1,7 @@
-import type { ChatCompletionStepTemplate } from '@civitai/orchestration-client';
+import type {
+  ChatCompletionMessage,
+  ChatCompletionStepTemplate,
+} from '@civitai/orchestration-client';
 import { submitWorkflow } from '@civitai/orchestration-client';
 import { NsfwLevel } from '~/server/common/enums';
 import { dbRead } from '~/server/db/client';
@@ -445,9 +448,11 @@ export async function draftSfwFace({
   };
 }
 
-async function requestDraft(conversation: { role: string; content: string }[], userId: number) {
-  // The client types a message as `{ role }` only; the content rides along untyped.
-  const messages = [{ role: 'system', content: DRAFT_SYSTEM_PROMPT }, ...conversation];
+async function requestDraft(conversation: ChatCompletionMessage[], userId: number) {
+  const messages: ChatCompletionMessage[] = [
+    { role: 'system', content: DRAFT_SYSTEM_PROMPT },
+    ...conversation,
+  ];
   const step: ChatCompletionStepTemplate = {
     $type: 'chatCompletion',
     input: {

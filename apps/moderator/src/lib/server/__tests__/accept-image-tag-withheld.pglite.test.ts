@@ -86,7 +86,7 @@ beforeAll(async () => {
       id SERIAL PRIMARY KEY, "userId" INTEGER, "entityType" TEXT, "entityId" INTEGER, activity TEXT NOT NULL,
       "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now()
     );
-    CREATE TABLE "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL);
+    CREATE TABLE "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
     CREATE TABLE "ModerationRuleVersion" ("ruleId" INTEGER, "action" TEXT);
     CREATE TABLE "JobQueue" ("type" TEXT, "entityType" TEXT, "entityId" INTEGER, "data" JSONB,
       PRIMARY KEY ("entityType", "entityId", "type"));

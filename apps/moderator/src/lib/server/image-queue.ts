@@ -16,7 +16,9 @@ import {
   getImageReviewQueue,
   getReportedImageQueue,
   getAppealImageQueue,
+  getModelName,
   getModerationRuleDefinitions,
+  getReviewQueueByModel,
   getReviewQueueTags,
 } from '$lib/server/image-review.service';
 import {
@@ -25,14 +27,15 @@ import {
   blockImage,
   closedAppellants,
   dismissFromCsamQueue,
+  dismissFromPoiQueue,
   dismissUserFromCsamQueue,
   RemovedImageNotRestorableError,
   ImageChangedError,
+  OwnerSelfFlaggedMinorError,
   ModeratorRemovedImageError,
   CsamReviewImageError,
   ConfirmedSongHoldError,
   AppealRestoreRefusedError,
-  APPEAL_RESTORE_REFUSED,
   resolveImageAppeal,
   sendBulkAppealEmails,
 } from '$lib/server/image-moderation.service';
@@ -73,6 +76,10 @@ const querySchema = z.object({
   limit: z.coerce.number().int().min(10).max(200).catch(100),
   level: z.coerce.number().int().min(0).catch(allBrowsingLevelsWithBlockedFlag),
   userId: int4Id.optional().catch(undefined),
+  modelId: z
+    .union([z.literal('none'), int4Id])
+    .optional()
+    .catch(undefined),
   captures: z
     .literal('1')
     .transform(() => true)
@@ -147,7 +154,14 @@ async function withheldCards<T extends { id: number }>(items: T[], user?: App.Lo
  * `/reports/image` (the reported-image queue, which moved there from `/images/reported`).
  */
 export async function loadImageQueue(view: ImageViewSlug, url: URL, user?: App.Locals['user']) {
-  const { cursor, limit, level, userId, captures } = parseQuery(url, querySchema);
+  const {
+    cursor,
+    limit,
+    level,
+    userId,
+    modelId: modelParam,
+    captures,
+  } = parseQuery(url, querySchema);
   const capturesOnly = captures ?? false;
   const tagIds = parseIds(url.searchParams.get('tags'));
   const excludedTagIds = parseIds(url.searchParams.get('notags'));
@@ -242,12 +256,14 @@ export async function loadImageQueue(view: ImageViewSlug, url: URL, user?: App.L
   }
 
   const csamUserId = view === FLAG_KEPT_THROUGH_BLOCK ? userId : undefined;
+  const modelId = view === 'poi' ? modelParam : undefined;
   const { items, nextCursor } = await getImageReviewQueue({
     needsReview: view,
     browsingLevel: level,
     tagIds,
     excludedTagIds,
     userId: csamUserId,
+    modelId,
     capturesOnly,
     cursor,
     limit,
@@ -277,11 +293,25 @@ export async function loadImageQueue(view: ImageViewSlug, url: URL, user?: App.L
     ),
     nextCursor,
     userId: csamUserId ?? null,
+    model:
+      modelId == null
+        ? null
+        : { id: modelId, name: modelId === 'none' ? null : await getModelName(modelId) },
     capturesOnly,
   };
 }
 
 export type ImageQueueData = Awaited<ReturnType<typeof loadImageQueue>>;
+
+/** `/images/poi?by=model`: the PoI queue as one row per model its images were made with. */
+export async function loadPoiQueueByModel(url: URL) {
+  const { level } = parseQuery(url, querySchema);
+  return {
+    kind: 'poi-models' as const,
+    level,
+    ...(await getReviewQueueByModel({ needsReview: 'poi', browsingLevel: level })),
+  };
+}
 
 /** `/images/csam?by=user`: the CSAM queue as one row per owning user. */
 export async function loadCsamQueueByUser(url: URL) {
@@ -338,6 +368,8 @@ export function parseResolutionReason(form: FormData, status: ResolutionVerdict<
 }
 
 const IMAGE_CHANGED = 'This image changed since this page loaded. Reload and try again.';
+const OWNER_SELF_FLAGGED =
+  'Its owner flagged this image as showing a minor. Clear the flag explicitly ("Accept + clear minor" on the minor queue), or remove it.';
 
 /** The review flag a card showed, posted with its accept: '' is no flag; absent, nothing to check. */
 function shownFlag(value: FormDataEntryValue | null): string | null | undefined {
@@ -444,6 +476,7 @@ export async function acceptImagesWithReports(
   const shown = shownFlags(form.get('needsReviewByImage'));
   const refused: number[] = [];
   const changed: number[] = [];
+  const selfFlagged: number[] = [];
   const removed: number[] = [];
   const underCsamReview: number[] = [];
   const confirmedSongs: number[] = [];
@@ -463,6 +496,10 @@ export async function acceptImagesWithReports(
       }).catch((e) => {
         if (e instanceof ImageChangedError) {
           changed.push(imageId);
+          return undefined;
+        }
+        if (e instanceof OwnerSelfFlaggedMinorError) {
+          selfFlagged.push(imageId);
           return undefined;
         }
         if (e instanceof ModeratorRemovedImageError) {
@@ -506,7 +543,13 @@ export async function acceptImagesWithReports(
     ...(notMoved && { notMoved }),
   };
   // A partial batch moves no other report: the refused images' reports stay open.
-  if (refused.length || underCsamReview.length || confirmedSongs.length || changed.length)
+  if (
+    refused.length ||
+    underCsamReview.length ||
+    confirmedSongs.length ||
+    changed.length ||
+    selfFlagged.length
+  )
     return fail(409, {
       ...notice,
       error: [
@@ -516,7 +559,8 @@ export async function acceptImagesWithReports(
           underCsamReview.length -
           confirmedSongs.length -
           removed.length -
-          changed.length
+          changed.length -
+          selfFlagged.length
         } of ${imageIds.length} accepted.`,
         reportIds.length ? `No ${closedReportIds.length ? 'other ' : ''}report was moved.` : '',
         refused.length ? `Not accepted (${REMOVED_REASON}): ${refused.join(', ')}.` : '',
@@ -529,6 +573,11 @@ export async function acceptImagesWithReports(
           : '',
         changed.length
           ? `Not accepted (changed since this page loaded; reload): ${changed.join(', ')}.`
+          : '',
+        selfFlagged.length
+          ? `Not accepted (flagged minor by their owner; clear the flag explicitly on the minor queue, or remove): ${selfFlagged.join(
+              ', '
+            )}.`
           : '',
       ]
         .filter(Boolean)
@@ -669,6 +718,8 @@ export const imageQueueActions = {
           imageId,
         });
       if (e instanceof ImageChangedError) return fail(409, { error: IMAGE_CHANGED, imageId });
+      if (e instanceof OwnerSelfFlaggedMinorError)
+        return fail(409, { error: OWNER_SELF_FLAGGED, imageId });
       throw e;
     }
     if (reportId)
@@ -752,6 +803,31 @@ export const imageQueueActions = {
     return { success: true, imageId };
   },
 
+  // The PoI queue's own verb, gated like `dismissFlag`.
+  dismissFromQueue: async ({ request, locals, params }) => {
+    if (params.slug !== 'poi') return fail(403, { error: 'Not available here.' });
+    const input = parseForm(
+      z.object({ imageId: int4Id, version: z.string().min(1) }),
+      await request.formData()
+    );
+    if (typeof input === 'string') return fail(400, { error: input });
+    const { imageId } = input;
+    const withheld = await withheldRefusal(locals.user, [imageId]);
+    if (withheld) return fail(403, { error: withheld, imageId });
+    const result = await dismissFromPoiQueue({
+      ...input,
+      userId: locals.user.id,
+      csamReview: holdsCsamReview(locals.user),
+    });
+    if (!result.ok)
+      return fail(409, {
+        error:
+          'This image changed or left this queue since it was shown. Nothing was dismissed. Reload.',
+        imageId,
+      });
+    return { success: true, imageId };
+  },
+
   // `dismissFlag` for every one of one user's removed images, from the by-user view of the same queue.
   dismissUserFlags: async ({ request, locals, params }) => {
     if (params.slug !== FLAG_KEPT_THROUGH_BLOCK) return fail(403, { error: 'Not available here.' });
@@ -810,8 +886,7 @@ export const imageQueueActions = {
         csamReview: holdsCsamReview(locals.user),
       });
     } catch (e) {
-      if (e instanceof AppealRestoreRefusedError)
-        return fail(409, { error: APPEAL_RESTORE_REFUSED, imageId });
+      if (e instanceof AppealRestoreRefusedError) return fail(409, { error: e.refusal, imageId });
       throw e;
     }
     if (!closed)
@@ -867,7 +942,7 @@ export const imageQueueActions = {
     if (typeof reason === 'string') return fail(400, { error: reason });
     const withheld = await withheldRefusal(locals.user, imageIds);
     if (withheld) return fail(403, { error: withheld });
-    const refused: number[] = [];
+    const refused: AppealRestoreRefusedError[] = [];
     const closed = await Promise.all(
       imageIds.map((imageId) =>
         resolveImageAppeal({
@@ -879,7 +954,7 @@ export const imageQueueActions = {
           csamReview: holdsCsamReview(locals.user),
         }).catch((e) => {
           if (!(e instanceof AppealRestoreRefusedError)) throw e;
-          refused.push(imageId);
+          refused.push(e);
           return undefined;
         })
       )
@@ -887,7 +962,9 @@ export const imageQueueActions = {
     await sendBulkAppealEmails(closedAppellants(imageIds, closed), status === 'Approved');
     if (refused.length)
       return fail(409, {
-        error: `${APPEAL_RESTORE_REFUSED} Not approved: ${refused.join(', ')}.`,
+        error: `${[...new Set(refused.map((r) => r.refusal))].join(' ')} Not approved: ${refused
+          .map((r) => r.imageId)
+          .join(', ')}.`,
       });
     return { success: true };
   },

@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { TRPCError } from '@trpc/server';
 import {
   checkUserNotificationsHandler,
@@ -261,13 +262,7 @@ export const userRouter = router({
   requestEmailChange: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite, blockApiKeys: true })
     .input(requestEmailChangeSchema)
-    .use(
-      rateLimit({
-        limit: 2,
-        period: 24 * 60 * 60,
-        errorMessage: 'You can only request 2 email changes per day. Please try again tomorrow.',
-      })
-    )
+    .use(rateLimit(usageLimits('account.email-changes')))
     .mutation(async ({ input, ctx }) => {
       return requestEmailChange(ctx.user.id, input.newEmail);
     }),
@@ -275,14 +270,7 @@ export const userRouter = router({
   // the ones `guardedProcedure` now refuses.
   resendEmailVerification: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
-    .use(
-      rateLimit({
-        limit: 3,
-        period: 60 * 60,
-        errorMessage:
-          'You can only request 3 verification emails per hour. Please try again later.',
-      })
-    )
+    .use(rateLimit(usageLimits('account.verification-emails')))
     .mutation(async ({ ctx }) => {
       return sendEmailVerification(ctx.user.id);
     }),
@@ -333,11 +321,7 @@ export const userRouter = router({
     // — or completing the other three steps — never meets it.
     .use(
       rateLimit(
-        {
-          limit: 10,
-          period: 60 * 60,
-          errorMessage: 'Too many attempts. Please wait a few minutes and try again.',
-        },
+        usageLimits('account.onboarding-profile'),
         (input: UserOnboardingSchema) => input.step === OnboardingSteps.Profile
       )
     )

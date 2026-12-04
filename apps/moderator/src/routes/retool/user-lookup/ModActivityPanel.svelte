@@ -186,7 +186,9 @@
               <span class="text-dark-0">{row.entityType}</span>
             {/if}
             <span class="text-xs text-dark-2">
-              by {row.moderatorUsername ?? (row.moderatorId ? `#${row.moderatorId}` : 'system')}
+              by {row.byOwner
+                ? 'owner'
+                : row.moderatorUsername ?? (row.moderatorId ? `#${row.moderatorId}` : 'system')}
             </span>
           </li>
         {/each}

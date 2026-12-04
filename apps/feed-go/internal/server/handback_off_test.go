@@ -35,13 +35,19 @@ type handBackCase struct {
 // handBackCases is every public route pattern's case. TestHandBackOffCoversEveryPublicRoute fails on a
 // pattern missing here, so a new public route is covered by these tests or fails them.
 var handBackCases = map[string]handBackCase{
-	"/api/trpc/" + Procedure:            {http.MethodGet, "/api/trpc/" + Procedure + "?input=%7B%22json%22%3A%7B%7D%7D", EndpointAsPosts, "origin", true},
-	"/api/trpc/" + ProcedureModelGetAll: {http.MethodGet, "/api/trpc/" + ProcedureModelGetAll + "?input=%7B%22json%22%3A%7B%7D%7D", EndpointModelGetAll, "model-getall-off", true},
-	"/api/trpc/" + ProcedureInfinite:    {http.MethodGet, "/api/trpc/" + ProcedureInfinite + "?input=%7B%22json%22%3A%7B%7D%7D", EndpointInfinite, "infinite-off", true},
-	V1ModelsPath:                        {http.MethodGet, V1ModelsPath + "?limit=2", EndpointV1Models, "v1-models-off", false},
-	V1ModelsPath + "/":                  {http.MethodGet, V1ModelsPath + "/42", EndpointV1ModelsID, "v1-models-off", false},
-	V1ImagesPath:                        {http.MethodGet, V1ImagesPath + "?limit=2", EndpointV1Images, "v1-images-off", false},
-	SearchPath + "/":                    {http.MethodPost, SearchPath + "/indexes/tools_v2/search", EndpointSearch, "search-off", false},
+	"/api/trpc/" + Procedure:                {http.MethodGet, "/api/trpc/" + Procedure + "?input=%7B%22json%22%3A%7B%7D%7D", EndpointAsPosts, "origin", true},
+	"/api/trpc/" + ProcedureModelGetAll:     {http.MethodGet, "/api/trpc/" + ProcedureModelGetAll + "?input=%7B%22json%22%3A%7B%7D%7D", EndpointModelGetAll, "model-getall-off", true},
+	"/api/trpc/" + ProcedureInfinite:        {http.MethodGet, "/api/trpc/" + ProcedureInfinite + "?input=%7B%22json%22%3A%7B%7D%7D", EndpointInfinite, "infinite-off", true},
+	V1ModelsPath:                            {http.MethodGet, V1ModelsPath + "?limit=2", EndpointV1Models, "v1-models-off", false},
+	V1ModelsPath + "/":                      {http.MethodGet, V1ModelsPath + "/42", EndpointV1ModelsID, "v1-models-off", false},
+	V1ImagesPath:                            {http.MethodGet, V1ImagesPath + "?limit=2", EndpointV1Images, "v1-images-off", false},
+	SearchPath + "/":                        {http.MethodPost, SearchPath + "/indexes/tools_v2/search", EndpointSearch, "search-off", false},
+	"/api/trpc/" + ProcedureHomeBlock:       {http.MethodGet, "/api/trpc/" + ProcedureHomeBlock + "?input=%7B%22json%22%3A%7B%22id%22%3A1%7D%7D", EndpointHomeBlock, "home-block-off", true},
+	"/api/trpc/" + ProcedureRemixCards:      {http.MethodGet, "/api/trpc/" + ProcedureRemixCards + "?input=%7B%22json%22%3A%7B%22imageIds%22%3A%5B1%5D%7D%7D", EndpointRemixCards, "remix-gallery-cards-off", true},
+	"/api/trpc/" + ProcedureResourceSelect:  {http.MethodGet, "/api/trpc/" + ProcedureResourceSelect + "?input=%7B%22json%22%3A%7B%22tab%22%3A%22all%22%2C%22selectSource%22%3A%22generation%22%7D%7D", EndpointResourceSelect, "resource-select-off", true},
+	"/api/trpc/" + ProcedureCommentSection:  {http.MethodGet, "/api/trpc/" + ProcedureCommentSection + "?input=%7B%22json%22%3A%7B%22entityType%22%3A%22image%22%2C%22entityId%22%3A1%7D%7D", EndpointCommentSection, "comment-section-off", true},
+	"/api/trpc/" + ProcedureRemixVisibility: {http.MethodGet, "/api/trpc/" + ProcedureRemixVisibility + "?input=%7B%22json%22%3A%7B%22imageId%22%3A1%7D%7D", EndpointRemixVisibility, "remix-gallery-visibility-off", true},
+	"/api/trpc/" + ProcedureUserCreator:     {http.MethodGet, "/api/trpc/" + ProcedureUserCreator + "?input=%7B%22json%22%3A%7B%22id%22%3A1%7D%7D", EndpointUserCreator, "user-creator-off", true},
 }
 
 // handBackServer is a server with every public route mounted, each upstream one counting upstream,
@@ -137,8 +143,8 @@ func TestHandBackOffCoversEveryPublicRoute(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	s, up := handBackServer(reg)
 	routes := publicRoutes(s)
-	if len(routes) != 7 {
-		t.Fatalf("%d public routes, want 7 (update handBackCases)", len(routes))
+	if len(routes) != 13 {
+		t.Fatalf("%d public routes, want 13 (update handBackCases)", len(routes))
 	}
 	s.HandBackOff = map[string]bool{}
 	for _, e := range ServedEndpoints {
@@ -269,13 +275,15 @@ func TestCheckHandBackOff(t *testing.T) {
 		wantErr  string // "" = accepted
 	}{
 		{"empty", nil, without("FEED_GO_FALLBACK_URL"), ""},
-		{"every label, every URL", []string{"as-posts", "model-getall", "infinite", "v1-images", "v1-models", "v1-models-id", "site-search"}, all, ""},
+		{"every label, every URL", []string{"as-posts", "model-getall", "infinite", "v1-images", "v1-models", "v1-models-id", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator"}, all, ""},
 		{"a procedure name", []string{"infinite", "image.getInfinite"}, all,
-			"FEED_GO_HANDBACK_OFF names image.getInfinite, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search"},
+			"FEED_GO_HANDBACK_OFF names image.getInfinite, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator"},
 		{"search is not a label", []string{"search"}, all,
-			"FEED_GO_HANDBACK_OFF names search, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search"},
+			"FEED_GO_HANDBACK_OFF names search, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator"},
 		{"model-associated has no public route", []string{"model-associated"}, all,
-			"FEED_GO_HANDBACK_OFF names model-associated, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search"},
+			"FEED_GO_HANDBACK_OFF names model-associated, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator"},
+		{"home-block without FEED_GO_FALLBACK_URL", []string{"home-block"}, without("FEED_GO_FALLBACK_URL"),
+			"FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted, and the Node app's kept routes under it are still proxied there): home-block needs FEED_GO_FALLBACK_URL"},
 		{"tRPC without FEED_GO_FALLBACK_URL", []string{"model-getall"}, without("FEED_GO_FALLBACK_URL"),
 			"FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted, and the Node app's kept routes under it are still proxied there): model-getall needs FEED_GO_FALLBACK_URL"},
 		{"v1-images without its URL", []string{"v1-images"}, without("FEED_GO_V1_IMAGES_FALLBACK_URL"),

@@ -1141,6 +1141,32 @@ export async function isAppBlocksForkEnabled(opts: {
 }
 
 /**
+ * "WORK ON THIS APP" rollout flag. Gates the entry points that open an app's own code in App
+ * Assistant for its owner and accepted editors (`appListings.getWorkTarget`, the work seed), and,
+ * on the client, the "Work on this app" buttons and the `?work=` arrival.
+ *
+ * Mirrors `appBlocksWorkOnApp` in `feature-flags.service.ts`, which carries it to the client.
+ */
+export const APP_BLOCKS_WORK_FLAG = 'app-blocks-work-on-app';
+
+/**
+ * Whether "Work on this app" is on for `user`. Same posture as {@link isAppBlocksForkEnabled}:
+ * fail-closed for everyone, moderators included (an absent flag or an unreachable Flipt is
+ * `false`), and no subject is `false` without evaluating.
+ */
+export async function isAppBlocksWorkEnabled(opts: {
+  user?: SessionUser | null;
+}): Promise<boolean> {
+  const user = opts.user;
+  if (!user) return false;
+  try {
+    return (await isFlipt(APP_BLOCKS_WORK_FLAG, String(user.id), buildFliptContext(user))) === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Dedicated fail-closed flag for App Blocks SHARED (app-global / cross-user)
  * storage — the FIRST surface that opens the per-app datastore to PUBLIC
  * cross-user writes (previously mod + app-dev-tester only). Mirrors

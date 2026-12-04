@@ -311,7 +311,7 @@ func assocGoldenDeps(t *testing.T, fx *assocFixture) *AssocDeps {
 // runAssocGolden computes a fixture's request; payload is nil on a fallback or an error.
 func runAssocGolden(t *testing.T, fx *assocFixture) ([]byte, error) {
 	t.Helper()
-	m, err := trpc.DecodeEnvelope([]byte(fx.Request.Input))
+	m, err := trpc.DecodeEnvelope([]byte(fx.Request.Input), trpc.DecodeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

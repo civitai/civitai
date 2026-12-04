@@ -12,7 +12,6 @@ import { TRPCError } from '@trpc/server';
 import archiver from 'archiver';
 import { PassThrough, pipeline, Readable } from 'stream';
 import type { ReadableStream as NodeReadableStream } from 'stream/web';
-import { env } from '~/env/server';
 import { UploadType } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
@@ -37,7 +36,12 @@ import {
 } from '~/server/services/training-data-scan.service';
 import { ScanResultCode } from '~/shared/utils/prisma/enums';
 import { bytesToKB } from '~/utils/number-helpers';
-import { getGetUrlByKey, getUploadBucket, getUploadS3Client } from '~/utils/s3-utils';
+import {
+  getGetUrlByKey,
+  getModelUploadBackend,
+  getUploadBucket,
+  getUploadS3Client,
+} from '~/utils/s3-utils';
 import { registerFileLocation } from '~/utils/storage-resolver';
 import { buildUploadKey } from '~/utils/upload-key';
 import { backoffDelay } from '~/utils/backoff';
@@ -236,6 +240,35 @@ async function fetchBlob({
   }
 }
 
+/** An upload of `body` to `key` where the in-app trainer stores its zips, sized for about
+ *  `expectedBytes`, and the stored object's unsigned URL once it is done. */
+function createDatasetZipUpload({
+  key,
+  body,
+  expectedBytes,
+}: {
+  key: string;
+  body: Readable;
+  expectedBytes: number;
+}) {
+  const target = getModelUploadBackend();
+  const s3 = getUploadS3Client(target);
+  const bucket = getUploadBucket(target);
+  const { partSize, queueSize } = deriveUploadPartGeometry({ expectedBytes });
+  const upload = new Upload({
+    client: s3,
+    params: { Bucket: bucket, Key: key, Body: body, ContentType: 'application/zip' },
+    partSize,
+    queueSize: Math.min(queueSize, MAX_UPLOAD_QUEUE_SIZE),
+    leavePartsOnError: false,
+  });
+  return {
+    upload,
+    backend: target === 'b2' ? ('backblaze' as const) : ('cloudflare' as const),
+    storedUrl: async () => (await getGetUrlByKey(key, { s3, bucket })).url.split('?')[0],
+  };
+}
+
 /** Zips `items` straight into object storage. Throws when no blob could be fetched, so an empty
  *  zip is never stored. */
 async function uploadDatasetZip({
@@ -252,10 +285,6 @@ async function uploadDatasetZip({
   workflowId: string;
   key: string;
 }) {
-  const useB2 = !!env.S3_UPLOAD_B2_ENDPOINT;
-  const s3 = getUploadS3Client(useB2 ? 'b2' : 'default');
-  const bucket = getUploadBucket(useB2 ? 'b2' : 'default');
-
   const archive = archiver('zip', { zlib: { level: MEDIA_ARCHIVE_COMPRESSION_LEVEL } });
   const body = new PassThrough();
   // `pipeline`, not `.pipe()`: a failed upload destroys `body`, and only `pipeline` carries that
@@ -267,15 +296,10 @@ async function uploadDatasetZip({
     maxPendingEntries: MAX_PENDING_ENTRIES,
   });
 
-  const { partSize, queueSize } = deriveUploadPartGeometry({
+  const { upload, backend, storedUrl } = createDatasetZipUpload({
+    key,
+    body,
     expectedBytes: items.length * ESTIMATED_BYTES_PER_ARCHIVED_IMAGE,
-  });
-  const upload = new Upload({
-    client: s3,
-    params: { Bucket: bucket, Key: key, Body: body, ContentType: 'application/zip' },
-    partSize,
-    queueSize: Math.min(queueSize, MAX_UPLOAD_QUEUE_SIZE),
-    leavePartsOnError: false,
   });
   // Started before the first append: nothing drains `body` otherwise, and the archiver stalls.
   let uploadError: unknown;
@@ -328,16 +352,15 @@ async function uploadDatasetZip({
   }
 
   if (!(await uploaded)) throw uploadError;
-  const { url } = await getGetUrlByKey(key, { s3, bucket });
   return {
-    url: url.split('?')[0],
+    url: await storedUrl(),
     bytes: archive.pointer(),
     included,
     blocked,
     captions,
     ...datasetRating(rated),
     skipped: items.length - included,
-    backend: useB2 ? ('backblaze' as const) : ('cloudflare' as const),
+    backend,
   };
 }
 
@@ -405,7 +428,8 @@ async function getClassicDatasetFile(
   return { id: source.id, url: source.url, sizeKB: source.sizeKB, restricted, metadata };
 }
 
-// With the job's 4-minute work budget, stays inside its 10-minute lock.
+// Plus `WORK_BUDGET_MS`, must stay under `LOCK_EXPIRATION_SECONDS` (both in
+// src/server/jobs/archive-studio-training-datasets.ts).
 const SOURCE_ZIP_TIMEOUT_MS = 5 * 60 * 1000;
 
 /**
@@ -426,33 +450,22 @@ async function copyDatasetZip({
   const bytes = Number(response.headers.get('content-length'));
   if (!(bytes > 0)) throw new Error('training data zip has no length');
 
-  const useB2 = !!env.S3_UPLOAD_B2_ENDPOINT;
-  const s3 = getUploadS3Client(useB2 ? 'b2' : 'default');
-  const bucket = getUploadBucket(useB2 ? 'b2' : 'default');
-  const { partSize, queueSize } = deriveUploadPartGeometry({ expectedBytes: bytes });
-  await new Upload({
-    client: s3,
-    params: {
-      Bucket: bucket,
-      Key: key,
-      Body: Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>),
-      ContentType: 'application/zip',
-    },
-    partSize,
-    queueSize: Math.min(queueSize, MAX_UPLOAD_QUEUE_SIZE),
-    leavePartsOnError: false,
-  }).done();
+  const { upload, backend, storedUrl } = createDatasetZipUpload({
+    key,
+    body: Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>),
+    expectedBytes: bytes,
+  });
+  await upload.done();
 
-  const { url } = await getGetUrlByKey(key, { s3, bucket });
   const { numImages, numCaptions, nsfwLevel, fullyRated } = source.metadata;
   return {
-    url: url.split('?')[0],
+    url: await storedUrl(),
     bytes,
     included: typeof numImages === 'number' ? numImages : 0,
     captions: typeof numCaptions === 'number' ? numCaptions : 0,
     nsfwLevel: typeof nsfwLevel === 'number' ? nsfwLevel : undefined,
     fullyRated: fullyRated === true,
-    backend: useB2 ? 'backblaze' : 'cloudflare',
+    backend,
   };
 }
 

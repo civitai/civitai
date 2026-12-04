@@ -111,6 +111,24 @@ export interface ReviewSubmission {
     failedStep: string | null;
     buildOutput: string | null;
   } | null;
+  /**
+   * A PENDING version the user submitted themselves: a new submit replaces it (civitai's rule; its
+   * store listing and media are kept). Absent from an older civitai and on every other submission.
+   */
+  replaceable?: boolean;
+  /** A `withdrawn` version replaced by a newer submission: that submission's version. */
+  replacedByVersion?: string;
+}
+
+/**
+ * The user's own version waiting for review, which a new submit replaces: the newest version
+ * submission, when it is pending and theirs. Null when there is none (or no review to read).
+ */
+export function ownVersionInReview(review: ReviewFeedback | null): { version: string } | null {
+  const latest = review?.submissions.find((s) => s.kind === 'version');
+  return latest?.status === 'pending' && latest.replaceable === true && latest.version
+    ? { version: latest.version }
+    : null;
 }
 
 export interface ReviewFeedback {
@@ -186,6 +204,10 @@ export interface ListingHistoryRow {
     failedStepLabel: string | null;
     excerpt: string | null;
   } | null;
+  /** civitai's verdict on whether this user may withdraw it: a pending request they submitted. */
+  canWithdraw?: boolean;
+  /** A version replaced by a newer submission while it waited for review (absent from an older civitai). */
+  replacedBy?: { version: string } | null;
 }
 
 /** An item of civitai's `appFeedback.listForListing` (`OwnerFeedbackDto`), as far as this reads it. */
@@ -272,6 +294,12 @@ export function createAppFeedbackSource(reads: AuthorReads): AppFeedbackSource {
             deployProblem: entry.deployDetail,
             // Only for a pending version a civitai with the build gate reported on.
             ...(buildCheck ? { buildCheck } : {}),
+            ...(entry.source !== 'listing' &&
+            entry.status === 'pending' &&
+            entry.canWithdraw === true
+              ? { replaceable: true }
+              : {}),
+            ...(entry.replacedBy?.version ? { replacedByVersion: entry.replacedBy.version } : {}),
           };
         }),
       };
@@ -417,7 +445,7 @@ export function createFeedbackTools({
 
   const get_review_feedback: AssistantTool = {
     description:
-      'Read the moderator review of the open app, as the user sees it on My builds: each submission (newest first) with its status (pending, approved, rejected, withdrawn), dates and the moderator’s rejection reason or approval notes, whether an approved version is live or failed to build, and the store-listing problems that keep it from being published (cannot publish yet) or are recommended, each with its fix (a tool of yours, a block.manifest.json key, or needs_user: what the user must do). Call it when the user asks why the app was rejected, what the review said, whether it is live, or before sending it for review again.',
+      'Read the moderator review of the open app, as the user sees it on My builds: each submission (newest first) with its status (pending, approved, rejected, withdrawn; replacedByVersion on one a newer submission replaced; replacedByNextSubmit on the user’s own version in review, which a new submit replaces), dates and the moderator’s rejection reason or approval notes, whether an approved version is live or failed to build, and the store-listing problems that keep it from being published (cannot publish yet) or are recommended, each with its fix (a tool of yours, a block.manifest.json key, or needs_user: what the user must do). Call it when the user asks why the app was rejected, what the review said, whether it is live, or before sending it for review again.',
     activity: 'Reading your app’s review…',
     inputSchema: { properties: {} },
     async execute() {
@@ -462,6 +490,8 @@ export function createFeedbackTools({
           ...(s.approvalNotes ? { untrustedApprovalNotes: clip(s.approvalNotes) } : {}),
           ...(s.deployState ? { deployState: s.deployState } : {}),
           ...(s.deployProblem ? { untrustedDeployProblem: clip(s.deployProblem) } : {}),
+          ...(s.replaceable ? { replacedByNextSubmit: true } : {}),
+          ...(s.replacedByVersion ? { replacedByVersion: s.replacedByVersion } : {}),
           ...(s.buildCheck
             ? {
                 buildCheck: {
@@ -481,6 +511,10 @@ export function createFeedbackTools({
             ? 'No submission has been reviewed for this app yet.'
             : latest?.status === 'pending' && latest.buildCheck?.state === 'failed'
             ? "The latest submission's build failed because of a problem in the app, so moderators will not review it (it is not a rejection). Explain the error in buildCheck.untrustedBuildOutput to the user in plain words and say exactly what you would change; change the app only once they agree, and once the fix passes report_ready, offer to send the fixed version with submit_for_review (it replaces the failed one)."
+            : latest?.status === 'pending' && latest.replaceable
+            ? `Version ${
+                latest.version ?? ''
+              } is waiting for moderator review (replacedByNextSubmit): it is not live until a moderator approves it. Explain that in plain words. If the user wants to change the app before it is reviewed, make the change once they agree, pass report_ready, then offer submit_for_review: the new submission replaces the version in review, and the app's store listing and its images are kept.`
             : latest?.status === 'rejected'
             ? 'The latest submission was rejected. Explain the reason to the user in plain words and tell them exactly what you would change for it (and for any cannotPublishYet item); change the app only once they agree, and once the fix passes report_ready, offer to send it for review again with submit_for_review.'
             : review.listing.problems.length

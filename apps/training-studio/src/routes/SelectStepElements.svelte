@@ -992,8 +992,10 @@
     {/snippet}
   </StickySummary>
 
+  <!-- An embedding host sets --training-studio-bottom-inset to the height of its own bottom chrome
+       (the main app's footer bar and floating buttons), which would otherwise cover this bar. -->
   <div
-    class="sticky bottom-3 z-20 rounded-xl border border-dark-4 bg-dark-6 p-3 shadow-lg lg:hidden"
+    class="sticky bottom-[calc(0.75rem+var(--training-studio-bottom-inset,0px))] z-20 rounded-xl border border-dark-4 bg-dark-6 p-3 shadow-lg lg:hidden"
   >
     <div class="flex items-center gap-3">
       <!-- No quote: drop the price and let the button take the row rather than show a bare dash. -->

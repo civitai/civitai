@@ -11,7 +11,13 @@ import (
 // PublicMux is the public listener's routes: the gallery procedure, `model.getAll` — computed only
 // with ServeModelGetAll (FEED_GO_SERVE_MODEL_GETALL), else every request there is proxied to the Node
 // app (ServeModelGetAllHTTP) — and `image.getInfinite`, the same behind ServeInfinite
-// (FEED_GO_SERVE_INFINITE; ServeInfiniteHTTP). With V1Fallback set (FEED_GO_V1_FALLBACK_URL), also
+// (FEED_GO_SERVE_INFINITE; ServeInfiniteHTTP), and `homeBlock.getHomeBlock`, the same behind
+// ServeHomeBlock (FEED_GO_SERVE_HOME_BLOCK; ServeHomeBlockHTTP), `model.getResourceSelect`, the same
+// behind ServeResourceSelect (FEED_GO_RESOURCE_SELECT_SERVE; ServeResourceSelectHTTP), and
+// `placement.getRemixGalleryCardSummaries`, the same behind ServeRemixCards
+// (FEED_GO_REMIX_GALLERY_SERVE_CARDS; ServeRemixCardsHTTP), and `commentv3.getSection`, the same behind
+// ServeCommentSection (FEED_GO_SERVE_COMMENT_SECTION; ServeCommentSectionHTTP), and `user.getCreator`,
+// the same behind ServeUserCreator (FEED_GO_SERVE_USER_CREATOR; ServeUserCreatorHTTP). With V1Fallback set (FEED_GO_V1_FALLBACK_URL), also
 // `GET /api/v1/models` and everything under `/api/v1/models/`, computed only with ServeV1Models
 // (FEED_GO_SERVE_V1_MODELS), else proxied to V1Fallback; without it those paths are not routed here.
 // With V1ImagesFallback set (FEED_GO_V1_IMAGES_FALLBACK_URL; V1Fallback alone does not mount it),
@@ -62,6 +68,12 @@ func publicRoutes(s *Server) []publicRoute {
 		{"/api/trpc/" + Procedure, s.countTRPCEntry(EndpointAsPosts, s)},
 		{"/api/trpc/" + ProcedureModelGetAll, s.countTRPCEntry(EndpointModelGetAll, http.HandlerFunc(s.ServeModelGetAllHTTP))},
 		{"/api/trpc/" + ProcedureInfinite, s.countTRPCEntry(EndpointInfinite, http.HandlerFunc(s.ServeInfiniteHTTP))},
+		{"/api/trpc/" + ProcedureHomeBlock, s.countTRPCEntry(EndpointHomeBlock, http.HandlerFunc(s.ServeHomeBlockHTTP))},
+		{"/api/trpc/" + ProcedureRemixCards, s.countTRPCEntry(EndpointRemixCards, http.HandlerFunc(s.ServeRemixCardsHTTP))},
+		{"/api/trpc/" + ProcedureRemixVisibility, s.countTRPCEntry(EndpointRemixVisibility, http.HandlerFunc(s.ServeRemixVisibilityHTTP))},
+		{"/api/trpc/" + ProcedureResourceSelect, s.countTRPCEntry(EndpointResourceSelect, http.HandlerFunc(s.ServeResourceSelectHTTP))},
+		{"/api/trpc/" + ProcedureCommentSection, s.countTRPCEntry(EndpointCommentSection, http.HandlerFunc(s.ServeCommentSectionHTTP))},
+		{"/api/trpc/" + ProcedureUserCreator, s.countTRPCEntry(EndpointUserCreator, http.HandlerFunc(s.ServeUserCreatorHTTP))},
 	}
 	// In eval mode every route is mounted, its upstream or not: the stub never dials one (handBack), and
 	// an unmounted route would answer the mux's 404, which a harness could read as Node's own 404.
@@ -81,7 +93,8 @@ func publicRoutes(s *Server) []publicRoute {
 	return routes
 }
 
-// InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints, the Go-first
+// InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints (every
+// mirrored route but GET /api/v1/models/[id]), the Go-first
 // probe endpoint (`/internal/probe/<procedure>`), the SSR serve endpoint
 // (`/internal/serve/image.getInfinite`, ssr_serve.go), the heap-threshold dump's
 // `/debug/heapdump/latest[/goroutine]` when Server.HeapDump is set (FEED_GO_HEAP_DUMP), and — only when
@@ -108,7 +121,9 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	mux.HandleFunc("/internal/shadow/"+Procedure, s.ShadowHandler)
 	mux.HandleFunc("/internal/shadow"+V1ImagesPath, s.ShadowV1Handler)
 	mux.HandleFunc("/internal/shadow"+V1ModelsPath, s.ShadowV1ModelsHandler)
-	mux.HandleFunc("/internal/shadow"+V1ModelsPath+"/id", s.ShadowV1ModelsIDHandler)
+	// No shadow endpoint for GET /api/v1/models/[id] (V1ModelsPath + "/id"): the Node app's
+	// implementation of it is deleted, so it has no answer to post here. ShadowV1ModelsIDHandler stays:
+	// the golden and port tests drive it with Node's recorded answers.
 	mux.HandleFunc("/internal/shadow/"+ProcedureInfinite, s.ShadowInfiniteHandler)
 	mux.HandleFunc("/internal/shadow/"+ProcedureModelGetAll, s.ShadowModelGetAllHandler)
 	mux.HandleFunc("/internal/shadow/"+ProcedureAssociated, s.ShadowAssociatedHandler)

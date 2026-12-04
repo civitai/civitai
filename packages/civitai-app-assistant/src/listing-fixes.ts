@@ -48,7 +48,7 @@ export const LISTING_MEDIA_PLACE = 'the listing’s Media tab (via /apps/build)'
 
 /**
  * A manifest key reaches an on-site listing only when a moderator APPROVES a version carrying it
- * (civitai's approve re-syncs the copy), and a new submit is refused while one waits for review.
+ * (civitai's approve re-syncs the copy); a new submit replaces the user's own version still waiting for review.
  */
 /**
  * The listing's text and links are those manifest keys, set through `update_listing_text`'s card: the

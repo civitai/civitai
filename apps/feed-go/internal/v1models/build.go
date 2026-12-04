@@ -49,9 +49,6 @@ type Config struct {
 	// lookup on the replica instead of falling back; the other v1 misses are computed only under it,
 	// a public request's each behind its own switch (Deps.misses).
 	ComputeMisses bool
-	// ResponseCacheTTL is the `[id]` origin cache's logical TTL (CacheTTL.sm where the Node app runs
-	// with IS_DATAPACKET); 0 = Node does not read it.
-	ResponseCacheTTL time.Duration
 	// Production is isProd: `nextPage`'s origin is https://<host> (else http://localhost:3000).
 	Production bool
 	// RedHosts are the red domain's hosts, lowercased (RedHosts): a request on one is red-capable,
@@ -410,6 +407,10 @@ type withVersions struct {
 // resolvedAddons is loadBlockedBrowsingContext's resolution: the addons at `onlySelectableLevels(level
 // || PG) || PG`, for a signed-out viewer (no moderator bypass, no scope).
 func (d *Deps) resolvedAddons(ctx context.Context, level int) browsing.Resolved {
+	return resolveAt(d.addons(ctx), level)
+}
+
+func resolveAt(addons []browsing.Addon, level int) browsing.Resolved {
 	if level == 0 {
 		level = browsing.PublicLevels
 	}
@@ -417,11 +418,14 @@ func (d *Deps) resolvedAddons(ctx context.Context, level int) browsing.Resolved 
 	if l == 0 {
 		l = browsing.PublicLevels
 	}
-	addons := browsing.DefaultAddons
-	if d.Addons != nil {
-		addons = d.Addons(ctx)
-	}
 	return browsing.ResolveAddons(addons, l, false, "")
+}
+
+func (d *Deps) addons(ctx context.Context) []browsing.Addon {
+	if d.Addons != nil {
+		return d.Addons(ctx)
+	}
+	return browsing.DefaultAddons
 }
 
 // rawItem is a getModelsRaw item after its transform.

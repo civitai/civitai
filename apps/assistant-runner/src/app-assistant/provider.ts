@@ -79,6 +79,7 @@ import { openAppBuildCheck } from './build-check';
 import { RunnerPreview, type AutoPreview } from './preview';
 import { AppSandbox } from './sandbox';
 import { unjustifiedManifestScopes } from './scope-justifications';
+import { openAppResubmitSource } from './resubmit';
 import { openAppThemeEvidence } from './theme-evidence';
 import {
   NO_PLATFORM_UPDATES,
@@ -415,6 +416,10 @@ export class AppAssistantTools implements ToolProvider {
       // The app's source repo commits each spell of changes (one per pause, and one at the end).
       const saveSource = this.#options.sourceSaves?.(runId);
       const sourceSaves = saveSource ? createSourceSaveScheduler({ save: saveSource }) : null;
+      // The open app's review, as the user: get_review_feedback reads it, and submit_for_review
+      // learns from it which version of theirs a submit replaces.
+      const feedbackSource =
+        this.#options.appFeedback?.(runId, signal) ?? unconfiguredFeedbackSource;
       const core = createGateCore({
         refuse: (name) =>
           // Features are planned for an app, so not before one exists.
@@ -432,6 +437,8 @@ export class AppAssistantTools implements ToolProvider {
         nativeDialogs: () => openAppNativeDialogs(sandbox, signal),
         // submit_for_review is refused while Civitai's build of the app would fail.
         buildCheck: () => openAppBuildCheck(sandbox, signal),
+        // A submit replaces the user's own version in review; a same version is bumped first.
+        resubmit: openAppResubmitSource(sandbox, feedbackSource, signal),
         // A sandbox with run_checks is told to run it; the others, npm test and tsc.
         sandboxFeatures: () => sandbox.features,
         ...(sourceSaves ? { onAppChanged: (app: string) => sourceSaves.changed(app) } : {}),
@@ -519,8 +526,6 @@ export class AppAssistantTools implements ToolProvider {
             signal,
           })
         : unconfiguredListingMediaTools();
-      const feedbackSource =
-        this.#options.appFeedback?.(runId, signal) ?? unconfiguredFeedbackSource;
       const feedback = createFeedbackTools({
         current: () => sandbox.active?.app ?? null,
         source: feedbackSource,

@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { TRPCError } from '@trpc/server';
 import {
   credentialViews,
@@ -62,6 +63,11 @@ import { requestServableLevels } from '~/server/utils/browsing-level';
 import { handleLogError, throwAuthorizationError } from '~/server/utils/errorHandling';
 import { getApprovedImageAppeal } from '~/server/services/image-removal-hold.service';
 import { canAppealOwnImage } from '~/server/services/report.service';
+import {
+  getOwnerMinorReviewState,
+  ownerFlagImageMinor,
+  requestImageMinorReview,
+} from '~/server/services/image-owner-minor.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import {
   getEntitiesCoverImageHandler,
@@ -96,6 +102,8 @@ import {
   setTosViolationSchema,
   setVideoThumbnailSchema,
   toggleImageFlagSchema,
+  ownerFlagMinorRateLimits,
+  requestMinorReviewRateLimits,
   updateImageAcceptableMinorRateLimits,
   updateImageAcceptableMinorSchema,
   updateImageNsfwLevelSchema,
@@ -210,9 +218,14 @@ export const imageRouter = router({
       })
     )
     .query(getImageResourcesHandler),
-  removeResource: moderatorProcedure
-    .input(removeImageResourceSchema)
-    .mutation(({ input }) => removeImageResource(input)),
+  removeResource: moderatorProcedure.input(removeImageResourceSchema).mutation(({ input, ctx }) =>
+    removeImageResource({
+      ...input,
+      userId: ctx.user.id,
+      isModerator: !!ctx.user.isModerator,
+      via: 'image.removeResource',
+    })
+  ),
   rescan: moderatorProcedure
     .input(getByIdSchema)
     .mutation(({ input, ctx }) =>
@@ -325,13 +338,13 @@ export const imageRouter = router({
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getSongCoversSchema)
     // Chunks of 100 ids: one read per chunk plus one per player song.
-    .use(rateLimit({ limit: 120, period: CacheTTL.xs }))
+    .use(rateLimit(usageLimits('music.reads')))
     .query(({ input, ctx }) => getSongCoversForPlayer({ ...input, ctx })),
   // Per viewer (visibility and the music flag), so no edgeCacheIt.
   getSongPlays: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getSongCoversSchema)
-    .use(rateLimit({ limit: 120, period: CacheTTL.xs }))
+    .use(rateLimit(usageLimits('music.reads')))
     .query(({ input, ctx }) =>
       getSongPlayCounts({
         ids: input.ids,
@@ -344,7 +357,7 @@ export const imageRouter = router({
   getSongPeaks: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)
-    .use(rateLimit({ limit: 120, period: CacheTTL.xs }))
+    .use(rateLimit(usageLimits('music.reads')))
     .query(({ input, ctx }) =>
       getSongPeaks({
         id: input.id,
@@ -354,7 +367,7 @@ export const imageRouter = router({
   // Per viewer (visibility and the music flag), so no edgeCacheIt.
   getRisingSongs: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
-    .use(rateLimit({ limit: 120, period: CacheTTL.xs }))
+    .use(rateLimit(usageLimits('music.reads')))
     .query(({ ctx }) =>
       getRisingSongIds({
         features: ctx.features,
@@ -366,7 +379,7 @@ export const imageRouter = router({
   searchSongs: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(searchSongsSchema)
-    .use(rateLimit({ limit: 60, period: CacheTTL.xs }))
+    .use(rateLimit(usageLimits('music.search')))
     .query(({ input, ctx }) =>
       searchSongs({
         input,
@@ -386,7 +399,7 @@ export const imageRouter = router({
   getSongLyrics: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)
-    .use(rateLimit({ limit: 120, period: CacheTTL.xs }))
+    .use(rateLimit(usageLimits('music.reads')))
     .query(({ input, ctx }) => getSongLyrics({ id: input.id, ctx })),
 
   updateAccetableMinor: protectedProcedure
@@ -417,10 +430,30 @@ export const imageRouter = router({
       const userId = ownerOrModeratorViewer(ctx)?.id;
       return { canAppeal: !!userId && (await canAppealOwnImage({ imageId: input.id, userId })) };
     }),
-  toggleImageFlag: moderatorProcedure
-    .input(toggleImageFlagSchema)
+  toggleImageFlag: moderatorProcedure.input(toggleImageFlagSchema).mutation(({ input, ctx }) =>
+    toggleImageFlag({
+      ...input,
+      csamReview: !!ctx.features?.csamReports,
+      moderatorId: ctx.user.id,
+    })
+  ),
+  ownerFlagMinor: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(getByIdSchema)
+    .use(rateLimit(ownerFlagMinorRateLimits, undefined, { onlyCountSuccess: true }))
+    .mutation(({ input, ctx }) => ownerFlagImageMinor({ imageId: input.id, userId: ctx.user.id })),
+  requestMinorReview: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(getByIdSchema)
+    .use(rateLimit(requestMinorReviewRateLimits, undefined, { onlyCountSuccess: true }))
     .mutation(({ input, ctx }) =>
-      toggleImageFlag({ ...input, csamReview: !!ctx.features?.csamReports })
+      requestImageMinorReview({ imageId: input.id, userId: ctx.user.id })
+    ),
+  getOwnerMinorReviewState: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(getByIdSchema)
+    .query(({ input, ctx }) =>
+      getOwnerMinorReviewState({ imageId: input.id, userId: ctx.user.id })
     ),
   refreshImageResources: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })

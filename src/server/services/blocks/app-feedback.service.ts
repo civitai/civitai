@@ -1,3 +1,4 @@
+import { rateLimitMetaUntil, throwRateLimited } from '~/server/utils/rate-limit-error';
 import { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
 
@@ -46,7 +47,6 @@ import {
 } from '~/server/services/blocks/app-feedback-visibility';
 import { isFeedbackAreaEnabled } from '~/server/services/feedback.service';
 import { trackModActivity } from '~/server/services/moderator.service';
-import { throwRateLimitError } from '~/server/utils/errorHandling';
 import type { FeedbackOwnerStatus } from '~/shared/constants/feedback.constants';
 import {
   APP_BLOCK_FEEDBACK_AREA,
@@ -341,15 +341,25 @@ export async function createAppFeedback({
 
   // Primary: the counted rows are this user's own, written moments ago. Count-then-insert is not
   // atomic; the procedure's per-user rateLimit bounds the overshoot (moderators skip it).
-  const recent = await dbWrite.feedback.count({
-    where: {
-      userId: user.id,
-      area: APP_BLOCK_FEEDBACK_AREA,
-      appListingId,
-      createdAt: { gt: new Date(Date.now() - DAY_MS) },
-    },
-  });
-  if (recent >= APP_FEEDBACK_PER_LISTING_DAILY_CAP) throwRateLimitError(APP_FEEDBACK_CAP_MESSAGE);
+  const inWindow = {
+    userId: user.id,
+    area: APP_BLOCK_FEEDBACK_AREA,
+    appListingId,
+    createdAt: { gt: new Date(Date.now() - DAY_MS) },
+  };
+  const recent = await dbWrite.feedback.count({ where: inWindow });
+  if (recent >= APP_FEEDBACK_PER_LISTING_DAILY_CAP) {
+    // primary: the same just-written rows as the count above.
+    const oldest = await dbWrite.feedback.findFirst({
+      where: inWindow,
+      orderBy: { createdAt: 'asc' },
+      select: { createdAt: true },
+    });
+    throwRateLimited(
+      rateLimitMetaUntil((oldest?.createdAt.getTime() ?? Date.now()) + DAY_MS),
+      APP_FEEDBACK_CAP_MESSAGE
+    );
+  }
 
   // Stamped now: the live submission changes on the next approve, so it cannot be recovered later.
   const source = await resolveLiveSourceCommit(resolved.target);

@@ -1,4 +1,5 @@
 import type { ButtonProps } from '@mantine/core';
+import { Text } from '@mantine/core';
 import { useRouter } from 'next/router';
 import { HatIcon } from '~/components/HatTurf/HatIcon';
 import { useHatTurfFeedPlayer } from '~/components/HatTurf/useHatTurfFeedPlayer';
@@ -6,6 +7,7 @@ import {
   isSortAvailable,
   modelSortOptions,
   resolveFeedSort,
+  withheldSortReason,
 } from '~/components/Filters/sort-availability';
 import { useSortAvailability } from '~/components/Filters/useSortAvailability';
 import { SelectMenuV2 } from '~/components/SelectMenu/SelectMenu';
@@ -122,6 +124,9 @@ function DumbSortFilter({
       }))
     );
   const label = hat?.value ? HAT_SORT_LABELS[hat.value] : resolved;
+  const withheld = hat?.value
+    ? null
+    : withheldSortReason({ type, value }, { ...availability, ignoreNsfwLevel });
 
   return (
     <SelectMenuV2
@@ -134,7 +139,20 @@ function DumbSortFilter({
       value={hat?.value ? hatOption(hat.value) : resolved}
       options={sorts}
       {...props}
-    />
+    >
+      {withheld && (
+        <Text
+          size="xs"
+          c="dimmed"
+          px={12}
+          pt={8}
+          mt={4}
+          className="border-t border-gray-2 dark:border-dark-4"
+        >
+          {withheld} Showing {resolved} instead.
+        </Text>
+      )}
+    </SelectMenuV2>
   );
 }
 

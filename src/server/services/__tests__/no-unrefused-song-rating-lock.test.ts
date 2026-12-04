@@ -70,6 +70,13 @@ const LEDGER: Record<string, { locks: number; decision: Decision }> = {
   'packages/civitai-db-queries/src/profile-picture-clear.db.ts': {
     locks: 1,
     decision: { kind: 'reads', why: 'a WHERE condition' },
+  }, // feed-go's golden generator transcribes imageReviewedSql (remix-gallery visibility's host predicate).
+  'apps/feed-go/testdata/golden/gen-remix-visibility.mjs': {
+    locks: 1,
+    decision: {
+      kind: 'reads',
+      why: 'a WHERE condition (a transcription, never run against a database)',
+    },
   },
 };
 

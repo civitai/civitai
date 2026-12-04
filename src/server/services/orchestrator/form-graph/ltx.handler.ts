@@ -16,6 +16,7 @@ import type {
   ComfyLtx25FirstLastFrameToVideoInput,
   ComfyLtx2CreateVideoInput,
   ComfyLtx2FirstLastFrameToVideoInput,
+  StepReference,
   VideoGenStepTemplate,
 } from '@civitai/orchestration-client';
 import { removeEmpty } from '~/utils/object-helpers';
@@ -45,8 +46,8 @@ export const createLTXInput = defineHandler<LtxData, StepInput[]>((data, ctx) =>
   const loras = buildLoras(data, ctx);
 
   const steps: StepInput[] = [];
-  let prompt = data.prompt ?? '';
-  let negativePrompt: string | undefined = data.negativePrompt || undefined;
+  let prompt: string | StepReference = data.prompt ?? '';
+  let negativePrompt: string | StepReference | undefined = data.negativePrompt || undefined;
   // No LTX arm declares enablePromptEnhancer, so the enhancer step never runs today.
   const enablePromptEnhancer = (data as { enablePromptEnhancer?: boolean }).enablePromptEnhancer;
   if (enablePromptEnhancer) {

@@ -219,7 +219,7 @@ export const SOURCE_PUBLISH_RULE =
  * to a link the user gave.
  */
 export const LISTING_TEXT_RULE =
-  '- To set or change the app’s description, tagline, category, issue tracker link (bugs) or repository link, call update_listing_text with only the keys to change and their exact new text; never edit those keys in block.manifest.json yourself. The user sees the old and new values with a button, and only their press writes them. Set repository only to a public repository link the user gave you: it replaces a source link published from Civitai. When they say the text is saved, offer submit_for_review with ask_choice unless a version waits for review; then say the text goes in with the next submit after that review.';
+  '- To set or change the app’s description, tagline, category, issue tracker link (bugs) or repository link, call update_listing_text with only the keys to change and their exact new text; never edit those keys in block.manifest.json yourself. The user sees the old and new values with a button, and only their press writes them. Set repository only to a public repository link the user gave you: it replaces a source link published from Civitai. When they say the text is saved, offer submit_for_review with ask_choice; if a version of theirs waits for review, say the new submission replaces it.';
 
 /** The cover rule (`cover.ts`), told to the model. */
 export const COVER_RULE =
@@ -237,7 +237,7 @@ export const NEXT_STEP_RULE =
  * told and `get_review_feedback` returns, each with its fix.
  */
 export const LISTING_FIX_RULE =
-  '- When you learn what the app’s store listing still needs (told after the user’s submit, or from get_review_feedback), each item names its fix: offer with ask_choice to do the ones you can (those that block approval first), and for needs_user ones tell the user exactly what to do and where. The user’s pick is their yes: then do it. A block.manifest.json change reaches the listing only when a moderator approves a version with it, and a new submit is refused while one waits for review: say so, and offer submit_for_review only when none is waiting.';
+  '- When you learn what the app’s store listing still needs (told after the user’s submit, or from get_review_feedback), each item names its fix: offer with ask_choice to do the ones you can (those that block approval first), and for needs_user ones tell the user exactly what to do and where. The user’s pick is their yes: then do it. A block.manifest.json change reaches the listing only when a moderator approves a version with it: say so, and offer submit_for_review. A version of the user’s own still waiting for review does not stop a submit: the new submission replaces it (the store listing and its images are kept), so say that when you offer it.';
 
 /**
  * The listing media rule (`listing-media.ts`), told to the model: a missing icon or screenshots is

@@ -76,6 +76,7 @@ import {
   imageNotRestrictedWhere,
   isClearOfReviewHold,
   notHeldForReviewWhere,
+  ownerMediaAllowedWhere,
   servableView,
   withServableImage,
 } from '~/server/common/image-visibility';
@@ -85,6 +86,7 @@ import { getPolyGenPrimaryModel } from '~/server/orchestrator/polygen/polygen-ou
 import type { ImageBlob, PolyGenStep, Workflow, WorkflowStep } from '@civitai/orchestration-client';
 import type { Context } from '~/server/createContext';
 import type { SessionUser as AppSessionUser } from '~/types/session';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 
 type SessionUser = {
   id: number;
@@ -269,7 +271,7 @@ export const getModel3DById = async ({
   asModerator?: boolean;
 }) => {
   try {
-    const isModerator = !!user?.isModerator;
+    const isModerator = asModerator;
     const model3d = await dbRead.model3D.findUnique({
       where: { id },
       select: model3dDetailSelect,
@@ -328,9 +330,12 @@ export const getModel3DById = async ({
 export const getModel3DByWorkflowId = async ({
   input,
   user,
+  asModerator = false,
 }: {
   input: GetModel3DByWorkflowIdInput;
   user?: SessionUser | null;
+  /** `actsAsModerator(ctx)`: another user's draft is readable. */
+  asModerator?: boolean;
 }) => {
   try {
     const row = await dbRead.model3D.findUnique({
@@ -340,9 +345,8 @@ export const getModel3DByWorkflowId = async ({
     if (!row) return null;
     // The draft is owner- or mod-readable only — public can't peek at someone
     // else's draft via the orchestrator's workflow id.
-    const isModerator = !!user?.isModerator;
     const isOwner = !!user && row.userId === user.id;
-    if (!isModerator && !isOwner) return null;
+    if (!asModerator && !isOwner) return null;
     if (row.deletedAt) return null;
     return row;
   } catch (error) {
@@ -387,7 +391,7 @@ export const ensureModel3DFromWorkflow = async ({
 }) => {
   // Fast path: draft already exists (handler ran earlier, or a prior
   // ensureFromWorkflow call landed it).
-  const existing = await getModel3DByWorkflowId({ input, user });
+  const existing = await getModel3DByWorkflowId({ input, user, asModerator: actsAsModerator(ctx) });
   if (existing) return existing;
 
   try {
@@ -479,7 +483,7 @@ export const ensureModel3DFromWorkflow = async ({
     throw throwDbError(error);
   }
 
-  const created = await getModel3DByWorkflowId({ input, user });
+  const created = await getModel3DByWorkflowId({ input, user, asModerator: actsAsModerator(ctx) });
   if (!created) {
     // Handler succeeded but the row didn't land — surface a server error
     // rather than silently leaving the CTA stuck.
@@ -580,7 +584,7 @@ export const getModel3DsInfinite = async ({
   asModerator?: boolean;
 }) => {
   try {
-    const isModerator = !!user?.isModerator;
+    const isModerator = asModerator;
 
     // Access to the feed is gated by the `model3dFeed` flag at the router /
     // page layer. Content visibility below is self-contained — the status
@@ -1341,11 +1345,14 @@ export const restoreModel3D = async ({
 export const getModel3DFiles = async ({
   input,
   user,
+  asModerator = false,
 }: {
   input: GetModel3DFilesInput;
   user?: SessionUser | null;
+  /** `actsAsModerator(ctx)`: another user's unpublished model's files are readable. */
+  asModerator?: boolean;
 }) => {
-  const isModerator = !!user?.isModerator;
+  const isModerator = asModerator;
   const model3d = await dbRead.model3D.findUnique({
     where: { id: input.id },
     select: {
@@ -1743,6 +1750,7 @@ export const getModel3DRelatedPosts = async ({
   user,
   browsingLevel = publicBrowsingLevelsFlag,
   asOwner = false,
+  asModerator = false,
 }: {
   input: GetModel3DRelatedPostsInput;
   user?: SessionUser | null;
@@ -1750,10 +1758,12 @@ export const getModel3DRelatedPosts = async ({
   browsingLevel?: number;
   /** `isSessionOrFullUserKey(ctx)`: the viewer's own cover is shown under a review hold. */
   asOwner?: boolean;
+  /** `actsAsModerator(ctx)`: every post, and a cover under a minor hold. */
+  asModerator?: boolean;
 }) => {
   try {
     const { model3dId, limit, cursor } = input;
-    const isModerator = !!user?.isModerator;
+    const isModerator = asModerator;
 
     const model3d = await dbRead.model3D.findUnique({
       where: { id: model3dId },
@@ -1798,7 +1808,16 @@ export const getModel3DRelatedPosts = async ({
           ],
         }
       : viewerId
-      ? { OR: [{ userId: viewerId, ...(asOwner ? {} : { needsReview: null }) }, coverGate] }
+      ? {
+          OR: [
+            {
+              userId: viewerId,
+              AND: [ownerMediaAllowedWhere()],
+              ...(asOwner ? {} : { needsReview: null }),
+            },
+            coverGate,
+          ],
+        }
       : coverGate;
     const visibility: Prisma.PostWhereInput = isModerator
       ? {}

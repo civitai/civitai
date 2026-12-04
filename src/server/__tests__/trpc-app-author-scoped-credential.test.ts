@@ -50,9 +50,13 @@ const appRouter = router({
   author: appDeveloperProcedure
     .meta({ requiredScope: TokenScope.AppBlocksSubmit })
     .query(({ ctx }) => ({ isModerator: ctx.user.isModerator })),
+  // Unannotated like most author procedures (`blocks.getMyRevenue`): only the author gate asks for
+  // AppBlocksSubmit.
+  authorUnannotated: appDeveloperProcedure.query(() => 'ok'),
 });
 const call = createCallerFactory(appRouter as never) as unknown as (ctx: unknown) => {
   author: () => Promise<{ isModerator?: boolean }>;
+  authorUnannotated: () => Promise<string>;
 };
 
 const USER = {
@@ -77,6 +81,12 @@ const scopedKey = {
 const appToken = { ...scopedKey, subject: { type: 'oauth', id: 'civitai-cli' } };
 const fullKey = { ...scopedKey, tokenScope: TokenScope.Full };
 const fullAppToken = { ...appToken, tokenScope: TokenScope.Full };
+const fullSubmitAppToken = {
+  ...appToken,
+  tokenScope: TokenScope.Full | TokenScope.AppBlocksSubmit,
+};
+const cliAppToken = { ...appToken, tokenScope: 100777985n };
+const fullSystemKey = { ...fullKey, apiKeyType: 'System' };
 
 // The session as `getServerAuthSession` records it on `req.context`: for a bearer credential, beside
 // the credential fields; for a cookie session, alone.
@@ -180,14 +190,14 @@ describe('enforceAppBlocksAuthorFlag', () => {
     return { ctx, caller };
   }
 
-  it('lets a moderator on a full-scope app token through, without moderator rights', async () => {
-    const { ctx, caller } = await authorFlagAs(MOD, fullAppToken);
+  it('lets a moderator on a full-scope app token with AppBlocksSubmit through, without moderator rights', async () => {
+    const { ctx, caller } = await authorFlagAs(MOD, fullSubmitAppToken);
     expect(ctx.user?.isModerator).toBe(false);
     await expect(caller.authorFlag()).resolves.toBe('ok');
   });
 
   it('refuses a non-moderator outside the author cohort on the same token', async () => {
-    const { caller } = await authorFlagAs(USER, fullAppToken);
+    const { caller } = await authorFlagAs(USER, fullSubmitAppToken);
     await expect(caller.authorFlag()).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
       message: 'Apps authoring is not enabled',
@@ -234,6 +244,10 @@ describe('blocks router App Blocks flag gates', () => {
 
   const APPS_OFF = { code: 'UNAUTHORIZED', message: 'Apps are not enabled' };
   const TUNNELS_OFF = { code: 'FORBIDDEN', message: 'Dev tunnels are not available' };
+  const SCOPE_REFUSED = {
+    code: 'FORBIDDEN',
+    message: 'Your API key does not have the required scope for this action',
+  };
 
   // Past both flags the call reaches the app lookup, which answers however it can here; what it
   // must not answer is either flag's refusal.
@@ -262,12 +276,13 @@ describe('blocks router App Blocks flag gates', () => {
     await expect(blocks.startDevTunnel(START)).rejects.toMatchObject(APPS_OFF);
   });
 
-  // An `Access` key at `Full` withholds moderator status and carries no App Blocks bit, so the flags
-  // read it as `ctx.user`; a full-scope personal key keeps moderator status and reads as the account.
-  it('reads a moderator on an Access key without an App Blocks bit as `ctx.user`', async () => {
+  // An `Access` key at `Full` withholds moderator status and lacks the dev-tunnel scope bit, so the
+  // scope check refuses it before the flags run; a full-scope personal key keeps moderator status
+  // and reads as the account.
+  it("refuses a moderator's Full Access key without the dev-tunnel scope, before the Apps flag", async () => {
     const { ctx, blocks } = await blocksAs(MOD, { ...fullKey, apiKeyType: 'Access' });
     expect(ctx.user?.isModerator).toBe(false);
-    await expect(blocks.startDevTunnel(START)).rejects.toMatchObject(APPS_OFF);
+    await expect(blocks.startDevTunnel(START)).rejects.toMatchObject(SCOPE_REFUSED);
   });
 
   it('reads a moderator on a full-scope personal key as the account', async () => {
@@ -276,9 +291,9 @@ describe('blocks router App Blocks flag gates', () => {
     await expect(pastTheFlags(blocks.startDevTunnel(START))).resolves.toBe('passed');
   });
 
-  it('reads a moderator on a token without an App Blocks bit as `ctx.user`', async () => {
+  it("refuses a moderator's full-scope app token without the dev-tunnel scope, before the Apps flag", async () => {
     const { blocks } = await blocksAs(MOD, fullAppToken);
-    await expect(blocks.startDevTunnel(START)).rejects.toMatchObject(APPS_OFF);
+    await expect(blocks.startDevTunnel(START)).rejects.toMatchObject(SCOPE_REFUSED);
   });
 
   describe.each(['stopDevTunnel', 'devTunnelStatus', 'devTunnelDnsReady'] as const)(
@@ -316,5 +331,60 @@ describe('appBlocksAuthorAccount', () => {
     expect(
       appBlocksAuthorAccount({ user, appBlocksAuthorSubject: { id: 2, isModerator: true } })
     ).toBe(user);
+  });
+});
+
+describe('App Blocks authoring needs AppBlocksSubmit on any credential but a session or a full personal key', () => {
+  const APP_PERMISSION_REFUSAL = {
+    code: 'FORBIDDEN',
+    message: expect.stringContaining('Apps submit permission'),
+  };
+  // Unannotated, a procedure asks a token for every Full bit too; the CLI token holds few of them,
+  // so it is tried on procedures annotated like the CLI's.
+  async function both(credential: Record<string, unknown> | undefined, annotated = false) {
+    const { enforceAppBlocksAuthorFlag } = await import(
+      '~/server/trpc/app-blocks-author.middleware'
+    );
+    const flag = protectedProcedure.use(enforceAppBlocksAuthorFlag);
+    const gated = router({
+      authorFlag: (annotated
+        ? flag.meta({ requiredScope: TokenScope.AppBlocksSubmit })
+        : flag
+      ).query(() => 'ok'),
+    });
+    const ctx = await createContext(request({ user: MOD }, credential));
+    const flagCaller = createCallerFactory(gated as never)(ctx as never) as unknown as {
+      authorFlag: () => Promise<string>;
+    };
+    const caller = call(ctx);
+    const author = annotated
+      ? async () => (await caller.author()) && 'ok'
+      : caller.authorUnannotated;
+    return [author, flagCaller.authorFlag] as const;
+  }
+
+  it.each([
+    ['a full-scope app token', fullAppToken],
+    ['a full-scope system key', fullSystemKey],
+  ])("refuses a moderator's %s on both author gates", async (_, credential) => {
+    for (const run of await both(credential)) {
+      await expect(run()).rejects.toMatchObject(APP_PERMISSION_REFUSAL);
+    }
+  });
+
+  it.each([
+    ['a session', undefined],
+    ['a full-scope personal key', fullKey],
+    ['a full-scope app token with AppBlocksSubmit', fullSubmitAppToken],
+  ])("passes a moderator's %s on both author gates", async (_, credential) => {
+    for (const run of await both(credential)) {
+      await expect(run()).resolves.toBe('ok');
+    }
+  });
+
+  it("passes a moderator's civitai-cli app token on both author gates, annotated", async () => {
+    for (const run of await both(cliAppToken, true)) {
+      await expect(run()).resolves.toBe('ok');
+    }
   });
 });

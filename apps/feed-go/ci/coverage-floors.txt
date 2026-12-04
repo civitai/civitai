@@ -18,6 +18,7 @@ internal/browsing 98
 internal/chread 93
 internal/chwrite 96
 internal/clock 100
+internal/commentv3 91
 internal/config 78
 internal/dbpool 95
 internal/devalue 91
@@ -33,6 +34,8 @@ internal/flipt 88
 internal/fliptuser 90
 internal/feedsvc 92
 internal/hydrate 86
+# homeblock: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/homeblock 90
 internal/heapdump 96
 internal/inputschema 80
 internal/jskeys 100
@@ -41,6 +44,10 @@ internal/modelfeed 92
 # nodeanswer: set below its expected 100% until a CI run measures it (tests are not run locally).
 internal/nodeanswer 90
 internal/profanity 92
+# remixgallery: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/remixgallery 85
+# resourceselect: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/resourceselect 85
 internal/safe 100
 internal/searchkey 96
 internal/server 93
@@ -50,4 +57,6 @@ internal/superjson 97
 internal/sysredis 88
 internal/tracing 92
 internal/trpc 89
+# usercreator: 98.3% on a local single-package run (go test -cover); raise it if CI measures more.
+internal/usercreator 98
 internal/v1models 91

@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { CacheTTL } from '~/server/common/constants';
 import { noEdgeCache, rateLimit } from '~/server/middleware.trpc';
 import type { ToggleHiddenSchemaOutput } from '~/server/schema/user-preferences.schema';
@@ -61,7 +62,7 @@ export const hiddenPreferencesRouter = router({
     .use(noEdgeCache())
     .input(getHiddenModelsSchema)
     // A name search reads every one of the user's Hide rows; whales run ~1.7s per request.
-    .use(rateLimit({ limit: 30, period: CacheTTL.xs }, (input) => !!input.query))
+    .use(rateLimit(usageLimits('account.hidden-model-search'), (input) => !!input.query))
     .query(({ input, ctx }) => getHiddenModelsForUser({ ...input, userId: ctx.user.id })),
   clearHidden: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite })

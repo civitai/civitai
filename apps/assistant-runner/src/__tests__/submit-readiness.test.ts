@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import type { ToolSet } from 'ai';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import type { AppFeedbackSource } from '@civitai/app-assistant';
+
 import { AppAssistantTools } from '../app-assistant/provider';
 import { SDK_REMOVED_APIS } from '../app-assistant/sdk-pin';
 import type { OpenTools } from '../core/interfaces';
@@ -39,8 +41,9 @@ afterEach(async () => {
 
 const quiet = { info: () => undefined, warn: () => undefined, error: () => undefined };
 
-async function open() {
+async function open(extra: Partial<ConstructorParameters<typeof AppAssistantTools>[0]> = {}) {
   const tools = await new AppAssistantTools({
+    ...extra,
     sandboxUrl: fake.url,
     // TEST-ONLY stand-in for a minted token: never a real credential.
     tokens: () => async (purpose) => `test-token-${purpose}`,
@@ -145,6 +148,63 @@ describe('a sensitive scope without a justification is caught before submit', ()
     await passChecks(tools);
     expect(await call(tools, 'report_ready', { data: 'civitai' })).toMatchObject({ ready: true });
     expect(await call(tools, 'submit_for_review')).toMatchObject({ awaitsUser: true });
+  });
+});
+
+// RESUBMIT REPLACES: on the runner, the offer learns the user's own version in review from the run's
+// feedback source and bumps block.manifest.json through the sandbox when it declares that version.
+describe('a submit over a version of the user’s own in review', () => {
+  const reviewWith = (version: string, canWithdraw: boolean): AppFeedbackSource => ({
+    review: async () => ({
+      listing: { status: 'draft', problems: [] },
+      submissions: [
+        {
+          kind: 'version',
+          version,
+          status: 'pending',
+          submittedAt: '2026-12-01T00:00:00.000Z',
+          reviewedAt: null,
+          rejectionReason: null,
+          approvalNotes: null,
+          deployState: null,
+          deployProblem: null,
+          ...(canWithdraw ? { replaceable: true } : {}),
+        },
+      ],
+    }),
+    userFeedback: async () => null,
+  });
+
+  it('🔴 the same version: the manifest is bumped to the next patch in the sandbox, and the offer says it replaces the version in review', async () => {
+    fake.add('my-app');
+    let current = `${manifest()}\n`;
+    files((path) => (path === 'my-app/block.manifest.json' ? current : null));
+    const writes: unknown[] = [];
+    fake.tools.set('write_file', (args) => {
+      writes.push(args);
+      if (args.path === 'my-app/block.manifest.json') current = String(args.content);
+      return JSON.stringify({ path: args.path });
+    });
+    const tools = await open({ appFeedback: () => reviewWith('0.1.0', true) });
+    await passChecks(tools);
+    expect(await call(tools, 'report_ready', { data: 'civitai' })).toMatchObject({ ready: true });
+    expect(await call(tools, 'submit_for_review')).toMatchObject({
+      awaitsUser: true,
+      replaces: { version: '0.1.0', bumped: { from: '0.1.0', to: '0.1.1' } },
+    });
+    expect(writes).toEqual([{ path: 'my-app/block.manifest.json', content: expect.any(String) }]);
+    expect(JSON.parse(current)).toEqual(JSON.parse(manifest({ version: '0.1.1' })));
+  });
+
+  it('CONTROL: a version in review that is not the user’s own (not replaceable) is not offered as replaced', async () => {
+    fake.add('my-app');
+    files((path) => (path === 'my-app/block.manifest.json' ? manifest() : null));
+    const tools = await open({ appFeedback: () => reviewWith('0.1.0', false) });
+    await passChecks(tools);
+    expect(await call(tools, 'report_ready', { data: 'civitai' })).toMatchObject({ ready: true });
+    const offered = await call(tools, 'submit_for_review');
+    expect(offered).toMatchObject({ awaitsUser: true });
+    expect(offered).not.toHaveProperty('replaces');
   });
 });
 

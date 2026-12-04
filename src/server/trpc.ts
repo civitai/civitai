@@ -46,6 +46,7 @@ import type { FeatureAccess, FeatureAccessContext } from '~/server/services/feat
 import { getFeatureFlags } from '~/server/services/feature-flags.service';
 import { Flags } from '~/shared/utils/flags';
 import {
+  assertMayAuthorAppBlocks,
   assertSessionOrFullUserKey,
   runEnforceTokenScope,
 } from '~/server/services/oauth/enforce-token-scope';
@@ -528,6 +529,7 @@ export const moderatorProcedure = protectedProcedure.use(isMod);
  * the flag alone would be evaluated without the moderators segment and refuse them.
  */
 const hasAppBlocksAuthor = t.middleware(({ ctx, next }) => {
+  assertMayAuthorAppBlocks(ctx);
   const appBlocksAuthor = guardFlagEnabled(ctx, 'appBlocksAuthor');
   if (!isAppDeveloper(appBlocksAuthorAccount(ctx), { appBlocksAuthor }))
     throw new TRPCError({

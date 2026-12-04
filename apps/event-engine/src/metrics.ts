@@ -188,6 +188,16 @@ export const signalsMetrics = {
     help: 'Total number of failed metric delta signals',
     registers: [register],
   }),
+  signalsTimedOut: new Counter({
+    name: 'mew_signals_timed_out_total',
+    help: 'Metric delta signals that failed because the signals endpoint did not answer in time',
+    registers: [register],
+  }),
+  signalsSkipped: new Counter({
+    name: 'mew_signals_skipped_total',
+    help: 'Metric delta signals not sent because SIGNALS_MAX_IN_FLIGHT sends were already in flight',
+    registers: [register],
+  }),
 };
 
 // Redis Cache Metrics

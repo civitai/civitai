@@ -9,8 +9,9 @@ import {
   requireFullScopeSession,
 } from '~/server/utils/require-full-scope-session';
 import { logToAxiom, safeError } from '~/server/logging/client';
+import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
 
-export default async function downloadTrainingData(req: NextApiRequest, res: NextApiResponse) {
+async function downloadTrainingData(req: NextApiRequest, res: NextApiResponse) {
   // Get ip so that we can block exploits we catch. Derived via getTrustedClientIp
   // (edge-attested or transport peer only) — an enforcement control must not key
   // on an address the caller supplies. Do not swap this for an inline resolver.
@@ -127,3 +128,5 @@ export default async function downloadTrainingData(req: NextApiRequest, res: Nex
 
   res.redirect(url);
 }
+
+export default withPreviewApiGate(downloadTrainingData);
