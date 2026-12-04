@@ -132,6 +132,8 @@ type fakeDB struct {
 	storylines [][]any
 	calls      map[string][][]any
 	fail       error
+	// onHosts runs inside the hosts lookup (a write racing it, e.g. Node's bust).
+	onHosts func()
 }
 
 func (f *fakeDB) db() *testkit.DB {
@@ -139,6 +141,9 @@ func (f *fakeDB) db() *testkit.DB {
 	record := func(name string, rows func() *testkit.Rows) testkit.Route {
 		return testkit.Route{Match: matchOf[name], Rows: func(args []any) (*testkit.Rows, error) {
 			f.calls[name] = append(f.calls[name], args)
+			if name == "hosts" && f.onHosts != nil {
+				f.onHosts()
+			}
 			if f.fail != nil {
 				return nil, f.fail
 			}
@@ -423,5 +428,40 @@ func TestHostsWriteBack(t *testing.T) {
 		if v, _ := rdb.String(HostsKey + ":100"); string(v) != string(hostsEntry(100, false)) {
 			t.Errorf("on=%v: a cached entry was rewritten", on)
 		}
+	}
+}
+
+// The write-back under a racing writer, on a prefixed keyspace (CACHE_KEY_PREFIX): a bust that lands on
+// a miss while it is being looked up keeps its marker (the write is SET NX, as Node's fill), and an id
+// read as a debounce marker is not written even once the marker is gone (Node's dontCache). Every key
+// is written under the reader's prefix, never bare.
+func TestHostsWriteBackRaces(t *testing.T) {
+	const prefix = "preview:"
+	at := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	debounce := jspack.Pack(jspack.O("debounce", true))
+	rdb := testkit.NewRedis()
+	rdb.SetString(prefix+HostsKey+":500", debounce)
+	f := &fakeDB{hosts: []int{300}}
+	f.onHosts = func() {
+		rdb.SetString(prefix+HostsKey+":300", debounce) // a bust after the read, before the fill
+		rdb.DelKey(prefix + HostsKey + ":500")          // the marker read earlier expires
+	}
+	d := &Deps{Replica: f.db(), Hosts: &hydrate.PackedReader{Redis: rdb, Prefix: prefix}, HostsWriter: rdb,
+		Now: func() time.Time { return at }}
+	if _, err := ServeCards(context.Background(), d, CardsRequest{Input: CardsInput{IDs: []int{300, 400, 500}}, Level: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := rdb.String(prefix + HostsKey + ":300"); string(v) != string(debounce) {
+		t.Errorf("300: the bust's marker was overwritten (%x): the fill must be SET NX", v)
+	}
+	if _, ok := rdb.String(prefix + HostsKey + ":500"); ok {
+		t.Errorf("500: written after a debounce read; Node does not cache it")
+	}
+	// Positive control: the one id with neither race is written, under the prefix only.
+	if _, ok := rdb.String(prefix + HostsKey + ":400"); !ok {
+		t.Errorf("400: not written")
+	}
+	if _, ok := rdb.String(HostsKey + ":400"); ok {
+		t.Errorf("400: written outside the prefix")
 	}
 }

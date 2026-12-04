@@ -266,7 +266,7 @@ type preview struct {
 // hostsWithEntries is getRemixGalleryHostsWithEntries over ids (already unique and int4): the HostsKey
 // entries, a notFound marker read as no placement; every other miss (no key, a debounce marker, an
 // unreadable value or a failed read) answered with the lookup's statement, as the fetch's lookup does,
-// and not written back. Node collects each entry's own `hostId`.
+// and written back only with HostsWriter (writeHosts). Node collects each entry's own `hostId`.
 func hostsWithEntries(ctx context.Context, d *Deps, ids []int) (map[int]bool, error) {
 	out := map[int]bool{}
 	if len(ids) == 0 {
