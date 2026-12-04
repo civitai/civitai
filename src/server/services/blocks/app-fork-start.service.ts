@@ -53,7 +53,8 @@ import { resolveUserAppLimit } from '~/server/services/blocks/user-app-caps.serv
 import { getUsageLimitDef } from '~/shared/constants/usage-limits';
 import type { AppUsageLimitId } from '~/shared/constants/app-usage-limits';
 import { boundedClusterCall, takeClusterWindowCount } from '~/server/utils/cluster-window-count';
-import { forkSeedExclusionReason } from '~/server/services/blocks/fork-seed-exclusions';
+import { forkSeedExclusionReason } from '~/shared/utils/fork-seed-exclusions';
+import { deleteIframeSrc } from '~/shared/utils/app-source-fingerprint';
 import { MANIFEST_PATH } from '~/server/services/blocks/app-source-repo.plan';
 import { latestApprovedCommitSha } from '~/server/services/blocks/latest-approved-build';
 import { logToAxiom } from '~/server/logging/client';
@@ -191,18 +192,6 @@ export async function buildSeedZip(
     excluded,
     entries: kept,
   };
-}
-
-/**
- * Remove the platform-owned `iframe.src` from a manifest, in place. The server stamps it on
- * submit, and `civitai app validate` refuses an authored one. Only `src` goes; the rest of
- * `iframe` (heights, resizable, sandbox) is the author's to keep.
- */
-export function deleteIframeSrc(manifest: Record<string, unknown>): void {
-  const iframe = manifest.iframe;
-  if (iframe && typeof iframe === 'object' && !Array.isArray(iframe)) {
-    delete (iframe as Record<string, unknown>).src;
-  }
 }
 
 /**

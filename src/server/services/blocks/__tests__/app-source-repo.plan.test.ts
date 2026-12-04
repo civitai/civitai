@@ -18,7 +18,7 @@ import {
   SourceFilesError,
 } from '~/server/services/blocks/app-source-repo.plan';
 import { MAX_FILES_IN_BUNDLE } from '~/server/schema/blocks/publish-request.schema';
-import { forkSeedExclusionReason } from '~/server/services/blocks/fork-seed-exclusions';
+import { forkSeedExclusionReason } from '~/shared/utils/fork-seed-exclusions';
 
 /**
  * Source repos — the pure decisions: what a commit changes (the compare-and-set plan), what its
