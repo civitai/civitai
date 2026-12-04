@@ -43,6 +43,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/server"
 	"github.com/civitai/civitai/apps/feed-go/internal/sysredis"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
+	"github.com/civitai/civitai/apps/feed-go/internal/usercreator"
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
 )
 
@@ -1208,6 +1209,9 @@ func run(log *slog.Logger) error {
 		// The comment masking filter: the site-search check's lists and its `profanity-managed-list`
 		// switch, the ones maskProfanityInHtml reads.
 		CommentProfanity: searchProfanity,
+		// user.getCreator reads the creator-card cache entry only, never writes it (a miss is handed back).
+		UserCreator:      &usercreator.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix},
+		ServeUserCreator: cfg.ServeUserCreator,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR: a flagged viewer's later Hot pages, lead excluded.
 		ServePersonalLeadCursor: cfg.GetAllServePersonalLeadCursor,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1: a flagged viewer's Hot page 1, led by their lead.
@@ -1476,6 +1480,7 @@ func run(log *slog.Logger) error {
 	log.Info("public placement.getRemixGalleryCardSummaries", "FEED_GO_REMIX_GALLERY_SERVE_CARDS", cfg.RemixGalleryServeCards,
 		"FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", cfg.RemixGalleryHostsWriteBack)
 	log.Info("public commentv3.getSection", "FEED_GO_SERVE_COMMENT_SECTION", cfg.ServeCommentSection, "flag_read", music != nil)
+	log.Info("public user.getCreator", "FEED_GO_SERVE_USER_CREATOR", cfg.ServeUserCreator)
 	log.Info("public model.getResourceSelect", "FEED_GO_RESOURCE_SELECT_SERVE", cfg.ResourceSelectServe,
 		"search configured", rawSearch != nil)
 	log.Info("public model.getAll", "FEED_GO_SERVE_MODEL_GETALL", cfg.ServeModelGetAll,

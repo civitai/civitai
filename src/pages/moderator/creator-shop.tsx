@@ -995,6 +995,7 @@ function CreatorShopReviewPage() {
                             previewCosmetic ?? (selected.cosmetic as unknown as PreviewCosmetic)
                           }
                           hideHeader
+                          sidebarSizingGuide
                         />
                       </div>
                     )}

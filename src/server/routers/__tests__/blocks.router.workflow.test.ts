@@ -12580,7 +12580,7 @@ describe("pass-through bridge (kind: 'step' with a bare $type)", () => {
         expect(result.snapshot).toEqual({
           workflowId: 'wf_estimate',
           status: 'pending',
-          cost: { total: 31 },
+          cost: { total: 31, quoted: 31 },
         });
       });
 
@@ -12596,7 +12596,7 @@ describe("pass-through bridge (kind: 'step' with a bare $type)", () => {
         expect(result.snapshot).toEqual({
           workflowId: 'wf_estimate',
           status: 'pending',
-          cost: { total: MAX_BUZZ },
+          cost: { total: MAX_BUZZ, quoted: null },
         });
       });
     });
@@ -12856,7 +12856,7 @@ describe("pass-through bridge (kind: 'step' with a bare $type)", () => {
       expect(result.snapshot).toEqual({
         workflowId: 'wf_estimate',
         status: 'pending',
-        cost: { total: 1560 },
+        cost: { total: 1560, quoted: 1560 },
         overBudget: true,
         budget: 999,
       });
@@ -12892,7 +12892,7 @@ describe("pass-through bridge (kind: 'step' with a bare $type)", () => {
       expect(result.snapshot).toEqual({
         workflowId: 'wf_estimate',
         status: 'pending',
-        cost: { total: 1560 },
+        cost: { total: 1560, quoted: 1560 },
       });
     });
 
@@ -13322,6 +13322,81 @@ describe("pass-through bridge (kind: 'step' with a bare $type)", () => {
     });
   });
 
+  describe('🔴 `cost.quoted` — the quote beside the reservation', () => {
+    // `total` is the reservation, `max(maxBuzz, quote)`; `quoted` is the quote on its
+    // own, so an app can show the price when `maxBuzz` floors the reservation above
+    // it. Every maxBuzz/quote pair is distinct, and one maxBuzz is not 250
+    // (`INLINE_MAX_BUZZ`), so a mutant returning `body.maxBuzz` or `total` as the
+    // quote is red on a value the right answer cannot produce.
+    async function estimateCost(body: Record<string, unknown>) {
+      const result = await caller().estimateWorkflow({ blockToken: 'tok', body: body as never });
+      return result.snapshot.cost;
+    }
+
+    it('a quote BELOW maxBuzz: total is the reservation, quoted is the price', async () => {
+      mockVerifyBlockToken.mockResolvedValue(ptClaims());
+      happyUser();
+      ptQuoting(125, 125);
+      expect(await estimateCost(ptBody({ maxBuzz: 250 }))).toEqual({ total: 250, quoted: 125 });
+
+      ptQuoting(95, 95);
+      expect(await estimateCost(ptBody({ maxBuzz: 170 }))).toEqual({ total: 170, quoted: 95 });
+    });
+
+    it('a quote ABOVE maxBuzz: both are the quote', async () => {
+      mockVerifyBlockToken.mockResolvedValue(ptClaims());
+      happyUser();
+      ptQuoting(310, 310);
+      expect(await estimateCost(ptBody({ maxBuzz: 170 }))).toEqual({ total: 310, quoted: 310 });
+    });
+
+    it('an unmintable token: quoted is null — present, not absent — and total is maxBuzz', async () => {
+      mockVerifyBlockToken.mockResolvedValue(ptClaims());
+      happyUser();
+      ptQuoting(125, 125);
+      mockGetOrchestratorToken.mockRejectedValue(new Error('no token'));
+      const cost = await estimateCost(ptBody({ maxBuzz: 140 }));
+      expect(cost).toEqual({ total: 140, quoted: null });
+      expect(cost).toHaveProperty('quoted', null);
+      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+    });
+
+    it('an unpriced whatif (no cost on the reply): quoted is null, total is maxBuzz', async () => {
+      mockVerifyBlockToken.mockResolvedValue(ptClaims());
+      happyUser();
+      ptQuoting(null, 4);
+      const cost = await estimateCost(ptBody({ maxBuzz: 140 }));
+      expect(cost).toEqual({ total: 140, quoted: null });
+      expect(cost).toHaveProperty('quoted', null);
+      // Positive control: the whatif really ran and came back unpriced.
+      expect(ptWhatIfs()).toHaveLength(1);
+    });
+
+    it('a BATCH cell carries quoted exactly as the single estimate does', async () => {
+      mockVerifyBlockToken.mockResolvedValue(ptClaims());
+      happyUser();
+      mockCheckBlockEstimateCellsRateLimit.mockResolvedValue({ allowed: true });
+      ptQuoting(125, 125);
+      const body = ptBody({ maxBuzz: 250 });
+      const batch = await caller().estimateWorkflowBatch({ blockToken: 'tok', bodies: [body] });
+      expect(batch.snapshots[0].cost).toEqual({ total: 250, quoted: 125 });
+      expect(batch.aggregate.total).toBe(250);
+    });
+
+    it('a SUBMIT snapshot does not carry it', async () => {
+      // Invariant guard: `quoted` belongs to the estimate only.
+      mockVerifyBlockToken.mockResolvedValue(ptClaims({ buzzBudget: 400 }));
+      happyUser();
+      ptQuoting(125, 117);
+      const result = await caller().submitWorkflow({
+        blockToken: 'tok',
+        body: ptBody({ maxBuzz: 250 }),
+      });
+      expect(result.snapshot.workflowId).toBe('wf_pt_1');
+      expect(result.snapshot.cost).not.toHaveProperty('quoted');
+    });
+  });
+
   // 🔴 THE REGISTRY ARM IS UNTOUCHED. The two share a discriminant, so a routing
   // mistake sends a registered body down the wrong handler — where `getStep`
   // would not be consulted, the param `.strict()` schema would not run, and the
@@ -13570,6 +13645,7 @@ describe('blocks workflow — author-fee price disclosure', () => {
       expect(result.snapshot.cost).toEqual({
         total: 4 + EXPECTED_FEE_2,
         authorFee: EXPECTED_FEE_2,
+        quoted: 4,
       });
     });
 
@@ -13601,6 +13677,7 @@ describe('blocks workflow — author-fee price disclosure', () => {
       expect(result.snapshot.cost).toEqual({
         total: 4 + EXPECTED_FEE_2,
         authorFee: EXPECTED_FEE_2,
+        quoted: 4,
       });
       expect(mockReserveAppSpend).not.toHaveBeenCalled();
       expect(
@@ -13619,7 +13696,29 @@ describe('blocks workflow — author-fee price disclosure', () => {
 
       const caller = blocksRouter.createCaller(fakeCtx() as never);
       const result = await caller.estimateWorkflow({ blockToken: 'tok', body: stepBody() });
-      expect(result.snapshot.cost).toEqual({ total: 1 + EXPECTED_FEE, authorFee: EXPECTED_FEE });
+      expect(result.snapshot.cost).toEqual({
+        total: 1 + EXPECTED_FEE,
+        authorFee: EXPECTED_FEE,
+        quoted: 0,
+      });
+    });
+
+    it('🔴 `cost.quoted` is the UN-FLOORED generation quote, without the fee', async () => {
+      // `total` is the reservation: max(floor 1, quote) + fee. `quoted` is the quote
+      // alone. Below the floor the two disagree even net of the fee (33 - 32 = 1, not
+      // the 0 quoted), which is the gap the field exists to close; above it they agree.
+      mockVerifyBlockToken.mockResolvedValue(stepClaims());
+      happyUser();
+      feeLive();
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+
+      stepQuoting({ total: 0, base: FEE_BASE_2 });
+      const below = await caller.estimateWorkflow({ blockToken: 'tok', body: stepBody() });
+      expect(below.snapshot.cost).toEqual({ total: 33, authorFee: 32, quoted: 0 });
+
+      stepQuoting({ total: 9, base: FEE_BASE_2 });
+      const above = await caller.estimateWorkflow({ blockToken: 'tok', body: stepBody() });
+      expect(above.snapshot.cost).toEqual({ total: 41, authorFee: 32, quoted: 9 });
     });
 
     it('prices NO fee when the orchestrator quote fails: the estimate carries no cost', async () => {
@@ -13693,7 +13792,7 @@ describe('blocks workflow — author-fee price disclosure', () => {
       const caller = blocksRouter.createCaller(fakeCtx() as never);
       const { snapshot } = await caller.estimateWorkflow({ blockToken: 'tok', body: stepBody() });
 
-      expect(snapshot.cost).toEqual({ total: 117, authorFee: 113 });
+      expect(snapshot.cost).toEqual({ total: 117, authorFee: 113, quoted: 4 });
       expect(snapshot.cost!.total - snapshot.cost!.authorFee!).toBe(4);
     });
 
@@ -13928,7 +14027,7 @@ describe('blocks workflow — author-fee price disclosure', () => {
       // and is ledgered as a no-fee path. The number is the pre-change one; a
       // fee added here would read 30. (The first expectation asserted 5, the
       // quote's total, and went red: the arm never showed the quote at all.)
-      expect(result.snapshot.cost).toEqual({ total: 20 });
+      expect(result.snapshot.cost).toEqual({ total: 20, quoted: 5 });
 
       // 🔴 THE REAL NON-VACUITY CONTROL, AND IT REPLACED A FAKE ONE. This line
       // used to read `expect(EXPECTED_FEE).toBeGreaterThan(0)` — i.e.
@@ -14089,7 +14188,7 @@ describe('blocks.estimateWorkflowBatch', () => {
     expect(batch.snapshots.map((s) => s.cost)).toEqual([
       { total: 31, authorFee: 0 },
       { total: 15 },
-      { total: 7, authorFee: 0 },
+      { total: 7, authorFee: 0, quoted: 7 },
     ]);
   });
 
@@ -14103,7 +14202,7 @@ describe('blocks.estimateWorkflowBatch', () => {
         txt('cell-c'),
       ],
     });
-    expect(result.snapshots[0].cost).toEqual({ total: 12, authorFee: 0 });
+    expect(result.snapshots[0].cost).toEqual({ total: 12, authorFee: 0, quoted: 12 });
     expect(result.snapshots[2].cost).toEqual({ total: 31, authorFee: 0 });
     expect(result.snapshots[1]).toMatchObject({ workflowId: 'failed', status: 'failed' });
     expect(result.snapshots[1].cost).toBeUndefined();

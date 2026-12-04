@@ -456,7 +456,17 @@ describe('a model', () => {
         entityIds: [70],
         userId: 2,
         isModerator: false,
+        ignorePermanentPaidAccess: true,
       })
     );
+  });
+
+  // Don't swap in ignorePaidAccess: an open Early Access window must keep non-buyers out of comments.
+  it('keeps a timed Early Access window gating comments on a lone published version', async () => {
+    dbMock.dbRead.model.findUnique.mockResolvedValue(
+      model({ modelVersions: [{ id: 70 }] }) as never
+    );
+    await writable(member);
+    expect(m.access.mock.lastCall?.[0]).not.toHaveProperty('ignorePaidAccess');
   });
 });

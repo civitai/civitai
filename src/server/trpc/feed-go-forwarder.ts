@@ -55,8 +55,9 @@ import { matchWebhookToken } from '~/server/utils/webhook-token';
  * for the four that may run under its Node-timeout parity budget (90 s). The shared fetch-timeout
  * off-switch drops the bound.
  *
- * Counted on `civitai_app_feed_go_forward_total` and `civitai_app_feed_go_forward_call_seconds` (route,
- * outcome, the Go service's hand-back reason); the metrics module is loaded lazily.
+ * Counted on `civitai_app_feed_go_forward_total` (route, outcome, the Go service's hand-back reason,
+ * and the Go status the client received: none for the app's own 503) and
+ * `civitai_app_feed_go_forward_call_seconds` (route, call outcome); the metrics module is loaded lazily.
  *
  * 🔴 The forwarded cookie and Authorization are credentials: `FEED_GO_PUBLIC_URL` must be the Go
  * service's listener reached from inside the app's network, never a public hostname.
@@ -332,7 +333,16 @@ export type FeedGoForwarderDeps = {
   send?: ForwardSend;
   /** Milliseconds clock for the call duration (production: `performance.now`). */
   now?: () => number;
-  record?: (route: FeedGoForwardRoute, outcome: ForwardOutcome, reason?: string) => void;
+  /**
+   * Counts one call. `status` is the Go route's status when its answer is returned, thrown or written
+   * as it is (served, go_status, handed_back); undefined for the app's own 503.
+   */
+  record?: (
+    route: FeedGoForwardRoute,
+    outcome: ForwardOutcome,
+    reason?: string,
+    status?: number
+  ) => void;
   observeCall?: (route: FeedGoForwardRoute, outcome: CallOutcome, seconds: number) => void;
   /** Tests only: the REST routes that convert `?token=` (FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES). */
   restQueryTokenRoutes?: ReadonlySet<FeedGoForwardRestRoute>;
@@ -471,7 +481,7 @@ export function createFeedGoForwarder(deps: FeedGoForwarderDeps) {
       } catch {
         throw unavailable(procedure, 'rejected');
       }
-      record(procedure, servedOutcome(sent.res.status, reason), reason);
+      record(procedure, servedOutcome(sent.res.status, reason), reason, sent.res.status);
       return value;
     }
     if (envelope && typeof envelope === 'object' && envelope.error) {
@@ -483,7 +493,7 @@ export function createFeedGoForwarder(deps: FeedGoForwarderDeps) {
       }
       const code = shape?.data?.code;
       if (typeof code === 'string' && TRPC_CODES.has(code)) {
-        record(procedure, servedOutcome(sent.res.status, reason), reason);
+        record(procedure, servedOutcome(sent.res.status, reason), reason, sent.res.status);
         throw new TRPCError({
           code: code as TRPCErrorCode,
           message: typeof shape?.message === 'string' ? shape.message : FORWARD_UNAVAILABLE_MESSAGE,
@@ -555,7 +565,7 @@ export function createFeedGoForwarder(deps: FeedGoForwarderDeps) {
       return writeUnavailable(res);
     }
     const reason = headerValue(sent.res.headers[FEED_GO_HANDBACK_REASON]);
-    record(route, servedOutcome(sent.res.status, reason), reason);
+    record(route, servedOutcome(sent.res.status, reason), reason, sent.res.status);
     const drop = hopByHop(sent.res.headers);
     const keep = new Set(keepResponseHeaders ?? []);
     for (const [name, value] of Object.entries(sent.res.headers)) {
@@ -591,8 +601,8 @@ let instance: FeedGoForwarder | undefined;
 function getInstance(): FeedGoForwarder {
   instance ??= createFeedGoForwarder({
     config: readFeedGoForwarderConfig(),
-    record: (route, outcome, reason) =>
-      withMetrics((m) => m.recordFeedGoForward(route, outcome, reason)),
+    record: (route, outcome, reason, status) =>
+      withMetrics((m) => m.recordFeedGoForward(route, outcome, reason, status)),
     observeCall: (route, outcome, seconds) =>
       withMetrics((m) => m.observeFeedGoForwardCall(route, outcome, seconds)),
   });
