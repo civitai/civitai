@@ -114,6 +114,7 @@
     selection,
     prices,
     ratingV2 = false,
+    ratingPaused = false,
     images = $bindable([]),
     trigger = $bindable(''),
     labelMode = $bindable('tag'),
@@ -133,6 +134,8 @@
     prices: Record<string, number>;
     /** The server rates this dataset with the v2 rating: filter by its verdicts, not upload ratings. */
     ratingV2?: boolean;
+    /** Rating is paused for now: images not rated yet stay on their upload rating. */
+    ratingPaused?: boolean;
     images: Img[];
     trigger: string;
     /** The chosen dataset label format — owned by the flow. Fixed to the model's format for single-format
@@ -1658,6 +1661,12 @@
               </ToggleGroupItem>
             </ToggleGroup>
           </div>
+          {#if ratingV2 && ratingPaused && notRatedTotal > 0}
+            <p class="mt-2 text-xs text-dark-2">
+              Rating is paused for now, so images not rated yet are counted from their upload rating. You can still
+              train.
+            </p>
+          {/if}
           {#if tagGroups.length > 0 || tagFilter}
             <form
               class="mt-2 flex flex-wrap items-center gap-2 text-xs text-dark-2"
