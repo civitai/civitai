@@ -253,7 +253,7 @@ export const getFileForModelVersion = async ({
    * resolver for attribution only. Required so every caller names itself.
    */
   attribution: ResolveAttribution;
-  /** Whether the caller is served only safe levels: names the file by .com's face, as API v1 does. */
+  /** Name the file by the model's .com face: set for a restricted region or a civitai.com request (`downloadNameShowsSfwFace`). */
   showSfwFace?: boolean;
   /** Whether the request's host serves mature content (`isRedCapableHost`). When false, a
    *  Training Data file rated above PG13 or not fully rated is not-found for anyone but its owner

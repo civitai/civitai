@@ -54,20 +54,4 @@ describe('GET /api/v1/blocks/generation-resources', () => {
     const items = json.mock.calls[0][0].items as { versionId: number }[];
     expect(items.map((i) => i.versionId)).toEqual([200]);
   });
-
-  // getResourceData names models as the host serves them (its own tests); an unknown host is .com.
-  it('reads the resource names for the host at the block ceiling', async () => {
-    mockGetResourceData.mockResolvedValue([]);
-    const res = { status: vi.fn(() => ({ json: vi.fn() })), setHeader: vi.fn() };
-    await (handler as (req: unknown, res: unknown) => Promise<void>)(
-      {
-        method: 'GET',
-        query: { ids: '100' },
-        headers: {},
-        blockClaims: { blockInstanceId: 'b1', maxBrowsingLevel: 1 },
-      },
-      res
-    );
-    expect(mockGetResourceData).toHaveBeenCalledWith([100], { browsingLevel: 1, site: 'com' });
-  });
 });

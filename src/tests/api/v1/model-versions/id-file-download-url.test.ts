@@ -447,6 +447,12 @@ describe('GET /api/v1/model-versions/by-hash/[hash] — same shaper, same pin', 
       expect(res.body.model).not.toHaveProperty('sfwName');
       expect(res.body.description).toBeNull();
       expect(res.headers['Cache-Control']).toBe('private, no-store');
+      // A model that is not mature keeps its uploaded file names under the .com face.
+      expect(res.body.files.map((file: { name: string }) => file.name)).toEqual([
+        'a.safetensors',
+        'b.ckpt',
+        'c.yaml',
+      ]);
     });
 
     it.each([
