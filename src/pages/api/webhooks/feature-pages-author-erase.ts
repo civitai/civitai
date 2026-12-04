@@ -30,8 +30,7 @@ const log = (data: MixedObject) => logToAxiom({ name: 'fp-author-erase', ...data
 
 /**
  * The data platform's signed author erasure (author.erase@1), recorded so its reads leave out the
- * author's comments. 200 `{userId, recorded}` on a new or repeated erasure; 400/401 refusals by
- * code; 503 while unconfigured, braked, capped or the key set is unreachable (the platform retries).
+ * author's comments. Refusals carry their code; 503 means the platform should retry.
  */
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   instrumentApiResponse(req, res);

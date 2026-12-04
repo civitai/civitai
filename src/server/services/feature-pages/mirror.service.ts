@@ -781,8 +781,7 @@ async function clearMissedFpScans(
 
 /**
  * One pass over every live mirror row in comment id order, on its own cursor: records as cleared
- * each whose current text has a finished clean scan, and counts the rest by why. Runs once, after
- * the scanClearVersion column is applied.
+ * each whose current text has a finished clean scan, and counts the rest by why.
  */
 export async function backfillFpScanClears({ batch = 500 }: { batch?: number } = {}) {
   const counts = { cleared: 0, alreadyCleared: 0, unsettled: 0, notClean: 0, notCleared: 0 };
