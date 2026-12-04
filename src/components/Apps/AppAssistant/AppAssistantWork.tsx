@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Button, Group, Loader, Paper, Stack, Text } from '@mantine/core';
+import { Button, Group, Paper, Stack, Text } from '@mantine/core';
 import { useRouter } from 'next/router';
 
-import { isAppBlockId } from '~/components/Apps/AppAssistant/appKey';
+import { appSlugFromQuery } from '~/components/Apps/AppAssistant/appKey';
+import { AppLoadStatus } from '~/components/Apps/AppAssistant/AppAssistantFork';
 import type { Sandbox } from '~/components/Apps/AppAssistant/sandboxClient';
 import {
   SandboxApiError,
@@ -10,8 +11,6 @@ import {
   isRunningLimit,
 } from '~/components/Apps/AppAssistant/sandboxClient';
 import type { SandboxesState } from '~/components/Apps/AppAssistant/useSandboxes';
-import { AppError } from '~/components/Apps/AppAssistant/YourApps';
-import { FORK_TRY_AGAIN_LABEL } from '~/shared/constants/app-fork.constants';
 import {
   WORK_CREATE_FAILED_MESSAGE,
   WORK_LOADING_MESSAGE,
@@ -32,26 +31,16 @@ import {
   workResetLabel,
   workResetNote,
 } from '~/shared/constants/app-work.constants';
-import { sourceFingerprint } from '~/shared/utils/app-source-fingerprint';
+import { allFilesDigest, sourceFingerprint } from '~/shared/utils/app-source-fingerprint';
 import { readExportedAppFiles } from '~/components/Apps/AppAssistant/assistantSubmit';
 import type { RouterOutput } from '~/types/router';
 import { trpc } from '~/utils/trpc';
 
 /**
  * "WORK ON THIS APP" — the App Assistant side (`/apps/build?work=<slug>`), for the app's owner and
- * accepted editors. Only an arrival through the button does anything here; an ordinary open of
- * the page is unchanged.
- *
- *   1. Read the work target (`appListings.getWorkTarget`): the team's newest submit.
- *   2. Once the app list has loaded, from fresh reads of it and (app hibernate) of the sleeping
- *      records, again on every Try again:
- *      (a) the app is in the workspace → open it, starting it if it is paused (the page's start);
- *          no new chat, no seed;
- *      (b) it is asleep → woken from its record, `.env*` included; never a seed over a sleeping
- *          record, and the sleeping records are read FRESH before any copy is created;
- *      (c) otherwise → `appListings.startWork` builds the seed and the app is CREATED WITH IT, a
- *          new chat opens with a card: "Loaded v0.1.3 (in review). What do you want to change?"
- *   3. Nothing is sent, and no Buzz is spent, until the user types.
+ * accepted editors. The team's existing copy is opened or woken; one is created from the seed
+ * only when fresh reads of the app list and the sleeping records hold none. Nothing is sent, and
+ * no Buzz is spent, until the user types.
  */
 
 type WorkTarget = NonNullable<RouterOutput['appListings']['getWorkTarget']>;
@@ -75,11 +64,6 @@ export type WorkArrival = {
   /** A fresh copy: the app that was running, which creating it paused. */
   paused?: string | null;
 };
-
-/** The slug in the page's address, when it is one. */
-function workSlugFromQuery(value: unknown): string | null {
-  return typeof value === 'string' && isAppBlockId(value) ? value : null;
-}
 
 const SEED_MESSAGES_WITHOUT_RETRY: Record<string, string> = {
   seed_too_large: WORK_TOO_LARGE_MESSAGE,
@@ -120,11 +104,8 @@ export interface AppWorkOptions {
   onOpened: (sandbox: Sandbox, fresh: boolean) => void;
   /** The app open on the page: the drift check waits for the arrival's app to run. */
   active: Sandbox | null;
-  /** The app's export, as the page's Export makes it (`exportAppZip`, started first if paused). */
   exportApp: (sandbox: Sandbox) => Promise<Blob>;
-  /** Hands the export to the browser as `<app>.zip` (`saveBlob`). */
   saveExport: (blob: Blob, app: string) => void;
-  /** Deletes the app's sandbox, as the page's Delete does (without asking). */
   removeApp: (name: string) => Promise<unknown>;
   /**
    * The app's sleeping record, read now, against this copy (app hibernate): `none`; `woken-from`,
@@ -148,6 +129,11 @@ export interface AppWorkOptions {
 
 /** The drift check of an arrival at an existing copy: whether it still holds the target. */
 export type WorkDrift = { app: string; status: 'checking' | 'same' | 'differs' | 'unknown' };
+
+/** Every file in an export, as the download holds it (none left out, unlike the fingerprint). */
+async function exportDigest(exported: Blob, app: string): Promise<string> {
+  return allFilesDigest(await readExportedAppFiles(exported, app, { everyPath: true }));
+}
 
 /** A server refusal (tRPC error with a code) is in the user's words already; anything else is not. */
 function serverRefusal(error: unknown): WorkProblem {
@@ -175,7 +161,7 @@ export function useAppWork({
   confirmReset,
 }: AppWorkOptions) {
   const router = useRouter();
-  const workSlug = enabled ? workSlugFromQuery(router.query[WORK_QUERY_PARAM]) : null;
+  const workSlug = enabled ? appSlugFromQuery(router.query[WORK_QUERY_PARAM]) : null;
   const target = trpc.appListings.getWorkTarget.useQuery(
     { slug: workSlug ?? '' },
     { enabled: !!workSlug, retry: false }
@@ -237,12 +223,7 @@ export function useAppWork({
     void router.replace({ pathname: router.pathname, query }, undefined, { shallow: true });
   }, [router]);
 
-  /**
-   * The whole decision, from FRESH reads, on an arrival and again on every Try again: (a) a copy
-   * in the workspace opens; (b) a sleeping one is woken; (c) only when the app list AND the
-   * sleeping records, both read just now, hold no copy is one created from the seed. A list that
-   * cannot be read creates nothing.
-   */
+  /** Decides from fresh reads, never cached ones. */
   const run = useCallback(async (slug: string, t: WorkTarget, deleteName: string | null) => {
     const d = deps.current;
     const fail = (p: WorkProblem, del: string | null = null) =>
@@ -270,23 +251,24 @@ export function useAppWork({
         state: t.state,
         notice: t.notice,
       };
+      // A `seed_lost` copy is EMPTY, never the team's copy: it is not opened; its name is returned
+      // for the caller to delete.
+      const openExisting = (fresh: readonly Sandbox[]): 'opened' | 'none' | { empty: string } => {
+        const existing = fresh.find((s) => s.app === t.slug);
+        if (!existing) return 'none';
+        if (existing.state === 'seed_lost') return { empty: existing.name };
+        setArrival({ ...shown, fresh: false });
+        deps.current.onOpened(existing, false);
+        if (existing.state === 'suspended') deps.current.startPaused(existing);
+        return 'opened';
+      };
       const listed = await d.sandboxes.list.refetch();
       const list = listed.data;
       if (listed.isError || !list) return fail(serverRefusal(null));
-      // (a) In the workspace: open it as it is, starting it if it is paused.
-      let existing = list.find((s) => s.app === t.slug);
-      // A copy whose files never arrived is EMPTY, never the team's copy: it goes, and the
-      // decision carries on as if it had not been there.
-      if (existing?.state === 'seed_lost') {
-        if (!(await removeEmpty(existing.name))) return;
-        existing = undefined;
-      }
-      if (existing) {
-        setArrival({ ...shown, fresh: false });
-        d.onOpened(existing, false);
-        if (existing.state === 'suspended') d.startPaused(existing);
-        return;
-      }
+      // (a) In the workspace. An EMPTY copy goes, and the decision carries on without it.
+      const opened = openExisting(list);
+      if (opened === 'opened') return;
+      if (opened !== 'none' && !(await removeEmpty(opened.empty))) return;
       const sleeping = d.hibernate ? await d.readSleeping() : [];
       if (sleeping === null)
         return fail({ kind: 'message', message: WORK_CHECK_FAILED, retry: true });
@@ -331,15 +313,17 @@ export function useAppWork({
               resolve();
             },
             onError: (error) => {
-              // Made meanwhile (another tab, a double load): open it.
+              // Made meanwhile (another tab, a double load): opened as in (a). An EMPTY one is
+              // not: Try again deletes it first.
               if (error instanceof SandboxApiError && error.code === 'already_exists') {
                 void deps.current.sandboxes.list
                   .refetch()
-                  .then(({ data: fresh }) => {
-                    const found = fresh?.find((s) => s.app === result.slug);
-                    if (found) deps.current.onOpened(found, false);
-                    else fail(serverRefusal(null));
+                  .then(({ isError, data: fresh }) => {
+                    const found = !isError && fresh ? openExisting(fresh) : 'none';
+                    if (found === 'none') fail(serverRefusal(null));
+                    else if (found !== 'opened') fail(serverRefusal(null), found.empty);
                   })
+                  .catch(() => fail(serverRefusal(null)))
                   .finally(resolve);
                 return;
               }
@@ -369,8 +353,7 @@ export function useAppWork({
     void run(workSlug, t, null);
   }, [workSlug, target.isFetched, target.data, list, clearQuery, run]);
 
-  // DRIFT: on an arrival at an EXISTING copy (opened or woken) only, once it runs: its export's
-  // source fingerprint against the target version's. Nothing changes without the user's press.
+  // Drift, for an arrival at an existing copy once it runs. Nothing changes without a press.
   const checkFor = arrival && !arrival.fresh && drift?.app !== arrival.app ? arrival : null;
   const activeRunning =
     !!checkFor && active?.app === checkFor.app && active.state === 'running' ? active : null;
@@ -396,15 +379,9 @@ export function useAppWork({
   }, [checkFor, activeRunning]);
 
   /**
-   * "Load vX instead", only on the user's press and only after they confirm what it costs:
-   *   1. the app's sleeping records are read: a record this copy was not woken from (it may be the
-   *      app's only real copy) stops the reset, as do records that cannot be read;
-   *   2. the workspace is exported (a failure stops here);
-   *   3. the user confirms, and the confirm click itself downloads the export as `<app>.zip`;
-   *      the workspace is exported again, and a source that moved meanwhile stops the reset;
-   *   4. the record this copy was woken from, if any, is deleted (a failure stops here, the copy
-   *      untouched), then the copy (a seeded create refuses an existing one);
-   *   5. the version loads through the arrival's own decision, from fresh reads.
+   * "Load vX instead". The download runs inside the confirm click, for the user's gesture; the
+   * record this copy was woken from goes first, so a failure there leaves the copy untouched; and
+   * the copy goes before the version loads, because a seeded create refuses an existing one.
    */
   const reset = useCallback(
     async (sandbox: Sandbox, ref: string, version: string) => {
@@ -431,14 +408,12 @@ export function useAppWork({
         if (!confirmed) return;
         // The download is the workspace as it was exported, before the user decided. A reply
         // still writing to it meanwhile would make it older than what is about to be deleted:
-        // export again and stop, deleting nothing, if the source moved.
+        // export again and stop, deleting nothing, if a file the download holds moved
+        // (`exportDigest`).
         try {
           const [before, after] = await Promise.all([
-            readExportedAppFiles(blob, sandbox.app).then((files) => sourceFingerprint(files)),
-            d
-              .exportApp(sandbox)
-              .then((again) => readExportedAppFiles(again, sandbox.app))
-              .then((files) => sourceFingerprint(files)),
+            exportDigest(blob, sandbox.app),
+            d.exportApp(sandbox).then((again) => exportDigest(again, sandbox.app)),
           ]);
           if (before !== after) return setResetError(WORK_RESET_CHANGED);
         } catch {
@@ -501,33 +476,21 @@ export function WorkStatus({
   problem,
   retry,
 }: Pick<ReturnType<typeof useAppWork>, 'creating' | 'problem' | 'retry'>) {
-  if (creating)
-    return (
-      <Group gap="xs" data-testid="app-work-loading">
-        <Loader size="xs" />
-        <Text size="sm">{WORK_LOADING_MESSAGE}</Text>
-      </Group>
-    );
-  if (!problem) return null;
-  if (problem.kind === 'limit') return <AppError error={problem.error} />;
-  const message = problem.kind === 'missing' ? WORK_TARGET_MISSING_MESSAGE : problem.message;
   return (
-    <Alert color="red" variant="light" data-testid="app-work-problem">
-      <Group justify="space-between" wrap="nowrap" gap="sm">
-        <Text size="sm">{message}</Text>
-        {retry && (
-          <Button
-            size="compact-sm"
-            variant="light"
-            color="red"
-            className="min-h-11"
-            onClick={retry}
-          >
-            {FORK_TRY_AGAIN_LABEL}
-          </Button>
-        )}
-      </Group>
-    </Alert>
+    <AppLoadStatus
+      testId="app-work"
+      loading={creating ? WORK_LOADING_MESSAGE : null}
+      problem={
+        !problem
+          ? null
+          : problem.kind === 'limit'
+          ? problem
+          : problem.kind === 'missing'
+          ? WORK_TARGET_MISSING_MESSAGE
+          : problem.message
+      }
+      retry={retry}
+    />
   );
 }
 

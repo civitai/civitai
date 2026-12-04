@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { sourceFingerprint, stableStringify } from '~/shared/utils/app-source-fingerprint';
+import {
+  allFilesDigest,
+  sourceFingerprint,
+  stableManifestJson,
+} from '~/shared/utils/app-source-fingerprint';
 
 /**
  * "Work on this app" drift: the server fingerprints a version's files, the App Assistant page its
@@ -94,9 +98,30 @@ describe('sourceFingerprint', () => {
   });
 });
 
-describe('stableStringify', () => {
+describe('allFilesDigest', () => {
+  const file = (path: string, content: string) => ({ path, content: enc(content) });
+
+  it('moves when a file is renamed, its bytes unchanged', async () => {
+    expect(await allFilesDigest([file('src/a.ts', 'same\n')])).not.toBe(
+      await allFilesDigest([file('src/b.ts', 'same\n')])
+    );
+  });
+
+  it('moves when a file the fingerprint leaves out changes', async () => {
+    expect(await allFilesDigest([file('scratch/probe.ts', 'one\n')])).not.toBe(
+      await allFilesDigest([file('scratch/probe.ts', 'two\n')])
+    );
+  });
+
+  it('does not depend on the order the files come in', async () => {
+    const list = [file('src/a.ts', 'a\n'), file('Dockerfile', 'FROM x\n')];
+    expect(await allFilesDigest(list)).toBe(await allFilesDigest([...list].reverse()));
+  });
+});
+
+describe('stableManifestJson', () => {
   it('sorts keys at every depth and drops undefined values', () => {
-    expect(stableStringify({ b: 1, a: { d: [2, { z: 1, y: 2 }], c: undefined } })).toBe(
+    expect(stableManifestJson({ b: 1, a: { d: [2, { z: 1, y: 2 }], c: undefined } })).toBe(
       '{"a":{"d":[2,{"y":2,"z":1}]},"b":1}'
     );
   });
