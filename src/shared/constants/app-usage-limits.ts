@@ -298,6 +298,16 @@ export const appUsageLimitDefs = [
     message: 'Too many edits — slow down.',
   },
   {
+    // "Work on this app" drift reads: a cache miss reads and hashes a whole bundle.
+    id: 'apps.work-fingerprints',
+    area: 'apps',
+    kind: 'abuse',
+    label: '"Work on this app" drift checks per minute',
+    window: rolling(60),
+    base: 20,
+    message: 'Too many workspace checks — slow down.',
+  },
+  {
     id: 'apps.listing-lookups',
     area: 'apps',
     kind: 'abuse',
