@@ -18,17 +18,6 @@ export function assertGenerationDataAccess({
     throwAuthorizationError(GENERATION_DATA_SIGN_IN_MESSAGE);
 }
 
-/** True when this request's viewer may not read generation data (signed out, flag on). */
-export function generationDataWithheld({
-  user,
-  features,
-}: {
-  user?: unknown;
-  features: { generationDataRequiresLogin?: boolean } | null | undefined;
-}) {
-  return generationDataSignInRequired({ signedIn: !!user, features });
-}
-
 /**
  * An image row without its `meta` (prompt, settings) when `withheld`. `meta` reads `null`, which
  * every reader already handles for an image with no metadata or with `hideMeta`.
@@ -65,7 +54,7 @@ type ExternalMeta = {
  * techniques, its external source (name, homepage, reference and create links) and its verified
  * remix sources. Built field by field from the full read, so a field added there never reaches
  * this one. Not in it: the prompt, negative prompt, settings, resources, and the external
- * service's free-form `details`. The key sets are pinned by `image.router.public-process-data.test.ts`.
+ * service's free-form `details`. The key sets are pinned by `image.router.generation-data-viewer.test.ts`.
  */
 export function toPublicProcessData<T, U>(full: {
   tools: T[];

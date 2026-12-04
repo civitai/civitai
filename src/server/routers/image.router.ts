@@ -1,9 +1,9 @@
 import { usageLimits } from '~/shared/constants/usage-limits';
 import {
   assertGenerationDataAccess,
-  generationDataWithheld,
   toPublicProcessData,
 } from '~/server/utils/generation-data-access';
+import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
 import { TRPCError } from '@trpc/server';
 import {
   credentialViews,
@@ -173,7 +173,10 @@ export const imageRouter = router({
       // `generationDataRequiresLogin`: the resources used are generation data; tags are not. One
       // return type either way, with `resources` absent when withheld.
       const { resources, ...rest } = detail;
-      const answer: typeof rest & { resources?: typeof resources } = generationDataWithheld(ctx)
+      const answer: typeof rest & { resources?: typeof resources } = generationDataSignInRequired({
+        signedIn: !!ctx.user,
+        features: ctx.features,
+      })
         ? rest
         : { ...rest, resources };
       return answer;

@@ -44,9 +44,7 @@ import { ExifParser, VideoMetadataParser } from '~/utils/metadata';
 import { detectVideoContainer } from '~/utils/metadata/video-metadata';
 import { trpc } from '~/utils/trpc';
 import { GenerationDataSignIn } from '~/components/Image/DetailV2/GenerationDataSignIn';
-import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
-import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
+import { useGenerationDataSignInRequired } from '~/hooks/useGenerationDataSignInRequired';
 import { isAndroidDevice } from '~/utils/device-helpers';
 import { EdgeVideo } from '~/components/EdgeMedia/EdgeVideo';
 import { getEcosystem } from '~/shared/constants/basemodel.constants';
@@ -120,8 +118,7 @@ async function identifyLocalMedia(blob: Blob) {
 
 export function MetadataExtractionPanel() {
   const theme = useMantineTheme();
-  const currentUser = useCurrentUser();
-  const features = useOptionalFeatureFlags();
+  const generationDataSignIn = useGenerationDataSignInRequired();
   const [localMedia, setLocalMedia] = useState<{ file: File; isVideo: boolean }>();
   const [isFetchingUrl, setIsFetchingUrl] = useState(false);
   const [dropError, setDropError] = useState<string>();
@@ -261,8 +258,7 @@ export function MetadataExtractionPanel() {
   // --- Server-side path: fetch generation data by media ID (on-site drops) ---
   // With `generationDataRequiresLogin` on, a signed-out viewer is shown a sign-in prompt instead of
   // a request the server would refuse.
-  const mediaSignInRequired =
-    !!droppedMedia && generationDataSignInRequired({ signedIn: !!currentUser, features });
+  const mediaSignInRequired = !!droppedMedia && generationDataSignIn;
   const { data: serverData, isFetching: isFetchingServerData } =
     trpc.generation.getGenerationData.useQuery(
       {

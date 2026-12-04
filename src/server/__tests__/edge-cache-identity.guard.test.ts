@@ -759,22 +759,6 @@ const LEDGER: Record<string, LedgerEntry> = {
   // third — which is why `callerAwareOptOut` grew the guard branch above in the same
   // change. If the opt-out is ever removed, the derivation puts the procedure back in
   // `risky` and the `unledgered` assertion fails until someone re-reads this.
-  'article.getCivitaiNews': {
-    status: 'accepted-variance',
-    why:
-      'The body reads ctx.features.generationDataRequiresLogin directly: while that flag is on, ' +
-      'the news cover images carry no prompt or settings, for EVERY caller, so the body never ' +
-      'differs between signed-in and signed-out callers. It does differ by the flag, which is ' +
-      'staged per site (a Flipt segment on the domain context property); the edge entry is per ' +
-      'URL, which carries the host. A per-user rollout of that flag would make this unsafe.',
-    closes:
-      'Remove this entry when generationDataRequiresLogin is retired (fully on and the branch ' +
-      'deleted, or removed), or this procedure stops reading it. ' +
-      'Checked by: this test failing as a stale entry.',
-    identity: ['ctx.features'],
-    forwards: [],
-    directUses: 1,
-  },
   'user.getCreator': {
     status: 'accepted-variance',
     why:
@@ -902,6 +886,19 @@ describe('parsing primitives (instrument validation)', () => {
     expect({ found: !!derived, optOut: derived?.optOut }).toEqual({
       found: true,
       optOut: 'skipEdgeCacheForModerators (skip gated on ctx identity)',
+    });
+  });
+
+  it('article.getCivitaiNews is derived as opted-out while generationDataRequiresLogin varies it', () => {
+    // Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
+    // Its answer depends on whether the caller is signed in only while the flag is on, and the
+    // middleware skips the shared cache exactly then. Renaming or removing it fails here.
+    const derived = deriveEdgeCachedProcedures().all.find(
+      (d) => d.path === 'article.getCivitaiNews'
+    );
+    expect({ found: !!derived, optOut: derived?.optOut }).toEqual({
+      found: true,
+      optOut: 'skipEdgeCacheWhileGenerationDataGated (skip gated on ctx identity)',
     });
   });
 

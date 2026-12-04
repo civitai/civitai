@@ -23,8 +23,7 @@ import { IconBadge } from '~/components/IconBadge/IconBadge';
 import { ThumbsUpIcon } from '~/components/ThumbsIcon/ThumbsIcon';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { GenerationDataSignIn } from '~/components/Image/DetailV2/GenerationDataSignIn';
-import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
-import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
+import { useGenerationDataSignInRequired } from '~/hooks/useGenerationDataSignInRequired';
 import { useEngagedModelsMembership } from '~/hooks/useEngagedModelMembership';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { abbreviateNumber } from '~/utils/number-helpers';
@@ -47,10 +46,7 @@ export function ImageResources({ imageId }: { imageId: number }) {
 
   // `generationDataRequiresLogin`: the resources used are generation data, which a signed-out
   // viewer is shown a sign-in prompt for instead of a request the server would refuse.
-  const signInRequired = generationDataSignInRequired({
-    signedIn: !!currentUser,
-    features: useOptionalFeatureFlags(),
-  });
+  const signInRequired = useGenerationDataSignInRequired();
   const { data, isLoading } = trpc.image.getResources.useQuery(
     { id: imageId },
     { enabled: !signInRequired, trpc: { context: { skipBatch: true } } }

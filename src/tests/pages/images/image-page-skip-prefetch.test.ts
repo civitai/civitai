@@ -120,6 +120,7 @@ describe('image page getServerSideProps — ssrSignedInSkipPrefetchImages', () =
     expect(cohort).toBeUndefined();
   });
 
+  // Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
   // `generationDataRequiresLogin` on: the procedure would refuse a signed-out viewer, so its public
   // part (tools, techniques, external source, remix sources) is prefetched in its place. A signed-in
   // viewer is unaffected.

@@ -158,6 +158,7 @@ const hidden: [string, number][] = [
 // refused before anything is read, and no answer is edge-cached (the edge replays one body per URL
 // to every caller, and the answer now depends on whether the caller is signed in). Off, the cases
 // above hold unchanged.
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
 describe('image.getResources with generationDataRequiresLogin on', () => {
   it('refuses a signed-out caller with UNAUTHORIZED, before the resources are read', async () => {
     const reads = vi.mocked(dbMock.dbRead.$queryRaw).mock.calls.length;

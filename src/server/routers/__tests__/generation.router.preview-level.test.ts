@@ -137,6 +137,7 @@ function loginCallerFor(user: typeof signedIn | undefined, flagOn: boolean) {
 
 const SERVED = { type: 'image', resources: [], params: { prompt: 'a lighthouse at dusk' } };
 
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
 describe('generation.getGenerationData with generationDataRequiresLogin', () => {
   beforeEach(() => {
     mockGetGenerationData.mockReset().mockResolvedValue(SERVED);

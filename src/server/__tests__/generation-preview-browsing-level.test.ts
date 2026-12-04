@@ -190,6 +190,7 @@ function as(viewer: 'signed out' | 'signed in', flagOn: boolean) {
   mockFeatureFlagsLazy.mockReturnValue(flagOn ? { generationDataRequiresLogin: true } : {});
 }
 
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
 describe('/api/generation/data with generationDataRequiresLogin', () => {
   beforeEach(() => {
     mockGetGenerationData.mockResolvedValue(SERVED);

@@ -1,8 +1,6 @@
 import { bustUserCreator } from '~/server/services/user-creator.service';
-import {
-  generationDataWithheld,
-  withoutProfileCoverMeta,
-} from '~/server/utils/generation-data-access';
+import { withoutProfileCoverMeta } from '~/server/utils/generation-data-access';
+import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
 import {
   getProfileAbout,
   getProfileCustomization,
@@ -136,7 +134,7 @@ export const getUserProfileHandler = async ({
     }
 
     // `generationDataRequiresLogin`: no cover prompt or settings for a signed-out viewer.
-    const withheld = generationDataWithheld(ctx);
+    const withheld = generationDataSignInRequired({ signedIn: !!ctx.user, features: ctx.features });
     const profile = withheld && user.profile ? withoutProfileCoverMeta(user.profile) : user.profile;
     return { ...user, profile, showcaseHat: await getShowcaseHatForUser(user.id) };
   } catch (error) {

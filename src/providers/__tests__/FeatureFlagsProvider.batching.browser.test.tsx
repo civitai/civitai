@@ -147,6 +147,7 @@ describe('FeatureFlagsProvider applies trpcBatching to the tRPC link', () => {
 
 // The provider copies `generationDataRequiresLogin` into the module the generator store reads, so
 // the store's `open()` decides with the same value the page renders with.
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
 describe('FeatureFlagsProvider passes generationDataRequiresLogin to the generator store', () => {
   afterEach(() => setGenerationDataRequiresLogin(false));
 

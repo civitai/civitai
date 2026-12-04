@@ -106,6 +106,7 @@ beforeEach(() => {
   dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
 });
 
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
 describe('public comic reader and generationDataRequiresLogin', () => {
   it('ON, signed out: no panel prompt', async () => {
     expect(await panelPrompts(undefined, true)).toEqual(['']);

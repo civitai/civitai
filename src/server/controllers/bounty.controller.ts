@@ -1,5 +1,5 @@
 import { isSessionOrFullUserKey, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
-import { generationDataWithheld } from '~/server/utils/generation-data-access';
+import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
 import { TRPCError } from '@trpc/server';
 import type { Context, ProtectedContext } from '../createContext';
 import { reportListedViewerOf, seesReportListed } from '~/server/utils/report-listed-viewer';
@@ -263,7 +263,10 @@ export const getBountyHandler = async ({ input, ctx }: { input: GetByIdInput; ct
     const flagLevel = bountyNsfwFlagLevel(bounty, textRated.get(bounty.id));
 
     const files = await getFilesByEntity({ id: bounty.id, type: 'Bounty' });
-    const metaWithheld = generationDataWithheld(ctx);
+    const metaWithheld = generationDataSignInRequired({
+      signedIn: !!ctx.user,
+      features: ctx.features,
+    });
 
     return {
       ...publicBounty,

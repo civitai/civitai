@@ -516,6 +516,7 @@ describe('setData on the /generate page', () => {
 // image or video is sent to sign in instead of fetching generation data the server would refuse.
 // The browser is a stub: its `open` reports the popup blocked, so the login lands on
 // `location.href`, the redirect a user sees.
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
 describe('open() with generationDataRequiresLogin', () => {
   let nextId = 5000;
   const browser = (isAuthed: boolean) => {

@@ -16,6 +16,11 @@ export function isMediaGenerationDataType(type: string) {
   return (MEDIA_GENERATION_DATA_TYPES as readonly string[]).includes(type);
 }
 
+/** True while `generationDataRequiresLogin` is on. The one place the flag key is read. */
+export function generationDataGateActive(features: GenerationDataFlags) {
+  return features?.generationDataRequiresLogin === true;
+}
+
 /** True when this viewer must sign in before reading a media item's generation data. */
 export function generationDataSignInRequired({
   signedIn,
@@ -24,5 +29,5 @@ export function generationDataSignInRequired({
   signedIn: boolean;
   features: GenerationDataFlags;
 }) {
-  return !signedIn && features?.generationDataRequiresLogin === true;
+  return !signedIn && generationDataGateActive(features);
 }

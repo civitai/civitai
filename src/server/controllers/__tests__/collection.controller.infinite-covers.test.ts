@@ -213,6 +213,7 @@ describe('collection reads on a scoped key or app token', () => {
 // `generationDataRequiresLogin`: while it is on, a signed-out viewer gets the feed's covers (the
 // collection's own and the fallbacks taken from its items) without `meta`. Off, or signed in,
 // unchanged.
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
 describe('feed covers and generationDataRequiresLogin', () => {
   const META = { prompt: 'a lighthouse at dusk', seed: 42 };
   const feedMeta = async (user: typeof VIEWER | undefined, flagOn: boolean) => {

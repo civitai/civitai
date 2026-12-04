@@ -187,6 +187,7 @@ describe('collection.getById held cover', () => {
 
 // `generationDataRequiresLogin`: while it is on, a signed-out viewer gets the collection's cover
 // without `meta` (prompt, settings). Off, or signed in, unchanged.
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
 describe('the cover and generationDataRequiresLogin', () => {
   const META = { prompt: 'a lighthouse at dusk', seed: 42 };
   const coverMeta = async (user: object | undefined, flagOn: boolean) => {

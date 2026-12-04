@@ -1,24 +1,34 @@
 import { describe, expect, it } from 'vitest';
 import {
   assertGenerationDataAccess,
-  generationDataWithheld,
   withoutImageMetaIf,
   withoutProfileCoverMeta,
 } from '~/server/utils/generation-data-access';
+import {
+  generationDataGateActive,
+  generationDataSignInRequired,
+} from '~/shared/utils/generation-data-access';
 
 /** The one rule every gated read applies: signed out AND `generationDataRequiresLogin` on. */
 
 const ON = { generationDataRequiresLogin: true };
 
-describe('generationDataWithheld', () => {
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
+describe('generationDataSignInRequired', () => {
   it.each([
-    ['signed out, flag on', undefined, ON, true],
-    ['signed out, flag off', undefined, {}, false],
-    ['signed out, no flags', undefined, null, false],
-    ['signed in, flag on', { id: 1 }, ON, false],
-    ['signed in, flag off', { id: 1 }, {}, false],
-  ] as const)('%s → %s', (_l, user, features, expected) => {
-    expect(generationDataWithheld({ user, features })).toBe(expected);
+    ['signed out, flag on', false, ON, true],
+    ['signed out, flag off', false, {}, false],
+    ['signed out, no flags', false, null, false],
+    ['signed in, flag on', true, ON, false],
+    ['signed in, flag off', true, {}, false],
+  ] as const)('%s → %s', (_l, signedIn, features, expected) => {
+    expect(generationDataSignInRequired({ signedIn, features })).toBe(expected);
+  });
+
+  it('the flag alone: generationDataGateActive', () => {
+    expect(generationDataGateActive(ON)).toBe(true);
+    expect(generationDataGateActive({})).toBe(false);
+    expect(generationDataGateActive(null)).toBe(false);
   });
 });
 

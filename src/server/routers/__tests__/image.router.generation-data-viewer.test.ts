@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TRPCError } from '@trpc/server';
 import type * as ImageService from '~/server/services/image.service';
 
 /**
@@ -96,6 +97,7 @@ describe('image.getGenerationData viewer', () => {
   });
 });
 
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
 describe('image.getGenerationData with generationDataRequiresLogin', () => {
   const ON = { canViewNsfw: true, generationDataRequiresLogin: true };
   const data = { meta: { prompt: 'a lighthouse at dusk' }, resources: [] };
@@ -149,6 +151,7 @@ const FULL = {
   remixOfIds: [55],
 };
 
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
 describe('image.getPublicProcessData', () => {
   beforeEach(() => {
     mockGetImageGenerationData.mockReset().mockResolvedValue(FULL);
@@ -193,10 +196,11 @@ describe('image.getPublicProcessData', () => {
   });
 
   it('refuses whatever the full read refuses (an image the viewer may not see)', async () => {
-    const refused = Object.assign(new Error('not found'), { code: 'NOT_FOUND' });
-    mockGetImageGenerationData.mockRejectedValueOnce(refused);
+    mockGetImageGenerationData.mockRejectedValueOnce(new TRPCError({ code: 'NOT_FOUND' }));
 
-    await expect(callerFor(undefined, PUBLIC_ON).getPublicProcessData({ id: 3 })).rejects.toThrow();
+    await expect(
+      callerFor(undefined, PUBLIC_ON).getPublicProcessData({ id: 3 })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
   it('no external source stays absent', async () => {
@@ -216,6 +220,7 @@ describe('image.getPublicProcessData', () => {
 });
 
 // `image.getDetail`: the resources used are generation data; the tags are not.
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
 describe('image.getDetail with generationDataRequiresLogin', () => {
   const DETAIL = {
     resources: [{ id: 9, modelVersion: { id: 9, name: 'v1' }, detected: false }],

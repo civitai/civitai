@@ -175,6 +175,7 @@ async function renderGated(
   );
 }
 
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
 describe('Generation data with generationDataRequiresLogin', () => {
   beforeEach(() => {
     fullQuery.mockImplementation(

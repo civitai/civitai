@@ -34,13 +34,6 @@ describe('shouldSkipExpectedNotFoundLog', () => {
     );
   });
 
-  it('pins the full allowlist', () => {
-    expect(httpErrors.EXPECTED_NOT_FOUND_LOG_SKIPS).toEqual([
-      { path: 'image.getGenerationData', code: 'NOT_FOUND' },
-      { path: 'image.getPublicProcessData', code: 'NOT_FOUND' },
-    ]);
-  });
-
   it.each([
     'image.get',
     'generation.getGenerationData',

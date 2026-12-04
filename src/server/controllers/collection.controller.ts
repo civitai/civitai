@@ -107,7 +107,8 @@ import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constant
 import { isDefined } from '~/utils/type-guards';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { dbRead } from '../db/client';
-import { generationDataWithheld, withoutImageMetaIf } from '~/server/utils/generation-data-access';
+import { withoutImageMetaIf } from '~/server/utils/generation-data-access';
+import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
 
 export const getAllCollectionsInfiniteHandler = async ({
   input,
@@ -181,7 +182,10 @@ export const getAllCollectionsInfiniteHandler = async ({
       (await getContributorCount({ collectionIds })).map((c) => [c.id, Number(c.count)])
     );
 
-    const metaWithheld = generationDataWithheld(ctx);
+    const metaWithheld = generationDataSignInRequired({
+      signedIn: !!ctx.user,
+      features: ctx.features,
+    });
     return {
       nextCursor,
       items: items.map((item) => {
@@ -328,7 +332,10 @@ export const getCollectionByIdHandler = async ({
         image:
           coverShown && collection.image
             ? imageForViewer(
-                withoutImageMetaIf(generationDataWithheld(ctx), collection.image),
+                withoutImageMetaIf(
+                  generationDataSignInRequired({ signedIn: !!ctx.user, features: ctx.features }),
+                  collection.image
+                ),
                 credentialViews(ctx).asModerator
               )
             : null,

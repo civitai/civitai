@@ -1,5 +1,5 @@
 import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
-import { generationDataWithheld } from '~/server/utils/generation-data-access';
+import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
 import { TRPCError } from '@trpc/server';
 import { Prisma } from '@prisma/client';
 import * as z from 'zod';
@@ -824,7 +824,10 @@ export async function getPublicComicForReader({
     }
   }
 
-  const promptWithheld = generationDataWithheld(ctx);
+  const promptWithheld = generationDataSignInRequired({
+    signedIn: !!ctx.user,
+    features: ctx.features,
+  });
   const chapters = filteredChapters.map((ch) => {
     const isEa =
       ch.availability === Availability.EarlyAccess &&

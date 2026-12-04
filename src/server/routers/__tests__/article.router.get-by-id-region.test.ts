@@ -241,7 +241,11 @@ const META = { prompt: 'a lighthouse at dusk', seed: 42 };
 const cover = () => ({ id: 1, url: 'cover', nsfwLevel: 1, meta: { ...META } });
 const banner = () => ({ id: 2, url: 'banner', nsfwLevel: 1, meta: { ...META } });
 
-function gatedCaller(user: unknown, flagOn: boolean) {
+function gatedCaller(
+  user: unknown,
+  flagOn: boolean,
+  cache = { browserTTL: 0, edgeTTL: 0, staleWhileRevalidate: 0, canCache: true, skip: false }
+) {
   return articleRouter.createCaller({
     acceptableOrigin: true,
     user,
@@ -249,12 +253,13 @@ function gatedCaller(user: unknown, flagOn: boolean) {
     tokenScope: TokenScope.Full,
     req: { headers: {} } as never,
     res: { setHeader: () => undefined } as never,
-    cache: { browserTTL: 0, edgeTTL: 0, staleWhileRevalidate: 0, canCache: true, skip: false },
+    cache,
     features: (flagOn ? { generationDataRequiresLogin: true } : {}) as never,
     track: undefined,
   } as never);
 }
 
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
 describe('article reads with generationDataRequiresLogin', () => {
   beforeEach(() => {
     mockIsRegionRestricted.mockReturnValue(false);
@@ -298,15 +303,23 @@ describe('article reads with generationDataRequiresLogin', () => {
   });
 
   it.each([
-    ['ON, signed out', undefined, true, null],
-    ['ON, signed in', member, true, null],
-    ['OFF, signed out', undefined, false, META],
-    ['OFF, signed in', member, false, META],
+    ['ON, signed out', undefined, true, null, true],
+    ['ON, signed in', member, true, META, true],
+    ['OFF, signed out', undefined, false, META, false],
+    ['OFF, signed in', member, false, META, false],
   ] as const)(
-    'getCivitaiNews, %s (the same answer for every caller)',
-    async (_l, user, flagOn, meta) => {
-      const news = await gatedCaller(user, flagOn).getCivitaiNews();
+    'getCivitaiNews, %s (kept out of the shared cache while the flag is on)',
+    async (_l, user, flagOn, meta, skip) => {
+      const cache = {
+        browserTTL: 60,
+        edgeTTL: 60,
+        staleWhileRevalidate: 30,
+        canCache: true,
+        skip: false,
+      };
+      const news = await gatedCaller(user, flagOn, cache).getCivitaiNews();
       expect(news.articles[0].coverImage?.meta).toEqual(meta);
+      expect(cache.skip).toBe(skip);
     }
   );
 });

@@ -1801,6 +1801,7 @@ describe("bounty image reads give a scoped key no owner's view", () => {
 // `generationDataRequiresLogin`: while it is on, a signed-out viewer gets the bounty's images
 // without `meta` (prompt, settings), so the carousel shows no prompt popover. Off, or signed in,
 // unchanged.
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
 describe('bounty images and generationDataRequiresLogin', () => {
   const META = { prompt: 'a lighthouse at dusk', seed: 42 };
   const publicBounty = {

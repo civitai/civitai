@@ -1,6 +1,4 @@
-import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
-import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
+import { useGenerationDataSignInRequired } from '~/hooks/useGenerationDataSignInRequired';
 import { trpc } from '~/utils/trpc';
 
 /**
@@ -10,10 +8,7 @@ import { trpc } from '~/utils/trpc';
  * here, so the rule lives in one place.
  */
 export function useImageGenerationData(imageId: number) {
-  const currentUser = useCurrentUser();
-  // Outside the provider (no flags), the flag reads as off: today's behaviour.
-  const features = useOptionalFeatureFlags();
-  const signInRequired = generationDataSignInRequired({ signedIn: !!currentUser, features });
+  const signInRequired = useGenerationDataSignInRequired();
   const query = trpc.image.getGenerationData.useQuery(
     { id: imageId },
     { enabled: !signInRequired }

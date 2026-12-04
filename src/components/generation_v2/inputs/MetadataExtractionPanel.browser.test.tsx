@@ -242,6 +242,7 @@ describe('MetadataExtractionPanel (store + multi-query / tRPC-backed)', () => {
     expect(URL.createObjectURL).not.toHaveBeenCalled();
   });
 
+  // Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
   // `generationDataRequiresLogin` on: a dropped site video's generation data is for signed-in
   // viewers only, so a signed-out viewer gets the sign-in prompt and no request.
   test('flag on, signed out: a dropped site video shows the sign-in prompt and sends nothing', async () => {

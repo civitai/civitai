@@ -297,12 +297,11 @@ const featureFlags = createFeatureFlags({
   // Ramp it by percentage in Flipt. `[]`, not `['mod']`: nobody gets it until the Flipt flag
   // exists (see `reactionCountsUnknown`).
   siteSearchProxy: { availability: [], fliptKey: 'site-search-proxy' },
-  // Generation data (prompt, settings, resources) on images and videos for signed-in users only.
-  // ON: a signed-out viewer is refused by `image.getGenerationData`, by `generation.getGenerationData`
-  // and `/api/generation/data` for an image or video, and sees a sign-in prompt in their place.
-  // Off, absent or Flipt unreachable: everyone reads it, as before. Signed-out visitors evaluate as
-  // the one entity `anonymous`, so a percentage rollout is all-or-nothing for them; stage it by
-  // site with a segment on the `domain` context property (`buildFliptContext`).
+  // Generation data (prompt, settings, resources) on images and videos is for signed-in users
+  // only. ON: a signed-out viewer is refused it and sees a sign-in prompt. Off, absent or Flipt
+  // unreachable: everyone reads it. Signed-out visitors evaluate as the one entity `anonymous`, so a
+  // percentage rollout is all-or-nothing for them; stage it by site with a `domain` segment
+  // (buildFliptContext).
   generationDataRequiresLogin: { availability: [], fliptKey: 'generation-data-requires-login' },
   // Measurement switch: while ON, signed-in `/images/[imageId]` HTML renders write a capped log
   // line (imageId, Cloudflare colo, minute) — see `~/server/logging/image-render-sample`. Read with

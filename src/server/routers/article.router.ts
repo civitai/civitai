@@ -64,7 +64,11 @@ import { dbRead } from '~/server/db/client';
 import { throwAuthorizationError, throwNotFoundError } from '~/server/utils/errorHandling';
 import { articleRegionGate, articleRegionReaderOf } from '~/server/utils/article-region';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
-import { generationDataWithheld, withoutImageMetaIf } from '~/server/utils/generation-data-access';
+import { withoutImageMetaIf } from '~/server/utils/generation-data-access';
+import {
+  generationDataGateActive,
+  generationDataSignInRequired,
+} from '~/shared/utils/generation-data-access';
 import { getCaller } from '~/server/routers/remix-app.router';
 import {
   keepArticleReframe,
@@ -98,6 +102,16 @@ const isOwnerOrModerator = middleware(async ({ ctx, next, input = {} }) => {
   });
 });
 
+/**
+ * `generationDataRequiresLogin`: while the flag is on, an edge-cached read whose answer depends on
+ * whether the caller is signed in skips the shared cache. The request's own cache settings are
+ * changed in place, since the response headers are built from them.
+ */
+const skipEdgeCacheWhileGenerationDataGated = middleware(({ ctx, next }) => {
+  if (!ctx.cache || !generationDataGateActive(ctx.features)) return next();
+  return next({ ctx: { ...ctx, cache: Object.assign(ctx.cache, { skip: true }) } });
+});
+
 export const articleRouter = router({
   getInfinite: publicProcedure
     .meta({ requiredScope: TokenScope.ArticlesRead })
@@ -113,7 +127,10 @@ export const articleRouter = router({
         eventDecorationViewer: eventViewerOf(ctx),
       });
       // `generationDataRequiresLogin`: no cover prompt or settings for a signed-out viewer.
-      const withheld = generationDataWithheld(ctx);
+      const withheld = generationDataSignInRequired({
+        signedIn: !!ctx.user,
+        features: ctx.features,
+      });
       if (!withheld) return result;
       return {
         ...result,
@@ -126,14 +143,15 @@ export const articleRouter = router({
     }),
   getCivitaiNews: publicProcedure
     .meta({ requiredScope: TokenScope.ArticlesRead })
+    // Before `edgeCacheIt`, which reads `skip` first: while the flag is on, the answer depends on
+    // whether the caller is signed in, so it is kept out of the shared cache.
+    .use(skipEdgeCacheWhileGenerationDataGated)
     .use(edgeCacheIt({ ttl: CacheTTL.sm }))
     .query(async ({ ctx }) => {
       const news = await getCivitaiNews();
-      // `generationDataRequiresLogin`: this answer is edge-cached for every caller of the URL,
-      // signed in or not, so while the flag is on the cover prompts are left out for everyone
-      // rather than per viewer.
-      const withheld = ctx.features?.generationDataRequiresLogin === true;
-      if (!withheld) return news;
+      // `generationDataRequiresLogin`: no cover prompt or settings for a signed-out viewer.
+      if (!generationDataSignInRequired({ signedIn: !!ctx.user, features: ctx.features }))
+        return news;
       return {
         ...news,
         articles: news.articles.map((article) =>
@@ -186,7 +204,10 @@ export const articleRouter = router({
       // `generationDataRequiresLogin`: no cover or banner prompt or settings for a signed-out
       // viewer. A signed-out answer is edge-cached per URL for signed-out viewers only
       // (createContext), who all read the same flag for the site.
-      const withheld = generationDataWithheld(ctx);
+      const withheld = generationDataSignInRequired({
+        signedIn: !!ctx.user,
+        features: ctx.features,
+      });
       return {
         ...article,
         coverImage: article.coverImage && withoutImageMetaIf(withheld, article.coverImage),

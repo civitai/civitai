@@ -1,3 +1,4 @@
+import { generationDataGateActive } from '~/shared/utils/generation-data-access';
 import { assertGenerationDataAccess } from '~/server/utils/generation-data-access';
 import {
   SONGS_UNAVAILABLE_MESSAGE,
@@ -5325,7 +5326,7 @@ export const getImageResources = async ({
   return {
     resources,
     visibleSignedOut: !!visibleSignedOut,
-    variesBySignIn: features?.generationDataRequiresLogin === true,
+    variesBySignIn: generationDataGateActive(features),
   };
 };
 
