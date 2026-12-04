@@ -147,9 +147,7 @@ export const PLATFORM_INTERNAL_STEP_TYPES: readonly string[] = Object.freeze([
 
   // A RAW comfy graph: the pass-through and `kind: 'workflow'` arms run no prompt
   // audit, and `workflow.service` delivers a comfy step's `output.blobs` as
-  // media. Platform-built comfy steps (`kind: 'textToImage'` → the generation
-  // graph → `createComfyInput`) never reach this guard. Arbitrary graphs go
-  // through `kind: 'customComfy'`.
+  // media. Arbitrary graphs go through `kind: 'customComfy'`.
   'comfy',
   // The same raw graph under its other `$type`. `kind: 'customComfy'` builds this
   // step itself, after its own graph checks, and never reaches this guard.

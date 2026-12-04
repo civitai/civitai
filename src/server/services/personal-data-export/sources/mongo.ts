@@ -86,6 +86,7 @@ export const USER_STEP_TYPES: ReadonlySet<string> = new Set(
     'comfy',
     'model3DPreview',
     'imageUpscaler',
+    'imageFaceFix',
     'preprocessImage',
     'imageBackgroundRemoval',
     'videoGen',
