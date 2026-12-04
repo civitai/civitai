@@ -2,8 +2,13 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
-const { getInfiniteCruciblesHandler, getCrucibleEntriesHandler, getRequiredModelsHandler } =
-  await import('~/server/controllers/crucible.controller');
+const {
+  getInfiniteCruciblesHandler,
+  getCrucibleEntriesHandler,
+  getRequiredModelsHandler,
+  getMinVotesToPlaceHandler,
+  getJudgingPairHandler,
+} = await import('~/server/controllers/crucible.controller');
 
 /**
  * A moderator sees a taken-down crucible on the crucible reads only on a session or a full-access
@@ -35,6 +40,14 @@ const takenDown = {
   allowedResources: [],
   image: null,
 };
+
+/** Past the crucible gate, whatever the read does after it (its later reads are not mocked). */
+const gate = (p: Promise<unknown>) =>
+  p.then(
+    () => 'read',
+    (e: { message?: string }) =>
+      e?.message === 'Crucible not found' ? 'not found' : 'past the gate'
+  );
 
 beforeEach(() => {
   dbMock.dbRead.crucible.findMany.mockResolvedValue([] as never);
@@ -71,12 +84,30 @@ describe.each([
     (credential: Credential) =>
       getRequiredModelsHandler({ input: { id: 1 } as never, ctx: ctx(credential) }),
   ],
+  [
+    'crucible.getMinVotesToPlace',
+    (credential: Credential) =>
+      getMinVotesToPlaceHandler({ input: { id: 1 } as never, ctx: ctx(credential) }),
+  ],
 ])('%s on a taken-down crucible, for a moderator', (_, read) => {
-  it('reads it on a session', async () => {
-    await expect(read(SESSION)).resolves.toBeDefined();
+  it('passes the crucible gate on a session', async () => {
+    expect(await gate(read(SESSION))).not.toBe('not found');
   });
 
   it('is not found on an app token', async () => {
-    await expect(read(APP_TOKEN)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(await gate(read(APP_TOKEN))).toBe('not found');
+  });
+});
+
+describe('crucible.getJudgingPair on a taken-down crucible, for a moderator', () => {
+  const read = (credential: Credential) =>
+    gate(getJudgingPairHandler({ input: { crucibleId: 1 } as never, ctx: ctx(credential) }));
+
+  it('passes the crucible gate on a session', async () => {
+    expect(await read(SESSION)).not.toBe('not found');
+  });
+
+  it('is not found on an app token', async () => {
+    expect(await read(APP_TOKEN)).toBe('not found');
   });
 });

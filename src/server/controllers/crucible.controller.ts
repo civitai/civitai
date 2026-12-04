@@ -235,7 +235,7 @@ export const getMinVotesToPlaceHandler = async ({
     crucibleId: input.id,
     viewer: {
       viewerId: ctx.user.id,
-      isModerator: !!ctx.user.isModerator,
+      isModerator: actsAsModerator(ctx),
       isGreen: !!ctx.features?.isGreen,
       blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
     },
@@ -300,7 +300,7 @@ export const getJudgingPairHandler = async ({
     ...input,
     userId: ctx.user.id,
     isGreen: !!ctx.features?.isGreen,
-    isModerator: ctx.user.isModerator,
+    isModerator: actsAsModerator(ctx),
     blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
   });
 

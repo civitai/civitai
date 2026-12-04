@@ -270,7 +270,7 @@ export const getModel3DById = async ({
   asModerator?: boolean;
 }) => {
   try {
-    const isModerator = !!user?.isModerator;
+    const isModerator = asModerator;
     const model3d = await dbRead.model3D.findUnique({
       where: { id },
       select: model3dDetailSelect,
@@ -329,9 +329,12 @@ export const getModel3DById = async ({
 export const getModel3DByWorkflowId = async ({
   input,
   user,
+  asModerator = false,
 }: {
   input: GetModel3DByWorkflowIdInput;
   user?: SessionUser | null;
+  /** `actsAsModerator(ctx)`: another user's draft is readable. */
+  asModerator?: boolean;
 }) => {
   try {
     const row = await dbRead.model3D.findUnique({
@@ -341,9 +344,8 @@ export const getModel3DByWorkflowId = async ({
     if (!row) return null;
     // The draft is owner- or mod-readable only — public can't peek at someone
     // else's draft via the orchestrator's workflow id.
-    const isModerator = !!user?.isModerator;
     const isOwner = !!user && row.userId === user.id;
-    if (!isModerator && !isOwner) return null;
+    if (!asModerator && !isOwner) return null;
     if (row.deletedAt) return null;
     return row;
   } catch (error) {
@@ -388,7 +390,7 @@ export const ensureModel3DFromWorkflow = async ({
 }) => {
   // Fast path: draft already exists (handler ran earlier, or a prior
   // ensureFromWorkflow call landed it).
-  const existing = await getModel3DByWorkflowId({ input, user });
+  const existing = await getModel3DByWorkflowId({ input, user, asModerator: !!user.isModerator });
   if (existing) return existing;
 
   try {
@@ -480,7 +482,7 @@ export const ensureModel3DFromWorkflow = async ({
     throw throwDbError(error);
   }
 
-  const created = await getModel3DByWorkflowId({ input, user });
+  const created = await getModel3DByWorkflowId({ input, user, asModerator: !!user.isModerator });
   if (!created) {
     // Handler succeeded but the row didn't land — surface a server error
     // rather than silently leaving the CTA stuck.
@@ -581,7 +583,7 @@ export const getModel3DsInfinite = async ({
   asModerator?: boolean;
 }) => {
   try {
-    const isModerator = !!user?.isModerator;
+    const isModerator = asModerator;
 
     // Access to the feed is gated by the `model3dFeed` flag at the router /
     // page layer. Content visibility below is self-contained — the status
@@ -1342,11 +1344,14 @@ export const restoreModel3D = async ({
 export const getModel3DFiles = async ({
   input,
   user,
+  asModerator = false,
 }: {
   input: GetModel3DFilesInput;
   user?: SessionUser | null;
+  /** `actsAsModerator(ctx)`: another user's unpublished model's files are readable. */
+  asModerator?: boolean;
 }) => {
-  const isModerator = !!user?.isModerator;
+  const isModerator = asModerator;
   const model3d = await dbRead.model3D.findUnique({
     where: { id: input.id },
     select: {
