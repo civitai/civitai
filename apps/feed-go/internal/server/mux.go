@@ -11,7 +11,11 @@ import (
 // PublicMux is the public listener's routes: the gallery procedure, `model.getAll` — computed only
 // with ServeModelGetAll (FEED_GO_SERVE_MODEL_GETALL), else every request there is proxied to the Node
 // app (ServeModelGetAllHTTP) — and `image.getInfinite`, the same behind ServeInfinite
-// (FEED_GO_SERVE_INFINITE; ServeInfiniteHTTP). With V1Fallback set (FEED_GO_V1_FALLBACK_URL), also
+// (FEED_GO_SERVE_INFINITE; ServeInfiniteHTTP), and `homeBlock.getHomeBlock`, the same behind
+// ServeHomeBlock (FEED_GO_SERVE_HOME_BLOCK; ServeHomeBlockHTTP), `model.getResourceSelect`, the same
+// behind ServeResourceSelect (FEED_GO_RESOURCE_SELECT_SERVE; ServeResourceSelectHTTP), and
+// `placement.getRemixGalleryCardSummaries`, the same behind ServeRemixCards
+// (FEED_GO_REMIX_GALLERY_SERVE_CARDS; ServeRemixCardsHTTP). With V1Fallback set (FEED_GO_V1_FALLBACK_URL), also
 // `GET /api/v1/models` and everything under `/api/v1/models/`, computed only with ServeV1Models
 // (FEED_GO_SERVE_V1_MODELS), else proxied to V1Fallback; without it those paths are not routed here.
 // With V1ImagesFallback set (FEED_GO_V1_IMAGES_FALLBACK_URL; V1Fallback alone does not mount it),
@@ -62,6 +66,9 @@ func publicRoutes(s *Server) []publicRoute {
 		{"/api/trpc/" + Procedure, s.countTRPCEntry(EndpointAsPosts, s)},
 		{"/api/trpc/" + ProcedureModelGetAll, s.countTRPCEntry(EndpointModelGetAll, http.HandlerFunc(s.ServeModelGetAllHTTP))},
 		{"/api/trpc/" + ProcedureInfinite, s.countTRPCEntry(EndpointInfinite, http.HandlerFunc(s.ServeInfiniteHTTP))},
+		{"/api/trpc/" + ProcedureHomeBlock, s.countTRPCEntry(EndpointHomeBlock, http.HandlerFunc(s.ServeHomeBlockHTTP))},
+		{"/api/trpc/" + ProcedureRemixCards, s.countTRPCEntry(EndpointRemixCards, http.HandlerFunc(s.ServeRemixCardsHTTP))},
+		{"/api/trpc/" + ProcedureResourceSelect, s.countTRPCEntry(EndpointResourceSelect, http.HandlerFunc(s.ServeResourceSelectHTTP))},
 	}
 	// In eval mode every route is mounted, its upstream or not: the stub never dials one (handBack), and
 	// an unmounted route would answer the mux's 404, which a harness could read as Node's own 404.

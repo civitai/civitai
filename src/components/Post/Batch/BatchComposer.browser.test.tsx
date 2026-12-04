@@ -344,6 +344,19 @@ describe('BatchComposer', () => {
       .toHaveTextContent(formatDate(original, 'MMM D, h:mm A'));
   });
 
+  test('several per post splits the images evenly and says so', async () => {
+    await uploadPosts(7);
+    await userEvent.click(page.getByRole('radio', { name: 'Several images per post' }));
+    await userEvent.fill(page.getByTestId('batch-images-per-post'), '5');
+    await expect
+      .element(page.getByTestId('batch-grouping-summary'))
+      .toHaveTextContent('2 posts of 3–4');
+    await userEvent.fill(page.getByTestId('batch-images-per-post'), '7');
+    await expect
+      .element(page.getByTestId('batch-grouping-summary'))
+      .toHaveTextContent('1 post of 7');
+  });
+
   describe('review: image order', () => {
     async function openReviewOfOnePost() {
       await uploadPosts(4);

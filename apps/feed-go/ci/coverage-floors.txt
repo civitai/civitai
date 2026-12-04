@@ -33,6 +33,8 @@ internal/flipt 88
 internal/fliptuser 90
 internal/feedsvc 92
 internal/hydrate 86
+# homeblock: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/homeblock 90
 internal/heapdump 96
 internal/inputschema 80
 internal/jskeys 100
@@ -41,7 +43,12 @@ internal/modelfeed 92
 # nodeanswer: set below its expected 100% until a CI run measures it (tests are not run locally).
 internal/nodeanswer 90
 internal/profanity 92
+# remixgallery: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/remixgallery 85
+# resourceselect: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/resourceselect 85
 internal/safe 100
+internal/searchkey 96
 internal/server 93
 internal/shadow 95
 internal/sitesearch 70

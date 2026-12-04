@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { caseIntakeInput } from '@civitai/moderation';
@@ -29,7 +30,7 @@ export const takedownRequestRouter = router({
 
   submit: takedownFormsProcedure
     .input(submitInput)
-    .use(rateLimit({ limit: 10, period: 60 * 60 }))
+    .use(rateLimit(usageLimits('reports.takedown-requests')))
     .mutation(async ({ ctx, input }) => {
       const svc = await service();
       if (!svc.takedownRequestsConfigured())

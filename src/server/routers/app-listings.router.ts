@@ -20,6 +20,9 @@ import {
 import {
   getAppListingDetailSchema,
   getForkSessionSchema,
+  getWorkTargetSchema,
+  toWorkListingRef,
+  workListingRefSchema,
   listAllListingsForModerationSchema,
   listAppListingsSchema,
   listListingForksSchema,
@@ -176,12 +179,11 @@ const enforceAppBlocksFlag = middleware(async ({ ctx, next }) => {
  * trap `startDevTunnel` faced). Annotating with `AppBlocksSubmit` (bit 25 — a bit the
  * CLI token already carries) makes them reachable by that token.
  *
- * 🔴 No regression to the Full-personal-key path: `enforceTokenScope` EARLY-RETURNS the
- * scope check for `ctx.tokenScope === TokenScope.Full`, so a Full personal API key (and
- * cookie session) STILL passes regardless of this meta — `Flags.hasFlag(Full,
- * AppBlocksSubmit)` (which is false, since `Full` deliberately excludes bit 25) is never
- * evaluated for a Full credential. So this meta only ADMITS the scoped CLI token; it
- * never gates a credential that works today.
+ * 🔴 No regression to the Full-personal-key path: `enforceTokenScope` skips the scope
+ * check for a cookie session or a Full personal API key (`isSessionOrFullUserKey`), so
+ * both STILL pass regardless of this meta — `hasScope(Full, AppBlocksSubmit)` (false,
+ * since `Full` deliberately excludes bit 25) is never evaluated for them. A Full OAuth
+ * token is not exempt: it needs bit 25 here, as the author gate requires anyway.
  *
  * ADDITIVE, never loosening: each proc keeps its `appDeveloperProcedure` /
  * `protectedProcedure + enforceAppBlocksAuthorFlag` author-cohort gate and the
@@ -2545,6 +2547,37 @@ export const appListingsRouter = router({
       '~/server/services/blocks/app-fork-start.service'
     );
     return getForkSessionForUser({ userId: ctx.user.id, forkSlug: input.forkSlug });
+  }),
+
+  /**
+   * WORK ON THIS APP — the version the caller would open in App Assistant with "Work on this app"
+   * (`resolveWorkTarget`): the team's newest submit, for the owner and accepted editors only.
+   * `null` for anyone else (identical to a missing listing), with the `app-blocks-work-on-app`
+   * flag off, or when App Assistant refuses the caller.
+   */
+  getWorkTarget: protectedProcedure.input(getWorkTargetSchema).query(async ({ ctx, input }) => {
+    const { isAppBlocksWorkEnabled } = await import('~/server/services/app-blocks-flag');
+    if (!(await isAppBlocksWorkEnabled({ user: ctx.user }))) return null;
+    const { getAppAssistantRefusal } = await import(
+      '~/server/services/app-assistant/app-assistant.service'
+    );
+    if (await getAppAssistantRefusal({ user: ctx.user, req: ctx.req })) return null;
+    const [{ resolveWorkTarget }, { dbRead }] = await Promise.all([
+      import('~/server/services/blocks/app-work-target.service'),
+      import('~/server/db/client'),
+    ]);
+    return resolveWorkTarget(dbRead, { ...toWorkListingRef(input), userId: ctx.user.id });
+  }),
+
+  /**
+   * WORK ON THIS APP — build and stage the seed App Assistant creates the caller's workspace copy
+   * of the app from (`startAppWork`). Every gate lives there: App Assistant access, the
+   * `app-blocks-work-on-app` flag, the team check (NOT_FOUND for anyone else), the per-user rate
+   * limit. Writes nothing.
+   */
+  startWork: protectedProcedure.input(workListingRefSchema).mutation(async ({ ctx, input }) => {
+    const { startAppWork } = await import('~/server/services/blocks/app-work-start.service');
+    return startAppWork({ user: ctx.user, listing: toWorkListingRef(input), req: ctx.req });
   }),
 
   /** Per-listing public detail, by EXACTLY ONE of slug or id (approved only). */

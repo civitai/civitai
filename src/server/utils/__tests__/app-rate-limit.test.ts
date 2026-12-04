@@ -206,6 +206,8 @@ describe('the id table', () => {
       'apps.offsite-pending',
       'apps.store-items',
       'apps.version-submits',
+      'apps.work-starts-daily',
+      'apps.work-starts-hourly',
     ]);
     expect(by((c) => c.kind === 'abuse' && c.reportsCounts)).toEqual([
       'apps.goods-daily',

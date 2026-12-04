@@ -11,6 +11,7 @@ import {
 } from '~/server/prom/meili-client.metrics';
 import type { SiteSearchBackend } from '~/server/prom/site-search.metrics';
 import { searchBackendOutcome } from '~/server/prom/site-search.metrics';
+import type { SearchKeyPair } from '~/server/meilisearch/search-key-pair';
 
 export const INTERNAL_PROBE_TIMEOUT_MS = 1_000;
 export const INTERNAL_PROBE_INTERVAL_MS = 10_000;
@@ -159,24 +160,83 @@ export function createSearchHttpClient({
   };
 }
 
+type SearchHttpClient = (url: string, init?: RequestInit) => Promise<unknown>;
+
+/** The SDK's own request path (fetch, its status handling, the parsed body), as an httpClient. */
+async function sdkFetch(url: string, init: RequestInit = {}): Promise<unknown> {
+  const res = await fetch(url, init);
+  await httpResponseErrorHandler(res);
+  return res.json().catch(() => undefined);
+}
+
+const refusal = (error: unknown) => {
+  const { httpStatus, code } = (error ?? {}) as { httpStatus?: unknown; code?: unknown };
+  return typeof httpStatus === 'number' ? { status: httpStatus, code } : undefined;
+};
+
+/**
+ * `httpClient` sending each request with the pair's active key. A request refused with
+ * `invalid_api_key` is resent once with the other key (`SearchKeyPair`); every other error is
+ * thrown as it came.
+ */
+export function withSearchKeyPair(httpClient: SearchHttpClient, keys: SearchKeyPair) {
+  const send = (url: string, init: RequestInit, key: string | undefined) => {
+    const headers = new Headers(init.headers);
+    if (key) headers.set('Authorization', `Bearer ${key}`);
+    return httpClient(url, { ...init, headers });
+  };
+  return async function keyedSearchHttpClient(url: string, init: RequestInit = {}) {
+    const key = keys.key;
+    try {
+      return await send(url, init, key);
+    } catch (error) {
+      const refused = refusal(error);
+      const retry = refused && keys.retryKey(key, refused.status, refused.code);
+      if (retry === undefined) throw error;
+      try {
+        const answer = await send(url, init, retry);
+        keys.resent(retry, 200, undefined);
+        return answer;
+      } catch (retryError) {
+        const again = refusal(retryError);
+        keys.resent(retry, again?.status, again?.code);
+        throw retryError;
+      }
+    }
+  };
+}
+
 /**
  * The `searchClient` config: SEARCH_HOST through the SDK's own fetch, or, with an internal address,
- * that address with SEARCH_HOST as its fallback.
+ * that address with SEARCH_HOST as its fallback. With a rotating key pair, each request carries the
+ * pair's active key (`withSearchKeyPair`).
  */
 export function searchClientConfig({
   host,
   internalHost,
   apiKey,
+  keys,
   ...options
 }: {
   host: string;
   internalHost: string | undefined;
   apiKey: string | undefined;
+  keys?: SearchKeyPair;
 } & Omit<Parameters<typeof createSearchHttpClient>[0], 'internalHost' | 'publicHost'>): Config {
-  if (!internalHost) return { host, apiKey };
+  if (!keys?.rotating) {
+    if (!internalHost) return { host, apiKey };
+    return {
+      host: internalHost,
+      apiKey,
+      httpClient: createSearchHttpClient({ internalHost, publicHost: host, ...options }),
+    };
+  }
+  const httpClient = internalHost
+    ? createSearchHttpClient({ internalHost, publicHost: host, ...options })
+    : sdkFetch;
   return {
-    host: internalHost,
-    apiKey,
-    httpClient: createSearchHttpClient({ internalHost, publicHost: host, ...options }),
+    host: internalHost ?? host,
+    apiKey: keys.current,
+    httpClient: withSearchKeyPair(httpClient, keys),
   };
 }

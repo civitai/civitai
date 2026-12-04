@@ -1,22 +1,38 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type * as OrchestrationClient from '@civitai/orchestration-client';
+import * as OrchestrationClient from '@civitai/orchestration-client';
+import type { NextApiRequest } from 'next';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { envMock } from '~/__tests__/mocks/env.mock';
-import { encodeOwnedToken } from '~/server/orchestrator/orchestrator-token-identity';
+import { logToAxiom } from '~/server/logging/client';
 import { isThisAiRouter } from '~/server/routers/is-this-ai.router';
+import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import {
   getWatermarkCheckStatus,
   startWatermarkCheck,
+  WATERMARK_CHECK_DAILY_LIMIT,
+  WATERMARK_CHECK_GLOBAL_DAILY_LIMIT,
   WATERMARK_CHECK_SCAN_TIMEOUT_MS,
 } from '~/server/services/is-this-ai-watermark.service';
+
+// Rate limits are off under test; the daily-cap tests turn them on.
+const runtime = vi.hoisted(() => ({ isTest: true }));
+vi.mock('~/env/other', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    get isTest() {
+      return runtime.isTest;
+    },
+  };
+});
 
 // Everything from the service down to the orchestrator client is real; the boundaries are the
 // client package, fetch and the redis store.
 
 const USER = 990000101;
-const TOKEN = 'user-orchestrator-token';
+const req = { headers: {} } as NextApiRequest;
 const ORCH = 'http://localhost:8080';
 const HASH = '0123456789abcdef0123456789abcdef';
 // Upload URLs come back on the public orchestrator host, which is trusted.
@@ -29,11 +45,15 @@ const routes = {
   bytes: undefined as Route | undefined,
   submitStatus: undefined as number | undefined,
   submitDetail: undefined as string | undefined,
-  // The orchestrator names a workflow `<owning userId>-<timestamp>`.
-  workflowId: `${USER}-1700000000000`,
+  submitThrows: false,
+  workflowId: 'system-1700000000000',
 };
 const submitted: Record<string, unknown>[] = [];
-const workflow = { status: 'processing', output: undefined as unknown };
+const workflow = {
+  status: 'processing',
+  output: undefined as unknown,
+  readStatus: undefined as number | undefined,
+};
 
 const verdictHeaders = {
   clean: { 'X-NSFW-Level': 'PG', 'X-Blocked-Reason': 'none', Location: `${ORCH}/content/x` },
@@ -73,6 +93,7 @@ vi.mock('@civitai/orchestration-client', async (importOriginal) => ({
   })),
   submitWorkflow: vi.fn(async ({ body }: { body: Record<string, unknown> }) => {
     submitted.push(body);
+    if (routes.submitThrows) throw new TypeError('fetch failed');
     if (routes.submitStatus)
       return {
         data: undefined,
@@ -88,14 +109,22 @@ vi.mock('@civitai/orchestration-client', async (importOriginal) => ({
     data: undefined,
     response: new Response(null, { status: 204 }),
   })),
-  getWorkflow: vi.fn(async () => ({
-    data: {
-      id: routes.workflowId,
-      status: workflow.status,
-      steps: [{ $type: 'watermarkDetection', name: '0', output: workflow.output }],
-    },
-    response: new Response(null, { status: 200 }),
-  })),
+  getWorkflow: vi.fn(async () =>
+    workflow.readStatus
+      ? {
+          data: undefined,
+          error: { status: workflow.readStatus, detail: 'about the system account' },
+          response: new Response(null, { status: workflow.readStatus }),
+        }
+      : {
+          data: {
+            id: routes.workflowId,
+            status: workflow.status,
+            steps: [{ $type: 'watermarkDetection', name: '0', output: workflow.output }],
+          },
+          response: new Response(null, { status: 200 }),
+        }
+  ),
 }));
 
 // Reading an MP3's first bytes is a plain fetch to the orchestrator.
@@ -110,21 +139,46 @@ vi.stubGlobal(
 const store = new Map<string, unknown>();
 beforeEach(() => {
   envMock.reset();
+  runtime.isTest = true;
   store.clear();
   submitted.length = 0;
   routes.head = undefined;
   routes.bytes = undefined;
   routes.submitStatus = undefined;
   routes.submitDetail = undefined;
-  routes.workflowId = `${USER}-1700000000000`;
+  routes.submitThrows = false;
+  routes.workflowId = 'system-1700000000000';
   workflow.status = 'processing';
   workflow.output = undefined;
+  workflow.readStatus = undefined;
   redisMock.redis.packed.get.mockImplementation(async (key: string) => store.get(key) ?? null);
   redisMock.redis.packed.set.mockImplementation(async (key: string, value: unknown) => {
     store.set(key, value);
   });
   redisMock.redis.exists.mockImplementation(async (key: string) => (store.has(key) ? 1 : 0));
   redisMock.redis.del.mockImplementation(async (key: string) => (store.delete(key) ? 1 : 0));
+  // The submit lock's release (delete if still ours); any other script is an admitting claim.
+  redisMock.redis.eval.mockImplementation((async (
+    _script: string,
+    opts?: { keys?: string[]; arguments?: string[] }
+  ) => {
+    const key = opts?.keys?.[0];
+    if (key && store.has(key) && store.get(key) === opts?.arguments?.[0]) {
+      store.delete(key);
+      return 1;
+    }
+    return [1];
+  }) as never);
+  // The submit lock: SET NX.
+  redisMock.redis.set.mockImplementation((async (
+    key: string,
+    value: unknown,
+    opts?: { NX?: boolean }
+  ) => {
+    if (opts?.NX && store.has(key)) return null;
+    store.set(key, value);
+    return 'OK';
+  }) as never);
   // The cache lock in front of the blob HEAD, and the HEAD backoff.
   redisMock.redis.setNxKeepTtlWithEx.mockImplementation(async (key: string) => {
     if (store.has(key)) return false;
@@ -134,11 +188,8 @@ beforeEach(() => {
 });
 
 async function poll(ext: string) {
-  const { checkId } = await startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl(ext) });
-  return {
-    checkId,
-    status: () => getWatermarkCheckStatus({ userId: USER, checkId, token: TOKEN }),
-  };
+  const { checkId } = await startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl(ext), req });
+  return { checkId, status: () => getWatermarkCheckStatus({ userId: USER, checkId }) };
 }
 
 const headWith = (headers: Record<string, string>) => () =>
@@ -192,7 +243,7 @@ describe('the scan gate', () => {
 
   it('refuses a file the check does not offer before reading anything', async () => {
     await expect(
-      startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('wav') })
+      startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('wav'), req })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 });
@@ -259,11 +310,21 @@ describe('the submit', () => {
     routes.head = headWith(verdictHeaders.clean);
   });
 
-  it('submits on the free tier, with an externalId per check the orchestrator accepts', async () => {
+  it('submits as the system account, not on the free tier, with an externalId per check the orchestrator accepts', async () => {
     const check = await poll('mp4');
     await check.status();
+    expect(submitted[0]).not.toHaveProperty('tier');
+    workflow.status = 'succeeded';
+    workflow.output = { detected: true };
+    await check.status();
+    expect(vi.mocked(OrchestrationClient.submitWorkflow).mock.lastCall?.[0]?.client).toBe(
+      internalOrchestratorClient
+    );
+    expect(vi.mocked(OrchestrationClient.getWorkflow).mock.lastCall?.[0]?.client).toBe(
+      internalOrchestratorClient
+    );
     expect(submitted[0]).toMatchObject({
-      tier: 'free',
+      metadata: { userId: USER },
       externalId: expect.stringMatching(/^[A-Za-z0-9_-]{1,128}$/),
       tags: expect.arrayContaining(['is-this-ai']),
       steps: [
@@ -287,28 +348,165 @@ describe('the submit', () => {
     expect(await check.status()).toEqual({ status: 'done', found: detected });
   });
 
-  it('tells an exhausted free quota from a full queue', async () => {
-    routes.submitStatus = 429;
-    routes.submitDetail = "Free tier quota for 'watermark-detection' is exhausted";
-    expect(await (await poll('jpg')).status()).toEqual({ status: 'quota' });
-
-    store.clear();
-    routes.submitDetail = 'Too many unfinished jobs for this account.';
-    expect(await (await poll('jpg')).status()).toEqual({ status: 'busy' });
-  });
-
-  it("refuses another user's check", async () => {
-    const { checkId } = await startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('jpg') });
-    await expect(
-      getWatermarkCheckStatus({ userId: USER + 1, checkId, token: TOKEN })
-    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-  });
-
-  it('reports a workflow the orchestrator gave to another account as unavailable', async () => {
-    // Dev mode shares one token across users, so the owner check runs only outside it.
-    envMock.set({ ORCHESTRATOR_MODE: 'prod' });
-    routes.workflowId = `${USER + 1}-1700000000000`;
+  it('reports a refused submit as cannot_check', async () => {
+    routes.submitStatus = 400;
     expect(await (await poll('jpg')).status()).toEqual({ status: 'cannot_check' });
+  });
+
+  it('submits once when polls overlap', async () => {
+    const check = await poll('jpg');
+    // A first poll that gets past the scan gate but finds the queue busy, so the next polls all
+    // reach the submit together.
+    routes.submitStatus = 429;
+    await check.status();
+    routes.submitStatus = undefined;
+    submitted.length = 0;
+    const results = await Promise.all([check.status(), check.status(), check.status()]);
+    expect(results).toEqual([{ status: 'pending' }, { status: 'pending' }, { status: 'pending' }]);
+    expect(submitted).toHaveLength(1);
+    // Once the lock is free, a later poll reads the workflow rather than submitting again.
+    await check.status();
+    expect(submitted).toHaveLength(1);
+  });
+
+  it('ends a check whose workflow the orchestrator will not read', async () => {
+    const check = await poll('jpg');
+    await check.status();
+    workflow.readStatus = 404;
+    expect(await check.status()).toEqual({ status: 'cannot_check' });
+  });
+
+  it('submits again, with the same externalId, after a submit that got no response', async () => {
+    routes.submitThrows = true;
+    const check = await poll('jpg');
+    expect(await check.status()).toEqual({ status: 'pending' });
+    routes.submitThrows = false;
+    expect(await check.status()).toEqual({ status: 'pending' });
+    expect(submitted.length).toBeGreaterThan(1);
+    expect(new Set(submitted.map((body) => body.externalId)).size).toBe(1);
+  });
+
+  it('ends a check whose submit is still busy at the scan timeout', async () => {
+    routes.submitStatus = 429;
+    const check = await poll('jpg');
+    expect(await check.status()).toEqual({ status: 'pending' });
+    vi.useFakeTimers({ now: Date.now() + WATERMARK_CHECK_SCAN_TIMEOUT_MS + 1000 });
+    try {
+      expect(await check.status()).toEqual({ status: 'cannot_check' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('submits again, with the same externalId, when the workflow exists but was not returned', async () => {
+    routes.submitStatus = 409;
+    const check = await poll('jpg');
+    expect(await check.status()).toEqual({ status: 'pending' });
+    routes.submitStatus = undefined;
+    expect(await check.status()).toEqual({ status: 'pending' });
+    expect(submitted).toHaveLength(2);
+    expect(submitted[1].externalId).toBe(submitted[0].externalId);
+  });
+
+  it('submits again on the next poll when the queue is busy', async () => {
+    routes.submitStatus = 429;
+    const check = await poll('jpg');
+    expect(await check.status()).toEqual({ status: 'pending' });
+    routes.submitStatus = undefined;
+    expect(await check.status()).toEqual({ status: 'pending' });
+    expect(submitted).toHaveLength(2);
+    expect(submitted[1].externalId).toBe(submitted[0].externalId);
+  });
+
+  it("keeps a failed read's error from the caller and asks again", async () => {
+    const check = await poll('jpg');
+    await check.status();
+    workflow.readStatus = 503;
+    expect(await check.status()).toEqual({ status: 'pending' });
+    workflow.readStatus = undefined;
+    workflow.status = 'succeeded';
+    workflow.output = { detected: false };
+    expect(await check.status()).toEqual({ status: 'done', found: false });
+  });
+});
+
+describe('the daily cap', () => {
+  beforeEach(() => {
+    runtime.isTest = false;
+    routes.head = headWith(verdictHeaders.clean);
+  });
+  const usedToday = (n: number) =>
+    redisMock.redis.packed.hGet.mockResolvedValue(
+      Array.from({ length: n }, () => Date.now() - 60_000) as never
+    );
+
+  it("answers quota past the user's cap, submits nothing and leaves the site's checks alone", async () => {
+    const recent = (n: number) => Array.from({ length: n }, () => Date.now() - 60_000);
+    redisMock.redis.packed.hGet.mockImplementation((async (key: string) =>
+      key.includes('isThisAi:global') ? recent(0) : recent(WATERMARK_CHECK_DAILY_LIMIT)) as never);
+    const siteClaims = () =>
+      redisMock.redis.eval.mock.calls.filter(([, opts]) =>
+        String((opts as { keys?: string[] })?.keys?.[0]).includes('isThisAi:global')
+      ).length;
+    const before = siteClaims();
+    expect(await (await poll('jpg')).status()).toEqual({ status: 'quota' });
+    expect(submitted).toHaveLength(0);
+    expect(siteClaims()).toBe(before);
+    expect(vi.mocked(logToAxiom)).toHaveBeenLastCalledWith(
+      expect.objectContaining({ payload: { outcome: 'quota:user' } })
+    );
+  });
+
+  it("answers quota once the site's cap is reached, though the user is under theirs", async () => {
+    const recent = (n: number) => Array.from({ length: n }, () => Date.now() - 60_000);
+    redisMock.redis.packed.hGet.mockImplementation((async (key: string) =>
+      key.includes('isThisAi:global')
+        ? recent(WATERMARK_CHECK_GLOBAL_DAILY_LIMIT)
+        : recent(1)) as never);
+    const userClaims = () =>
+      redisMock.redis.eval.mock.calls.filter(([, opts]) =>
+        String((opts as { keys?: string[] })?.keys?.[0]).includes('daily-check')
+      ).length;
+    const before = userClaims();
+    expect(await (await poll('jpg')).status()).toEqual({ status: 'quota' });
+    expect(submitted).toHaveLength(0);
+    // A day the site's ceiling ran out is its own outcome, not the user's cap.
+    expect(vi.mocked(logToAxiom)).toHaveBeenLastCalledWith(
+      expect.objectContaining({ payload: { outcome: 'quota:site' } })
+    );
+    // The user's slot is claimed, then given back: the site's refusal costs the user nothing.
+    expect(userClaims()).toBe(before + 2);
+  });
+
+  it('submits the last check under the cap (control)', async () => {
+    usedToday(WATERMARK_CHECK_DAILY_LIMIT - 1);
+    expect(await (await poll('jpg')).status()).toEqual({ status: 'pending' });
+    expect(submitted).toHaveLength(1);
+  });
+
+  it('counts a repeat of an answered check only once', async () => {
+    usedToday(0);
+    const claims = () =>
+      redisMock.redis.eval.mock.calls.filter(([, opts]) =>
+        String((opts as { keys?: string[] })?.keys?.[0]).includes('daily-check')
+      ).length;
+    const before = claims();
+    const check = await poll('jpg');
+    await check.status();
+    workflow.status = 'succeeded';
+    workflow.output = { detected: true };
+    await check.status();
+    const counted = claims();
+    expect(counted).toBe(before + 1);
+    const again = await startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('jpg'), req });
+    expect(again.checkId).toBe(check.checkId);
+    expect(claims()).toBe(counted);
+  });
+
+  it('refuses when the count cannot be read, rather than admitting', async () => {
+    redisMock.redis.packed.hGet.mockRejectedValue(new Error('cluster down'));
+    await expect(poll('jpg')).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(submitted).toHaveLength(0);
   });
 });
 
@@ -320,12 +518,12 @@ describe('a check that could not answer', () => {
   it('is reused while open, and replaced by a new check once it fails', async () => {
     const check = await poll('jpg');
     await check.status();
-    const again = await startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('jpg') });
+    const again = await startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('jpg'), req });
     expect(again.checkId).toBe(check.checkId);
 
     workflow.status = 'failed';
     expect(await check.status()).toEqual({ status: 'cannot_check' });
-    const retry = await startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('jpg') });
+    const retry = await startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('jpg'), req });
     expect(retry.checkId).not.toBe(check.checkId);
   });
 
@@ -333,17 +531,17 @@ describe('a check that could not answer', () => {
     routes.head = headWith(verdictHeaders.blocked);
     const refused = await poll('png');
     expect(await refused.status()).toEqual({ status: 'cannot_check' });
-    const retry = await startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('png') });
+    const retry = await startWatermarkCheck({ userId: USER, uploadUrl: uploadUrl('png'), req });
     expect(retry.checkId).not.toBe(refused.checkId);
   });
 });
 
 describe('what the caller can tell apart', () => {
-  // Through the real router and token lookup, as the page calls it.
-  const caller = () =>
+  // Through the real router, as the page calls it.
+  const caller = (id = USER) =>
     isThisAiRouter.createCaller({
       acceptableOrigin: true,
-      user: { id: USER, username: 'Fox', isModerator: false, muted: false, onboarding: 0x1f },
+      user: { id, username: 'Fox', isModerator: false, muted: false, onboarding: 0x1f },
       tokenScope: TokenScope.Full,
       req: { headers: {} },
       features: { trpcFlagGuardPerRequest: true, isThisAiWatermark: true },
@@ -352,7 +550,8 @@ describe('what the caller can tell apart', () => {
 
   beforeEach(() => {
     dbMock.dbWrite.user.findUnique.mockResolvedValue({ muted: false, bannedAt: null } as never);
-    redisMock.sysRedis.hGet.mockResolvedValue(encodeOwnedToken(USER, TOKEN) as never);
+    // No user has an orchestrator token: the check runs on the system account alone.
+    redisMock.sysRedis.hGet.mockResolvedValue(null as never);
   });
 
   async function check() {
@@ -372,5 +571,16 @@ describe('what the caller can tell apart', () => {
     const failed = await failing();
 
     expect(JSON.stringify(blocked)).toBe(JSON.stringify(failed));
+  });
+
+  it('gives another user nothing for a check', async () => {
+    routes.head = headWith(verdictHeaders.clean);
+    const { checkId } = await caller().checkWatermark({ uploadUrl: uploadUrl('jpg') });
+    await expect(caller(USER + 1).watermarkStatus({ checkId })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    // Control: the owner gets the check, and only the owner's poll submitted it.
+    expect(await caller().watermarkStatus({ checkId })).toEqual({ status: 'pending' });
+    expect(submitted).toHaveLength(1);
   });
 });

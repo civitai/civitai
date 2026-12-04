@@ -116,7 +116,17 @@ const answer = (g: GoldenRoute) =>
 describe('feed-go region-blocked golden: the app answer on every route feed-go answers', () => {
   it('covers each public feed-go route once', () => {
     expect(golden.map((g) => g.endpoint).sort()).toEqual(
-      ['as-posts', 'infinite', 'model-getall', 'v1-images', 'v1-models', 'v1-models-id'].sort()
+      [
+        'as-posts',
+        'home-block',
+        'infinite',
+        'model-getall',
+        'remix-gallery-cards',
+        'resource-select',
+        'v1-images',
+        'v1-models',
+        'v1-models-id',
+      ].sort()
     );
   });
 

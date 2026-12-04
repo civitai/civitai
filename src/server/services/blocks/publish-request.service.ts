@@ -1,4 +1,8 @@
 import { appDisplayName } from '~/shared/utils/app-display-name';
+import {
+  NO_LONGER_PENDING_REFUSAL,
+  type ReplacedBy,
+} from '~/shared/utils/publish-request-replaced';
 import { REMIX_STATUSES } from '~/shared/remix-apps/row.schema';
 import {
   agentReviewSummaryFromQueueRow,
@@ -365,6 +369,12 @@ export type SubmitVersionResult = {
    * say, or when they could not be worked out in time. Part of the submit API's response (both routes).
    */
   advisories: Advisory[];
+  /**
+   * The submitter's own version that was waiting for review and this submission replaced (it is
+   * now `withdrawn`, marked replaced). Absent when nothing was replaced. Part of the submit API's
+   * response (both routes).
+   */
+  replaced?: { publishRequestId: string; version: string };
 };
 
 /**
@@ -1374,46 +1384,27 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
       );
   }
 
-  // Block double-submit on the same slug — only one pending request per
-  // slug at a time. The /apps/submit UI calls getMyPendingForSlug on
-  // preview to surface a "withdraw and resubmit" affordance before the
-  // user gets here; this server-side check is the fallback for races and
-  // direct-API callers. The partial unique index on (slug) WHERE
+  // Only one pending request per slug at a time. The submitter's own pending version is replaced
+  // (below); anyone else's refuses the submit. The partial unique index on (slug) WHERE
   // status='pending' (audit C-4) catches the same-instant race.
   //
-  // Same-user collision wording assumes the caller can self-withdraw;
-  // other-user collision wording avoids leaking the request id (which is
-  // useless to a non-owner — only the original submitter or a mod can
-  // act on it).
+  // Other-user collision wording avoids leaking the request id (which is useless to a non-owner —
+  // only the original submitter or a mod can act on it).
   const conflicting = await dbRead.appBlockPublishRequest.findFirst({
     where: { slug, status: 'pending' },
     // fileSummary: a staff submit on the owner's behalf is named as one in the refusal.
-    // deployState/deployDetail: the build gate (a failed own build is replaced, below).
-    select: {
-      id: true,
-      submittedByUserId: true,
-      fileSummary: true,
-      deployState: true,
-      deployDetail: true,
-    },
+    // version: what the submit's answer says it replaced.
+    select: { id: true, submittedByUserId: true, fileSummary: true, version: true },
   });
-  // THE BUILD GATE: the submitter's own pending version whose APP build failed is never reviewed,
-  // so a new version REPLACES it rather than asking them to withdraw first (which would also
-  // delete a first version's draft listing). Superseded the way a git push supersedes — but only
-  // once every check below has passed (see supersedeOrRefuse's call): a refused resubmit leaves the
-  // failed version (and its draft listing) exactly as they were.
-  const replacesBuildFailedId =
-    conflicting &&
-    conflicting.submittedByUserId === submittedByUserId &&
-    reviewBuildGateOfRow(conflicting) === 'build-failed'
-      ? conflicting.id
-      : null;
-  if (conflicting && !replacesBuildFailedId) {
-    if (conflicting.submittedByUserId === submittedByUserId) {
-      throw new Error(
-        `you already have a pending submission for slug ${slug} (${conflicting.id}); withdraw it first with \`civitai app withdraw ${conflicting.id}\` before resubmitting`
-      );
-    }
+  // RESUBMIT REPLACES: the submitter's OWN pending version (whatever its build state) is replaced
+  // by the new one rather than asking them to withdraw first, which would also delete a first
+  // version's draft listing. Only once every check below has passed (see the replace before the
+  // review-repo push): a refused resubmit leaves the pending version, its review and its draft
+  // listing exactly as they were. Another user's pending version, a staff submit on the owner's
+  // behalf included, is never replaced.
+  const replacesOwnPendingId =
+    conflicting && conflicting.submittedByUserId === submittedByUserId ? conflicting.id : null;
+  if (conflicting && !replacesOwnPendingId) {
     // The owner cannot withdraw a staff submission, so say what it is and when theirs can go in.
     const staffPending = readOnBehalf(conflicting.fileSummary);
     if (staffPending) throw new Error(staffPendingSubmitRefusal(slug));
@@ -1667,13 +1658,41 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   // retry after an upstream error reuses the same key safely.
   const key = await storeBundle(bundleBuffer, bundleSha256);
 
-  // THE BUILD GATE: the replaced build-failed version goes now — after every refusal above, and
-  // before the review-repo push below, which overwrites the slug's review source (the old version's
-  // review builds read it, so it must not change under a version that stays pending). The bundle
-  // upload above is content-addressed and changes nothing. A failure from here on (the push, the
-  // create) leaves the author with no pending version; the failed one was not reviewable, its draft
-  // listing is kept, and a resubmit goes straight in.
-  if (replacesBuildFailedId) await supersedeOrRefuse(replacesBuildFailedId, slug);
+  // OUTDATED SDK: the server's own lockfile reading (never throws, time-bounded) and the client's
+  // `--allow-outdated-sdk` claim, stored for the moderator under `fileSummary.sdkFloor` (absent
+  // when there is nothing to say). Never refuses. The lockfile read is the one the manifest's
+  // `buildCommand` installs from, chosen as the CLI chooses it. See `sdk-floor.ts`.
+  const { judgeBundleSdkFloor, sdkFloorRecord, sdkFloorAdvisories } = await import('./sdk-floor');
+  const sdkFloor = await judgeBundleSdkFloor(bundleBuffer, manifest.buildCommand);
+  const sdkFloorRecorded = sdkFloorRecord(sdkFloor, sdkFloorOverride);
+
+  const publishRequestId = `pubreq_${newUlid()}`;
+
+  // RESUBMIT REPLACES: the submitter's own pending version goes now — after every refusal above,
+  // and before the review-repo push below, which overwrites the slug's review source (the old
+  // version's review builds read it, so it must not change under a version that stays pending).
+  // The bundle upload above is content-addressed and changes nothing. Ordered against a moderator's
+  // approve of it (`replaceOwnPendingRequest`). Its review preview, agent and data go with it, as on
+  // a withdraw; its draft listing stays (this submit reused it above). A failure from here on (the
+  // push, the create) leaves the author with no version in review: the error says so, and a
+  // resubmit goes straight in. It is not put back, because the push may already have moved the
+  // review source to the new code.
+  const replaced = replacesOwnPendingId
+    ? await replaceOwnPendingVersion({
+        slug,
+        publishRequestId: replacesOwnPendingId,
+        submittedByUserId,
+      })
+    : false;
+  const replacedVersion =
+    replaced && conflicting
+      ? { publishRequestId: conflicting.id, version: conflicting.version }
+      : null;
+  if (replacedVersion) retireReplacedReview(replacedVersion.publishRequestId);
+  // What a failure after the replace adds to its error.
+  const replacedNote = replacedVersion
+    ? ` (your version ${replacedVersion.version} in review was already replaced; submit again)`
+    : '';
 
   // Push the bundle's files into the per-slug review repo on Forgejo so
   // mods can see the actual code (not just the manifest diff) at
@@ -1714,18 +1733,11 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
       replaceAllFiles: true,
     });
   } catch (err) {
-    throw new Error(`could not push bundle to review repo: ${(err as Error).message}`);
+    throw new Error(
+      `could not push bundle to review repo: ${(err as Error).message}${replacedNote}`
+    );
   }
 
-  // OUTDATED SDK: the server's own lockfile reading (never throws, time-bounded) and the client's
-  // `--allow-outdated-sdk` claim, stored for the moderator under `fileSummary.sdkFloor` (absent
-  // when there is nothing to say). Never refuses. The lockfile read is the one the manifest's
-  // `buildCommand` installs from, chosen as the CLI chooses it. See `sdk-floor.ts`.
-  const { judgeBundleSdkFloor, sdkFloorRecord, sdkFloorAdvisories } = await import('./sdk-floor');
-  const sdkFloor = await judgeBundleSdkFloor(bundleBuffer, manifest.buildCommand);
-  const sdkFloorRecorded = sdkFloorRecord(sdkFloor, sdkFloorOverride);
-
-  const publishRequestId = `pubreq_${newUlid()}`;
   try {
     await dbWrite.appBlockPublishRequest.create({
       data: {
@@ -1769,11 +1781,14 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     const code = (err as { code?: unknown })?.code;
     if (code === 'P2002') {
       throw new Error(
-        `slug ${slug} already has a pending publish request (race window); withdraw the other or retry`
+        `slug ${slug} already has a pending publish request (race window); withdraw the other or retry${replacedNote}`
       );
     }
     throw err;
   }
+  // The replaced version names this one, now that it exists (history shows it as replaced).
+  if (replacedVersion)
+    await markReplacedVersion(replacedVersion.publishRequestId, { publishRequestId, version });
 
   // The verified GitHub Actions run, stored on the request it submitted. No-type columns, so a
   // raw UPDATE after the create rather than a field on it; best-effort (never throws), because the
@@ -1930,6 +1945,7 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     listing,
     storageMigrationWarnings: storageMigrations.warnings,
     ...(actionsRunSourceRecorded === undefined ? {} : { actionsRunSourceRecorded }),
+    ...(replacedVersion ? { replaced: replacedVersion } : {}),
     advisories: [
       ...advisories,
       ...sdkFloorAdvisories(sdkFloor.lockfile, sdkFloor.below),
@@ -2132,10 +2148,8 @@ async function submitListingReadiness(args: {
 }
 
 /**
- * Returns the current user's pending publish_request for `slug`, or null.
- * Powers the /apps/submit pre-flight check that surfaces a "withdraw and
- * resubmit" affordance when the dev is about to re-upload a bundle for a
- * slug they already have in the queue. Scoped to the caller's own rows
+ * Returns the current user's pending publish_request for `slug`, or null: the version a new
+ * submit of `slug` by them would replace (`submitVersion`). Scoped to the caller's own rows
  * so other-user collisions don't leak request ids.
  */
 export async function getMyPendingForSlug(opts: {
@@ -2149,6 +2163,52 @@ export async function getMyPendingForSlug(opts: {
     select: { id: true, version: true, submittedAt: true },
   });
   return row ?? null;
+}
+
+/**
+ * Replace the submitter's own pending version with the submission being made (see
+ * `replaceOwnPendingRequest`, which orders it against a moderator's approve). Returns whether it was
+ * replaced; `false` when it left `pending` meanwhile (withdrawn or decided), and the submit goes in.
+ */
+async function replaceOwnPendingVersion(input: {
+  slug: string;
+  publishRequestId: string;
+  submittedByUserId: number;
+}): Promise<boolean> {
+  const [{ dbWrite }, { replaceOwnPendingRequest }] = await Promise.all([
+    import('~/server/db/client'),
+    import('./publish-request-holds.service'),
+  ]);
+  return dbWrite.$transaction((tx) => replaceOwnPendingRequest(tx, input));
+}
+
+/**
+ * Name the submission that replaced `publishRequestId` on it (`markReplacedBy`). Best-effort (never
+ * throws): the submit has gone in, and an unmarked replaced version reads as plain `withdrawn`.
+ */
+async function markReplacedVersion(publishRequestId: string, replacedBy: ReplacedBy) {
+  try {
+    const [{ dbWrite }, { markReplacedBy }] = await Promise.all([
+      import('~/server/db/client'),
+      import('./publish-request-holds.service'),
+    ]);
+    await markReplacedBy(dbWrite, { publishRequestId, replacedBy });
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[submitVersion] replaced version ${publishRequestId} not marked replaced: ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+  }
+}
+
+/** A replaced version's review preview, agent review and review data go, as on a withdraw. */
+function retireReplacedReview(publishRequestId: string) {
+  void teardownReviewForRequest(publishRequestId);
+  void teardownAgentReviewForRequest(publishRequestId);
+  void teardownReviewStorageForRequest(publishRequestId);
+  closeStorageMigrationRunsOf(publishRequestId);
 }
 
 /**
@@ -2167,49 +2227,6 @@ export async function getMyPendingForSlug(opts: {
  *   - NOT_PENDING — the caller owns the row but it is no longer `pending`
  *                   (approved / rejected), so it cannot be withdrawn.
  */
-/**
- * Retire a pending request whose app build failed (the build gate's `build-failed`), because its
- * submitter is sending a new version. Status-guarded on the row still being pending AND still
- * `preview-build-failed`, so a moderator's rebuild that passed meanwhile is never thrown away.
- * Its preview, agent review and review data go with it, as on a git-push supersede; its draft
- * listing stays (the new version's submit reuses it). Returns whether it was retired.
- */
-async function supersedeBuildFailedRequest(publishRequestId: string): Promise<boolean> {
-  const { dbWrite } = await import('~/server/db/client');
-  const { count } = await dbWrite.appBlockPublishRequest.updateMany({
-    where: { id: publishRequestId, status: 'pending', deployState: 'preview-build-failed' },
-    data: { status: 'withdrawn' },
-  });
-  if (count === 0) return false;
-  void teardownReviewForRequest(publishRequestId);
-  void teardownAgentReviewForRequest(publishRequestId);
-  void teardownReviewStorageForRequest(publishRequestId);
-  closeStorageMigrationRunsOf(publishRequestId);
-  return true;
-}
-
-/**
- * Retire the submitter's build-failed version for a new submit, or refuse the submit when it is
- * still pending and no longer build-failed (a moderator's rebuild passed meanwhile). A version that
- * left `pending` meanwhile (withdrawn, decided) is no conflict: nothing is retired and the submit
- * goes on. Read from the primary: the guarded write just missed, and a replica could still show the
- * old state.
- */
-async function supersedeOrRefuse(publishRequestId: string, slug: string): Promise<void> {
-  if (await supersedeBuildFailedRequest(publishRequestId)) return;
-  const { dbWrite } = await import('~/server/db/client');
-  // primary: decides whether the submit may create its row right after this read.
-  const now = await dbWrite.appBlockPublishRequest.findUnique({
-    where: { id: publishRequestId },
-    select: { status: true },
-  });
-  if (now?.status === 'pending') {
-    throw new Error(
-      `you already have a pending submission for slug ${slug} (${publishRequestId}); withdraw it first with \`civitai app withdraw ${publishRequestId}\` before resubmitting`
-    );
-  }
-}
-
 export type WithdrawRequestErrorCode = 'NOT_FOUND' | 'NOT_OWNED' | 'NOT_PENDING';
 
 export class WithdrawRequestError extends Error {
@@ -2431,10 +2448,21 @@ export async function withdrawRequest(opts: {
     typeof row.deployState === 'string' && row.deployState.startsWith('preview-');
 
   // Status-guarded write: only flip a STILL-`pending` row. This is the atomic
-  // step that closes the TOCTOU window against a concurrent approve.
-  const { count } = await dbWrite.appBlockPublishRequest.updateMany({
-    where: { id: publishRequestId, status: 'pending' },
-    data: { status: 'withdrawn' },
+  // step that closes the TOCTOU window against a concurrent approve. Under the app lock an
+  // approve's claim takes, and refused while one runs: the approve has already written outside
+  // its transaction (the listing, the block, the commit), and its final compare-and-set on
+  // `pending` would then leave the app half-approved.
+  const { lockAppAndReadApproveRunning } = await import('./publish-request-holds.service');
+  const { count } = await dbWrite.$transaction(async (tx) => {
+    if (await lockAppAndReadApproveRunning(tx, row.slug))
+      throw new WithdrawRequestError(
+        'NOT_PENDING',
+        'a moderator is approving this version right now, so it cannot be withdrawn; check it again once that finishes'
+      );
+    return tx.appBlockPublishRequest.updateMany({
+      where: { id: publishRequestId, status: 'pending' },
+      data: { status: 'withdrawn' },
+    });
   });
   if (count > 0) {
     // 🔴 Fix #1 (ONSITE coverage): if this withdrawn request was a MOD-MANDATED reset
@@ -2712,6 +2740,30 @@ export async function reconstructBundleFromForgejo(slug: string, ref: string): P
 
   // Build an in-memory ZIP — same shape a developer would have uploaded.
   return deterministicBundleZip(files);
+}
+
+/** The publish-request columns that say where a version's bytes live. */
+export type RequestBundlePointers = {
+  id: string;
+  slug: string;
+  bundleKey: string | null;
+  forgejoCommitSha: string | null;
+};
+
+/**
+ * A publish request's bundle ZIP, read from whichever of its two origins it has: a ZIP submit
+ * (`submitVersion`) stored the upload under `bundleKey`, so that object is the artifact; a
+ * git-push or web-editor submit (`recordPendingFromPush`) parked an empty `bundleKey` and the
+ * pushed `forgejoCommitSha`, so the repo at that exact sha is the artifact. A ZIP submit wins
+ * when a row has both. Never the review repo's HEAD, which a later push can move. Throws for a
+ * row with neither pointer; callers that treat that as "nothing to read" check first.
+ */
+export async function readRequestBundle(request: RequestBundlePointers): Promise<Buffer> {
+  if (request.bundleKey) return fetchBundleBuffer(request.bundleKey);
+  if (request.forgejoCommitSha) {
+    return reconstructBundleFromForgejo(request.slug, request.forgejoCommitSha);
+  }
+  throw new Error(`publish request ${request.id} has neither a bundle nor a forgejo commit`);
 }
 
 export type ListPendingRequestsOptions = {
@@ -4209,12 +4261,7 @@ async function approveRequestUnderClaim(
   // See `storage-sdk-floor.ts`.
   await (
     await import('./storage-sdk-floor')
-  ).assertStorageSdkFloor(request.manifest, async () => {
-    if (request.bundleKey) return fetchBundleBuffer(request.bundleKey);
-    if (request.forgejoCommitSha)
-      return reconstructBundleFromForgejo(request.slug, request.forgejoCommitSha);
-    throw new Error(`publish request ${request.id} has neither a bundle nor a commit`);
-  });
+  ).assertStorageSdkFloor(request.manifest, () => readRequestBundle(request));
   // 🔴 SHARED-CONTENT HTML SINK CHECK (GATE-2 in `shared-content-safety.ts` rests on it): run
   // again on the bytes this approve ships, BEFORE the hold check. A finding whose hold the submit
   // did not place gets it now, and the hold check below refuses it as placed after the review
@@ -4225,15 +4272,7 @@ async function approveRequestUnderClaim(
     await assertSharedHtmlSinksHeldAtApprove(dbWrite, {
       publishRequestId: request.id,
       manifest: request.manifest,
-      readSourceFiles: async () => {
-        if (request.bundleKey)
-          return readBundleSourceFiles(await fetchBundleBuffer(request.bundleKey));
-        if (request.forgejoCommitSha)
-          return readBundleSourceFiles(
-            await reconstructBundleFromForgejo(request.slug, request.forgejoCommitSha)
-          );
-        throw new Error(`publish request ${request.id} has neither a bundle nor a commit`);
-      },
+      readSourceFiles: async () => readBundleSourceFiles(await readRequestBundle(request)),
     });
   }
   // The app's review holds: read from the primary, and again under the app lock by claimApprove.
@@ -5539,16 +5578,7 @@ async function approveRequestUnderClaim(
   // commit — the pipeline injects its own recipe + ignores tenant copies, so
   // committing them to the build-source repo is inert + misleading (audit
   // A8/BUILD-1 Phase 2).
-  let bundleBuffer: Buffer;
-  if (request.bundleKey) {
-    bundleBuffer = await fetchBundleBuffer(request.bundleKey);
-  } else if (request.forgejoCommitSha) {
-    bundleBuffer = await reconstructBundleFromForgejo(request.slug, request.forgejoCommitSha);
-  } else {
-    throw new Error(
-      `publish request ${request.id} has neither a bundle nor a forgejo commit to approve`
-    );
-  }
+  const bundleBuffer = await readRequestBundle(request);
   const files = (await extractBundleFilesFromBuffer(bundleBuffer)).filter(
     (f) => !isPlatformOwnedPath(f.path)
   );
@@ -8187,7 +8217,7 @@ export async function getPublishRequestScreenshots(opts: {
   const { dbRead } = await import('~/server/db/client');
   const row = await dbRead.appBlockPublishRequest.findUnique({
     where: { id: opts.publishRequestId },
-    select: { bundleKey: true, slug: true, forgejoCommitSha: true },
+    select: { id: true, bundleKey: true, slug: true, forgejoCommitSha: true },
   });
   if (!row) throw new Error(`publish request ${opts.publishRequestId} not found`);
   // PUSH-ORIGINATED requests (git-push webhook) carry an empty bundleKey — the
@@ -8196,9 +8226,7 @@ export async function getPublishRequestScreenshots(opts: {
   // GetObject with an empty Key, which throws "Empty value provided for input
   // HTTP label: Key". A row with neither pointer is unexpected → no screenshots.
   if (!row.bundleKey && !row.forgejoCommitSha) return [];
-  const bundleBuffer = row.bundleKey
-    ? await fetchBundleBuffer(row.bundleKey)
-    : await reconstructBundleFromForgejo(row.slug, row.forgejoCommitSha as string);
+  const bundleBuffer = await readRequestBundle(row);
   const screenshots = await extractScreenshots(bundleBuffer);
   return screenshots.map((s) => ({
     index: s.index,
@@ -8237,14 +8265,11 @@ export async function getPreviousApprovedFiles(
       ...(excludePublishRequestId ? { NOT: { id: excludePublishRequestId } } : {}),
     },
     orderBy: { reviewedAt: 'desc' },
-    select: { bundleKey: true, slug: true, forgejoCommitSha: true },
+    select: { id: true, bundleKey: true, slug: true, forgejoCommitSha: true },
   });
   if (!prior) return null;
   if (!prior.bundleKey && !prior.forgejoCommitSha) return null;
-  const bundleBuffer = prior.bundleKey
-    ? await fetchBundleBuffer(prior.bundleKey)
-    : await reconstructBundleFromForgejo(prior.slug, prior.forgejoCommitSha as string);
-  return extractBundleFilesFromBuffer(bundleBuffer);
+  return extractBundleFilesFromBuffer(await readRequestBundle(prior));
 }
 
 /**
@@ -8303,14 +8328,14 @@ export async function loadPendingBundle(publishRequestId: string): Promise<Pendi
   const { dbRead } = await import('~/server/db/client');
   const row = await dbRead.appBlockPublishRequest.findUnique({
     where: { id: publishRequestId },
-    select: { bundleKey: true, slug: true, forgejoCommitSha: true },
+    select: { id: true, bundleKey: true, slug: true, forgejoCommitSha: true },
   });
   if (!row) throw new Error(`publish request ${publishRequestId} not found`);
   if (!row.bundleKey && !row.forgejoCommitSha) return { slug: row.slug, files: null };
-  const bundleBuffer = row.bundleKey
-    ? await fetchBundleBuffer(row.bundleKey)
-    : await reconstructBundleFromForgejo(row.slug, row.forgejoCommitSha as string);
-  return { slug: row.slug, files: await extractBundleFilesFromBuffer(bundleBuffer) };
+  return {
+    slug: row.slug,
+    files: await extractBundleFilesFromBuffer(await readRequestBundle(row)),
+  };
 }
 
 export type RejectRequestParams = {
@@ -8368,8 +8393,10 @@ export async function rejectRequest(params: RejectRequestParams): Promise<void> 
   const hadReviewPreview =
     typeof row.deployState === 'string' && row.deployState.startsWith('preview-');
 
-  await dbWrite.appBlockPublishRequest.update({
-    where: { id: row.id },
+  // Compare-and-set on `pending`: a version its author replaced with a newer submission (or
+  // withdrew) after the read above is never rejected, and nothing below runs for it.
+  const { count: rejected } = await dbWrite.appBlockPublishRequest.updateMany({
+    where: { id: row.id, status: 'pending' },
     data: {
       status: 'rejected',
       reviewedByUserId: params.reviewerUserId,
@@ -8377,6 +8404,7 @@ export async function rejectRequest(params: RejectRequestParams): Promise<void> 
       rejectionReason: reason,
     },
   });
+  if (rejected !== 1) throw new Error(NO_LONGER_PENDING_REFUSAL);
 
   // 🔴 A REJECT DELIBERATELY DOES **NOT** DELETE THE PRE-APPROVAL DRAFT LISTING.
   //

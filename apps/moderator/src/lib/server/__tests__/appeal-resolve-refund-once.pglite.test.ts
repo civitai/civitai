@@ -51,6 +51,7 @@ const { acceptImage, closedAppellants, resolveImageAppeal } = await import(
 // Stand-ins cut to the columns the two resolve paths touch.
 const SCHEMA = `
 CREATE DOMAIN "ImageIngestionStatus" AS TEXT;
+CREATE TABLE IF NOT EXISTS "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL);
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY, type text NOT NULL DEFAULT 'image',
   "userId" INTEGER,

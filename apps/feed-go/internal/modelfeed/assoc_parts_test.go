@@ -18,7 +18,7 @@ import (
 
 func parseAssoc(t *testing.T, input string) (*AssocInput, error) {
 	t.Helper()
-	m, err := trpc.DecodeEnvelope([]byte(input))
+	m, err := trpc.DecodeEnvelope([]byte(input), trpc.DecodeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

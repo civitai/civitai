@@ -3,9 +3,20 @@ import { describe, expect, test, vi } from 'vitest';
 import type { ChatToolResult } from '@civitai/components-chat/civitai-chat';
 import { createAssistantGate } from '~/components/Apps/AppAssistant/assistantGate';
 import type { PreparedSubmit, SubmitReceipt } from '~/components/Apps/AppAssistant/assistantSubmit';
-import { SAMPLE_NOT_AGREED, SUBMIT_NEEDS_READY, submitNotChosen } from '@civitai/app-assistant';
 import {
+  SAMPLE_NOT_AGREED,
+  SUBMIT_NEEDS_READY,
+  manifestResubmitSource,
+  submitNotChosen,
+  type ResubmitSource,
+} from '@civitai/app-assistant';
+import { REPLACE_DURING_APPROVE_CODE } from '~/shared/utils/publish-request-replaced';
+import {
+  BEING_APPROVED,
   LISTING_FOLLOW_UP_BUTTON,
+  SUBMIT_REPLACING_BUTTON_TEXT,
+  replacesLine,
+  stillInReviewVersion,
   SubmitError,
   listingNoticeOf,
   sendForReview,
@@ -75,7 +86,9 @@ function setup({
   openApp,
   sent,
   followUp,
+  resubmit,
 }: {
+  resubmit?: ResubmitSource;
   send?: Send;
   files?: Record<string, string>;
   /** The open app's key, for the chosen-app gate; unset, the gate is off. */
@@ -91,6 +104,7 @@ function setup({
     currentApp: () => SANDBOX,
     submit: { prepare, send, ...(sent ? { sent } : {}), ...(followUp ? { followUp } : {}) },
     ...(openApp ? { openApp } : {}),
+    ...(resubmit ? { resubmit } : {}),
   });
   return { gate, prepare, send };
 }
@@ -598,12 +612,18 @@ describe('Submit for review', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
-  test('a pending submission is named in plain words with the web way to withdraw it, never a CLI command', async () => {
-    // `submitVersion`'s own refusal, as the route sends it (400).
-    const refusal =
-      'you already have a pending submission for slug prompt-randomizer (pubreq_01ABC); withdraw it first with `civitai app withdraw pubreq_01ABC` before resubmitting';
+  test('a version in review being approved right now (409) says to press again once it finishes, never a CLI command', async () => {
+    // The route's answer when a moderator's approve of the version this would replace is running.
     const fetchImpl = vi.fn<typeof fetch>(
-      async () => new Response(JSON.stringify({ message: refusal }), { status: 400 })
+      async () =>
+        new Response(
+          JSON.stringify({
+            message:
+              'a moderator is approving the version of prompt-randomizer that is in review right now, so it cannot be replaced; once that finishes, submit again',
+            code: REPLACE_DURING_APPROVE_CODE,
+          }),
+          { status: 409 }
+        )
     );
     const { gate } = setup({
       send: vi.fn((prepared: PreparedSubmit) => sendForReview(prepared, fetchImpl)),
@@ -612,12 +632,70 @@ describe('Submit for review', () => {
     const card = render(gate, (await offer(gate)).output)!;
     await expect.poll(() => submitButton(card)).not.toBeNull();
     submitButton(card)!.click();
+    await expect.poll(() => card.querySelector('[role="alert"]')?.textContent).toBe(BEING_APPROVED);
+    expect(card.textContent).not.toMatch(/civitai app|pubreq_/);
+  });
+
+  // RESUBMIT REPLACES: with a version of the user's in review, the card says the submit replaces
+  // it, the press sends it as any submit, and the sent card names the version it replaced.
+  test('a version in review: the button says this update replaces it, and the sent card names it', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({
+            publishRequestId: 'pubreq_2',
+            slug: APP,
+            version: '0.1.0',
+            replaced: { publishRequestId: 'pubreq_1', version: '0.0.9' },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+    );
+    const { gate } = setup({
+      send: vi.fn((prepared: PreparedSubmit) => sendForReview(prepared, fetchImpl)),
+      resubmit: manifestResubmitSource({
+        inReview: async () => ({ version: '0.0.9' }),
+        readManifest: async () => APP_FILES['block.manifest.json'],
+        writeManifest: async () => undefined,
+      }),
+    });
+    await passChecks(gate);
+    const card = render(gate, (await offer(gate)).output)!;
+    const replacing = () =>
+      [...card.querySelectorAll('button')].find(
+        (b) => b.textContent === SUBMIT_REPLACING_BUTTON_TEXT
+      ) ?? null;
+    await expect.poll(replacing).not.toBeNull();
+    expect(submitButton(card)).toBeNull();
+    expect(card.querySelector('[data-testid="app-assistant-submit-replaces"]')?.textContent).toBe(
+      replacesLine({ version: '0.0.9' })
+    );
+    replacing()!.click();
+    await expect
+      .poll(() => card.querySelector('[role="status"]')?.textContent)
+      .toBe(
+        'Submitted Prompt Randomizer 0.1.0 for review, replacing version 0.0.9. It is built first; once the build passes, a moderator reviews it before it goes live in the App Store.'
+      );
+  });
+
+  test('a bundle that still declares the version in review gets no button', async () => {
+    const send = vi.fn<Send>();
+    const { gate } = setup({
+      send,
+      // The bump the offer made did not reach the app's files the bundle is made from.
+      resubmit: manifestResubmitSource({
+        inReview: async () => ({ version: '0.1.0' }),
+        readManifest: async () => APP_FILES['block.manifest.json'],
+        writeManifest: async () => undefined,
+      }),
+    });
+    await passChecks(gate);
+    const card = render(gate, (await offer(gate)).output)!;
     await expect
       .poll(() => card.querySelector('[role="alert"]')?.textContent)
-      .toBe(
-        'Not submitted: this app already has a submission waiting for review. Withdraw it on the Build page (/apps/build), then submit again.'
-      );
-    expect(card.textContent).not.toMatch(/civitai app|pubreq_/);
+      .toBe(stillInReviewVersion('0.1.0'));
+    expect(card.querySelector('button')).toBeNull();
+    expect(send).not.toHaveBeenCalled();
   });
 
   test('an app name another account owns is told in plain words, naming no one', async () => {

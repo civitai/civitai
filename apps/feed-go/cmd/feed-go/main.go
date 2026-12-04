@@ -33,11 +33,13 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
 	"github.com/civitai/civitai/apps/feed-go/internal/flipt"
 	"github.com/civitai/civitai/apps/feed-go/internal/heapdump"
+	"github.com/civitai/civitai/apps/feed-go/internal/homeblock"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
+	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
+	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
 	"github.com/civitai/civitai/apps/feed-go/internal/server"
-	"github.com/civitai/civitai/apps/feed-go/internal/sitesearch"
 	"github.com/civitai/civitai/apps/feed-go/internal/sysredis"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
@@ -383,6 +385,20 @@ func userHubsReader(cfg *config.Config) (server.UserFlagReader, error) {
 		return nil, err
 	}
 	return flipt.NewUserFlag(fc, server.UserHubsFlag), nil
+}
+
+// flagReader reads one per-viewer Flipt flag from FLIPT_URL (nil without it). Answers are cached per
+// viewer (fliptuser.UserFlag); a read is bounded as the personal hot lead's is.
+func flagReader(cfg *config.Config, key string) (server.UserFlagReader, error) {
+	if cfg.FliptURL == "" {
+		return nil, nil
+	}
+	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment,
+		Timeout: personalHotLeadTimeout})
+	if err != nil {
+		return nil, err
+	}
+	return flipt.NewUserFlag(fc, key), nil
 }
 
 // musicReader reads server.MusicFlag per viewer from FLIPT_URL for the image reads' song rule (nil
@@ -835,12 +851,15 @@ func run(log *slog.Logger) error {
 				SupportsGeneration: cfg.GetAllServeInputSupportsGeneration, IsFeatured: cfg.GetAllServeInputIsFeatured,
 				Availability: cfg.GetAllServeInputAvailability, Page: cfg.GetAllServeInputPage,
 				UnknownKeys: cfg.GetAllServeInputUnknownKey, Pending: cfg.GetAllServeInputPending,
-				NullParity: cfg.GetAllNullParity, PoiMinorOnly: cfg.GetAllServeInputPoiMinorOnly},
+				NullParity: cfg.GetAllNullParity, PoiMinorOnly: cfg.GetAllServeInputPoiMinorOnly,
+				Price: cfg.GetAllServePrice},
 			ServeUserCosmeticsMiss:   cfg.GetAllServeUserCosmeticsMiss,
 			ServeMembershipMiss:      cfg.GetAllServeMembershipMiss,
 			ServeGallerySettingsMiss: cfg.GetAllServeGallerySettingsMiss,
 			ServeLevelAbsent:         cfg.GetAllServeLevelAbsent,
 			ServePersonalLeadFailed:  cfg.GetAllServePersonalLeadFailed,
+			ServePendingHeld:         cfg.GetAllServePendingHeld,
+			HandBackPendingHeld:      cfg.GetAllHandBackPendingHeld,
 		},
 		// A gallery-settings miss's hold, as image.getInfinite's switch computes it (lag-aware;
 		// FEED_GO_COMPUTE_MISSES off: nil Compute, so it falls back).
@@ -899,8 +918,11 @@ func run(log *slog.Logger) error {
 	// The list's text search reads the search index the Node app reads (SEARCH_HOST): answered in the
 	// shadow whenever it is configured, served only with FEED_GO_V1_MODELS_SERVE_QUERY.
 	var search v1models.ModelSearcher
+	// model.getResourceSelect reads the same backend's whole documents (SearchRaw: not the model
+	// search's circuit or slot, as Node's picker call is on a limiter of its own; see SearchRaw).
+	var rawSearch resourceselect.Searcher
 	if mc.SearchHost != "" {
-		mcl, err := v1models.NewMeiliClient(mc.SearchHost, mc.SearchAPIKey, mc.SearchTimeout)
+		mcl, err := newModelSearchClient(mc, log)
 		if err != nil {
 			return err
 		}
@@ -909,6 +931,7 @@ func run(log *slog.Logger) error {
 		mcl.SetCircuit(mc.CircuitTripThreshold, mc.CircuitWindow, mc.CircuitCooldown)
 		mcl.OnReject = func(why string) { metrics.SearchRejected.WithLabelValues(why).Inc() }
 		search = mcl
+		rawSearch = mcl
 	}
 	log.Info("GET /api/v1/models text search", "configured", search != nil, "serve", mc.ServeQuery)
 	// model.getAll's text search reads the same index through the same guarded client (one limiter and
@@ -1042,9 +1065,7 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	if sc.Host != "" {
-		cl, err := sitesearch.NewClient(sc.Host, sc.APIKey, sitesearch.ClientOptions{
-			FastDecode: sc.FastDecode, AcceptBrotli: sc.AcceptBrotli, HTTP1: sc.HTTP1,
-		})
+		cl, err := newSiteSearchClient(sc, log)
 		if err != nil {
 			return err
 		}
@@ -1052,7 +1073,7 @@ func run(log *slog.Logger) error {
 		// FEED_GO_SEARCH_PARITY_FACET_COUNTS: the replay's churn check reads each index's updatedAt from
 		// the same backend as the search calls, with FEED_GO_SEARCH_METADATA_API_KEY when set, else the
 		// search calls' own key (searchIndexStamper).
-		stamps, err := searchIndexStamper(sc, cl)
+		stamps, err := searchIndexStamper(sc, cl, log)
 		if err != nil {
 			return err
 		}
@@ -1093,13 +1114,46 @@ func run(log *slog.Logger) error {
 		log.Warn("hand-back off: these public routes answer a request they do not compute with a 503, never the Node app",
 			"FEED_GO_HANDBACK_OFF", cfg.HandBackOff)
 	}
+	storylinesFlag, err := flagReader(cfg, server.StorylinesFlag)
+	if err != nil {
+		return err
+	}
+	remixGalleryFlag, err := flagReader(cfg, server.RemixGalleryFlag)
+	if err != nil {
+		return err
+	}
 	srv := &server.Server{
 		Version:          version,
 		Resolver:         resolver,
 		Deps:             deps,
 		Models:           models,
 		ServeModelGetAll: cfg.ServeModelGetAll,
-		PersonalHotLead:  personalHotLead,
+		// homeBlock.getHomeBlock reads the replica and the cache cluster, never writes either.
+		HomeBlock:      &homeblock.Deps{Replica: pool, Cache: cache, Prefix: cfg.CacheKeyPrefix},
+		ServeHomeBlock: cfg.ServeHomeBlock,
+		// placement.getRemixGalleryCardSummaries reads the replica and the cache cluster, never writes
+		// either (the hosts negative cache and the viewer's hidden-preferences hash, read only).
+		RemixGallery: &remixgallery.Deps{
+			Replica: pool,
+			Hosts:   packed,
+			Hidden:  &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+		},
+		ServeRemixCards: cfg.RemixGalleryServeCards,
+		// The `storylines` and `remix-gallery` flags, per viewer (nil without FLIPT_URL: every
+		// card-summaries request is handed back).
+		StorylinesReader:   storylinesFlag,
+		RemixGalleryReader: remixGalleryFlag,
+		PersonalHotLead:    personalHotLead,
+		// model.getResourceSelect reads the search backend and the official-models cache (written only
+		// under FEED_GO_CACHE_WRITEBACK, as for model.getAll), nothing else.
+		ResourceSelect: &resourceselect.Deps{
+			Replica:          pool,
+			Search:           rawSearch,
+			Official:         sources.OfficialModels,
+			CoverageNext:     cfg.CoverageNext,
+			LoadingOpenToAll: cfg.LoadingOpenToAll,
+		},
+		ServeResourceSelect: cfg.ResourceSelectServe,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR: a flagged viewer's later Hot pages, lead excluded.
 		ServePersonalLeadCursor: cfg.GetAllServePersonalLeadCursor,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1: a flagged viewer's Hot page 1, led by their lead.
@@ -1158,6 +1212,7 @@ func run(log *slog.Logger) error {
 		V1ImagesServeUsernameMiss:   cfg.V1ImagesServeUsernameMiss,
 		TRPCAnswerOrigin:            cfg.TRPCAnswerOrigin,
 		TRPCAnswerMalformed:         cfg.TRPCAnswerMalformed,
+		TRPCHandBackNestedUndefined: cfg.TRPCHandBackNestedUndefined,
 		InfiniteServeInputEnvelope:  cfg.InfiniteServeInputEnvelope,
 		InfiniteServeBatch:          cfg.InfiniteServeBatch,
 
@@ -1188,6 +1243,9 @@ func run(log *slog.Logger) error {
 		// Authorization header with no token, decided as the app decides them.
 		V1ModelsServeKeyProvider: mc.ServeKeyProvider,
 		V1ModelsServeKeyNone:     mc.ServeKeyNone,
+		// FEED_GO_V1_MODELS_SERVE_BEARER_WITH_COOKIE: an Authorization token beside a session cookie,
+		// decided as the token alone (the app reads no cookie once it has a token).
+		V1ModelsServeBearerWithCookie: mc.ServeBearerWithCookie,
 		// FEED_GO_V1_MODELS_SERVE_OWN_LIST: the list's own lists, with the app's REST_SCOPE_ENFORCE.
 		V1ModelsServeOwnList: mc.ServeOwnList,
 		RestScopeEnforce:     mc.RestScopeEnforce,
@@ -1221,12 +1279,16 @@ func run(log *slog.Logger) error {
 		InfiniteAnswerFeedRefused: cfg.InfiniteAnswerFeedRefused,
 		InfiniteServeUsernameMiss: cfg.InfiniteServeUsernameMiss,
 		InfiniteAnswerInputSort:   cfg.InfiniteAnswerInputSort,
+		InfiniteNullParity:        cfg.InfiniteNullParity,
 		// FEED_GO_INFINITE_SERVE_CREDENTIAL: image.getInfinite's narrow-scope API keys decided here, as
 		// createContext and enforceTokenScope decide them.
 		InfiniteServeCredential: cfg.InfiniteServeCredential,
 		// FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS: the same decision on the refused-Origin, no-input and
 		// sort paths (inert without FEED_GO_INFINITE_SERVE_CREDENTIAL).
 		InfiniteServeCredentialPaths: cfg.InfiniteServeCredentialPaths,
+		// FEED_GO_GETALL_SERVE_CREDENTIAL: model.getAll's narrow-scope API keys decided here, as
+		// createContext and enforceTokenScope decide them, on every path that reads the key.
+		GetAllServeCredential: cfg.GetAllServeCredential,
 		// FEED_GO_SEARCH_SERVE_CREDENTIAL: an API key's site search decided here, as the wrapper decides it.
 		SearchServeCredential: sc.ServeCredential,
 		// FEED_GO_SEARCH_SERVE_OAUTH_KEY: site search's keys the app never caches, read from the primary
@@ -1354,6 +1416,10 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS", cfg.GalleryServeGallerySettingsMiss,
 		"FEED_GO_GALLERY_SERVE_FILTER_KEYS", cfg.GalleryServeFilterKeys,
 		"FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS", cfg.GalleryAnswerUnmappedSorts)
+	log.Info("public homeBlock.getHomeBlock", "FEED_GO_SERVE_HOME_BLOCK", cfg.ServeHomeBlock)
+	log.Info("public placement.getRemixGalleryCardSummaries", "FEED_GO_REMIX_GALLERY_SERVE_CARDS", cfg.RemixGalleryServeCards)
+	log.Info("public model.getResourceSelect", "FEED_GO_RESOURCE_SELECT_SERVE", cfg.ResourceSelectServe,
+		"search configured", rawSearch != nil)
 	log.Info("public model.getAll", "FEED_GO_SERVE_MODEL_GETALL", cfg.ServeModelGetAll,
 		"FEED_GO_GETALL_SERVE_INPUT_IDS", cfg.GetAllServeInputIDs, "FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", cfg.GetAllServeInputFollowed,
 		"FEED_GO_GETALL_SERVE_HIDE_PAID", cfg.GetAllServeHidePaid,
@@ -1378,6 +1444,9 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED", cfg.GetAllServePersonalLeadFailed,
 		"personal lead primary configured", primary != nil,
 		"FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", cfg.GetAllServeInputPoiMinorOnly,
+		"FEED_GO_GETALL_SERVE_PRICE", cfg.GetAllServePrice,
+		"FEED_GO_GETALL_SERVE_PENDING_HELD", cfg.GetAllServePendingHeld,
+		"FEED_GO_GETALL_HANDBACK_PENDING_HELD", cfg.GetAllHandBackPendingHeld,
 		"FEED_GO_GETALL_SERVE_LEVEL_ABSENT", cfg.GetAllServeLevelAbsent,
 		"FEED_GO_GETALL_NULL_PARITY", cfg.GetAllNullParity)
 	log.Info("public image.getInfinite", "FEED_GO_SERVE_INFINITE", cfg.ServeInfinite,
@@ -1394,6 +1463,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR", cfg.InfiniteServeInputNextCursor,
 		"FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS", cfg.InfiniteServeInputWithTags,
 		"FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS", cfg.InfiniteServeInputClientKeys,
+		"FEED_GO_INFINITE_NULL_PARITY", cfg.InfiniteNullParity,
 		"FEED_GO_INFINITE_SERVE_SORT_RANDOM", cfg.InfiniteServeSortRandom,
 		"FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS", cfg.InfiniteServeGallerySettingsMiss,
 		"FEED_GO_INFINITE_SERVE_JUDGE_SCORE", cfg.InfiniteServeJudgeScore,
@@ -1408,6 +1478,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_ANSWER_INPUT_SORT", cfg.InfiniteAnswerInputSort,
 		"FEED_GO_INFINITE_SERVE_CREDENTIAL", cfg.InfiniteServeCredential,
 		"FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS", cfg.InfiniteServeCredentialPaths,
+		"FEED_GO_GETALL_SERVE_CREDENTIAL", cfg.GetAllServeCredential,
 		"FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", cfg.InfiniteServeIncludeMetaSelect,
 		"FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", cfg.InfiniteServeInputHubID, "user_hubs_flag_read", userHubs != nil)
 	log.Info("fixed answers", "FEED_GO_V1_MODELS_ANSWER_METHOD", cfg.V1ModelsAnswerMethod,
@@ -1423,6 +1494,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY", cfg.V1ImagesServeFeedHydrateEmpty,
 		"FEED_GO_TRPC_ANSWER_ORIGIN", cfg.TRPCAnswerOrigin,
 		"FEED_GO_TRPC_ANSWER_MALFORMED", cfg.TRPCAnswerMalformed,
+		"FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED", cfg.TRPCHandBackNestedUndefined,
 		"FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", cfg.InfiniteServeInputEnvelope,
 		"FEED_GO_INFINITE_SERVE_BATCH", cfg.InfiniteServeBatch)
 	log.Info("public /api/v1/models", "FEED_GO_SERVE_V1_MODELS", mc.Serve, "mounted", srv.V1Fallback != nil,
@@ -1432,6 +1504,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_MODELS_SERVE_SESSION_ANON", mc.ServeSessionAnon,
 		"FEED_GO_V1_MODELS_SERVE_SIGNED_IN", mc.ServeSignedIn, "FEED_GO_V1_MODELS_SERVE_OWN_USERNAME", mc.ServeOwnUsername, "FEED_GO_V1_MODELS_SERVE_OAUTH_KEY", mc.ServeOAuthKey,
 		"FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER", mc.ServeKeyProvider, "FEED_GO_V1_MODELS_SERVE_KEY_NONE", mc.ServeKeyNone,
+		"FEED_GO_V1_MODELS_SERVE_BEARER_WITH_COOKIE", mc.ServeBearerWithCookie,
 		"FEED_GO_V1_MODELS_SERVE_OWN_LIST", mc.ServeOwnList, "FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT", mc.ServeOwnListRecent,
 		"FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING", mc.ServeQueryEncoding, "FEED_GO_V1_MODELS_SERVE_QUERY_UTF8", mc.ServeQueryUTF8,
 		"REST_SCOPE_ENFORCE", mc.RestScopeEnforce)

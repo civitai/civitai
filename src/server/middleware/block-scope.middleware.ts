@@ -39,6 +39,7 @@ import {
   BLOCK_TOKEN_ISSUER,
   DEV_TOKEN_LIFETIME_SECONDS,
   RUNNER_TOKEN_LIFETIME_SECONDS,
+  DELEGATE_TOKEN_LIFETIME_SECONDS,
   getBlockTokenVerificationKeysByKid,
 } from '~/server/services/block-token.service';
 import {
@@ -224,8 +225,14 @@ export interface BlockTokenClaims {
    * `'runner'` on a token minted for a recipe runner acting on a user's offline grant.
    * Such a token may only submit a workflow: `verifyBlockToken` refuses it unless the
    * caller opts in with `admitRunner`, and only `submitWorkflow` does.
+   *
+   * `'delegate'` on a token minted for an agent client acting on a user's delegated grant for
+   * one app. Refused unless the caller opts in with `admitDelegate`; each admitting seam then
+   * re-checks the grant per request (`checkDelegateGrantLive`).
    */
-  mintOrigin?: 'runner';
+  mintOrigin?: 'runner' | 'delegate';
+  /** The OAuth client a delegate token was minted for; present exactly when `mintOrigin` is `'delegate'`. */
+  delegateClientId?: string;
   /** The recipe run a runner token was minted for; present exactly when `mintOrigin` is. */
   runId?: string;
   /** The run authorization a runner token spends under; present exactly when `mintOrigin` is. */
@@ -542,6 +549,12 @@ export function readBlockActionDetail(res: NextApiResponse): BlockActionDetail |
 
 export interface WithBlockScopeOpts {
   /**
+   * Accept a delegate agent's token (`mintOrigin: 'delegate'`), whose grant is then re-checked on
+   * this request. Only the routes an agent driving one app needs set it; ledgered in
+   * `no-delegate-token-admit-outside-allowlist.test.ts`.
+   */
+  admitDelegate?: boolean;
+  /**
    * Low-cardinality LOGICAL name for this endpoint (e.g. 'tip', 'me',
    * 'model_detail', 'collections', 'shared_storage_top'). Used as the `endpoint` label on the
    * per-app REST-RED metrics (`civitai_app_block_requests_total` /
@@ -710,7 +723,8 @@ export type BlockScopeRefusalKind =
   | 'app_not_approved'
   | 'approval_unavailable'
   | 'insufficient_scope'
-  | 'context_binding';
+  | 'context_binding'
+  | 'delegate_refused';
 
 export type BlockScopeRefusal = {
   kind: BlockScopeRefusalKind;
@@ -1031,11 +1045,14 @@ const MAX_TOKEN_AGE_DEFAULT_SECONDS = 15 * 60; // 15min — production/all non-d
 // never silently desync from the lifetime the signer actually stamps.
 const MAX_TOKEN_AGE_DEV_SECONDS = DEV_TOKEN_LIFETIME_SECONDS;
 const MAX_TOKEN_AGE_RUNNER_SECONDS = RUNNER_TOKEN_LIFETIME_SECONDS;
+const MAX_TOKEN_AGE_DELEGATE_SECONDS = DELEGATE_TOKEN_LIFETIME_SECONDS;
 const MAX_TOKEN_AGE_CLOCK_TOLERANCE_SECONDS = 30;
 
 export interface VerifyBlockTokenOptions {
   /** Accept a `mintOrigin: 'runner'` token. Only `submitWorkflow` passes it. */
   admitRunner?: boolean;
+  /** Accept a `mintOrigin: 'delegate'` token. Only the seams an agent's app driver needs pass it. */
+  admitDelegate?: boolean;
 }
 
 export async function verifyBlockToken(
@@ -1199,7 +1216,23 @@ export async function verifyBlockToken(
       ) {
         return null;
       }
-      if (claims.mintOrigin !== undefined) {
+      if (claims.mintOrigin !== 'delegate' && claims.delegateClientId !== undefined) return null;
+      if (claims.mintOrigin === 'delegate') {
+        if (options.admitDelegate !== true) return null;
+        if (claims.sub === ANON_SUBJECT) return null;
+        if (typeof claims.delegateClientId !== 'string' || claims.delegateClientId === '')
+          return null;
+        if (
+          claims.runId !== undefined ||
+          claims.authorizationId !== undefined ||
+          claims.runKey !== undefined ||
+          claims.dev !== undefined ||
+          claims.reviewRunForReal !== undefined ||
+          claims.privateRun !== undefined
+        ) {
+          return null;
+        }
+      } else if (claims.mintOrigin !== undefined) {
         // Runner tokens carry none of the dev/review/private-run/anonymous markers.
         if (claims.mintOrigin !== 'runner') return null;
         if (options.admitRunner !== true) return null;
@@ -1230,6 +1263,8 @@ export async function verifyBlockToken(
           ? MAX_TOKEN_AGE_DEV_SECONDS
           : claims.mintOrigin === 'runner'
           ? MAX_TOKEN_AGE_RUNNER_SECONDS
+          : claims.mintOrigin === 'delegate'
+          ? MAX_TOKEN_AGE_DELEGATE_SECONDS
           : MAX_TOKEN_AGE_DEFAULT_SECONDS;
       if (ageSeconds > ageCapSeconds + MAX_TOKEN_AGE_CLOCK_TOLERANCE_SECONDS) {
         return null;
@@ -1756,7 +1791,7 @@ export function withBlockScope(handler: NextApiHandler, opts: WithBlockScopeOpts
     // handler and the invocation audit row — must see the narrowed set, which is the whole
     // reason the strip happens here rather than at each gate.
     const resolved = isJwt
-      ? await verifyBlockToken(bearer)
+      ? await verifyBlockToken(bearer, { admitDelegate: opts.admitDelegate === true })
       : env.APP_BLOCK_OAUTH_TOKENS_ENABLED
       ? await resolveHubTokenClaims(bearer, req)
       : null;
@@ -1769,6 +1804,21 @@ export function withBlockScope(handler: NextApiHandler, opts: WithBlockScopeOpts
         error: 'invalid block token',
       });
       return;
+    }
+    if (claims.mintOrigin === 'delegate') {
+      const { checkDelegateGrantLive } = await import(
+        '~/server/services/blocks/delegate-grant.service'
+      );
+      const refusal = await checkDelegateGrantLive(claims);
+      if (refusal) {
+        sendRefusal(req, res, opts, {
+          kind: 'delegate_refused',
+          status: 403,
+          error: 'delegated access is not active',
+          code: `delegate_${refusal}`,
+        });
+        return;
+      }
     }
 
     // Runtime observability (additive + dark — no behavior change): per-app REST
@@ -2460,6 +2510,8 @@ export const KNOWN_STATIC_ENDPOINT_SEGMENTS = new Set([
   // could fragment the `endpoint` column.
   'gated-images',
   'generation-resources',
+  // `/api/v1/blocks/generation-sources/persist` — a delegate agent keeping an output. Static.
+  'generation-sources',
   // `/api/v1/blocks/generation-samplers` — the per-family sampler catalog. Static: it takes no
   // parameters at all, so there is no `:seg` position on this route.
   'generation-samplers',
@@ -2475,6 +2527,7 @@ export const KNOWN_STATIC_ENDPOINT_SEGMENTS = new Set([
   // (`doc-store-report-api.ts`). Both segments static: the collection, key and import
   // source ride the POST body.
   'moderation',
+  'persist',
   'poll',
   // `/api/v1/blocks/resource-intent` — the Jev resource-intent primitive. Static:
   // the prompt and every parameter ride the POST body, so there is no `:seg`

@@ -31,7 +31,9 @@ vi.mock('~/server/redis/caches', async (importOriginal) => {
   };
 });
 
-const { getPostEditImages } = await import('~/server/services/post.service');
+const { getPostEditImages, countPostEditImagesAboveCap } = await import(
+  '~/server/services/post.service'
+);
 
 const OWNER = 10;
 const POST = 1000;
@@ -52,6 +54,11 @@ const METADATA_HOLD = 23;
 const RATED_BLOCKED = 24;
 const CSAM_BLOCKED = 25;
 const LISTED_REASONS = 26;
+const CAP_POST = 3000;
+const CAP_MATURE = 30;
+const CAP_HELD_CSAM = 31;
+const CAP_HELD_MINOR = 32;
+const CAP_UNRATED = 33;
 
 const owner = { id: OWNER } as SessionUser;
 const moderator = { id: 99, isModerator: true } as SessionUser;
@@ -86,6 +93,11 @@ beforeAll(async () => {
       (${RATED_BLOCKED}, ${OWNER}, ${BLOCKED_POST}, 32, 'Scanned', NULL),
       (${CSAM_BLOCKED}, ${OWNER}, ${BLOCKED_POST}, 32, 'Blocked', 'CSAM'),
       (${LISTED_REASONS}, ${OWNER}, ${BLOCKED_POST}, 32, 'Blocked', 'AiNotVerified,CSAM');
+    INSERT INTO "Image" (id, "userId", "postId", "nsfwLevel", "needsReview") VALUES
+      (${CAP_MATURE}, ${OWNER}, ${CAP_POST}, 16, NULL),
+      (${CAP_HELD_CSAM}, ${OWNER}, ${CAP_POST}, 16, 'csam'),
+      (${CAP_HELD_MINOR}, ${OWNER}, ${CAP_POST}, 16, 'minor'),
+      (${CAP_UNRATED}, ${OWNER}, ${CAP_POST}, 0, NULL);
   `);
   dbMock.dbRead.image.findMany.mockImplementation((async (args: { where: object }) =>
     (
@@ -103,6 +115,8 @@ beforeAll(async () => {
       tools: [],
       techniques: [],
     }))) as never);
+  dbMock.dbRead.image.count.mockImplementation((async (args: { where: object }) =>
+    harness.prisma.image.count({ where: args.where })) as never);
 });
 afterAll(() => harness.stop());
 
@@ -195,6 +209,30 @@ describe('getPostEditImages: the request level cap', () => {
       OTHER_REVIEW,
       OTHERS_HELD,
     ]);
+  });
+});
+
+describe('countPostEditImagesAboveCap', () => {
+  const aboveCap = (user: SessionUser, servableLevels: number, ownerSeesHeld = true) =>
+    countPostEditImagesAboveCap({
+      id: CAP_POST,
+      user,
+      servableLevels,
+      ownerSeesHeld,
+      asModerator: !!user.isModerator,
+    });
+
+  it("counts the owner's above-cap images, held ones only with the owner's view", async () => {
+    expect(await aboveCap(owner, sfwBrowsingLevelsFlag)).toBe(3);
+    expect(await aboveCap(owner, sfwBrowsingLevelsFlag, false)).toBe(1);
+  });
+
+  it('counts a minor hold for a moderator, never a csam hold', async () => {
+    expect(await aboveCap(moderator, sfwBrowsingLevelsFlag)).toBe(3);
+  });
+
+  it('counts nothing for an uncapped request', async () => {
+    expect(await aboveCap(owner, allBrowsingLevelsFlag)).toBe(0);
   });
 });
 

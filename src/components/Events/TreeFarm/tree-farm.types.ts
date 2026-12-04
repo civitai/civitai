@@ -1,4 +1,5 @@
 import type { QueueImage } from '~/server/utils/queue-image';
+import type { TreeFarmMilestoneReason } from '~/shared/constants/treefarm2026.constants';
 import type { SkyBand } from '~/shared/utils/north-pole-time';
 import type { ComponentProps } from 'react';
 import type { UserAvatar } from '~/components/UserAvatar/UserAvatar';
@@ -61,6 +62,7 @@ export type TreeFarmMyMilestone = {
   cosmeticId: number | null;
   claimable: boolean;
   claimed: boolean;
+  reason: TreeFarmMilestoneReason;
 };
 
 export type TreeFarmBoard = 'ornaments' | 'trees';

@@ -62,6 +62,7 @@ const ASSISTANT_PROPS = {
     subagents: false,
     remoteRunner: false,
     hibernate: false,
+    workOnApp: false,
   },
 };
 
@@ -189,6 +190,13 @@ describe('/apps/build — the assistant view’s props', () => {
     expect(await resolve({ ...ASSISTANT, appBlocksAuthor: true }, MEMBER)).toMatchObject({
       props: { canPreview: false },
     });
+  });
+
+  it('acts on ?work= ("Work on this app") only with its flag', async () => {
+    expect(await resolve({ ...ASSISTANT, appBlocksWorkOnApp: true }, MEMBER)).toMatchObject({
+      props: { workOnApp: true },
+    });
+    expect(await resolve(ASSISTANT, MEMBER)).toMatchObject({ props: { workOnApp: false } });
   });
 
   it('offers subagents only with their flag', async () => {

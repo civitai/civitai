@@ -301,6 +301,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // Buzz cap, whichever grant minted the token (orchestrator/offline-spend-cap.ts). Global boolean,
   // DEFAULT-OFF: a missing key or an unreachable Flipt reads false, today's behaviour.
   OAUTH_OFFLINE_GRANT = 'oauth-offline-grant',
+  // Delegated agent access to one App Block, per user. DEFAULT-OFF: a missing key or an unreachable
+  // Flipt refuses.
+  BLOCK_DELEGATE_MINT = 'block-delegate-mint',
   // A personal API key with a Buzz limit, used by its own user, is sent to the orchestrator as itself
   // instead of the user's System token, so its limit also applies to generation through civitai.com
   // (orchestrator/offline-spend-cap.ts). Global boolean, DEFAULT-OFF: a missing key or an unreachable
@@ -879,6 +882,18 @@ export enum FLIPT_FEATURE_FLAGS {
   // (`createCachedFlagGate`, `~/server/services/image-metrics-clickhouse`). The key must exist in
   // flag state (enabled: false) before this code serves traffic.
   IMAGE_METRICS_DEDICATED_CLICKHOUSE = 'image-metrics-dedicated-clickhouse',
+
+  // On: the image page's metric read goes through `~/server/services/image-metrics-guard`. Its
+  // server render gives ClickHouse CLICKHOUSE_IMAGE_METRICS_SSR_TIMEOUT_MS, then renders with stats
+  // unknown and the browser fills them in (`image.getStats`); every guarded read is capped per
+  // process (no queueing), cancelled on timeout, and stopped by a circuit breaker while ClickHouse
+  // fails. Off (and unknown, or a client that has not initialised): the read is unguarded with the
+  // CLICKHOUSE_IMAGE_METRICS_TIMEOUT_MS budget, as before. Kill: disable.
+  //
+  // 🔴 BOOLEAN ONLY, global: evaluated with no entityId, at most once per 5s per process
+  // (`createCachedFlagGate`). The key must exist in flag state (enabled: false) before this code
+  // serves traffic.
+  IMAGE_METRICS_SSR_GUARD = 'image-metrics-ssr-guard',
 
   // On, with CLICKHOUSE_DOWNLOADS_HOST and CLICKHOUSE_DOWNLOADS_USERNAME set: the user-downloads
   // cache lookup reads the dedicated downloads replica (`~/server/services/downloads-clickhouse`).

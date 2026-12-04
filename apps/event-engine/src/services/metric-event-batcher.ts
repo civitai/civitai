@@ -11,6 +11,73 @@ type FlushSubscriber = (snapshot: OffsetSnapshot) => void | Promise<void>
 
 const partitionKey = (topic: string, partition: number) => `${topic}:${partition}`
 
+const INT32_MIN = -2_147_483_648
+const INT32_MAX = 2_147_483_647
+
+/** An Int32 column value, a digits-only string coerced to one, or undefined when it cannot be. */
+function toInt32(value: unknown): number | undefined {
+  const n = typeof value === 'string' && /^-?\d+$/.test(value) ? Number(value) : value
+  return typeof n === 'number' && Number.isInteger(n) && n >= INT32_MIN && n <= INT32_MAX ? n : undefined
+}
+
+/**
+ * The ClickHouse row for an event, or the name of the first field ClickHouse would refuse to
+ * parse. entityId, userId and metricValue are Int32 columns: one string such as
+ * "123-20260909150629757" fails the whole insert with code 27.
+ */
+export function toMetricEventRow(event: MetricEvent): MetricEventRow | { invalid: string } {
+  const entityId = event.entityId == null ? event.entityId : toInt32(event.entityId)
+  if (entityId === undefined && event.entityId !== undefined) return { invalid: 'entityId' }
+  const userId = toInt32(event.userId ?? 0)
+  if (userId === undefined) return { invalid: 'userId' }
+  const metricValue = toInt32(event.metricValue)
+  if (metricValue === undefined) return { invalid: 'metricValue' }
+  if (typeof event.entityType !== 'string') return { invalid: 'entityType' }
+  if (typeof event.metricType !== 'string') return { invalid: 'metricType' }
+  return {
+    entityId,
+    entityType: event.entityType,
+    metricType: event.metricType,
+    metricValue,
+    userId,
+    createdAt: event.timestamp ?? new Date(),
+  }
+}
+
+/**
+ * ClickHouse error codes that mean the rows themselves could not be parsed, as opposed to the
+ * server, network or table being unavailable. Only these are worth splitting a batch over.
+ * Not TYPE_MISMATCH or CANNOT_CONVERT_TYPE: a changed column or a materialized view on the
+ * table raises those for every row, and a bad row surfaces as a parse error anyway.
+ */
+const ROW_DATA_ERROR_CODES = new Set([
+  '6', // CANNOT_PARSE_TEXT
+  '25', // CANNOT_PARSE_ESCAPE_SEQUENCE
+  '26', // CANNOT_PARSE_QUOTED_STRING
+  '27', // CANNOT_PARSE_INPUT_ASSERTION_FAILED
+  '38', // CANNOT_PARSE_DATE
+  '41', // CANNOT_PARSE_DATETIME
+  '72', // CANNOT_PARSE_NUMBER
+  '117', // INCORRECT_DATA
+])
+
+export function isRowDataError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code
+  return typeof code === 'string' && ROW_DATA_ERROR_CODES.has(code)
+}
+
+type Item = { event: MetricEvent; row: MetricEventRow }
+
+/** An insert failed for a reason other than its rows; `unlanded` never reached ClickHouse. */
+class UnlandedInsertError extends Error {
+  constructor(
+    readonly original: unknown,
+    readonly unlanded: Item[],
+  ) {
+    super('metric insert failed')
+  }
+}
+
 /**
  * Batches metric events for efficient insertion into ClickHouse.
  *
@@ -51,6 +118,9 @@ export class MetricEventBatcher {
     private maxQueueSize: number = 500_000,
     // Optional copy of every inserted batch to a second destination: must never block or fail the flush.
     private secondary: MetricRowSink | null = null,
+    // Rows ClickHouse refuses one at a time are dropped, at most this many per flush. Beyond it
+    // nothing is dropped and the batch is re-queued: so many bad rows suggests the table changed.
+    private maxRejectedRowsPerFlush: number = 10,
   ) {}
 
   isUnderPressure(): boolean {
@@ -123,7 +193,8 @@ export class MetricEventBatcher {
     this.queue.push(event)
     metricBatcherMetrics.queueSize.set(this.queue.length)
 
-    if (this.queue.length >= this.maxBatchSize) {
+    // flush() joins one in flight, so each add() during a slow flush would log its failure again.
+    if (this.queue.length >= this.maxBatchSize && !this.flushPromise) {
       this.flush().catch(err => {
         logger.error({ err }, 'Failed to flush at max batch size')
       })
@@ -184,24 +255,13 @@ export class MetricEventBatcher {
     const endTimer = metricBatcherMetrics.batchFlushDuration.startTimer()
 
     try {
-      if (batch.length > 0) {
-        const rows: MetricEventRow[] = batch.map(event => ({
-          entityId: event.entityId,
-          entityType: event.entityType,
-          metricType: event.metricType,
-          metricValue: event.metricValue,
-          userId: event.userId ?? 0,
-          createdAt: event.timestamp ?? new Date(),
-        }))
-
-        await this.chClient.insert({
-          table: config.clickhouse.metricEventsTable,
-          values: rows,
-          format: 'JSONEachRow',
-        })
-
-        this.teeToSecondary(rows)
+      const items: Item[] = []
+      for (const event of batch) {
+        const row = toMetricEventRow(event)
+        if ('invalid' in row) this.reject(event, `invalid ${row.invalid}`)
+        else items.push({ event, row })
       }
+      await this.insertIsolatingRejectedRows(items)
 
       endTimer()
 
@@ -229,13 +289,12 @@ export class MetricEventBatcher {
       endTimer()
       metricBatcherMetrics.batchesFailed.inc()
 
-      // Re-queue events and restore the high-water marks so the next flush
-      // retries the same range. We always re-queue: dropping a batch is
-      // exactly the silent-loss bug we're fixing. Not unshift(...batch): spreading
-      // an outage-sized batch into call arguments overflows the stack, and the
-      // throw would skip restoring the marks below, so a later flush would commit
-      // past the lost batch.
-      this.queue = batch.concat(this.queue)
+      // Re-queue every event that did not land and restore the high-water marks so the
+      // next flush retries the same range. concat, not unshift(...batch): spreading an
+      // outage-sized batch into call arguments overflows the stack, and the throw would
+      // skip restoring the marks below, so a later flush would commit past the lost batch.
+      const requeue = err instanceof UnlandedInsertError ? err.unlanded.map(i => i.event) : batch
+      this.queue = requeue.concat(this.queue)
       for (const [key, offset] of snapshot) {
         const cur = this.highWater.get(key)
         if (!cur || BigInt(offset) > BigInt(cur)) {
@@ -244,9 +303,63 @@ export class MetricEventBatcher {
       }
       metricBatcherMetrics.queueSize.set(this.queue.length)
 
-      logger.error({ err, batchSize: batch.length }, 'Failed to insert metric batch')
-      throw err
+      const cause = err instanceof UnlandedInsertError ? err.original : err
+      logger.error({ err: cause, batchSize: batch.length, requeued: requeue.length }, 'Failed to insert metric batch')
+      throw cause
     }
+  }
+
+  /**
+   * Insert the rows, and when ClickHouse refuses them as unparseable, split the batch until the
+   * refused rows stand alone and drop those, so one bad row cannot wedge the pipeline (a re-queued
+   * batch fails the same way forever and its offsets never commit). Any other failure throws an
+   * UnlandedInsertError carrying the rows that did not land, for re-queueing.
+   *
+   * Refused rows are dropped only once the whole batch is through, and only when some other row in
+   * it landed and no more than maxRejectedRowsPerFlush were refused. Otherwise they are re-queued
+   * with the rest: a table that refuses every row loses nothing, it backs up as in an outage.
+   */
+  private async insertIsolatingRejectedRows(items: Item[]): Promise<void> {
+    const pending: Item[][] = items.length > 0 ? [items] : []
+    const refused: { item: Item; err: unknown }[] = []
+    let landedAny = false
+    while (pending.length > 0) {
+      const chunk = pending.pop() as Item[]
+      const rows = chunk.map(i => i.row)
+      try {
+        await this.chClient.insert({
+          table: config.clickhouse.metricEventsTable,
+          values: rows,
+          format: 'JSONEachRow',
+        })
+        landedAny = true
+        this.teeToSecondary(rows)
+      } catch (err) {
+        const capped = chunk.length === 1 && refused.length >= this.maxRejectedRowsPerFlush
+        if (!isRowDataError(err) || capped) {
+          throw new UnlandedInsertError(err, refused.map(r => r.item).concat(chunk, ...pending))
+        }
+        if (chunk.length === 1) {
+          refused.push({ item: chunk[0], err })
+        } else {
+          const mid = Math.ceil(chunk.length / 2)
+          pending.push(chunk.slice(mid), chunk.slice(0, mid))
+        }
+      }
+    }
+    if (refused.length > 0 && !landedAny) {
+      throw new UnlandedInsertError(refused[0].err, refused.map(r => r.item))
+    }
+    for (const { item, err } of refused) {
+      this.reject(item.event, `ClickHouse code ${(err as { code: string }).code}`, err)
+    }
+  }
+
+  /** Drop an event ClickHouse cannot take. The log line is the dead letter: it carries the event. */
+  private reject(event: MetricEvent, reason: string, err?: unknown): void {
+    metricBatcherMetrics.eventsRejected.inc({ entityType: String(event.entityType), metricType: String(event.metricType) })
+    const { _kafka, ...fields } = event
+    logger.error({ err, reason, event: fields, kafka: _kafka }, 'Dropped a metric event ClickHouse cannot insert')
   }
 
   /** Hand rows to the secondary destination. Synchronous and never throws. */

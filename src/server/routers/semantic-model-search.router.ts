@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { modelFeedQueryOptions } from '~/server/controllers/model.controller';
 import { timeSemanticSearch } from '~/server/metrics/semantic-search.metrics';
 import { rateLimit } from '~/server/middleware.trpc';
@@ -11,12 +12,7 @@ export const semanticModelSearchRouter = router({
     .use(timeSemanticSearch('models'))
     .use(isFlagProtected('modelFeedSearch'))
     // Signed-out visitors share an IP bucket, so theirs is lower.
-    .use(
-      rateLimit([
-        { limit: 20, period: 60 },
-        { limit: 60, period: 60, userReq: () => true },
-      ])
-    )
+    .use(rateLimit(usageLimits('search.semantic-signed-out', 'search.semantic')))
     .input(semanticModelSearchSchema)
     .use(refuseProfaneSearch)
     .query(async ({ input, ctx }) => {

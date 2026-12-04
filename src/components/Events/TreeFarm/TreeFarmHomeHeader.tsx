@@ -1,6 +1,5 @@
 import { Button, Text } from '@mantine/core';
 import clsx from 'clsx';
-import { openDialog } from '~/components/Dialog/openDialog';
 import { NextLink } from '~/components/NextLink/NextLink';
 import styles from './TreeFarm.module.scss';
 import { TreeFarmGoalBar } from './TreeFarmGoalBar';
@@ -27,10 +26,11 @@ export function TreeFarmHomeHeader() {
         <TreeFarmGoalBar goal={goal} />
         <div className="flex flex-wrap gap-2">
           <Button
+            component={NextLink}
+            href={`/events/${TREE_FARM_EVENT}#the-line`}
             radius="xl"
             color="red"
             disabled={!tree || !canPlay}
-            onClick={() => tree && openDialog(() => import('./TreeFarmTreeModal'), { tree })}
           >
             Hang your ornament
           </Button>

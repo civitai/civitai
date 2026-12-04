@@ -1,5 +1,6 @@
 import type { Logger } from '@civitai/next-axiom';
 import { AppDeveloperTermsNotAcceptedError } from '~/shared/constants/app-developer-terms.constants';
+import { ReplaceDuringApproveError } from '~/shared/utils/publish-request-replaced';
 import { withAxiom } from '@civitai/next-axiom';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import type { SessionUser } from '~/types/session';
@@ -268,11 +269,18 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
       ...(result.actionsRunSourceRecorded === undefined
         ? {}
         : { actionsRunSourceRecorded: result.actionsRunSourceRecorded }),
+      // The author's own version in review that this submission replaced, when there was one.
+      ...(result.replaced ? { replaced: result.replaced } : {}),
     });
   } catch (err) {
     // The service throws plain Errors with human-readable messages (bundle too
     // large, missing manifest, invalid blockId/version/name, etc). Surface as
     // 400 so the CLI can print them — parity with the session route.
+    // The version this would replace is being approved right now: nothing changed; submit again.
+    if (err instanceof ReplaceDuringApproveError) {
+      res.status(409).json({ message: err.message, code: err.code });
+      return;
+    }
     if (err instanceof AppDeveloperTermsNotAcceptedError) {
       res.status(403).json({ message: err.message });
       return;

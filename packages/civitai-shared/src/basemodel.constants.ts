@@ -1344,6 +1344,7 @@ export const ecosystemSupport: EcosystemSupport[] = [
   { ecosystemId: ECO.MiniMaxH3Image, supportType: 'training', modelTypes: loraOnly },
   // Fibo 2.0 - fine-tunes and LoRAs of `dev` apply to create only; edit runs the official weights.
   { ecosystemId: ECO.Fibo2, supportType: 'generation', modelTypes: checkpointAndLora },
+  { ecosystemId: ECO.Fibo2, supportType: 'training', modelTypes: loraOnly },
 
   // Kling - checkpoint only
   { ecosystemId: ECO.Kling, supportType: 'generation', modelTypes: checkpointOnly },
@@ -3292,8 +3293,6 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: "Bria AI's Fibo 2.0 text-to-image and image editing model",
     type: 'image',
     ecosystemId: ECO.Fibo2,
-    // Remove at launch.
-    hidden: true,
     licenseId: 56,
     matureRestricted: ['generation', 'models', 'images'],
   },
@@ -4238,7 +4237,6 @@ export const baseModelRecords: BaseModelRecord[] = [
     type: 'audio',
     ecosystemId: ECO.YuE2,
     licenseId: 44,
-    hidden: true,
   },
 
   {
@@ -4808,7 +4806,7 @@ export function getEcosystemTurboSettings(ecosystemId: number): TurboSettings | 
  * Moderators see all base models; regular users see only non-hidden ones.
  */
 export function getActiveBaseModels(isModerator?: boolean): BaseModelRecord[] {
-  return isModerator ? baseModelRecords : baseModelRecords.filter((m) => !m.hidden);
+  return baseModelRecords.filter((m) => canUseBaseModel(m.name, isModerator));
 }
 
 /**
@@ -4821,9 +4819,13 @@ export function getGenerationBaseModelRecords(): BaseModelRecord[] {
   });
 }
 
-/** Only moderators may put a version on a hidden base model; see `getActiveBaseModels`. */
 export function isHiddenBaseModel(baseModel: string): boolean {
   return !!baseModelByName.get(baseModel)?.hidden;
+}
+
+/** Only moderators may put a version on a hidden base model; see `getActiveBaseModels`. */
+export function canUseBaseModel(baseModel: string, isModerator: boolean | undefined): boolean {
+  return !!isModerator || !isHiddenBaseModel(baseModel);
 }
 
 /** The levels a mature restriction covers. */
