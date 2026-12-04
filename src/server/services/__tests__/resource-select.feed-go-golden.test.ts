@@ -6,7 +6,6 @@ import superjson from 'superjson';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as FliptClient from '~/server/flipt/client';
 import type * as MeiliClient from '~/server/meilisearch/client';
-import type * as ModelsSearchIndex from '~/server/search-index/models.search-index';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { REDIS_KEYS } from '~/server/redis/client';
@@ -101,30 +100,33 @@ vi.mock('~/server/meilisearch/client', async (importOriginal) => ({
   },
 }));
 
-// getModelSearchIndexRecords (the cold run's lookup): the fixture's records for the ids asked, in
-// their order, an id with a notFound entry left out, as the real builder leaves an unpublished model out.
-vi.mock('~/server/search-index/models.search-index', async (importOriginal) => ({
-  ...(await importOriginal<typeof ModelsSearchIndex>()),
-  getModelSearchIndexRecords: async (ids: number[]) => {
-    state.built.push(ids);
-    return ids
-      .map((id) => state.fixture.pin?.entries.find((e) => e.id === id)?.value)
-      .filter((v) => v && !v.notFound)
-      .map((v) => withoutCachedAt(revive(v)));
-  },
-}));
-
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   isFlipt: async () => true,
 }));
 
-const { getResourceSelectModels } = await import('~/server/services/resource-select.service');
+const { getResourceSelectModels, officialPinRecordsSource } = await import(
+  '~/server/services/resource-select.service'
+);
+
+// The pin's builder (getModelSearchIndexRecords, for the cold run): the fixture's records for the ids
+// asked, in their order, an id with a notFound entry left out, as the real builder leaves an
+// unpublished model out. Passed in through the service's seam, not a module mock.
+const buildFromFixture = async (ids: number[]) => {
+  state.built.push(ids);
+  return ids
+    .map((id) => state.fixture.pin?.entries.find((e) => e.id === id)?.value)
+    .filter((v) => v && !v.notFound)
+    .map((v) => withoutCachedAt(revive(v))) as unknown as Awaited<
+    ReturnType<typeof officialPinRecordsSource.build>
+  >;
+};
 
 beforeEach(() => {
   state.requests = [];
   state.store = {};
   state.built = [];
+  officialPinRecordsSource.build = buildFromFixture;
   redisMock.redis.packed.mGet
     .mockReset()
     .mockImplementation(async (keys: string[]) =>

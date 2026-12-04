@@ -35,7 +35,7 @@ type goldenFixture struct {
 		CollectionID int   `json:"collectionId"`
 		ModelIDs     []int `json:"modelIds"`
 	} `json:"bookmarks"`
-	Pin *goldenPin `json:"pin"`
+	Pin    *goldenPin `json:"pin"`
 	Expect struct {
 		Search        map[string]any `json:"search"`
 		MeiliResponse string         `json:"meiliResponse"`
