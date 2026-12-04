@@ -36,7 +36,19 @@ const SCANNED: Record<string, { tables: string[]; imports: string[] }> = {
     tables: ['OauthConsent', 'app_blocks', 'block_delegate_attempts', 'runner_run_attempts'],
     imports: [],
   },
-  'src/server/services/blocks/recipe-runs.read.ts': { tables: [], imports: [] },
+  'src/server/services/blocks/recipe-runs.read.ts': {
+    tables: [],
+    imports: ['~/server/services/blocks/recipe-runs.origin-sig'],
+  },
+  'src/server/services/blocks/recipe-runs.origin-sig.ts': {
+    tables: [],
+    imports: ['~/server/registry-adapter/release'],
+  },
+  'src/server/registry-adapter/release.ts': {
+    tables: [],
+    imports: ['~/server/registry-adapter/urn'],
+  },
+  'src/server/registry-adapter/urn.ts': { tables: [], imports: [] },
   'src/server/services/blocks/recipe-runs.client.ts': { tables: [], imports: [] },
   'src/server/services/blocks/runner-ledger.service.ts': {
     tables: ['runner_run_attempts'],
@@ -69,6 +81,10 @@ const SCANNED_SPECIFIERS: Record<string, string> = {
   '@civitai/db-queries/recipe-runner': 'packages/civitai-db-queries/src/recipe-runner.db.ts',
   '~/server/services/blocks/recipe-runs.client': 'src/server/services/blocks/recipe-runs.client.ts',
   '~/server/services/blocks/recipe-runs.read': 'src/server/services/blocks/recipe-runs.read.ts',
+  '~/server/services/blocks/recipe-runs.origin-sig':
+    'src/server/services/blocks/recipe-runs.origin-sig.ts',
+  '~/server/registry-adapter/release': 'src/server/registry-adapter/release.ts',
+  '~/server/registry-adapter/urn': 'src/server/registry-adapter/urn.ts',
   '~/server/services/blocks/runner-ledger.service':
     'src/server/services/blocks/runner-ledger.service.ts',
   '~/server/services/blocks/attempt-ledger.service':
