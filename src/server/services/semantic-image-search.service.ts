@@ -249,7 +249,6 @@ export async function searchSemanticImages({
   if (uploadAnchor && collection === 'videos')
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'Search by upload covers images only' });
   if (uploadAnchor) {
-    // A no-person pass had no age check: searched at PG only, so an upload above PG is refused.
     if (uploadAnchor.pgOnly) level = NsfwLevel.PG;
     // An upload is never served, so no visibility check refuses it: refuse a level the viewer
     // (already capped to the domain) may not see here.

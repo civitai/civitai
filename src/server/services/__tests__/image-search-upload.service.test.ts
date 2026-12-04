@@ -396,6 +396,7 @@ describe('search upload status and search anchor', () => {
   });
 
   describe('an upload the age check skipped because the recognizer found no person', () => {
+    // The no-person rule was decided in civitai/civitai#11556.
     const noPerson = (label = 'no_human') =>
       wf.getWorkflow.mockResolvedValue(
         scanned({

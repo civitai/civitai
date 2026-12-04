@@ -112,6 +112,7 @@ describe('reading the scan workflow', () => {
   });
 
   describe('an age classifier that skipped the image', () => {
+    // The no-person rule was decided in civitai/civitai#11556.
     const noHumanSkip = (over: Record<string, unknown> = {}) => ({
       ran: false,
       status: 'skipped',

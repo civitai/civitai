@@ -1628,6 +1628,7 @@ describe('search by uploaded image', () => {
     expect(page.items.length).toBeGreaterThan(0);
   });
 
+  // The PG-only rule was decided in civitai/civitai#11556.
   it('searches a PG-only upload at PG whatever the viewer asks for, and refuses one above PG', async () => {
     const pg = await run(PG, ALL_LEVELS, VIEWER, true);
     expect(pg.calls[0].filter.gate.nsfwLevels).toEqual([PG]);
