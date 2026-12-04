@@ -8,11 +8,13 @@
  * opts in with `useCollapseSubnavWhenHidden`: hidden, the bar gives up its box and the workspace grows
  * into it. Every other page keeps the reserved space, pinned by the control below.
  *
- * Renders the real `MainContent` (the real `ScrollArea` and `SubNav`) under a site-shaped shell, at
- * the narrow phone viewport the band was measured on. Stand-ins, named so the scope is plain: the
- * header is an empty 60px box, the announcement slot an empty 44px box and the site tabs an empty
- * 40px box (the live heights), and the workspace a `useFillScrollParent` element holding a
- * scrolling preview.
+ * Renders the real `MainContent` (the real `ScrollArea`, `SubNav` and the banners it holds) under a
+ * site-shaped shell, at the narrow phone viewport the band was measured on, over a tRPC network that
+ * never answers: signed out and with no nav banners, the banners render nothing. Stand-ins, named so
+ * the scope is plain: the header is an empty box of the site's header height, the bar's rows one
+ * empty 84px box (live: a 44px announcement and the 40px tabs), and the workspace a
+ * `useFillScrollParent` element holding a scrolling preview. The bar's space is measured, not
+ * assumed, and pinned to the live 96px.
  */
 import type { ReactElement } from 'react';
 import { describe, expect, test, vi } from 'vitest';
@@ -22,28 +24,21 @@ import {
   nextLayout,
   renderAtViewport,
 } from '../../../test/geometry-setup';
+import { ScriptedTrpcNetwork } from '../../../test/scriptedTrpcNetwork';
+import { MainContent, useCollapseSubnavWhenHidden } from '~/components/AppLayout/AppLayout';
+import { SignedOutSessionProvider } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
+import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { useFillScrollParent } from '~/components/Apps/AppAssistant/useFillScrollParent';
 import { useSubnavBottom } from '~/hooks/useSubnavBottom';
+import { HEADER_HEIGHT_PX } from '~/shared/constants/app-layout.constants';
 
-vi.mock('~/components/User/VerifyEmailBanner', () => ({ VerifyEmailBanner: () => null }));
-vi.mock('~/components/AppLayout/NavAnnouncementSlot/NavAnnouncementSlot', () => ({
-  // ANNOUNCEMENT_HEIGHT, as a literal: the factory is hoisted above the constant.
-  NavAnnouncementSlot: () => <div style={{ height: 44 }} />,
-}));
-
-const { MainContent, useCollapseSubnavWhenHidden } = await import(
-  '~/components/AppLayout/AppLayout'
-);
-
-const HEADER_HEIGHT = 60;
-const ANNOUNCEMENT_HEIGHT = 44;
-const TABS_HEIGHT = 40;
-/** The subnav's `mb-3`. */
-const SUBNAV_MARGIN = 12;
-/** What the bar costs the page: its two rows and its margin. 96px on the live page. */
-const SUBNAV_SPACE = ANNOUNCEMENT_HEIGHT + TABS_HEIGHT + SUBNAV_MARGIN;
+/** The bar's rows: on the live page a 44px announcement banner over the 40px site tabs. */
+const BAR_ROWS = 84;
+/** What the bar costs the page, rows plus its `mb-3`: 96px on the live page. Measured in `mount`. */
+const SUBNAV_SPACE = 96;
 /** The workspace's height with the bar shown: the screen less the header and the bar. */
-const FILL_BEFORE = 780 - HEADER_HEIGHT - SUBNAV_SPACE;
+const FILL_BEFORE = 780 - HEADER_HEIGHT_PX - SUBNAV_SPACE;
 
 /**
  * Reads `useSubnavBottom` as the apps rail does. A sibling of the workspace, not part of it: its
@@ -78,16 +73,24 @@ function Workspace({ overflow }: { overflow?: number }) {
 
 function Page({ collapse, overflow }: { collapse?: boolean; overflow?: number }) {
   return (
-    <div style={{ height: '100dvh', display: 'flex', flexDirection: 'column' }}>
-      <div style={{ height: HEADER_HEIGHT, flexShrink: 0 }} />
-      <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
-        <MainContent subNav={<div style={{ height: TABS_HEIGHT }} />} footer={null}>
-          {collapse && <OptIn />}
-          <RailProbe />
-          <Workspace overflow={overflow} />
-        </MainContent>
-      </div>
-    </div>
+    // Signed out, with no flags, over a network that never answers (the nav-banner query stays
+    // loading): the email banner and the announcement slot render nothing.
+    <ScriptedTrpcNetwork answer={() => undefined}>
+      <SignedOutSessionProvider>
+        <FeatureFlagsProvider flags={{} as FeatureAccess}>
+          <div style={{ height: '100dvh', display: 'flex', flexDirection: 'column' }}>
+            <div style={{ height: HEADER_HEIGHT_PX, flexShrink: 0 }} />
+            <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+              <MainContent subNav={<div style={{ height: BAR_ROWS }} />} footer={null}>
+                {collapse && <OptIn />}
+                <RailProbe />
+                <Workspace overflow={overflow} />
+              </MainContent>
+            </div>
+          </div>
+        </FeatureFlagsProvider>
+      </SignedOutSessionProvider>
+    </ScriptedTrpcNetwork>
   );
 }
 
@@ -100,10 +103,15 @@ async function mount(ui: ReactElement) {
   expect(observed).toEqual(NARROW_PHONE_VIEWPORT);
   expect(cascadeEvidence().tailwindFlexUtilityResolves, 'the real cascade did not load').toBe(true);
   await nextLayout();
+  // The bar's real space: its rows (the real banners added nothing) and its real margin.
+  const bar = subnav();
+  expect(bar.getBoundingClientRect().height).toBe(BAR_ROWS);
+  expect(bar.getBoundingClientRect().height + parseFloat(getComputedStyle(bar).marginBottom)).toBe(
+    SUBNAV_SPACE
+  );
   // The control every case starts from: the bar is shown and the workspace sits a bar below the
   // header, filling the rest of the screen.
-  expect(fill().top).toBe(HEADER_HEIGHT + SUBNAV_SPACE);
-  expect(fill().height).toBe(NARROW_PHONE_VIEWPORT.height - HEADER_HEIGHT - SUBNAV_SPACE);
+  expect(fill().top).toBe(HEADER_HEIGHT_PX + SUBNAV_SPACE);
   expect(fill().height).toBe(FILL_BEFORE);
   return result;
 }
@@ -128,10 +136,10 @@ describe('MainContent: useCollapseSubnavWhenHidden', () => {
 
     expect(subnav().getBoundingClientRect().height).toBe(0);
     // (a) No band: the workspace starts where the header ends.
-    expect(Math.abs(fill().top - HEADER_HEIGHT)).toBeLessThanOrEqual(1);
+    expect(Math.abs(fill().top - HEADER_HEIGHT_PX)).toBeLessThanOrEqual(1);
     // (b) It grew by exactly what the bar cost, so the screen is filled again.
     expect(fill().height).toBe(before + SUBNAV_SPACE);
-    expect(fill().height).toBe(NARROW_PHONE_VIEWPORT.height - HEADER_HEIGHT);
+    expect(fill().height).toBe(NARROW_PHONE_VIEWPORT.height - HEADER_HEIGHT_PX);
     // Anything pinned below the subnav (the apps rail) follows it to the top.
     await vi.waitFor(() => expect(q('[data-testid="rail"]').dataset.subnavBottom).toBe('0'));
   });
@@ -143,8 +151,8 @@ describe('MainContent: useCollapseSubnavWhenHidden', () => {
     await scrollThePreview();
 
     expect(subnav().style.transform).toBe('translateY(-200%)');
-    expect(subnav().getBoundingClientRect().height).toBe(ANNOUNCEMENT_HEIGHT + TABS_HEIGHT);
-    expect(fill().top).toBe(HEADER_HEIGHT + SUBNAV_SPACE);
+    expect(subnav().getBoundingClientRect().height).toBe(BAR_ROWS);
+    expect(fill().top).toBe(HEADER_HEIGHT_PX + SUBNAV_SPACE);
     expect(fill().height).toBe(before);
   });
 
@@ -197,6 +205,6 @@ describe('MainContent: useCollapseSubnavWhenHidden', () => {
     expect(subnav()).toBe(bar);
 
     expect(subnav().style.cssText).toBe('');
-    expect(subnav().getBoundingClientRect().height).toBe(ANNOUNCEMENT_HEIGHT + TABS_HEIGHT);
+    expect(subnav().getBoundingClientRect().height).toBe(BAR_ROWS);
   });
 });
