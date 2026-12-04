@@ -5969,6 +5969,13 @@ export type ScannerLabelReview = {
   verdict: ReviewVerdict;
   note: string | null;
 };
+export type SearchUploadAlert = {
+  id: Generated<number>;
+  userId: number;
+  reason: string;
+  workflowId: string;
+  createdAt: Generated<Timestamp>;
+};
 export type ServiceDeal = {
   id: Generated<number>;
   offeringId: number;
@@ -7695,6 +7702,7 @@ export type DB = {
   ScanLabelVote: ScanLabelVote;
   ScannerContentSnapshot: ScannerContentSnapshot;
   ScannerLabelReview: ScannerLabelReview;
+  SearchUploadAlert: SearchUploadAlert;
   ServiceDeal: ServiceDeal;
   ServiceDealEvent: ServiceDealEvent;
   ServiceDealFile: ServiceDealFile;

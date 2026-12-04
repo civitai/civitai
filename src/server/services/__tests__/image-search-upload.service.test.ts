@@ -1,5 +1,8 @@
+import { PGlite } from '@electric-sql/pglite';
 import { TRPCError } from '@trpc/server';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'fs';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import type * as RateLimitBucket from '~/server/utils/rate-limit-bucket';
 import { isFailClosedRateLimitScope } from '~/server/utils/rate-limit-bucket';
 import { setEnv } from '~/__tests__/mocks/env.mock';
@@ -25,6 +28,20 @@ vi.mock('~/server/services/orchestrator/workflows', async (importOriginal) => ({
   ...(await importOriginal<typeof Workflows>()),
   ...wf,
 }));
+/** The kept alerts live in a real table, made by the migration that creates it. */
+const ALERT_MIGRATION_SQL = readFileSync(
+  `${__dirname}/../../../../packages/civitai-db-schema/prisma/migrations/20280104130000_search_upload_alert/migration.sql`,
+  'utf8'
+);
+let pg: PGlite;
+vi.mock('~/server/db/kyselyDb', () => {
+  const db = pgliteKysely(() => pg);
+  return { kyselyRead: db, kyselyWrite: db };
+});
+beforeAll(async () => {
+  pg = new PGlite();
+  await pg.exec(ALERT_MIGRATION_SQL);
+}, 60_000);
 vi.mock('~/server/utils/rate-limit-bucket', async (importOriginal) => ({
   ...(await importOriginal<typeof RateLimitBucket>()),
   claimRateLimitAttempt: h.claim,
@@ -38,6 +55,13 @@ import {
   getSearchUploadStatus,
   prepareSearchUpload,
   resolveSearchUploadAnchor,
+  getNoSourceRefusalAlerts,
+  NO_SOURCE_ALERT_TITLE,
+  NO_SOURCE_SWEEP_BATCH,
+  NO_SOURCE_SWEEP_DEADLINE_MS,
+  NO_SOURCE_SWEEP_GRACE_MS,
+  sweepNoSourceUploads,
+  purgeNoSourceRefusalAlerts,
   SEARCH_UPLOAD_GLOBAL_DAILY_CAP,
   SEARCH_UPLOAD_GLOBAL_DAILY_SEARCH_CAP,
   SEARCH_UPLOAD_REFUSED_MESSAGE,
@@ -49,12 +73,40 @@ import {
 
 /** An in-memory stand-in for the cache the upload record lives in. */
 const store = new Map<string, unknown>();
+/** The no-source sweep's sorted set: member -> score. */
+const sweepSet = new Map<string, number>();
 beforeEach(() => {
   store.clear();
+  sweepSet.clear();
+  redisMock.sysRedis.zAdd.mockImplementation(
+    async (_key: string, { score, value }: { score: number; value: string }) => {
+      sweepSet.set(value, score);
+      return 1;
+    }
+  );
+  const due = (min: number, max: number) =>
+    [...sweepSet].filter(([, score]) => score >= min && score <= max).sort((a, b) => a[1] - b[1]);
+  redisMock.sysRedis.zRange.mockImplementation(
+    async (_key: string, min: number, max: number, opts?: { LIMIT?: { count: number } }) =>
+      due(min, max)
+        .slice(0, opts?.LIMIT?.count)
+        // The HA client hands back members as Buffers.
+        .map(([member]) => Buffer.from(member))
+  );
+  redisMock.sysRedis.zCount.mockImplementation(
+    async (_key: string, min: number, max: number) => due(min, max).length
+  );
+  redisMock.sysRedis.zRem.mockImplementation(async (_key: string, member: string) =>
+    sweepSet.delete(member) ? 1 : 0
+  );
   redisMock.redis.packed.get.mockImplementation(async (key: string) => store.get(key) ?? null);
-  redisMock.redis.packed.set.mockImplementation(async (key: string, value: unknown) => {
-    store.set(key, value);
-  });
+  redisMock.redis.packed.set.mockImplementation(
+    async (key: string, value: unknown, opts?: { NX?: boolean }) => {
+      if (opts?.NX && store.has(key)) return null;
+      store.set(key, value);
+      return 'OK';
+    }
+  );
   dbMock.dbRead.image.findUnique.mockResolvedValue({ id: 9 } as never);
   redisMock.redis.exists.mockImplementation(async (key: string) => (store.has(key) ? 1 : 0));
   redisMock.redis.get.mockImplementation(async (key: string) => store.get(key) ?? null);
@@ -608,5 +660,353 @@ describe('search upload status and search anchor', () => {
         req: {} as never,
       })
     ).resolves.toMatchObject({ uploadId: expect.any(String) });
+  });
+});
+
+describe('a refused upload with no source', () => {
+  const HOOK = 'https://discord.test/mod-alerts';
+  const fetchMock = vi.fn();
+  let uploadId: string;
+  const status = (isModerator = false) =>
+    getSearchUploadStatus({ userId: 5, uploadId, isModerator });
+  const prepare = (source: Parameters<typeof prepareSearchUpload>[0]['source']) =>
+    prepareSearchUpload({ userId: 5, url: BLOB_URL, source, req: {} as never });
+  const keptAlerts = async () =>
+    (
+      await pg.query<{ userId: number; reason: string; workflowId: string }>(
+        'SELECT "userId", reason, "workflowId" FROM "SearchUploadAlert"'
+      )
+    ).rows;
+  const alertBodies = () =>
+    fetchMock.mock.calls
+      .filter(([url]) => url === HOOK)
+      .map(([, init]) => JSON.parse(String((init as RequestInit).body)));
+  const ownKept = async () => (await keptAlerts()).filter((row) => row.workflowId !== 'wf-barrier');
+  // The status call does not wait for the alert; waiting on a second alert (alerts land in order)
+  // proves the test's own one has landed.
+  const barrier = async () => {
+    const before = alertBodies().length;
+    store.clear();
+    orch.submitSearchUploadScan.mockResolvedValueOnce('wf-barrier');
+    const { uploadId: id } = await prepare({ kind: 'none' });
+    minor();
+    await getSearchUploadStatus({ userId: 5, uploadId: id, isModerator: false });
+    await vi.waitFor(async () => {
+      expect(alertBodies()).toHaveLength(before + 1);
+      expect(await keptAlerts()).toContainEqual(
+        expect.objectContaining({ workflowId: 'wf-barrier' })
+      );
+    });
+  };
+
+  const minor = () =>
+    wf.getWorkflow.mockResolvedValue(
+      scanned({ jointAgeClassification: { ran: true, minorDetected: true, detections: [] } })
+    );
+  const TRIGGERS: [string, () => void][] = [
+    ['minor', minor],
+    ['blocked', () => wf.getWorkflow.mockResolvedValue(scanned({ blockedReason: 'refused' }))],
+    [
+      'blob-blocked',
+      () =>
+        blob.readBlobState.mockResolvedValue({
+          verdict: 'rated',
+          nsfwLevel: 'pg',
+          blockedReason: 'refused',
+          location: null,
+        }),
+    ],
+  ];
+
+  beforeEach(async () => {
+    vi.useRealTimers();
+    setEnv({ SEARCH_UPLOAD_FACE_ANIME_MIN: '0.5', DISCORD_WEBHOOK_MOD_ALERTS: HOOK });
+    fetchMock.mockReset().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+    h.claim.mockReset().mockResolvedValue(async () => undefined);
+    orch.submitSearchUploadScan.mockReset().mockResolvedValue('wf-1');
+    wf.getWorkflow.mockReset().mockResolvedValue(scanned());
+    blob.readBlobState.mockReset().mockResolvedValue({
+      verdict: 'rated',
+      nsfwLevel: 'pg',
+      blockedReason: null,
+      location: null,
+    });
+    await pg.exec('TRUNCATE "SearchUploadAlert"');
+    ({ uploadId } = await prepare({ kind: 'none' }));
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    setEnv({ DISCORD_WEBHOOK_MOD_ALERTS: undefined });
+  });
+
+  it('is recorded against the uploader, needing no site item', async () => {
+    store.clear();
+    dbMock.dbRead.image.findUnique.mockClear();
+    ({ uploadId } = await prepare({ kind: 'none' }));
+    expect(dbMock.dbRead.image.findUnique).not.toHaveBeenCalled();
+    expect(store.get(`packed:caches:search-upload:${uploadId}`)).toMatchObject({
+      userId: 5,
+      source: { kind: 'none', id: 5 },
+    });
+  });
+
+  it.each(TRIGGERS)(
+    'keeps a %s refusal once and alerts moderators without the workflow',
+    async (reason, set) => {
+      set();
+      await expect(status()).resolves.toMatchObject({ status: 'refused' });
+      await vi.waitFor(() => expect(alertBodies()).toHaveLength(1));
+      await barrier();
+      expect(alertBodies()).toHaveLength(2);
+      const [embed] = alertBodies()[0].embeds;
+      expect(embed.title).toBe(NO_SOURCE_ALERT_TITLE);
+      expect(embed.description).toContain(`Reason: ${reason}`);
+      expect(embed.description).toContain('User: 5');
+      expect(embed.description).toContain('See imageSearchUpload.noSourceRefusalAlerts');
+      expect(embed.description).toMatch(/At: \d{4}-\d\d-\d\dT/);
+      expect(JSON.stringify(alertBodies())).not.toMatch(/blob-1|blobs\/|wf-1/);
+      expect(await ownKept()).toEqual([{ userId: 5, reason, workflowId: 'wf-1' }]);
+    }
+  );
+
+  it('keeps and alerts once when two status reads decide at the same time', async () => {
+    minor();
+    await Promise.all([status(), status()]);
+    await vi.waitFor(() => expect(alertBodies()).toHaveLength(1));
+    await barrier();
+    expect(alertBodies()).toHaveLength(2);
+    expect(await ownKept()).toHaveLength(1);
+  });
+
+  it('does not alert for an upload with a source', async () => {
+    store.clear();
+    ({ uploadId } = await prepare(SOURCE));
+    minor();
+    await expect(status()).resolves.toMatchObject({ status: 'refused' });
+    await barrier();
+    expect(alertBodies()).toHaveLength(1);
+    expect(await ownKept()).toEqual([]);
+  });
+
+  it.each<[string, () => void]>([
+    ['scan-failed', () => wf.getWorkflow.mockResolvedValue({ status: 'failed', steps: [] })],
+    [
+      'timed-out',
+      () => {
+        const late = scanned();
+        (late.steps[0] as { completedAt: string }).completedAt = new Date(
+          Date.now() + SEARCH_UPLOAD_SCAN_TIMEOUT_MS + 60_000
+        ).toISOString();
+        wf.getWorkflow.mockResolvedValue(late);
+      },
+    ],
+    [
+      'faces',
+      () =>
+        wf.getWorkflow.mockResolvedValue(
+          scanned({
+            jointAgeClassification: { ran: true, detections: [{ animeProbability: 0.1 }] },
+          })
+        ),
+    ],
+  ])('does not alert for a %s refusal', async (_reason, set) => {
+    set();
+    await expect(status()).resolves.toMatchObject({ status: 'refused' });
+    await barrier();
+    expect(alertBodies()).toHaveLength(1);
+    expect(await ownKept()).toEqual([]);
+  });
+
+  it.each<[string, () => void]>([
+    ['unconfigured', () => setEnv({ DISCORD_WEBHOOK_MOD_ALERTS: undefined })],
+    ['rejected', () => fetchMock.mockResolvedValue(new Response(null, { status: 500 }))],
+  ])('keeps the alert for the moderator read when it is %s, and logs it', async (outcome, set) => {
+    const { logToAxiom } = await import('~/server/logging/client');
+    set();
+    minor();
+    await status();
+    await vi.waitFor(async () => expect(await keptAlerts()).toHaveLength(1));
+    expect(await keptAlerts()).toEqual([{ userId: 5, reason: 'minor', workflowId: 'wf-1' }]);
+    expect(await getNoSourceRefusalAlerts()).toEqual([
+      { reason: 'minor', userId: 5, workflowId: 'wf-1', at: expect.any(String) },
+    ]);
+    expect(logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'search-upload-no-source-alert-undelivered',
+        outcome,
+        userId: 5,
+        workflowId: 'wf-1',
+      })
+    );
+  });
+
+  describe('that the uploader never polls', () => {
+    const sweep = (at = Date.now() + NO_SOURCE_SWEEP_GRACE_MS) => sweepNoSourceUploads(at);
+    const queued = () => [...sweepSet.keys()].filter((m) => m.includes(uploadId));
+
+    it.each(TRIGGERS)('is decided by the sweep, kept and alerted for %s', async (reason, set) => {
+      set();
+      await expect(sweep()).resolves.toMatchObject({ decided: 1, incomplete: 0, left: 0 });
+      await vi.waitFor(() => expect(alertBodies()).toHaveLength(1));
+      await barrier();
+      expect(alertBodies()).toHaveLength(2);
+      expect(alertBodies()[0].embeds[0].description).toContain(`Reason: ${reason}`);
+      expect(await ownKept()).toEqual([{ userId: 5, reason, workflowId: 'wf-1' }]);
+      expect(queued()).toEqual([]);
+    });
+
+    it('is left to the uploader for the grace period', async () => {
+      minor();
+      await expect(sweep(Date.now())).resolves.toMatchObject({ decided: 0, waiting: 0 });
+      expect(wf.getWorkflow).not.toHaveBeenCalled();
+      expect(queued()).toHaveLength(1);
+    });
+
+    it('alerts once when the uploader polled first', async () => {
+      minor();
+      await status();
+      await expect(sweep()).resolves.toMatchObject({ decided: 1 });
+      await barrier();
+      expect(alertBodies()).toHaveLength(2);
+      expect(await ownKept()).toHaveLength(1);
+      expect(queued()).toEqual([]);
+    });
+
+    it('is dropped without an alert once it passes', async () => {
+      await expect(sweep()).resolves.toMatchObject({ decided: 1 });
+      await barrier();
+      expect(alertBodies()).toHaveLength(1);
+      expect(queued()).toEqual([]);
+    });
+
+    it('alerts scan-incomplete once when no verdict comes by the deadline', async () => {
+      wf.getWorkflow.mockRejectedValue(new Error('orchestrator down'));
+      await expect(sweep()).resolves.toMatchObject({ waiting: 1, incomplete: 0 });
+      expect(alertBodies()).toEqual([]);
+      const late = Date.now() + NO_SOURCE_SWEEP_DEADLINE_MS;
+      const runs = await Promise.all([sweep(late), sweep(late)]);
+      expect(runs.map((r) => r.incomplete).sort()).toEqual([0, 1]);
+      await expect(sweep(late)).resolves.toMatchObject({ incomplete: 0 });
+      expect(alertBodies()).toHaveLength(1);
+      expect(alertBodies()[0].embeds[0].description).toContain('Reason: scan-incomplete');
+      expect(await ownKept()).toEqual([
+        { userId: 5, reason: 'scan-incomplete', workflowId: 'wf-1' },
+      ]);
+      expect(queued()).toEqual([]);
+    });
+
+    it('alerts scan-incomplete when its record is gone', async () => {
+      store.delete(`packed:caches:search-upload:${uploadId}`);
+      await expect(sweep()).resolves.toMatchObject({ incomplete: 1 });
+      expect(await ownKept()).toEqual([
+        { userId: 5, reason: 'scan-incomplete', workflowId: 'wf-1' },
+      ]);
+    });
+
+    it('is not queued for an upload with a source', async () => {
+      sweepSet.clear();
+      store.clear();
+      await prepare(SOURCE);
+      expect(sweepSet.size).toBe(0);
+    });
+
+    it('takes one batch a run, oldest first, and logs what is left', async () => {
+      const { logToAxiom } = await import('~/server/logging/client');
+      wf.getWorkflow.mockRejectedValue(new Error('orchestrator down'));
+      const record = store.get(`packed:caches:search-upload:${uploadId}`) as { createdAt: number };
+      for (let i = 0; i < NO_SOURCE_SWEEP_BATCH; i++) {
+        const id = `later-${i}`;
+        store.set(`packed:caches:search-upload:${id}`, record);
+        const createdAt = record.createdAt + 1 + i;
+        sweepSet.set(
+          JSON.stringify({ uploadId: id, userId: 5, workflowId: `wf-${id}`, createdAt }),
+          createdAt
+        );
+      }
+      await expect(
+        sweep(record.createdAt + NO_SOURCE_SWEEP_BATCH + NO_SOURCE_SWEEP_GRACE_MS)
+      ).resolves.toMatchObject({ waiting: NO_SOURCE_SWEEP_BATCH, left: 1 });
+      expect(wf.getWorkflow).toHaveBeenCalledTimes(NO_SOURCE_SWEEP_BATCH);
+      expect(logToAxiom).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'search-upload-no-source-sweep-backlog',
+          payload: { left: 1 },
+        })
+      );
+    });
+  });
+
+  it('logs the refusal with its ids, and still alerts, when it cannot be kept', async () => {
+    const { logToAxiom } = await import('~/server/logging/client');
+    minor();
+    await pg.exec('ALTER TABLE "SearchUploadAlert" RENAME TO "SearchUploadAlertAway"');
+    try {
+      await status();
+      await vi.waitFor(() => expect(alertBodies()).toHaveLength(1));
+      await vi.waitFor(() =>
+        expect(logToAxiom).toHaveBeenCalledWith(
+          expect.objectContaining({
+            name: 'search-upload-no-source-alert-failed',
+            reason: 'minor',
+            userId: 5,
+            workflowId: 'wf-1',
+          })
+        )
+      );
+    } finally {
+      await pg.exec('ALTER TABLE "SearchUploadAlertAway" RENAME TO "SearchUploadAlert"');
+    }
+  });
+});
+
+describe('the kept no-source refusal alerts', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const keep = (workflowId: string, ageMs: number) =>
+    pg.query(
+      'INSERT INTO "SearchUploadAlert" ("userId", reason, "workflowId", "createdAt") VALUES (5, $1, $2, $3)',
+      ['blocked', workflowId, new Date(Date.now() - ageMs).toISOString()]
+    );
+  const kept = async () =>
+    (await pg.query<{ workflowId: string }>('SELECT "workflowId" FROM "SearchUploadAlert"')).rows
+      .map((r) => r.workflowId)
+      .sort();
+
+  beforeEach(async () => {
+    await pg.exec('TRUNCATE "SearchUploadAlert"');
+  });
+
+  // The 7-day read and the 1-year retention were chosen in civitai/civitai#11557.
+  it('are read from the last 7 days, newest first', async () => {
+    await keep('wf-old', 8 * DAY);
+    await keep('wf-older-recent', 3 * DAY);
+    await keep('wf-newest', 60_000);
+    expect((await getNoSourceRefusalAlerts()).map((a) => a.workflowId)).toEqual([
+      'wf-newest',
+      'wf-older-recent',
+    ]);
+  });
+
+  it('are deleted once older than a year, and kept until then', async () => {
+    await keep('wf-367d', 367 * DAY);
+    await keep('wf-363d', 363 * DAY);
+    await keep('wf-new', 0);
+    expect(await purgeNoSourceRefusalAlerts()).toBe(1);
+    expect(await kept()).toEqual(['wf-363d', 'wf-new']);
+  });
+
+  it('are purged by a job that succeeds, deleting nothing, before the table is applied', async () => {
+    const { searchUploadAlertPurge } = await import('~/server/jobs/search-upload-alert-purge');
+    const run = () =>
+      (searchUploadAlertPurge.run({}) as unknown as { result: Promise<Record<string, unknown>> })
+        .result;
+    await keep('wf-367d', 367 * DAY);
+    await expect(run()).resolves.toEqual({ deleted: 1 });
+    await pg.exec('ALTER TABLE "SearchUploadAlert" RENAME TO "SearchUploadAlertAway"');
+    try {
+      await expect(run()).resolves.toEqual({ deleted: 0, tableMissing: true });
+    } finally {
+      await pg.exec('ALTER TABLE "SearchUploadAlertAway" RENAME TO "SearchUploadAlert"');
+    }
   });
 });

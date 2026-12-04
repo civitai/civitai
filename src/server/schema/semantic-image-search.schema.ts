@@ -60,6 +60,8 @@ export const searchUploadSourceSchema = z.discriminatedUnion('kind', [
     id: z.number().int().positive(),
   }),
   z.object({ kind: z.literal('case'), id: z.string().regex(CASE_REF_PATTERN) }),
+  // The uploader's own image: the upload is recorded against the uploader.
+  z.object({ kind: z.literal('none') }),
 ]);
 export type SearchUploadSource = z.infer<typeof searchUploadSourceSchema>;
 export const prepareImageSearchUploadSchema = z.object({
