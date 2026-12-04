@@ -697,9 +697,9 @@ describe('ImageCard video in an article embed', () => {
   });
 });
 
-// Reported 2026-12-03 (Firefox, then reproduced in Chromium): with the app's Mantine sheet loaded, the
-// article's typography gave an embedded card's reaction emoji a paragraph margin and its creator badge
-// an image margin, lifting the emoji off its count and a badged name above an unbadged one.
+// With the app's Mantine sheet loaded, article typography gives an embedded card's reaction emoji a
+// paragraph margin and its creator badge an image margin, lifting the emoji off its count and a badged
+// name above an unbadged one.
 describe('ImageCard embedded in an article, with the Mantine sheet the app ships', () => {
   test('lines up its reactions and creator names as a feed card does', async () => {
     const style = document.createElement('style');
