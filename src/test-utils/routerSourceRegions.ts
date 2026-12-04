@@ -89,6 +89,9 @@ export const MONEY_MARKERS = [
   'reserveRunnerAttempt(',
   'reserveRunnerLeg(',
   'refundRunnerLeg(',
+  // Delegate agent spend: the ledger attempt under the user's offline cap, and its reserve leg.
+  'reserveDelegateAttempt(',
+  'reserveDelegateLeg(',
   'settleCustomComfySpend(',
 ] as const;
 

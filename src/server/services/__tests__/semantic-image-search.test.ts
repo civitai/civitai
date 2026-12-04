@@ -1581,7 +1581,12 @@ describe('search by uploaded image', () => {
   const ALL_LEVELS = 1 | 2 | 4 | 8 | 16;
   const R = 4;
   const IMAGE_URL = 'https://image.test/upload.jpeg';
-  const run = (nsfwLevel: number, browsingLevel: number, user: SessionUser = VIEWER) => {
+  const run = (
+    nsfwLevel: number,
+    browsingLevel: number,
+    user: SessionUser = VIEWER,
+    pgOnly?: boolean
+  ) => {
     const { source, calls } = rankedSource([101, 102]);
     h.fakeGetAllImages = async (args) => ({
       items: args.ids.map((id) => ({ id, nsfwLevel: PG })),
@@ -1592,7 +1597,7 @@ describe('search by uploaded image', () => {
       input: { browsingLevel, limit: 50 } as SemanticImageSearchInput,
       user,
       candidateSource: source,
-      uploadAnchor: { nsfwLevel, imageUrl: IMAGE_URL },
+      uploadAnchor: { nsfwLevel, imageUrl: IMAGE_URL, pgOnly },
     }).then((page) => ({ page, calls }));
   };
 
@@ -1621,6 +1626,21 @@ describe('search by uploaded image', () => {
     const { page, calls } = await run(R, ALL_LEVELS);
     expect(calls[0].filter.gate.nsfwLevels).toEqual([1, 2, 4]);
     expect(page.items.length).toBeGreaterThan(0);
+  });
+
+  // The PG-only rule was decided in civitai/civitai#11556.
+  it('searches a PG-only upload at PG whatever the viewer asks for, and refuses one above PG', async () => {
+    // Positive control for the refusal below; the level cap alone already gives [PG] here.
+    const pg = await run(PG, ALL_LEVELS, VIEWER, true);
+    expect(pg.calls[0].filter.gate.nsfwLevels).toEqual([PG]);
+    expect(pg.page.items.length).toBeGreaterThan(0);
+
+    const r = await run(R, ALL_LEVELS, VIEWER, true);
+    expect(r.page.items).toEqual([]);
+    expect(r.calls).toHaveLength(0);
+    expect(h.recordAudit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ searchPath: 'refused_upload_level' })
+    );
   });
 
   it('never serves an upload from the shared candidate cache', async () => {

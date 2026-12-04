@@ -388,11 +388,45 @@ describe('search upload status and search anchor', () => {
   });
 
   it("gives a passed upload's level and its own blob url, read from its workflow", async () => {
-    await expect(anchor()).resolves.toEqual({ nsfwLevel: 1, imageUrl: BLOB_URL });
+    await expect(anchor()).resolves.toEqual({ nsfwLevel: 1, imageUrl: BLOB_URL, pgOnly: false });
     expect(wf.getWorkflow).toHaveBeenCalledWith(
       expect.objectContaining({ path: { workflowId: 'wf-1' } })
     );
     expect(blob.readBlobState).toHaveBeenCalledWith('blob-1');
+  });
+
+  describe('an upload the age check skipped because the recognizer found no person', () => {
+    // The no-person rule was decided in civitai/civitai#11556.
+    const noPerson = (label = 'no_human') =>
+      wf.getWorkflow.mockResolvedValue(
+        scanned({
+          jointAgeClassification: {
+            ran: false,
+            status: 'skipped',
+            skipReason: 'no_human_detection',
+            detections: [],
+          },
+          humanRecognition: { ran: true, label },
+        })
+      );
+
+    it('passes a non-moderator, who searches from it at PG only', async () => {
+      noPerson();
+      await expect(status()).resolves.toEqual({ status: 'ready' });
+      await expect(anchor()).resolves.toEqual({ nsfwLevel: 1, imageUrl: BLOB_URL, pgOnly: true });
+    });
+
+    it("keeps a moderator's levels", async () => {
+      noPerson();
+      await expect(status(true)).resolves.toEqual({ status: 'ready' });
+      await expect(anchor(true)).resolves.toMatchObject({ pgOnly: false });
+    });
+
+    it('refuses it when the recognizer saw a person', async () => {
+      noPerson('human');
+      await expect(status()).resolves.toMatchObject({ status: 'refused' });
+      await expect(anchor()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
   });
 
   it('reads the workflow once it has ended, not again on later pages', async () => {

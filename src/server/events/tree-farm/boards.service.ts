@@ -3,18 +3,19 @@ import { chunk } from 'lodash-es';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { eventInGoodStandingSql } from '~/server/events/player-eligibility';
 import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
-import { isFliptPublic } from '~/server/flipt/tester-segment';
 import { leaderboardExcludedSql } from '~/server/jobs/leaderboard-board-query';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { cosmeticCache } from '~/server/redis/caches';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { cosmeticQueryPasses, isCosmeticWindowOpen } from '~/server/services/cosmetic.service';
+import type { TreeFarmMilestoneReason } from '~/shared/constants/treefarm2026.constants';
 import { toUtcTimestamp } from '~/server/services/creator-milestone-exclusions';
 import { getEventUserMap } from '~/server/services/event.service';
-import { getFeatureFlagsAsync, getFeatureFliptKey } from '~/server/services/feature-flags.service';
+import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import { keptOffPlacementIds } from '~/server/services/sticker-placement.service';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { inlineSqlValues } from '~/server/utils/sql-inline';
+import { isTreeFarmLaunched } from './live';
 import { STICKER_PLACEMENT_RATING_MASK } from '~/shared/constants/cosmetic-flags.constants';
 import {
   TREE_FARM_2026_ENDS_AT,
@@ -383,10 +384,7 @@ export async function setTreeFarmMilestoneTarget({
 
 const treeFarmGates = {
   machineryOn: async () => !!(await getFeatureFlagsAsync({})).treeFarm2026Line,
-  launched: async () => {
-    const fliptKey = getFeatureFliptKey('treeFarm2026');
-    return !!fliptKey && (await isFliptPublic(fliptKey));
-  },
+  launched: isTreeFarmLaunched,
 };
 
 /** Opening rungs needs treeFarm2026 fully on: a no-user Flipt evaluation never matches the tester segment. */
@@ -529,12 +527,13 @@ export async function getTreeFarmGoal({ onDegraded }: Degraded = {}) {
 export async function getMyTreeFarmMilestones(userId: number) {
   const rungs = revealedRungs(await getRungCosmetics());
   const ids = rungs.flatMap(({ cosmetic }) => (cosmetic ? [cosmetic.id] : []));
-  const owned = ids.length
-    ? await dbRead.userCosmetic.findMany({
-        where: { userId, cosmeticId: { in: ids } },
-        select: { cosmeticId: true },
-      })
-    : [];
+  const readOwned = () =>
+    // primary: read-your-write after a claim; the replica can still say unclaimed.
+    dbWrite.userCosmetic.findMany({
+      where: { userId, cosmeticId: { in: ids } },
+      select: { cosmeticId: true },
+    });
+  const owned = ids.length ? await readOwned() : [];
   const ownedIds = new Set(owned.map((row) => row.cosmeticId));
   const queryAnswers = new Map<string, Promise<boolean>>();
   const passes = (query: string | null) => {
@@ -548,13 +547,23 @@ export async function getMyTreeFarmMilestones(userId: number) {
   };
   return Promise.all(
     rungs.map(async ({ rung, cosmetic }) => {
-      const claimed = !!cosmetic && ownedIds.has(cosmetic.id);
-      const claimable =
-        !!cosmetic &&
-        !claimed &&
-        isCosmeticWindowOpen(cosmetic) &&
-        (await passes(cosmetic.availableQuery));
-      return { id: rung.id, cosmeticId: cosmetic?.id ?? null, claimed, claimable };
+      const reason: TreeFarmMilestoneReason =
+        !cosmetic || !hasOpened(cosmetic)
+          ? 'locked'
+          : ownedIds.has(cosmetic.id)
+          ? 'claimed'
+          : !isCosmeticWindowOpen(cosmetic)
+          ? 'closed'
+          : !(await passes(cosmetic.availableQuery))
+          ? 'not-eligible'
+          : 'claimable';
+      return {
+        id: rung.id,
+        cosmeticId: cosmetic?.id ?? null,
+        claimed: reason === 'claimed',
+        claimable: reason === 'claimable',
+        reason,
+      };
     })
   );
 }

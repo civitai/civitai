@@ -7,8 +7,8 @@
  * `/apps/submit`, `My apps` → `/apps/mine`) with one, so the branch that used to be
  * "which tab did they click" is now this function.
  *
- *   A · pitch     — not an author. The recruiting page: what you get, the toolkit links, and
- *                   a request-access CTA — no build route, since this viewer has no access
+ *   A · pitch     — not an author. The recruiting page: a big Request access call to action,
+ *                   then what you get — no build route, since this viewer has no access
  *                   yet. The only PUBLIC-facing state.
  *   B · first-app — an author with nothing yet. Short pitch + the agent prompt + a button
  *                   into the create flow.

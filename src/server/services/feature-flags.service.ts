@@ -113,6 +113,17 @@ const featureFlags = createFeatureFlags({
   // gallery feed; its own flag, so each can be turned on or killed alone. Enable only once the edge
   // routes `/api/trpc-go/image.getInfinite`. `[]` = DARK, fails CLOSED when absent or Flipt is down.
   feedGoTransportInfinite: { availability: [], fliptKey: 'feed-go-transport-infinite' },
+  // Sends `placement.getRemixGalleryCardSummaries` (signed in) to `/api/trpc-go`, as the feed flags
+  // do; its own flag. Enable only once the edge routes `/api/trpc-go/placement.getRemixGalleryCardSummaries`
+  // to the Go feed service and it serves the procedure. `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportRemixCards: { availability: [], fliptKey: 'feed-go-transport-remix-cards' },
+  // Sends `model.getResourceSelect` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
+  // Enable only once the edge routes `/api/trpc-go/model.getResourceSelect` to the Go feed service and
+  // it serves the procedure. `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportResourceSelect: {
+    availability: [],
+    fliptKey: 'feed-go-transport-resource-select',
+  },
   // Client shadow compare (`~/utils/faro/shadowCompare`): a signed-in browser sends an allowlisted
   // feed query to both the `/api/trpc` route and the Go transport path and beacons whether the two
   // raw responses were byte-identical; the app uses the `/api/trpc` answer. Only for a procedure
@@ -1065,6 +1076,11 @@ const featureFlags = createFeatureFlags({
   // fail-closed `isAppBlocksForkEnabled`, so the two agree while the flag is absent. "Forked from …"
   // attribution is not behind it.
   appBlocksFork: { availability: [], fliptKey: 'app-blocks-fork' },
+  // "Work on this app" — the button that opens an app's own code in App Assistant for its owner
+  // and accepted editors, and the `?work=` arrival on /apps/build. `[]`: dark for everyone, mods
+  // included, until the Flipt flag exists — the client twin of the server's fail-closed
+  // `isAppBlocksWorkEnabled`.
+  appBlocksWorkOnApp: { availability: [], fliptKey: 'app-blocks-work-on-app' },
   // App Store sub-listings — RESPONSE-SHAPE flag for the store grid: when on for the viewer AND
   // the caller sets `includeSubListings`, `appListings.listAvailable` mixes approved sub-listing
   // cards into the page. `[]` so it is dark for everyone, mods included, until the Flipt flag

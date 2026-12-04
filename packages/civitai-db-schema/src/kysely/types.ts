@@ -3404,6 +3404,13 @@ export type FeaturedModelVersion = {
   validTo: Timestamp;
   position: number;
 };
+export type FeaturePageAuthorErasure = {
+  userId: number;
+  erasedAt: Generated<Timestamp>;
+  signedAt: Timestamp;
+  kid: string;
+  priorStates: Generated<unknown>;
+};
 export type FeaturePageCommentMirror = {
   commentId: number;
   userId: number;
@@ -3434,6 +3441,7 @@ export type FeaturePageCommentMirror = {
   liftGrantedAt: Timestamp | null;
   liftGrantedBy: number | null;
   liftGrantedVersion: number | null;
+  scanClearVersion: number | null;
   nextPushAt: Timestamp | null;
   leaseUntil: Timestamp | null;
   createdAt: Generated<Timestamp>;
@@ -7489,6 +7497,7 @@ export type DB = {
   EventTurfSticker: EventTurfSticker;
   EventTurfStock: EventTurfStock;
   FeaturedModelVersion: FeaturedModelVersion;
+  FeaturePageAuthorErasure: FeaturePageAuthorErasure;
   FeaturePageCommentMirror: FeaturePageCommentMirror;
   FeaturePageTopic: FeaturePageTopic;
   Feedback: Feedback;

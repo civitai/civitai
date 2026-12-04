@@ -81,7 +81,7 @@ const OBJECT_LEDGER: Record<string, string> = {
     'input.actor.outputCeiling',
   'src/server/services/blocks/block-generation-source.service.ts::persistWithin::resolveOwnedWorkflowOutputs':
     'input.ceiling',
-  'src/server/routers/blocks.router.ts::persistGenerationSource::persistBlockGenerationSource':
+  'src/server/routers/blocks.router.ts::persistGenerationSourceForToken::persistBlockGenerationSource':
     RULES,
 };
 

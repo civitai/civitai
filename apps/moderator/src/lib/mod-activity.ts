@@ -1,9 +1,13 @@
 import { SERVED_ACTIVITY as HELD_SERVED_ACTIVITY } from '@civitai/shared/held-media';
 import { MINOR_RULED_ACTIVITIES } from '@civitai/shared/minor-review-activity';
 import { RETRACTED_SERVED_ACTIVITY } from '@civitai/shared/retracted-media';
+import { APPEAL_KEPT_FOR_REVIEW_ACTIVITY } from '@civitai/shared/rule-hold-review';
 
-/** Written beside a `review` row, never alone, so a count of actions taken skips them. */
-export const COMPANION_ACTIVITIES: string[] = [...MINOR_RULED_ACTIVITIES];
+/** Written beside another action's row, never alone, so a count of actions taken skips them. */
+export const COMPANION_ACTIVITIES: string[] = [
+  ...MINOR_RULED_ACTIVITIES,
+  APPEAL_KEPT_FOR_REVIEW_ACTIVITY,
+];
 
 // Filtered out of the default view, not dropped — one toggle brings them back.
 //

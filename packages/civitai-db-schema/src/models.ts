@@ -3252,10 +3252,19 @@ export interface FeaturePageCommentMirror {
   liftGrantedAt: Date | null;
   liftGrantedBy: number | null;
   liftGrantedVersion: number | null;
+  scanClearVersion: number | null;
   nextPushAt: Date | null;
   leaseUntil: Date | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface FeaturePageAuthorErasure {
+  userId: number;
+  erasedAt: Date;
+  signedAt: Date;
+  kid: string;
+  priorStates: JsonValue;
 }
 
 export interface CommentTopic {

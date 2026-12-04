@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   createEntryPost: vi.fn(),
   upload: vi.fn(),
   downloadGeneratorImages: vi.fn(),
+  notifyGeneratorImportFailures: vi.fn(),
   submitEntry: vi.fn(),
   uploadOnComplete: undefined as undefined | ((props: unknown, context: unknown) => void),
   addImageOnSuccess: undefined as undefined | ((image: { id: number }) => void),
@@ -133,6 +134,7 @@ vi.mock('~/components/EdgeMedia/EdgeMedia', async (importOriginal) => ({
 
 vi.mock('~/utils/generator-import', () => ({
   downloadGeneratorImages: mocks.downloadGeneratorImages,
+  notifyGeneratorImportFailures: mocks.notifyGeneratorImportFailures,
 }));
 
 const { generatorSelectionStore } = await import('~/components/EntrySubmit/GeneratorMediaPicker');
@@ -207,11 +209,10 @@ beforeEach(() => {
   mocks.submitEntry.mockReset().mockResolvedValue({ id: 1 });
   let postId = 300;
   mocks.createEntryPost.mockReset().mockImplementation(async () => ({ id: postId++ }));
-  mocks.downloadGeneratorImages
-    .mockReset()
-    .mockImplementation(async (selected: unknown[]) =>
-      selected.map((_, i) => ({ file: new File(['x'], `gen-${i}.png`) }))
-    );
+  mocks.downloadGeneratorImages.mockReset().mockImplementation(async (selected: unknown[]) => ({
+    files: selected.map((_, i) => ({ file: new File(['x'], `gen-${i}.png`) })),
+    failedCount: 0,
+  }));
   generatorSelectionStore.actions.clear();
   mocks.reasonsById = {};
   mocks.minVotes = 0;
@@ -460,6 +461,24 @@ describe('CrucibleSubmitEntryModal — from the generator', () => {
       { postId: 300 },
       { postId: 301 },
     ]);
+  });
+
+  test('tells the user how many generator files failed to download and enters the rest', async () => {
+    mocks.notifyGeneratorImportFailures.mockClear();
+    generatorSelectionStore.actions.setSelected(generated(2));
+    mocks.downloadGeneratorImages.mockResolvedValue({
+      files: [{ file: new File(['x'], 'gen-0.png') }],
+      failedCount: 1,
+    });
+    renderModal({ freeEntriesPerUser: 3 });
+    await openGeneratorTab();
+    await vi.waitFor(() => expect(plainSubmit()?.textContent).toContain('Submit 2 Entries'));
+
+    plainSubmit()!.click();
+
+    await vi.waitFor(() => expect(mocks.notifyGeneratorImportFailures).toHaveBeenCalledWith(1));
+    expect(mocks.notifyGeneratorImportFailures).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(mocks.upload).toHaveBeenCalledTimes(1));
   });
 
   // Uploads that were never entered stay unpublished; they must still be pickable after the modal

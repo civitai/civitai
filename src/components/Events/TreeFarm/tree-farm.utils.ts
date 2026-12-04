@@ -51,18 +51,21 @@ export function ornamentTray(mine: { ornaments: { cosmeticId: number; hungToday:
   };
 }
 
-/** Where a freshly hung ornament lands before the player moves it (fractions of the tree). */
-export const DEFAULT_SPOT = { x: 0.5, y: 0.55 };
+/**
+ * Where a freshly hung ornament lands before the player moves it (fractions of the tree): a
+ * zig-zag down the tree, one step per ornament already on it, so a fuller tree starts lower.
+ */
+export function defaultSpot(hung: number) {
+  const n = Math.max(0, Math.min(hung, TREE_CAPACITY - 1));
+  const y = 0.2 + n * 0.03;
+  const halfWidth = (0.34 * (y - 0.09)) / 0.83;
+  const side = n % 2 === 0 ? -1 : 1;
+  return { x: 0.5 + side * halfWidth * (0.3 + (n % 5) * 0.15), y };
+}
 
-/** The ornament "Hang" drops: the starter first, else any other not yet hung today. */
-export function nextOrnament(mine: {
-  starterCosmeticId: number | null;
-  ornaments: { cosmeticId: number; hungToday: boolean }[];
-}): number | null {
-  const ready = mine.ornaments.filter((o) => !o.hungToday);
-  return (
-    (ready.find((o) => o.cosmeticId === mine.starterCosmeticId) ?? ready[0])?.cosmeticId ?? null
-  );
+/** Owned ornaments with the ones still hangable today first; each group keeps the server's order. */
+export function orderOrnaments<T extends { hungToday: boolean }>(ornaments: T[]): T[] {
+  return [...ornaments.filter((o) => !o.hungToday), ...ornaments.filter((o) => o.hungToday)];
 }
 
 /** The server sends a url only inside the domain ceiling; the viewer's own band is a mark to apply. */

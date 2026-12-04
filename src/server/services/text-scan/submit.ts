@@ -1,6 +1,7 @@
 import type { ChatCompletionStepTemplate } from '@civitai/orchestration-client';
 import { submitWorkflow } from '@civitai/orchestration-client';
 import { env } from '~/env/server';
+import { TEXT_MODERATION_PENDING_TIMEOUT_MINUTES } from '~/server/jobs/text-moderation-retry.constants';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { applyTextScanVerdict } from '~/server/services/text-scan/verdict-applier';
@@ -50,8 +51,6 @@ import type {
 
 export const TEXT_SCAN_CALLBACK_PATH = '/api/webhooks/text-scan-result';
 const MAX_OUTPUT_TOKENS = 1024;
-// Same window as the retry cron's stuck-Pending timeout (text-moderation-retry.ts).
-const IN_FLIGHT_MINUTES = 30;
 const BACKGROUND_SCAN_CONCURRENCY = 5;
 const MISSING_PROMPT_LOG_SECONDS = 15 * 60;
 
@@ -600,8 +599,9 @@ async function submitTextScanPass({
     !force &&
     !fromRetry &&
     existing?.status === 'Pending' &&
+    !!existing.workflowId &&
     existing.contentHash === contentHash &&
-    Date.now() - existing.updatedAt.getTime() < IN_FLIGHT_MINUTES * 60_000
+    Date.now() - existing.updatedAt.getTime() < TEXT_MODERATION_PENDING_TIMEOUT_MINUTES * 60_000
   )
     return { status: 'skipped', reason: 'in-flight' };
 

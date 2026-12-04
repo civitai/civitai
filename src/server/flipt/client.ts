@@ -262,6 +262,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // inline at post time and from the mirror jobs. Read with no user everywhere, so a segment rollout
   // never matches: on is `enabled` true, the brake is `enabled` false.
   FEATURE_PAGES_MIRROR = 'feature-pages-mirror',
+  // The data platform's signed author erasures (/api/webhooks/feature-pages-author-erase). Read with
+  // no user: on is `enabled` true. Off, or missing: the endpoint answers 503.
+  FEATURE_PAGES_AUTHOR_ERASE = 'feature-pages-author-erase',
   // The recipe runner loop job and its reconciler mirror (shadow recipe runs on data.civitai.com).
   // Read with no user, so on is `enabled` true; unknown or unreachable reads as off.
   RECIPE_RUNNER_LOOP = 'recipe-runner-loop',
@@ -301,6 +304,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // Buzz cap, whichever grant minted the token (orchestrator/offline-spend-cap.ts). Global boolean,
   // DEFAULT-OFF: a missing key or an unreachable Flipt reads false, today's behaviour.
   OAUTH_OFFLINE_GRANT = 'oauth-offline-grant',
+  // Delegated agent access to one App Block, per user. DEFAULT-OFF: a missing key or an unreachable
+  // Flipt refuses.
+  BLOCK_DELEGATE_MINT = 'block-delegate-mint',
   // A personal API key with a Buzz limit, used by its own user, is sent to the orchestrator as itself
   // instead of the user's System token, so its limit also applies to generation through civitai.com
   // (orchestrator/offline-spend-cap.ts). Global boolean, DEFAULT-OFF: a missing key or an unreachable

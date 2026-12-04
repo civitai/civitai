@@ -1,5 +1,6 @@
 import { sql } from '@civitai/db/kysely';
 import { notOwnerWrittenSql } from '@civitai/shared/minor-review-activity';
+import { APPEAL_KEPT_FOR_REVIEW_ACTIVITY } from '@civitai/shared/rule-hold-review';
 import {
   activityLabel,
   COMPANION_ACTIVITIES,
@@ -87,6 +88,7 @@ const MOD_ACTIVITY_LABELS: Record<string, string> = {
   ratingReview: 'rating disputes',
   clearMinor: 'minor flags cleared',
   minorQueueAccept: 'minor-queue accepts',
+  [APPEAL_KEPT_FOR_REVIEW_ACTIVITY]: 'appeals kept for review',
   [PURGE_UNCONFIRMED_ACTIVITY]: activityLabel(PURGE_UNCONFIRMED_ACTIVITY).toLowerCase(),
 };
 

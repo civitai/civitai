@@ -132,8 +132,9 @@ beforeEach(async () => {
     root.$queryRawUnsafe.mockImplementation(((...args: never[]) =>
       (h.prisma.$queryRawUnsafe as (...a: never[]) => unknown)(...args)) as never);
   }
-  dbMock.dbRead.userCosmetic.findMany.mockImplementation(((args: never) =>
-    h.prisma.userCosmetic.findMany(args)) as never);
+  for (const root of [dbMock.dbRead, dbMock.dbWrite])
+    root.userCosmetic.findMany.mockImplementation(((args: never) =>
+      h.prisma.userCosmetic.findMany(args)) as never);
   dbMock.dbRead.cosmetic.findUnique.mockImplementation(((args: never) =>
     h.prisma.cosmetic.findUnique(args)) as never);
 
@@ -360,6 +361,18 @@ describe('setTreeFarmMilestoneTarget', () => {
 });
 
 describe('getMyTreeFarmMilestones', () => {
+  it('reads ownership from the primary: a claim the replica has not seen still says claimed', async () => {
+    await openReachedRungs(50, AFTER_START);
+    await h.pg.query(`INSERT INTO "UserCosmetic" ("userId", "cosmeticId") VALUES ($1, $2)`, [
+      PARTICIPANT,
+      idOf(0),
+    ]);
+    dbMock.dbRead.userCosmetic.findMany.mockResolvedValue([] as never);
+
+    const mine = await getMyTreeFarmMilestones(PARTICIPANT);
+    expect(mine[0].reason).toBe('claimed');
+  });
+
   it('says claimable only for an open rung and a participant, and claimed once owned', async () => {
     await openReachedRungs(50, AFTER_START);
     await h.pg.query(`INSERT INTO "UserCosmetic" ("userId", "cosmeticId") VALUES ($1, $2)`, [
@@ -368,12 +381,19 @@ describe('getMyTreeFarmMilestones', () => {
     ]);
 
     const mine = await getMyTreeFarmMilestones(PARTICIPANT);
-    expect(mine[0]).toEqual({ id: FIRST.id, cosmeticId: idOf(0), claimed: false, claimable: true });
+    expect(mine[0]).toEqual({
+      id: FIRST.id,
+      cosmeticId: idOf(0),
+      claimed: false,
+      claimable: true,
+      reason: 'claimable',
+    });
     expect(mine[1]).toEqual({
       id: SECOND.id,
       cosmeticId: idOf(1),
       claimed: false,
       claimable: false,
+      reason: 'locked',
     });
 
     const theirs = await getMyTreeFarmMilestones(BYSTANDER);
@@ -382,7 +402,24 @@ describe('getMyTreeFarmMilestones', () => {
       cosmeticId: idOf(0),
       claimed: true,
       claimable: false,
+      reason: 'claimed',
     });
+  });
+
+  it('says locked for every rung while none has opened', async () => {
+    await openReachedRungs(0, AFTER_START);
+    const mine = await getMyTreeFarmMilestones(PARTICIPANT);
+    expect(mine.length).toBeGreaterThan(0);
+    expect(mine.map((m) => m.reason)).toEqual(mine.map(() => 'locked'));
+  });
+
+  it('says closed once the claim window has passed', async () => {
+    await openReachedRungs(50, AFTER_START);
+    await h.pg.query(
+      `UPDATE "Cosmetic" SET "availableEnd" = now() - interval '1 minute' WHERE id = $1`,
+      [idOf(0)]
+    );
+    expect((await getMyTreeFarmMilestones(PARTICIPANT))[0].reason).toBe('closed');
   });
 
   // The claim runs the text stored on the cosmetic, not today's code: the page must answer the same.
@@ -392,7 +429,9 @@ describe('getMyTreeFarmMilestones', () => {
       `UPDATE "Cosmetic" SET "availableQuery" = 'SELECT false AS available' WHERE id = $1`,
       [idOf(0)]
     );
-    expect((await getMyTreeFarmMilestones(PARTICIPANT))[0].claimable).toBe(false);
+    const [rung] = await getMyTreeFarmMilestones(PARTICIPANT);
+    expect(rung.claimable).toBe(false);
+    expect(rung.reason).toBe('not-eligible');
   });
 });
 
