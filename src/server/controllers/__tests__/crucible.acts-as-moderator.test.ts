@@ -1,0 +1,63 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks';
+import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
+import { constants } from '~/server/common/constants';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
+
+const { setCrucibleStartingImagesHandler, updateCrucibleHandler } = await import(
+  '~/server/controllers/crucible.controller'
+);
+
+// The system account's scoped key keeps isModerator on ctx.user (withModeratorRightsFor), but a
+// moderator's rights come only with a session or a full-scope key.
+const user = { id: constants.system.user.id, isModerator: true };
+const scopedKey = {
+  apiKeyId: 7,
+  apiKeyType: 'User',
+  subject: { type: 'apiKey', id: 7 },
+  tokenScope: TokenScope.AIServicesRead,
+};
+const ctx = (credential: object) =>
+  ({ user, features: { crucibleStartingImages: true }, ...credential } as never);
+
+const hour = 60 * 60 * 1000;
+const someoneElsesCrucible = {
+  id: 7,
+  userId: 5,
+  status: 'Pending',
+  startAt: new Date(Date.now() + hour),
+  endAt: new Date(Date.now() + 2 * hour),
+  nsfwLevel: 1,
+  contentType: 'image',
+  startingImageMode: null,
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  dbMock.dbWrite.$transaction.mockResolvedValue([]);
+  dbMock.dbWrite.imageConnection.findMany.mockResolvedValue([]);
+  dbMock.dbWrite.crucible.findUnique.mockResolvedValue(someoneElsesCrucible);
+  dbMock.dbRead.crucible.findUnique.mockResolvedValue(someoneElsesCrucible);
+});
+
+describe("crucible handlers on the system account's scoped key", () => {
+  it('keeps isModerator on the user, so only the handler can withhold it', () => {
+    expect(withModeratorRightsFor(user, scopedKey)?.isModerator).toBe(true);
+  });
+
+  it("refuses setting another creator's starting images; a session may", async () => {
+    const set = (credential: object) =>
+      setCrucibleStartingImagesHandler({
+        input: { id: 7, images: [], mode: 'flag' },
+        ctx: ctx(credential),
+      });
+    await expect(set(scopedKey)).rejects.toThrow('your own crucible');
+    await expect(set({})).resolves.toEqual({ imageIds: [], mode: null });
+  });
+
+  it("refuses editing another creator's crucible", async () => {
+    await expect(
+      updateCrucibleHandler({ input: { id: 7, name: 'Renamed' }, ctx: ctx(scopedKey) } as never)
+    ).rejects.toThrow('your own crucible');
+  });
+});

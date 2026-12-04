@@ -214,7 +214,7 @@ export const createCrucibleHandler = async ({
   return createCrucible({
     ...input,
     userId: ctx.user.id,
-    isModerator: ctx.user.isModerator,
+    isModerator: actsAsModerator(ctx),
     buzzType: deriveDomainCurrency(!!ctx.features?.isGreen),
   });
 };
@@ -468,7 +468,7 @@ export const updateCrucibleHandler = async ({
   input: UpdateCrucibleSchema;
   ctx: ProtectedContext;
 }) => {
-  return updateCrucible({ ...input, userId: ctx.user.id, isModerator: !!ctx.user.isModerator });
+  return updateCrucible({ ...input, userId: ctx.user.id, isModerator: actsAsModerator(ctx) });
 };
 
 export const getCrucibleStartingImagesHandler = async ({
@@ -493,7 +493,7 @@ export const setCrucibleStartingImagesHandler = ({
   input: SetCrucibleStartingImagesSchema;
   ctx: ProtectedContext;
 }) =>
-  setCrucibleStartingImages({ ...input, userId: ctx.user.id, isModerator: !!ctx.user.isModerator });
+  setCrucibleStartingImages({ ...input, userId: ctx.user.id, isModerator: actsAsModerator(ctx) });
 
 export const getCreateEligibilityHandler = async ({ ctx }: { ctx: ProtectedContext }) => {
   return getCrucibleCreateEligibility(ctx.user.id);
