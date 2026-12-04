@@ -75,18 +75,14 @@ describe('feed-go remix-gallery hosts write-back golden: the real fill', () => {
     const found = await getRemixGalleryHostsWithEntries([300, 400]);
     expect([...found]).toEqual([300]); // positive control: the lookup ran and answered
 
-    const writes = redisMock.redis.packed.set.mock.calls.map(
-      ([key, value, options]: [
+    const writes = redisMock.redis.packed.set.mock.calls.map((call: unknown[]) => {
+      const [key, value, options] = call as [
         string,
         Record<string, unknown>,
         { EX?: number; NX?: boolean }
-      ]) => ({
-        key,
-        value,
-        order: Object.keys(value), // the key order msgpackr packs
-        options,
-      })
-    );
+      ];
+      return { key, value, order: Object.keys(value), options }; // order: the key order msgpackr packs
+    });
     expect(
       writes.sort((a: { key: string }, b: { key: string }) => a.key.localeCompare(b.key))
     ).toEqual(
