@@ -63,6 +63,11 @@ import { requestServableLevels } from '~/server/utils/browsing-level';
 import { handleLogError, throwAuthorizationError } from '~/server/utils/errorHandling';
 import { getApprovedImageAppeal } from '~/server/services/image-removal-hold.service';
 import { canAppealOwnImage } from '~/server/services/report.service';
+import {
+  getOwnerMinorReviewState,
+  ownerFlagImageMinor,
+  requestImageMinorReview,
+} from '~/server/services/image-owner-minor.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import {
   getEntitiesCoverImageHandler,
@@ -97,6 +102,8 @@ import {
   setTosViolationSchema,
   setVideoThumbnailSchema,
   toggleImageFlagSchema,
+  ownerFlagMinorRateLimits,
+  requestMinorReviewRateLimits,
   updateImageAcceptableMinorRateLimits,
   updateImageAcceptableMinorSchema,
   updateImageNsfwLevelSchema,
@@ -423,10 +430,30 @@ export const imageRouter = router({
       const userId = ownerOrModeratorViewer(ctx)?.id;
       return { canAppeal: !!userId && (await canAppealOwnImage({ imageId: input.id, userId })) };
     }),
-  toggleImageFlag: moderatorProcedure
-    .input(toggleImageFlagSchema)
+  toggleImageFlag: moderatorProcedure.input(toggleImageFlagSchema).mutation(({ input, ctx }) =>
+    toggleImageFlag({
+      ...input,
+      csamReview: !!ctx.features?.csamReports,
+      moderatorId: ctx.user.id,
+    })
+  ),
+  ownerFlagMinor: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(getByIdSchema)
+    .use(rateLimit(ownerFlagMinorRateLimits, undefined, { onlyCountSuccess: true }))
+    .mutation(({ input, ctx }) => ownerFlagImageMinor({ imageId: input.id, userId: ctx.user.id })),
+  requestMinorReview: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(getByIdSchema)
+    .use(rateLimit(requestMinorReviewRateLimits, undefined, { onlyCountSuccess: true }))
     .mutation(({ input, ctx }) =>
-      toggleImageFlag({ ...input, csamReview: !!ctx.features?.csamReports })
+      requestImageMinorReview({ imageId: input.id, userId: ctx.user.id })
+    ),
+  getOwnerMinorReviewState: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(getByIdSchema)
+    .query(({ input, ctx }) =>
+      getOwnerMinorReviewState({ imageId: input.id, userId: ctx.user.id })
     ),
   refreshImageResources: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
