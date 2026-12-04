@@ -117,8 +117,10 @@ import {
   getViewableModelVersionIds,
 } from '~/server/services/model-version-visibility.service';
 import { getRequestBrowsingLevel } from '~/server/utils/browsing-level';
+import { canViewModelVersionStatus } from '~/server/common/model-version-visibility';
 import {
   modelFaceSite,
+  neutralVersionText,
   resolveModelFace,
   servedModelFace,
   servedModelText,
@@ -270,6 +272,10 @@ const loadModelVersion = async ({
             user: { select: { id: true } },
             availability: true,
             meta: true,
+            modelVersions: {
+              select: { id: true, status: true, publishedAt: true },
+              orderBy: { index: 'asc' },
+            },
           },
         },
         files: withFiles ? { select: modelFileSelect, where: { replacedAt: null } } : false,
@@ -433,7 +439,13 @@ const loadModelVersion = async ({
 
     // The version editor shows what the model's hide/show settings make each metric. Only those
     // settings leave here, and only to the owner or a moderator: the rest of the meta is internal.
-    const { meta: modelMeta, nsfwLevel, sfwCoverImageId, ...model } = version.model;
+    const {
+      meta: modelMeta,
+      nsfwLevel,
+      sfwCoverImageId,
+      modelVersions: siblings,
+      ...model
+    } = version.model;
     const editorModelMeta: ModelMeta | null = isOwnerOrMod
       ? { metricVisibility: getMetaMetricVisibility(modelMeta) }
       : null;
@@ -444,7 +456,7 @@ const loadModelVersion = async ({
       { kind: 'viewer', showSfwFace: showsSfwFace(browsingLevel), editorRead: isOwnerOrMod }
     );
 
-    return {
+    const served = {
       ...version,
       flags: ctx?.user?.isModerator ? version.flags : toPublicApiVersionFlags(version.flags),
       // Only the stored .red pair shows version notes.
@@ -485,6 +497,27 @@ const loadModelVersion = async ({
       recommendedResources: generationResources,
       linkedComponents,
     };
+    if (servedFace !== 'neutral') return served;
+
+    // Numbered among the versions the model page lists, so both give it the same name.
+    const listedIds = siblings
+      .filter((sibling) =>
+        canViewModelVersionStatus({
+          viewer: ownerViewer,
+          ownerId: model.user.id,
+          modelStatus: model.status as ModelStatus,
+          versionStatus: sibling.status as ModelStatus,
+          publishedAt: sibling.publishedAt,
+        })
+      )
+      .map((sibling) => sibling.id);
+    const at = Math.max(listedIds.indexOf(id), 0);
+    const withFileList = { ...served, files: served.files ?? [] };
+    const neutral = neutralVersionText(
+      listedIds.length ? listedIds.map(() => withFileList) : [withFileList],
+      getDisplayName(model.type)
+    )[at];
+    return { ...neutral, files: served.files && neutral.files };
   } catch (e) {
     if (e instanceof TRPCError) throw e;
     else throw throwDbError(e);
