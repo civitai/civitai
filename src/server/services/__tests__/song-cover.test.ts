@@ -290,7 +290,12 @@ describe('setSongCover', () => {
       setSongCoverSchema.parse({ id: SONG, cover: upload({ type: 'audio' }) })
     ).toThrow();
     await expect(
-      setSongCover({ id: SONG, cover: upload({ type: 'video' }) as never, user: owner })
+      setSongCover({
+        id: SONG,
+        cover: upload({ type: 'video' }) as never,
+        user: owner,
+        asModerator: false,
+      })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     await expect(setCover(owner, { mimeType: 'audio/mpeg' })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
