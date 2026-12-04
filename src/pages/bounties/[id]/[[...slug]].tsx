@@ -33,6 +33,7 @@ import { RenderHtml } from '~/components/RenderHtml/RenderHtml';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { prefetchHiddenPreferencesForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
 import { formatDate, isFutureDate } from '~/utils/date-helpers';
 import { removeEmpty } from '~/utils/object-helpers';
 import { trpc } from '~/utils/trpc';
@@ -110,7 +111,7 @@ const querySchema = z.object({
 
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
-  resolver: async ({ ctx, ssg, features }) => {
+  resolver: async ({ ctx, ssg, session, features }) => {
     if (!features?.bounties) return { notFound: true };
 
     const result = querySchema.safeParse(ctx.query);
@@ -143,7 +144,7 @@ export const getServerSideProps = createServerSideProps({
         }
       }
 
-      await ssg.hiddenPreferences.getHidden.prefetch();
+      await prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session });
     }
 
     return { props: removeEmpty(result.data), gating };

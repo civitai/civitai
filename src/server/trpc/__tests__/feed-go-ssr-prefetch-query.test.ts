@@ -131,6 +131,7 @@ describe('the procedures and their flags', () => {
   it('user.getCreator is served behind its own flag, at its own endpoint beside image.getInfinite', () => {
     expect(SSR_QUERY_PROCEDURES).toEqual({
       'user.getCreator': 'feed-go-ssr-prefetch-user-creator',
+      'hiddenPreferences.getHidden': 'feed-go-ssr-prefetch-hidden-prefs',
     });
     expect(FLIPT_FEATURE_FLAGS.FEED_GO_SSR_PREFETCH_USER_CREATOR).toBe(
       'feed-go-ssr-prefetch-user-creator'
@@ -294,5 +295,103 @@ describe('user.getCreator', () => {
     answer(served(card(101)));
     await first;
     expect(h.prefetch.inFlight()).toBe(0);
+  });
+});
+
+describe('hiddenPreferences.getHidden (a procedure without input)', () => {
+  const HIDDEN_URL = 'http://feed-go.test:9090/internal/serve/hiddenPreferences.getHidden';
+  const hidden = () => ({
+    hiddenImages: [{ id: 8001, hidden: true }],
+    hiddenModels: [],
+    hiddenModel3Ds: [],
+    hiddenUsers: [{ id: 1, username: null, hidden: true }],
+    hiddenTags: [{ id: 5, name: 'nudity', nsfwLevel: 4 }],
+    blockedUsers: [],
+    blockedByUsers: [],
+  });
+
+  function hiddenHarness(flag = true) {
+    let resolverCalls = 0;
+    const outcomes: unknown[] = [];
+    const t = initTRPC.create({ transformer: superjson });
+    const router = t.router({
+      hiddenPreferences: t.router({
+        getHidden: t.procedure.query(() => {
+          resolverCalls++;
+          return hidden();
+        }),
+      }),
+    });
+    const newSsg = () => createServerSideHelpers({ router, ctx: {}, transformer: superjson });
+    const fetchMock = vi.fn<typeof fetch>();
+    const prefetch = createFeedGoSsrPrefetch({
+      config: { url: INFINITE_URL, timeoutMs: 1_000, parityRate: 0, maxInFlight: 16 },
+      enabled: () => true,
+      queryEnabled: (procedure) => procedure === 'hiddenPreferences.getHidden' && flag,
+      fetch: fetchMock,
+      random: () => 0,
+      record: (outcome, _req, reason, procedure) => outcomes.push([outcome, reason, procedure]),
+    });
+    const run = (ssg: ReturnType<typeof newSsg>) =>
+      prefetch.prefetchQuery({
+        procedure: 'hiddenPreferences.getHidden',
+        queryClient: ssg.queryClient,
+        helper: ssg.hiddenPreferences.getHidden,
+        req: anonReq,
+        session: null,
+        input: undefined,
+      });
+    return { newSsg, fetchMock, run, outcomes, resolverCalls: () => resolverCalls };
+  }
+
+  it("sends an empty input, and seeds the answer as the page's own prefetch() would", async () => {
+    const h = hiddenHarness();
+    h.fetchMock.mockResolvedValue(served(hidden()));
+    const goSsg = h.newSsg();
+    await h.run(goSsg);
+    const [url, init] = h.fetchMock.mock.calls[0];
+    expect(url).toBe(HIDDEN_URL);
+    expect(JSON.parse(String(init?.body)).input).toBe('');
+    expect(h.resolverCalls()).toBe(0);
+    expect(h.outcomes).toEqual([['served', undefined, 'hiddenPreferences.getHidden']]);
+
+    const nodeSsg = h.newSsg();
+    await nodeSsg.hiddenPreferences.getHidden.prefetch();
+    expect(dehydrated(goSsg)).toBe(dehydrated(nodeSsg));
+    expect(goSsg.queryClient.getQueryCache().getAll()[0].queryKey).toEqual([
+      ['hiddenPreferences', 'getHidden'],
+      { type: 'query' },
+    ]);
+  });
+
+  it("off: the helper's prefetch is called with no argument at all", async () => {
+    const prefetch = createFeedGoSsrPrefetch({
+      config: { url: undefined, timeoutMs: 1_000, parityRate: 0, maxInFlight: 16 },
+      enabled: () => true,
+      queryEnabled: () => true,
+    });
+    const helper = { prefetch: vi.fn(async () => undefined), queryOptions: vi.fn() };
+    await prefetch.prefetchQuery({
+      procedure: 'hiddenPreferences.getHidden',
+      queryClient: { prefetchQuery: vi.fn(async () => undefined) },
+      helper,
+      req: anonReq,
+      session: null,
+      input: undefined,
+    });
+    expect(helper.prefetch).toHaveBeenCalledTimes(1);
+    expect(helper.prefetch.mock.calls[0]).toEqual([]);
+  });
+
+  it("a hand-back runs Node's resolver", async () => {
+    const h = hiddenHarness();
+    h.fetchMock.mockResolvedValue(handedBack('hidden-prefs-field-miss'));
+    const ssg = h.newSsg();
+    await h.run(ssg);
+    expect(h.resolverCalls()).toBe(1);
+    expect(h.outcomes).toEqual([
+      ['fallback', 'hidden-prefs-field-miss', 'hiddenPreferences.getHidden'],
+    ]);
+    expect(ssg.queryClient.getQueryCache().getAll()[0].state.data).toEqual(hidden());
   });
 });

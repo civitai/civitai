@@ -48,7 +48,8 @@ import type { Session } from '~/types/session';
  * (this file is imported by pages). A served prefetch is not a Node resolver call, so it is absent
  * from `civitai_app_ssr_prefetch_calls_total`.
  *
- * A plain query's prefetch (`prefetchQuery`: today `user.getCreator`, DESIGN.md §26.5) takes the same
+ * A plain query's prefetch (`prefetchQuery`: `user.getCreator`, DESIGN.md §26.5, and
+ * `hiddenPreferences.getHidden`, §27) takes the same
  * serving path to `/internal/serve/<procedure>`, each procedure behind a default-off Flipt flag of its
  * own (SSR_QUERY_PROCEDURES), with no parity sample and no bot-cache skip: feed-go serves only answers
  * that are the same for every viewer it serves.
@@ -70,6 +71,7 @@ export const FEED_GO_SSR_SERVE_INFINITE_PATH = `${FEED_GO_SSR_SERVE_PATH_PREFIX}
  */
 export const SSR_QUERY_PROCEDURES = {
   'user.getCreator': FLIPT_FEATURE_FLAGS.FEED_GO_SSR_PREFETCH_USER_CREATOR,
+  'hiddenPreferences.getHidden': FLIPT_FEATURE_FLAGS.FEED_GO_SSR_PREFETCH_HIDDEN_PREFS,
 } as const;
 export type SsrQueryProcedure = keyof typeof SSR_QUERY_PROCEDURES;
 
@@ -404,7 +406,11 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
     session,
     input,
   }: PrefetchQueryArgs<TInput>): Promise<void> {
-    const plain = () => helper.prefetch(input as never);
+    // An undefined input is not passed at all, exactly as the page's `prefetch()` call.
+    const plain = () =>
+      input === undefined
+        ? (helper.prefetch as () => Promise<void>)()
+        : helper.prefetch(input as never);
     if (!config.url) return plain();
     const note = (outcome: FeedGoSsrPrefetchOutcome, reason?: string) =>
       record(outcome, req, reason, procedure);
@@ -425,8 +431,9 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
       }
       options = helper.queryOptions(input as never);
       url = ssrServeUrl(config.url, procedure);
-      // The raw tRPC `input` as the web client sends it (feed-go's trpc.ParseInput reads this).
-      rawInput = JSON.stringify(superjson.serialize(input));
+      // The raw tRPC `input` as the web client sends it (feed-go's trpc.ParseInput reads this); none
+      // for a procedure called without one (an empty `input`, as tRPC reads an absent one).
+      rawInput = input === undefined ? '' : JSON.stringify(superjson.serialize(input));
     } catch {
       return plain();
     }
@@ -518,6 +525,33 @@ export function prefetchImageInfiniteForSsr<TInput>(
   args: PrefetchImageInfiniteArgs<TInput>
 ): Promise<void> {
   return getInstance().prefetchImageInfinite(args);
+}
+
+/** The page helpers a `hiddenPreferences.getHidden` prefetch uses: the helper and its query client. */
+export type SsrHiddenPreferencesHelpers = {
+  queryClient: PrefetchQueryArgs<unknown>['queryClient'];
+  hiddenPreferences: { getHidden: SsrQueryHelper };
+};
+
+/**
+ * A page's `hiddenPreferences.getHidden` prefetch: `ssg.hiddenPreferences.getHidden.prefetch()`, or the
+ * same query answered by feed-go behind `feed-go-ssr-prefetch-hidden-prefs` (default off: exactly
+ * `prefetch`). No `ssg` (a page whose helpers are not built): nothing, as `ssg?.…prefetch()` does.
+ */
+export function prefetchHiddenPreferencesForSsr(args: {
+  ssg: SsrHiddenPreferencesHelpers | undefined | null;
+  req: SsrPrefetchRequest;
+  session?: Pick<Session, 'user'> | null;
+}): Promise<void> {
+  if (!args.ssg) return Promise.resolve();
+  return getInstance().prefetchQuery({
+    procedure: 'hiddenPreferences.getHidden',
+    queryClient: args.ssg.queryClient,
+    helper: args.ssg.hiddenPreferences.getHidden,
+    req: args.req,
+    session: args.session,
+    input: undefined,
+  });
 }
 
 /** The page helpers a `user.getCreator` prefetch uses: the helper and its query client. */

@@ -156,6 +156,7 @@ import { PAID_ACCESS_REFUND_WINDOW_DAYS } from '~/server/utils/early-access-help
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { resolveSsrPrefetchCohort } from '~/server/utils/ssr-skip-prefetch';
 import {
+  prefetchHiddenPreferencesForSsr,
   prefetchImageInfiniteForSsr,
   prefetchUserCreatorForSsr,
 } from '~/server/trpc/feed-go-ssr-prefetch';
@@ -370,7 +371,7 @@ export const getServerSideProps = createServerSideProps({
       if (
         resolveSsrPrefetchCohort({ ctx, session, features, route: MODEL_PAGE_ROUTE }) === 'skip'
       ) {
-        await ssg.hiddenPreferences.getHidden.prefetch();
+        await prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session });
         return pageResult(true);
       }
 
@@ -379,7 +380,7 @@ export const getServerSideProps = createServerSideProps({
       // max(latency).
       await Promise.all(
         [
-          ssg.hiddenPreferences.getHidden.prefetch(),
+          prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session }),
           modelVersionIdParsed
             ? ssg.common.getEntityAccess.prefetch(
                 modelVersionAccessInput(modelVersionIdParsed as number)
