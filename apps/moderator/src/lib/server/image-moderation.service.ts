@@ -839,7 +839,8 @@ export async function blockImage({
 export type DismissResult = { ok: true } | { ok: false; reason: 'changed' | 'unavailable' };
 
 /**
- * Takes an image out of the PoI review queue, which publishes it (`needsReview` is what held it).
+ * Takes an image out of the PoI review queue, which publishes it (`needsReview` is what held it),
+ * unless a rule's Hold still holds it: then it goes back under that Hold's review, as in every lift.
  * Unlike an accept, its `poi` flag stays set and its review tags stay enabled, so it stays hidden from
  * users with PoI content off and keeps the scan's confidence. A rescan that flags it again puts it back. `version` is the
  * `imageVersion` the moderator was shown; an image written since, or no longer in this queue, is
@@ -858,7 +859,7 @@ export async function dismissFromPoiQueue({
 }): Promise<{ ok: true } | { ok: false; reason: 'changed' }> {
   const dismissed = await dbWrite
     .updateTable('Image')
-    .set({ needsReview: null })
+    .set({ needsReview: reviewKeptWhenLifted })
     .where('id', '=', imageId)
     .where('needsReview', '=', 'poi')
     .where('ingestion', '=', 'Scanned')
