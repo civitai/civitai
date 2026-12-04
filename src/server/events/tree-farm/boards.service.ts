@@ -571,7 +571,7 @@ export async function getTreeFarmGoal({ onDegraded }: Degraded = {}) {
   const cosmetics = ids.length ? await cosmeticCache.fetch(ids) : {};
   return {
     treesShipped: treesShipped ?? 0,
-    /** Rungs past the next one: id, name and cosmetic type, for a shaped placeholder. No target or art. */
+    /** Later rungs: no target or art, so the cosmetic id (in claimUrl) stays hidden too. */
     lockedMilestones: all.slice(rungs.length).map(({ rung, cosmetic }) => ({
       id: rung.id,
       name: rung.cosmeticName,
