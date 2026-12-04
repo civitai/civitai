@@ -195,18 +195,20 @@ RUN node scripts/dedupe-server-chunks.mjs /app/.next/standalone/.next/server
 # alongside it. The runner COPYs the two report files from here as its LAST copies, so
 # only those wait for this stage.
 #
-# `|| true` keeps it report-only (numbers print to the build log); to GATE, add `--gate`
-# to the node invocation and replace `|| true; cat ...` with `; rc=$?; cat ...; exit $rc`
-# so a budget breach fails the image build.
+# scripts/ci/run-bundle-budget.sh runs it report-only (numbers print to the build log) and
+# always exits 0. It bounds the node run with `timeout` (a release build once hung here for
+# 27+ minutes after the script had written both reports), and if the run leaves no valid
+# JSON it writes a placeholder, so the runner's two COPYs below always find their files.
+# To GATE, the wrapper would need to pass `--gate` and return the script's status.
 # The report is written to /app/bundle-budget.txt and COPYied into the runner image so
 # the PR bundle-comment step can read it from the image without a duplicate build.
 # `--json` additionally writes /app/bundle-budget.json (machine-readable per-route
 # First Load JS) — served at /api/internal/bundle-budget for the perf-trend
 # baseline job + the future PR bundle-regression gate.
-# Invoke node directly (not `pnpm run size`) so pnpm's lifecycle preamble
+# The wrapper invokes node directly (not `pnpm run size`) so pnpm's lifecycle preamble
 # (`> model-share@… size /app`) stays out of the report/comment.
 FROM builder AS bundle-budget
-RUN node scripts/bundle-budget.mjs --json > /app/bundle-budget.txt 2>&1 || true; cat /app/bundle-budget.txt
+RUN sh scripts/ci/run-bundle-budget.sh
 
 ##### RUNNER
 
