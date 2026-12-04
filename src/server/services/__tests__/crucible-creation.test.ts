@@ -760,7 +760,7 @@ describe('getCrucibles — browsing level', () => {
     expect(levels.image.nsfwLevel.in).toEqual(levels.nsfwLevel.in);
   });
 
-  it('lists only crucibles whose text and cover passed their scans, the cover out of review, not a ToS violation and not restricted by its base model, level or not', async () => {
+  it('lists only scanned crucibles, applying the shared cover rule and the base-model restriction, level or not', async () => {
     for (const browsingLevel of [undefined, 1]) {
       const where = await whereFor({ browsingLevel });
       expect(where.AND[0].AND[0]).toEqual({

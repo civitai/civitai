@@ -1015,8 +1015,8 @@ type CrucibleVisibilityRow = {
 
 /**
  * Until its text and cover pass their scans, while its cover is unrated or in review or marked a
- * ToS violation, only its creator and moderators see a crucible. List surfaces apply this cover rule
- * and more (crucibleCoverListedWhere).
+ * ToS violation, only its creator and moderators see a crucible. List surfaces apply a stricter cover
+ * rule (crucibleCoverListedWhere).
  */
 export const isCrucibleHiddenByScan = (
   crucible: Omit<CrucibleVisibilityRow, 'nsfwLevel' | 'textNsfw'>,
