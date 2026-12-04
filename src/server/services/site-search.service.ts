@@ -568,7 +568,8 @@ async function postToSearch(
 
   const apiKey = keys.key;
   let res = await send(apiKey);
-  // An answer that is not a refusal or a 5xx says the backend knows the key (search-key-pair.ts).
+  // Every 401/403 is skipped, even one without invalid_api_key, so the body is not parsed here: such
+  // an answer just does not re-arm the both-refused log.
   if (res.status < 500 && res.status !== 401 && res.status !== 403) keys.accepted(apiKey);
   if (keys.rotating && (res.status === 401 || res.status === 403)) {
     // A key the backend no longer knows: resent once with the other one (search-key-pair.ts).
