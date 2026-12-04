@@ -76,7 +76,7 @@ export function TreeFarmOrnamentsSection({
         </EventItemGrid>
       ) : (
         <LoginRedirect reason="perform-action">
-          <Button radius="xl" color="red" className="self-start">
+          <Button radius="xl" className="self-start">
             Sign in to see and hang your ornaments
           </Button>
         </LoginRedirect>
