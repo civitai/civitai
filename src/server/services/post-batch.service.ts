@@ -134,7 +134,10 @@ const IDEMPOTENCY_TTL_SECONDS = 60 * 60;
 /** How long a created post is recognised when an attempt to create it is repeated. */
 const RETRY_WINDOW_SECONDS = 6 * 60 * 60;
 
-// On the cache client: losing a marker early only means a retry is matched by its first upload.
+// On the cache client, so a marker can be evicted before RETRY_WINDOW_SECONDS, at any time. A retry
+// then falls back to the first-upload match, which only finds a post still scheduled
+// (publishedAt > now): if the post has already gone live, a retry with the same keys creates a
+// duplicate post. That is the accepted cost of keeping this marker out of sysRedis.
 const createdPostKey = (userId: number, clientKey: string): RedisKeyTemplateCache =>
   `${REDIS_KEYS.POST_BATCH.CREATED}:${userId}:${clientKey}`;
 
@@ -316,12 +319,14 @@ async function runScheduleBatch({
       );
       steps.created++;
       created.push({ postId, publishedAt: post.publishedAt.toISOString() });
-      if (post.clientKey)
-        await redis
-          .set(createdPostKey(user.id, post.clientKey), String(postId), {
+      const { clientKey } = post;
+      // Best-effort, under the same guard as the read: the guard logs a failure and this swallows it.
+      if (clientKey)
+        await clusterCacheGuard.writeBestEffort('post-batch.recordCreated', () =>
+          redis.set(createdPostKey(user.id, clientKey), String(postId), {
             EX: RETRY_WINDOW_SECONDS,
           })
-          .catch(handleLogError);
+        );
     } catch (error) {
       steps.failed = true;
       if (postId !== undefined) await discardFailedPost(postId).catch(handleLogError);

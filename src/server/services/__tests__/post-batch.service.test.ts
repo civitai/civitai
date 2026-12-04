@@ -629,6 +629,18 @@ describe('scheduleBatch: an attempt repeated after the client gave up on it', ()
     expect(sysKeys.filter((key) => key.includes('post-batch:created'))).toEqual([]);
   });
 
+  it('still creates and publishes the post when the marker write fails', async () => {
+    const world = worldOf();
+    redisMock.redis.set.mockRejectedValueOnce(new Error('cache down'));
+
+    const result = await scheduleBatch({ input: keyed(batchOf([at(24)]), KEYS), ctx: ctxFor() });
+
+    expect(result).toEqual({ created: [{ postId: 500, publishedAt: at(24).toISOString() }] });
+    expect(world).toHaveLength(1);
+    expect(world[0].publishedAt).toEqual(at(24));
+    expect(redisMock.redis.set).toHaveBeenCalledTimes(1);
+  });
+
   it('falls back to the first upload when the cache cannot answer', async () => {
     const world = worldOf();
     const input = keyed(batchOf([at(24)]), KEYS);

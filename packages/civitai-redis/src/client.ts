@@ -3043,7 +3043,8 @@ const REDIS_KEYS_UNPREFIXED = {
     /**
      * `<prefix>:<userId>:<clientKey>` → the id of the post a scheduled-batch attempt created, EX 6h,
      * so a retry of that attempt gets the post back. Losing it early falls back to matching the
-     * post's first upload (post-batch.service.ts `findAlreadyCreated`).
+     * post's first upload, which only finds a post still scheduled: a retry of a post that has
+     * gone live then creates a duplicate (post-batch.service.ts `createdPostKey`).
      */
     CREATED: 'post-batch:created',
   },
