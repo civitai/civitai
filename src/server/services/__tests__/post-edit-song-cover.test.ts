@@ -90,11 +90,16 @@ beforeEach(() => {
   }) as never);
 });
 
-const read = () =>
-  getPostEditImages({ id: POST, user: { id: OWNER } as SessionUser, servableLevels: 31 });
+const read = (asModerator = false) =>
+  getPostEditImages({
+    id: POST,
+    user: { id: OWNER } as SessionUser,
+    servableLevels: 31,
+    asModerator,
+  });
 
 describe("the post editor's song covers", () => {
-  it('carry each cover with its scan state, read in one query, and are not among the media', async () => {
+  it('🔴 carry each cover with its scan state, not its block reason, read in one query, and are not among the media', async () => {
     table = [
       song(1, 101),
       song(2, 102),
@@ -106,18 +111,27 @@ describe("the post editor's song covers", () => {
 
     const images = await read();
 
+    // 🔴 The owner learns that a cover is blocked, not why.
     expect(images.map((x) => [x.id, x.cover])).toEqual([
       [1, { id: 101, url: 'key-101', ingestion: 'Scanned', nsfwLevel: 1, blockedFor: null }],
-      [
-        2,
-        { id: 102, url: 'key-102', ingestion: 'Blocked', nsfwLevel: 32, blockedFor: 'moderated' },
-      ],
+      [2, { id: 102, url: 'key-102', ingestion: 'Blocked', nsfwLevel: 32, blockedFor: null }],
       [3, null],
       [4, null],
     ]);
     // The post's media read, one read of the songs' Track rows, and one read for every cover.
     expect(dbMock.dbRead.image.findMany).toHaveBeenCalledTimes(2);
     expect(dbMock.dbRead.track.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('carry the block reason to a moderator (control)', async () => {
+    table = [
+      song(2, 102),
+      coverOf(102, 2, { ingestion: 'Blocked', nsfwLevel: 32, blockedFor: 'moderated' }),
+    ];
+
+    const [image] = await read(true);
+
+    expect(image.cover).toMatchObject({ id: 102, blockedFor: 'moderated' });
   });
 
   // No writer links another song's cover: each links a row made for its own song. The unique

@@ -365,4 +365,14 @@ describe('setSongCover', () => {
     expect(await rows('url = $1', [NEW_KEY])).toHaveLength(1);
     expect(mocks.deleteImages).not.toHaveBeenCalled();
   });
+
+  it('🔴 tells the owner that a reused cover row is blocked, not why', async () => {
+    await insert({ id: 31, userId: OWNER, url: NEW_KEY, metadata: { parentId: SONG } });
+    await db.query(
+      `UPDATE "Image" SET ingestion = 'Blocked', "blockedFor" = 'moderated' WHERE id = 31`
+    );
+
+    expect(await setCover(owner)).toMatchObject({ id: 31, ingestion: 'Blocked', blockedFor: null });
+    expect(await setCover(moderator)).toMatchObject({ id: 31, blockedFor: 'moderated' });
+  });
 });
