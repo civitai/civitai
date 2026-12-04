@@ -7,7 +7,12 @@ import type {
   MysteryBoxSource,
   MysteryBoxView,
 } from '~/components/MysteryBox/mystery-box.utils';
-import { afterHeldOpen, afterOpen, boxEventOf } from '~/components/MysteryBox/mystery-box.utils';
+import {
+  afterHeldOpen,
+  afterOpen,
+  boxEventOf,
+  boxNoun,
+} from '~/components/MysteryBox/mystery-box.utils';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
@@ -111,6 +116,11 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
     addToUnopenedCount(-1);
     void utils.mysteryBox.getOpenings.invalidate();
     void refreshHeldCosmetics(utils);
+    // A box held from an ended hat event still opens, and its hat lists cache forever.
+    if (event && boxNoun(view, event) === 'hat') {
+      void utils.event.getMyHats.invalidate({ event });
+      void utils.hatTurf.getMyStickerHats.invalidate({ event });
+    }
   };
   const refresh = () =>
     'event' in source

@@ -21,6 +21,7 @@ const { spies } = vi.hoisted(() => ({
     open: vi.fn(),
     setData: vi.fn(),
     invalidateBoxes: vi.fn(),
+    invalidateHats: vi.fn(),
     invalidateOrnaments: vi.fn(),
     invalidateCosmetics: vi.fn(),
     setHeld: vi.fn(),
@@ -43,6 +44,8 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
           getHeld: { setData: spies.setHeld, invalidate: spies.invalidateHeld },
           getOpenings: { invalidate: spies.invalidateOpenings },
         },
+        event: { getMyHats: { invalidate: spies.invalidateHats } },
+        hatTurf: { getMyStickerHats: { invalidate: vi.fn() } },
         treeFarm: { getMine: { invalidate: spies.invalidateOrnaments } },
         user: {
           checkNotifications: { setData: spies.setCounts },
@@ -172,6 +175,8 @@ describe('useMysteryBoxOpen', () => {
     // A won ornament must show in Tree Farm's "My ornaments" and the shop's owned checks.
     expect(spies.invalidateOrnaments).toHaveBeenCalled();
     expect(spies.invalidateCosmetics).toHaveBeenCalled();
+    // A held birthday box still opens after that event: its hat must show in the Inventory's Hats tab.
+    expect(spies.invalidateHats).toHaveBeenCalledWith({ event: 'birthday2026' });
     // Bought and opened: the menu badge ends where it began, and the Inventory reloads when shown.
     expect(unopenedAfterUpdates(2)).toBe(2);
     expect(spies.setHeld).not.toHaveBeenCalled();
@@ -475,6 +480,7 @@ describe('useMysteryBoxOpen from the Inventory', () => {
     });
 
     expect(spies.invalidateBoxes).not.toHaveBeenCalled();
+    expect(spies.invalidateHats).not.toHaveBeenCalled();
     expect(spies.setHeld).toHaveBeenCalledTimes(1);
   });
 
