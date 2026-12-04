@@ -14,6 +14,7 @@ import {
 import { canReadCollectionItems } from '~/server/services/collection-item-access';
 import type { FolderWriteAccess } from '~/server/services/profile-folder-guard';
 import { assertFolderWriteAllowed } from '~/server/services/profile-folder-guard';
+import { canRemoveAnyCollectionItem } from '~/shared/utils/collection-item-removal';
 import type { CreateFolderInput } from '~/server/schema/profile-folders.schema';
 import { profileFolderLimits } from '~/server/schema/profile-folders.schema';
 import { withDistributedLock } from '~/server/utils/distributed-lock';
@@ -4616,7 +4617,7 @@ function canRemoveCollectionItem({
   isModerator?: boolean;
 }) {
   const addedByCaller = rows.length > 0 && rows.every((row) => row.addedById === userId);
-  return ownsItem || addedByCaller || !!permissions.manage || !!isModerator;
+  return ownsItem || addedByCaller || canRemoveAnyCollectionItem(permissions, isModerator);
 }
 
 export const removeCollectionItem = async ({

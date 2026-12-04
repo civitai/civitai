@@ -64,6 +64,8 @@ const ROWLESS = uuid(9);
 const OTHERS_LINKED = 'aaaaaaaa-0000-4000-8000-00000000000a';
 /** Another user's row, in the body split by a newline a url parser drops. */
 const OTHERS_SPLIT = 'bbbbbbbb-0000-4000-8000-00000000000b';
+/** Another user's row, linked to the article and held for review. */
+const OTHERS_HELD = 'cccccccc-0000-4000-8000-00000000000c';
 
 const imageUrl = (id: string) => `https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${id}/x.jpeg`;
 
@@ -90,6 +92,8 @@ const member = { id: 2, isModerator: false, tier: 'free', muted: false, bannedAt
 const moderator = { id: 1, isModerator: true, tier: 'free', muted: false, bannedAt: null };
 const owner = { id: OWNER_ID, isModerator: false, tier: 'free', muted: false, bannedAt: null };
 
+let lastContentImages: Array<{ url: string; needsReview: string | null }> = [];
+
 async function getById(user?: unknown) {
   dbMock.dbRead.article.findFirst.mockResolvedValue({
     id: 7,
@@ -115,6 +119,7 @@ async function getById(user?: unknown) {
     image(5, VIOLATION, { tosViolation: true }),
     image(6, CSAM_HELD, { needsReview: 'csam' }),
     image(10, OTHERS_LINKED, { userId: OWNER_ID + 1 }),
+    image(11, OTHERS_HELD, { userId: OWNER_ID + 1, needsReview: 'poi' }),
   ];
   // Every image row by url, whoever owns it.
   const rowUrls = [...rows.map(({ image }) => image.url), OTHERS_ROW, OTHERS_SPLIT];
@@ -139,6 +144,7 @@ async function getById(user?: unknown) {
     track: undefined,
   };
   const article = await articleRouter.createCaller(ctx as never).getById({ id: 7 });
+  lastContentImages = article.contentImages;
   const sent = JSON.stringify({
     content: article.content,
     contentJson: article.contentJson,
@@ -193,6 +199,20 @@ describe('article.getById body media', () => {
     // A block refuses its owner the media (`ownerMediaAllowed`).
     expect(sent(BLOCKED)).toBe(false);
     expect(sent(CSAM_HELD)).toBe(false);
+  });
+
+  it('🔴 the owner gets only that a body image is held for review, not why', async () => {
+    await getById(owner);
+
+    const held = lastContentImages.find((image) => image.url === OTHERS_HELD);
+    expect(held?.needsReview).toBe('review');
+  });
+
+  it('a moderator gets the review reason (control)', async () => {
+    await getById(moderator);
+
+    const held = lastContentImages.find((image) => image.url === OTHERS_HELD);
+    expect(held?.needsReview).toBe('poi');
   });
 
   it('a moderator gets all of it', async () => {

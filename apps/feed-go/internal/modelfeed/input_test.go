@@ -37,7 +37,7 @@ func TestParseBrowseShape(t *testing.T) {
 	f := false
 	want := &Input{
 		Limit: 32, Cursor: "12|34|5001", Sort: SortMostDownloaded, Period: "Month", PeriodMode: "published",
-		BrowsingLevel: ptrInt(3), Tag: "Anime", Types: []string{"LORA", "Checkpoint"},
+		BrowsingLevel: ptrInt(3), Tags: []string{"Anime"}, Types: []string{"LORA", "Checkpoint"},
 		BaseModels: []string{"SDXL 1.0", "Pony"}, CheckpointType: "Trained",
 		AllowCommercialUse: []string{"Sell"}, AllowDerivatives: &f, HidePaid: true,
 		FileFormats: []string{"SafeTensor"}, DisablePoi: true, DisableMinor: true,
@@ -134,20 +134,32 @@ func TestParseCollection(t *testing.T) {
 }
 
 func TestParseTagAndCreator(t *testing.T) {
-	// tagname ?? tag: a present tagname wins, even empty.
-	in, _ := parseJSON(t, `{"json":{"tag":"a","tagname":"b"}}`)
-	if in.Tag != "b" {
-		t.Fatalf("tag %q, want b", in.Tag)
+	// tagname ?? tag: a present tagname wins, even empty; a list is several tags, without empty or
+	// repeated names.
+	for raw, want := range map[string][]string{
+		`{"json":{"tag":"a","tagname":"b"}}`:      {"b"},
+		`{"json":{"tag":["a","c"],"tagname":""}}`: nil,
+		`{"json":{"tag":"a"}}`:                    {"a"},
+		`{"json":{"tag":""}}`:                     nil,
+		`{"json":{"tag":[]}}`:                     nil,
+		`{"json":{"tag":["a","","c","a"]}}`:       {"a", "c"},
+		`{"json":{"tag":["1","2","3","4","5"]}}`:  {"1", "2", "3", "4", "5"},
+	} {
+		in, err := parseJSON(t, raw)
+		if err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		if !reflect.DeepEqual(in.Tags, want) {
+			t.Errorf("%s: tags %q, want %q", raw, in.Tags, want)
+		}
 	}
-	in, _ = parseJSON(t, `{"json":{"tag":"a","tagname":""}}`)
-	if in.Tag != "" {
-		t.Fatalf("tag %q, want empty", in.Tag)
+	// The schema's `.max(5)` and element type.
+	for _, raw := range []string{`{"json":{"tag":["1","2","3","4","5","6"]}}`, `{"json":{"tag":["a",1]}}`, `{"json":{"tag":1}}`} {
+		if _, err := parseJSON(t, raw); fallback.Reason(err) != "input-invalid" {
+			t.Errorf("%s: %v, want input-invalid", raw, err)
+		}
 	}
-	in, _ = parseJSON(t, `{"json":{"tag":"a"}}`)
-	if in.Tag != "a" {
-		t.Fatalf("tag %q, want a", in.Tag)
-	}
-	in, _ = parseJSON(t, `{"json":{"username":"Some User!","user":"raw Name"}}`)
+	in, _ := parseJSON(t, `{"json":{"username":"Some User!","user":"raw Name"}}`)
 	if in.Username != "some_user" || in.User != "raw Name" || in.creatorName() != "some_user" {
 		t.Fatalf("username %q user %q creator %q", in.Username, in.User, in.creatorName())
 	}

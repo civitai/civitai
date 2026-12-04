@@ -7,6 +7,7 @@ import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { EventJoinHero } from '~/components/Events/ScoredEvent/EventHowItWorks';
 import type { EventStep } from '~/components/Events/ScoredEvent/EventHowItWorks';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
+import { ShowcaseHatButton } from '~/components/Events/ScoredEvent/ShowcaseHatPicker';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
 import { formatDate } from '~/utils/date-helpers';
 import styles from './TreeFarm.module.scss';
@@ -19,7 +20,7 @@ import {
 import { TreeFarmOrnamentCard } from './TreeFarmOrnamentCard';
 import { orderOrnaments } from './tree-farm.utils';
 import type { TreeFarmStarter } from './tree-farm.types';
-import { TREE_CAPACITY, TREE_FARM_ART } from './tree-farm.types';
+import { TREE_CAPACITY, TREE_FARM_ART, TREE_FARM_EVENT } from './tree-farm.types';
 
 const SWATCH: Record<string, string> = {
   red: '#e03131',
@@ -59,7 +60,11 @@ export function TreeFarmOrnamentsSection({ signedIn }: { signedIn: boolean }) {
         color="red"
         title="Your ornaments"
         subtitle="Each ornament you own can be hung once a day."
-      />
+      >
+        {cards && canPlay && mine.ornaments.length > 0 && (
+          <ShowcaseHatButton event={TREE_FARM_EVENT} color="red" />
+        )}
+      </EventSectionHeading>
       {needsStarter ? (
         <div className={clsx(styles.surface, 'flex flex-col gap-4 rounded-2xl')}>
           <StarterPicker />

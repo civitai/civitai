@@ -8,8 +8,10 @@ export const SUBNAV_STICKY_GAP = 16;
  * Where the subnav's bottom edge currently sits, for anything that sticks beneath it.
  *
  * The subnav is `sticky top-0` inside the scroll area and hides by translating itself off screen,
- * so it keeps its layout box either way. A fixed sticky offset therefore leaves a gap the height of
- * the subnav once it retracts. Track where its bottom edge actually is instead.
+ * so it keeps its layout box either way, unless it collapses instead (`collapseWhenHidden`). A fixed
+ * sticky offset therefore leaves a gap the height of the subnav once it retracts. Track where its
+ * bottom edge actually is instead: on scroll, on the slide's `transitionend`, and on a resize of
+ * the bar for the collapse, which has no transition.
  *
  * 🔴 Scrolling is not the only thing that moves it. The subnav slides on a CSS
  * `transition-transform`, and the scroll that triggered the slide ends before the slide does — so a
@@ -48,7 +50,13 @@ export function useSubnavBottom() {
     };
 
     node.addEventListener('transitionend', onTransitionEnd);
+    // A subnav that collapses instead of sliding (`SubNav`'s `collapseWhenHidden`) has no
+    // transition to end, and the scroll that hid it is measured before it collapses.
+    const resize = new ResizeObserver(() => measure(node));
+    const subnav = node.querySelector('[data-subnav]');
+    if (subnav) resize.observe(subnav);
     return () => {
+      resize.disconnect();
       node.removeEventListener('transitionend', onTransitionEnd);
       if (frame.current) cancelAnimationFrame(frame.current);
     };

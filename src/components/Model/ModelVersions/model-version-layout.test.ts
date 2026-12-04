@@ -105,21 +105,53 @@ describe('getDownloadAvailability', () => {
   const genOnly = { downloadsDisabled: true };
 
   it('keeps the download section for a moderator on a Generation-Only version, with the moderator notice', () => {
-    expect(getDownloadAvailability({ ...genOnly, isDownloadable: true, isOwner: false })).toEqual({
+    expect(
+      getDownloadAvailability({
+        ...genOnly,
+        isDownloadable: true,
+        isOwner: false,
+        isModerator: true,
+      })
+    ).toEqual({
       hideDownload: false,
       notice: 'moderator',
     });
   });
 
   it('keeps the download section for the owner, with the owner notice', () => {
-    expect(getDownloadAvailability({ ...genOnly, isDownloadable: true, isOwner: true })).toEqual({
+    expect(
+      getDownloadAvailability({
+        ...genOnly,
+        isDownloadable: true,
+        isOwner: true,
+        isModerator: false,
+      })
+    ).toEqual({
       hideDownload: false,
       notice: 'owner',
     });
   });
 
-  it('still hides it from a viewer who is neither owner nor moderator', () => {
-    expect(getDownloadAvailability({ ...genOnly, isDownloadable: false, isOwner: false })).toEqual({
+  it('keeps the download section for a past buyer, with the viewer notice', () => {
+    expect(
+      getDownloadAvailability({
+        ...genOnly,
+        isDownloadable: true,
+        isOwner: false,
+        isModerator: false,
+      })
+    ).toEqual({ hideDownload: false, notice: 'viewer' });
+  });
+
+  it('still hides it from a viewer who is not owner, moderator or buyer', () => {
+    expect(
+      getDownloadAvailability({
+        ...genOnly,
+        isDownloadable: false,
+        isOwner: false,
+        isModerator: false,
+      })
+    ).toEqual({
       hideDownload: true,
       notice: 'viewer',
     });
@@ -127,7 +159,12 @@ describe('getDownloadAvailability', () => {
 
   it('shows no notice on a downloadable version', () => {
     expect(
-      getDownloadAvailability({ downloadsDisabled: false, isDownloadable: true, isOwner: false })
+      getDownloadAvailability({
+        downloadsDisabled: false,
+        isDownloadable: true,
+        isOwner: false,
+        isModerator: false,
+      })
     ).toEqual({ hideDownload: false, notice: null });
   });
 });
