@@ -1,5 +1,8 @@
 import { sql } from '@civitai/db/kysely';
-import { APPEAL_KEPT_FOR_REVIEW_ACTIVITY } from '@civitai/shared/rule-hold-review';
+import {
+  APPEAL_KEPT_FOR_REVIEW_ACTIVITY,
+  APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY,
+} from '@civitai/shared/rule-hold-review';
 import {
   activityLabel,
   COMPANION_ACTIVITIES,
@@ -88,6 +91,7 @@ const MOD_ACTIVITY_LABELS: Record<string, string> = {
   clearMinor: 'minor flags cleared',
   minorQueueAccept: 'minor-queue accepts',
   [APPEAL_KEPT_FOR_REVIEW_ACTIVITY]: 'appeals kept for review',
+  [APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY]: 'appeals reopened by a rule block',
   [PURGE_UNCONFIRMED_ACTIVITY]: activityLabel(PURGE_UNCONFIRMED_ACTIVITY).toLowerCase(),
 };
 

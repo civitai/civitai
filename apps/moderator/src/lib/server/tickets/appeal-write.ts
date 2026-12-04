@@ -1,7 +1,7 @@
 import { fail, type RequestEvent } from '@sveltejs/kit';
 import { z } from 'zod';
 import { int4Id, parseForm } from '../query';
-import { AppealRestoreRefusedError } from '../image-moderation.service';
+import { AppealRestoreRefusedError, AppealRuleBlockedError } from '../image-moderation.service';
 import { WITHHELD_REFUSED } from '$lib/held-media';
 import { holdsCsamReview } from '../held-media';
 import { classifyAppeal } from '$lib/tickets/appeals';
@@ -122,6 +122,22 @@ export function createTicketAppealActions(deps: AppealWriteDeps) {
           csamReview: holdsCsamReview(event.locals.user),
         });
       } catch (e) {
+        // The approval changed the image (it applied the rule's Block), so the ticket records it.
+        if (e instanceof AppealRuleBlockedError) {
+          const res = await addTicketNote(
+            deps.note,
+            event,
+            ok.ticketId,
+            `Approving appeal #${e.appealId} (image ${appeal.entityId}) of user ${
+              ok.userId
+            } applied the Block of moderation rule ${
+              e.ruleId ?? 'unknown'
+            }; the appeal is pending again`
+          );
+          return fail(409, {
+            error: 'warning' in res ? `${e.refusal} ${res.warning}` : e.refusal,
+          });
+        }
         if (e instanceof AppealRestoreRefusedError) return fail(409, { error: e.refusal });
         throw e;
       }

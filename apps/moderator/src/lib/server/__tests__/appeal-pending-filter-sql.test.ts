@@ -36,7 +36,11 @@ async function appealStatementsOf(run: () => Promise<unknown>) {
     sql
       .map((text, i) => ({ text, params: params[i] }))
       // The image lift reads pending appeals too, but writes none.
-      .filter(({ text }) => text.includes('"Appeal"') && !text.startsWith('update "Image"'))
+      .filter(
+        ({ text }) =>
+          text.includes('"Appeal"') &&
+          !(text.startsWith('update "Image"') && !/(update|insert into) "Appeal"/.test(text))
+      )
   );
 }
 

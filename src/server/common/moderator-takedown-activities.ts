@@ -26,7 +26,9 @@
  * dynamically as `poi:<bool>` / `minor:<bool>`, the moderator app's `clearMinor` /
  * `minorQueueAccept`, which its `acceptImage` writes beside a `review` row, and
  * `reviewOwnerDeleted` (`LIFT_KEPT_ACTIVITY`), which a lift kept blocked writes instead of `review`,
- * and `appealKeptForReview` (`APPEAL_KEPT_FOR_REVIEW_ACTIVITY`), written beside an appeal approval.
+ * `appealKeptForReview` (`APPEAL_KEPT_FOR_REVIEW_ACTIVITY`), written beside an appeal approval, and
+ * `appealReopenedRuleBlocked` (`APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY`), an approval that applied a
+ * rule's Block and reopened the appeal.
  *
  * Adding a value here widens who can trigger a retraction. Say why, in the same commit.
  */

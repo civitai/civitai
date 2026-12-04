@@ -76,6 +76,7 @@ const {
   AppealRuleBlockedError,
   APPEAL_RULE_BLOCKED,
 } = await import('../image-moderation.service');
+const { APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY } = await import('@civitai/shared/rule-hold-review');
 const { updateImageNsfwLevel } = await import('../image-nsfw-level');
 const { resolveIngestionError, rescanStuckImages } = await import('../ingestion.service');
 const { WithheldImageError } = await import('../withheld-write');
@@ -621,6 +622,28 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
       // Nothing was approved, so the hash stays on the blocklist.
       expect(unblocklisted()).toEqual([]);
       expect(ruleNotices()).toEqual([IMAGE_ID]);
+      expect(
+        (await db.query(`SELECT "entityType", "entityId", activity FROM "ModActivity"`)).rows
+      ).toEqual([
+        {
+          entityType: 'image',
+          entityId: IMAGE_ID,
+          activity: APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY,
+        },
+      ]);
+    });
+
+    // The moderator decides a second approval knowingly: the copy says it lifts the Block, and it does.
+    it('a second approval of an appeal the Block reopened lifts the Block, as its copy says', async () => {
+      await withRule(BLOCK, 'appeal');
+      await live();
+      const refusal = await approve().catch((e: unknown) => e);
+      expect((refusal as InstanceType<typeof AppealRuleBlockedError>).refusal).toContain(
+        'Approving it again lifts that block'
+      );
+      await approve();
+      expect(await blockState()).toMatchObject({ ingestion: 'Scanned', blockedFor: null });
+      expect(await appealState()).toEqual([{ status: 'Approved', resolvedAt: expect.any(Date) }]);
     });
 
     it('an approval that applies the Block leaves the appeal Pending when a later step fails', async () => {

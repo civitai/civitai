@@ -801,13 +801,15 @@ const unlessRuleBlock = (blocked: Prisma.Sql, lifted: Prisma.Sql) =>
 /** `needsReview` under a rule Block an approved appeal applies: the appeal goes back to Pending. */
 const RULE_BLOCK_NEEDS_REVIEW = Prisma.sql`${RULE_BLOCK_APPEAL_REVIEW}::text`;
 
-/** `needsReview` for a lifted row: none while it stays blocked, else the review a lift keeps. */
+/** `needsReview` for a lifted row: under an applied rule Block, only an appeal still pending; else
+ *  the review a lift keeps. */
 export const liftedNeedsReviewSql = unlessRuleBlock(
   // As the scan's block writes it: an unblock leaves a pending appeal pending (handleUnblockImages).
   reviewKeyAfterSql('block', RULE_BLOCK_STATE.needsReview),
   Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN NULL ELSE ${reviewKeptWhenLiftedSql} END)`
 );
-/** `liftedNeedsReviewSql` for an approved appeal, which keeps a Hold under its own review too. */
+/** `liftedNeedsReviewSql` for an approved appeal, which keeps a Hold under its own review too. Under
+ *  an applied rule Block the appeal reopens, so its review stays. */
 export const appealLiftedNeedsReviewSql = unlessRuleBlock(
   RULE_BLOCK_NEEDS_REVIEW,
   Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN NULL ELSE ${appealReviewKeptSql} END)`

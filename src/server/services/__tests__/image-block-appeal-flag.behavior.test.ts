@@ -1062,7 +1062,28 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
     it('an approved appeal on a live row applies the Block and reopens the appeal unrefunded', async () => {
       await live(APPEALED);
       await withRule(APPEALED, BLOCK, 'appeal');
+      dbMock.dbWrite.$executeRaw.mockClear();
       await approve();
+      // One row, so a later approval of the reopened appeal can be traced to this one.
+      expect(
+        dbMock.dbWrite.$executeRaw.mock.calls
+          .filter(([strings]) =>
+            (strings as unknown as string[]).join('').includes('"ModActivity"')
+          )
+          .map(([, userId, entityType, activity, entityId]) => ({
+            userId,
+            entityType,
+            activity,
+            entityId,
+          }))
+      ).toEqual([
+        {
+          userId: 2,
+          entityType: 'image',
+          activity: 'appealReopenedRuleBlocked',
+          entityId: [APPEALED],
+        },
+      ]);
       expect(await blockState(APPEALED)).toEqual({
         ingestion: 'Blocked',
         blockedFor: 'moderated',

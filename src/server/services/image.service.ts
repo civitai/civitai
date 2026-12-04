@@ -1603,7 +1603,6 @@ export async function handleUnblockImages({
       // (where the standard re-queue lives) isn't on this code path —
       // re-queue here so the search index re-evaluates visibility.
       queueComicsForPanelImages(liftedIds),
-      // The owner hears of an applied rule Block as of one at scan.
       ...ruleBlocked.map((row) => {
         const image = lifted.find(({ id }) => id === row.id);
         return (

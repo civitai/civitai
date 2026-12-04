@@ -65,6 +65,10 @@ export function appealApprovalRestoredNothing({
   return !lifted || ruleBlocked === true;
 }
 
+/** Written for an appeal approval that applied the image's rule Block and so reopened the appeal
+ *  (`appealApprovalRestoredNothing`): a later approval of it can be traced to this one. */
+export const APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY = 'appealReopenedRuleBlocked';
+
 /** Written beside an appeal approval whose image the lift kept under {@link RULE_HOLD_REVIEW}. */
 export const APPEAL_KEPT_FOR_REVIEW_ACTIVITY = 'appealKeptForReview';
 

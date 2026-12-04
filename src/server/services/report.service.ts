@@ -19,6 +19,7 @@ import {
 } from '~/server/common/image-visibility';
 import {
   APPEAL_KEPT_FOR_REVIEW_ACTIVITY,
+  APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY,
   RULE_HOLD_REVIEW,
   appealApprovalRestoredNothing,
   appealKeptForReviewIntro,
@@ -2062,6 +2063,7 @@ export async function settleResolvedAppeals(
   for (const appeal of appeals) {
     let reopened = false;
     let appliedRuleBlock = false;
+    let ruleId: string | null = null;
     switch (appeal.entityType) {
       case EntityType.Image: {
         let written = false;
@@ -2076,6 +2078,7 @@ export async function settleResolvedAppeals(
             keptBlocked?: boolean;
             ruleBlocked?: boolean;
             ruleReason?: string | null;
+            ruleId?: string | null;
             userId?: number;
             type?: string;
           };
@@ -2093,7 +2096,7 @@ export async function settleResolvedAppeals(
                   AND ${notWithheld}
                 RETURNING "postId", "pHash", "needsReview", ${liftKeptBlockedSql} AS "keptBlocked",
                   ${liftAppliedRuleBlockSql} AS "ruleBlocked", "metadata"->>'ruleReason' AS "ruleReason",
-                  "userId", type::text AS type
+                  "metadata"->>'ruleId' AS "ruleId", "userId", type::text AS type
               `
             : await dbWrite.$queryRaw<Written[]>`
                 UPDATE "Image"
@@ -2103,6 +2106,7 @@ export async function settleResolvedAppeals(
               `;
           written = true;
           appliedRuleBlock = !!updated?.ruleBlocked;
+          ruleId = updated?.ruleId ?? null;
           if (approved)
             reopened = appealApprovalRestoredNothing({
               lifted: !!updated,
@@ -2112,7 +2116,6 @@ export async function settleResolvedAppeals(
 
           const restored = approved && !updated.keptBlocked;
           if (approved && !restored) await restartBlockedImageDeleteClock([appeal.entityId]);
-          // The owner hears of an applied rule Block as of one at scan.
           if (updated.ruleBlocked && updated.userId != null)
             await notifyImageAutoBlocked({
               imageId: appeal.entityId,
@@ -2195,9 +2198,24 @@ export async function settleResolvedAppeals(
         name: 'appeal-approval-not-restored',
         appealId: appeal.id,
         imageId: appeal.entityId,
-        ...(appliedRuleBlock ? { ruleBlocked: true } : {}),
+        ...(appliedRuleBlock ? { ruleBlocked: true, ruleId } : {}),
         ...(failure ? { revertFailed: failure } : {}),
       });
+      // Best-effort: the appeal is already reopened.
+      if (appliedRuleBlock && actorUserId)
+        await trackModActivity(actorUserId, {
+          entityType: 'image',
+          entityId: appeal.entityId,
+          activity: APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY,
+        }).catch((e: Error) =>
+          logToAxiom({
+            type: 'error',
+            name: 'appeal-reopened-activity-failed',
+            appealId: appeal.id,
+            imageId: appeal.entityId,
+            error: e.message,
+          })
+        );
       continue;
     }
 

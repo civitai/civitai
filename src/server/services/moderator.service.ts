@@ -1,6 +1,9 @@
 import type { shownActivity } from '@civitai/shared/held-media';
 import type { LIFT_KEPT_ACTIVITY } from '@civitai/shared/account-deletion-grace';
-import type { APPEAL_KEPT_FOR_REVIEW_ACTIVITY } from '@civitai/shared/rule-hold-review';
+import type {
+  APPEAL_KEPT_FOR_REVIEW_ACTIVITY,
+  APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY,
+} from '@civitai/shared/rule-hold-review';
 import {
   LIKENESS_REQUEST_ACTIVITY,
   writeLikenessMark,
@@ -58,6 +61,7 @@ export type ImageModActivity = {
     | 'review'
     | typeof LIFT_KEPT_ACTIVITY
     | typeof APPEAL_KEPT_FOR_REVIEW_ACTIVITY
+    | typeof APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY
     | 'setNsfwLevel'
     | 'resolveAppeal'
     | 'setNsfwLevelKono'

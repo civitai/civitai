@@ -60,6 +60,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { confirmedLyricsHoldSql, releaseSongCsamHold } from '@civitai/shared/song-csam-hold';
 import {
   APPEAL_KEPT_FOR_REVIEW_ACTIVITY,
+  APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY,
   RULE_BLOCK_APPEAL_REVIEW,
   RULE_BLOCK_STATE,
   RULE_HOLD_REVIEW,
@@ -555,7 +556,6 @@ async function acceptImageUnder(
   }
   const restored = !updated.keptBlocked;
   if (updated.wasCsam) await releaseSongsOfClearedCovers([imageId]);
-  // The owner hears of an applied rule Block as of one at scan.
   if (updated.ruleBlocked)
     await notifyImageRuleBlocked({
       imageId,
@@ -1151,7 +1151,7 @@ export const APPEAL_RESTORE_REFUSED =
   'This image is removed, and approving its appeal cannot put it back. The appeal is still pending: reject it, or restore the image explicitly.';
 
 export const APPEAL_RULE_BLOCKED =
-  "This image's moderation rule is set to Block, so approving its appeal applied that block instead of restoring the image. The appeal is still pending.";
+  "This image is blocked by a scan rule set to Block, so approving its appeal applied that block instead of restoring the image. The appeal is still pending. Approving it again lifts that block: the image shows again, or first goes to the rule's review.";
 
 /** An approval refused because the image is `HELD_IMAGE`: the appeal stays Pending. `refusal` is the
  *  moderator's copy. */
@@ -1165,6 +1165,9 @@ export class AppealRestoreRefusedError extends Error {
 /** An approval whose lift applied the image's rule Block instead: the appeal stays Pending. */
 export class AppealRuleBlockedError extends AppealRestoreRefusedError {
   override readonly refusal = APPEAL_RULE_BLOCKED;
+  constructor(imageId: number, readonly appealId: number, readonly ruleId: string | null) {
+    super(imageId);
+  }
 }
 
 /** Puts an approval that restored nothing back to Pending, unresolved. Logs a failed revert, which
@@ -1376,6 +1379,7 @@ export async function resolveImageAppeal({
   let written = false;
   let ruleBlocked = false;
   let restoredNothing = false;
+  let ruleId: string | null = null;
   let keptForReview = false;
   // An appeal verdict never reaches an image under the moderator-only review flag; that flag's own
   // queue decides it.
@@ -1403,14 +1407,15 @@ export async function resolveImageAppeal({
         LIFT_KEPT_BLOCKED.as('keptBlocked'),
         LIFT_APPLIED_RULE_BLOCK.as('ruleBlocked'),
         sql<string | null>`"metadata"->>'ruleReason'`.as('ruleReason'),
+        sql<string | null>`"metadata"->>'ruleId'`.as('ruleId'),
       ])
       .executeTakeFirst();
     written = !!row;
+    ruleId = row?.ruleId ?? null;
     ruleBlocked = !!row?.ruleBlocked;
     restoredNothing = appealApprovalRestoredNothing({ lifted: written, ruleBlocked });
     // Back to Pending before anything below can fail, so no approval stands for an image not restored.
     if (restoredNothing) await reopenApprovedAppeal(appeal.id, imageId);
-    // The owner hears of an applied rule Block as of one at scan.
     if (ruleBlocked && row)
       await notifyImageRuleBlocked({
         imageId,
@@ -1451,7 +1456,14 @@ export async function resolveImageAppeal({
           error: e.message,
         })
       );
-      throw new AppealRuleBlockedError(imageId);
+      // A later approval of the reopened appeal lifts the Block, so this one is traceable.
+      await recordModActivity({
+        userId,
+        entityType: 'image',
+        entityId: imageId,
+        activity: APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY,
+      });
+      throw new AppealRuleBlockedError(imageId, appeal.id, ruleId);
     }
     throw new AppealRestoreRefusedError(imageId);
   }
