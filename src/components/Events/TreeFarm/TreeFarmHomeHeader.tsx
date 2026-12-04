@@ -12,15 +12,17 @@ import {
 } from '~/components/HomeBlocks/scored-event-home-block.utils';
 import { TreeFarmGoalCard } from './TreeFarmGoalCard';
 import styles from './TreeFarm.module.scss';
-import { useTreeFarmAccess, useTreeFarmGoal } from './tree-farm.data';
+import { useTreeFarmAccess, useTreeFarmGoal, useTreeFarmLine } from './tree-farm.data';
 import { TREE_FARM_ART, TREE_FARM_EVENT } from './tree-farm.types';
-import { goalProgress } from './tree-farm.utils';
+import { firstOpenTree, goalProgress } from './tree-farm.utils';
 
 const BULB_COLORS = ['#fa5252', '#fab005', '#40c057', '#4dabf7'];
 
 export function TreeFarmHomeHeader() {
+  const { data: line } = useTreeFarmLine();
   const { data: goal } = useTreeFarmGoal();
   const { canPlay } = useTreeFarmAccess();
+  const tree = firstOpenTree(line.trees);
   const { dismissed, dismiss, restore } = useNavBannersDismissed();
   const display = eventHomeBlockDisplay(TREE_FARM_EVENT, dismissed);
   if (display === 'hidden') return null;
@@ -119,7 +121,7 @@ export function TreeFarmHomeHeader() {
             radius="xl"
             color="yellow"
             autoContrast
-            disabled={!canPlay}
+            disabled={!tree || !canPlay}
           >
             Hang your ornament
           </Button>

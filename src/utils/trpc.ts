@@ -485,7 +485,8 @@ function terminatingLink({
       feedTransportTimingLink({
         transport: 'node',
         isAuthed: isAuthedBrowser,
-        skip: shouldSendQueryAsPost,
+        // POST-sized or batched: the go arm (one unbatched GET) can never contain either.
+        skip: (op) => shouldSendQueryAsPost(op) || shouldBatch(op),
       }),
       defaultLink,
     ],
