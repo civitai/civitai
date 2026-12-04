@@ -324,7 +324,7 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
   const failedScan = ranScan && hasFailedScan(written);
 
   // Not awaited: the header read can take seconds. A read that doesn't finish leaves a retry marker
-  // for the fill job, and the tensor-metadata badge reads on demand meanwhile.
+  // for the fill job.
   if (ranScan && !failedScan)
     void fillTensorSummary({
       ...file,

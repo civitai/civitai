@@ -720,6 +720,17 @@ describe('a file type change to or from training data on a trained version', () 
     );
   });
 
+  it('marks a file relabelled without a rescan as due for its tensor summary', async () => {
+    withFile({ type: 'Model', uploadType: 'Created', trainingStatus: null });
+
+    await updateFile({ id: 1, type: 'Diffusion Model', userId: 7 });
+
+    expect(dbMock.dbWrite.modelFile.updateMany.mock.calls[1]?.[0]).toMatchObject({
+      where: { id: { in: [1] } },
+      data: { tensorSummary: { retryable: true, attempts: 0 } },
+    });
+  });
+
   it.each(['Pending', 'Error', 'Danger'])(
     'refuses relabeling training data whose scan is %s, which would serve it unscanned',
     async (virusScanResult) => {

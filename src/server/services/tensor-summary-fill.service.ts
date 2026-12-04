@@ -104,7 +104,7 @@ const retryAt = () => new Date(Date.now() + RETRY_DELAY_MS).toISOString();
 export function hostFailure(error: unknown, previous: unknown): TensorSummaryFailure {
   const attempts = (readRetryMarker(previous)?.attempts ?? 0) + 1;
   const message = tensorReadErrorMessage(error);
-  if (attempts >= MAX_READ_ATTEMPTS) return { error: message };
+  if (attempts >= MAX_READ_ATTEMPTS) return { error: message, hostFailed: true };
   return { error: message, retryable: true, attempts, retryAt: retryAt() };
 }
 

@@ -8,6 +8,7 @@ import { dbKV } from '~/server/db/db-helpers';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { REDIS_KEYS } from '~/server/redis/client';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
+import { queueTensorSummaryReads } from '~/server/services/tensor-metadata.service';
 import { fillTensorSummary } from '~/server/services/tensor-summary-fill.service';
 import type { GetByIdInput } from '~/server/schema/base.schema';
 import type { ColorDomain } from '~/shared/constants/domain.constants';
@@ -361,6 +362,9 @@ export async function updateFile({
     throw throwNotFoundError();
   }
   await deleteFilesForModelVersionCache(modelFile.modelVersionId);
+  // A relabel that keeps the scan can bring the file into the ones pricing reads precision from.
+  if (typeChanged && !Object.keys(scanReset).length)
+    await queueTensorSummaryReads({ fileIds: [id] });
   // GenerationCoverage decides by file type and scan, so the version's cached coverage is stale.
   if (typeChanged || Object.keys(scanReset).length)
     await Promise.all([

@@ -1,3 +1,4 @@
+import { queueTensorSummaryReads } from '~/server/services/tensor-metadata.service';
 import {
   bustPublicModelResponseCache,
   publicModelResponseKey,
@@ -4176,6 +4177,9 @@ export const mergeVersions = async ({
     })
   );
   scanModelAndRules(modelId);
+  // A relabel that keeps the scan can bring a file into the ones pricing reads precision from.
+  if (fileTypeMappings?.length)
+    await queueTensorSummaryReads({ fileIds: fileTypeMappings.map((m) => m.fileId) });
 
   // Post-commit S3 cleanup for any stragglers the move missed.
   if (sourceFileUrls.length > 0) {

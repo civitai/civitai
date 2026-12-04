@@ -3,7 +3,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { queuedFilesQuery, retryFilesQuery } from '~/server/jobs/fill-model-file-tensor-summary';
-import { storeTensorSummary } from '~/server/services/tensor-metadata.service';
+import {
+  queueTensorSummaryReads,
+  storeTensorSummary,
+} from '~/server/services/tensor-metadata.service';
 import type { ModelTensorSummary } from '~/utils/model-tensor-metadata';
 
 // The job's queries and the conditional write, run against Postgres, so a dropped filter or a
@@ -112,5 +115,45 @@ describe('storeTensorSummary', () => {
 
   it('skips a file deleted since it was read', async () => {
     await expect(storeTensorSummary({ id: 99, scannedAt: READ_AT }, summary)).resolves.toBeNull();
+  });
+});
+
+describe('queueTensorSummaryReads', () => {
+  let h: Awaited<ReturnType<typeof startPglitePrisma>>;
+
+  beforeAll(async () => {
+    h = await startPglitePrisma(`${MODEL_FILE}
+      CREATE TYPE "ModelType" AS ENUM ('Checkpoint', 'LORA');
+      CREATE TABLE "Model" (id int PRIMARY KEY, type "ModelType");
+      CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int);
+      INSERT INTO "Model" VALUES (1, 'Checkpoint'), (2, 'LORA');
+      INSERT INTO "ModelVersion" VALUES (10, 1), (20, 2);
+      INSERT INTO "ModelFile" (id, "modelVersionId", type, "scannedAt", "tensorSummary") VALUES
+        (1, 10, 'Model', now(), NULL),
+        (2, 10, 'Model', now(), '{"version": 1, "precision": "fp16"}'),
+        (3, 10, 'Model', NULL, NULL),
+        (4, 10, 'VAE', now(), NULL),
+        (5, 20, 'Model', now(), NULL),
+        (6, 20, 'UNet', now(), NULL);
+    `);
+    dbMock.dbWrite.modelFile.updateMany.mockImplementation((args) =>
+      h.prisma.modelFile.updateMany(args)
+    );
+  });
+  afterAll(() => h.stop());
+
+  const due = async () =>
+    (
+      await h.pg.query<{ id: number }>(
+        `SELECT id FROM "ModelFile" WHERE "tensorSummary" ->> 'retryable' = 'true' ORDER BY id`
+      )
+    ).rows.map((r) => r.id);
+
+  it('marks only the scanned, unread files in scope as due', async () => {
+    await queueTensorSummaryReads({ fileIds: [1, 2, 3, 4, 5] });
+    expect(await due()).toEqual([1]);
+
+    await queueTensorSummaryReads({ modelId: 2 });
+    expect(await due()).toEqual([1, 6]);
   });
 });

@@ -235,6 +235,7 @@ describe('/api/v1/model-files/[id]/tensor-metadata summary stored on the file', 
       'a file waiting to be read again',
       { error: 'range: 503', retryable: true, attempts: 1, retryAt: '2026-12-01', version: 1 },
     ],
+    ['a host that failed every retry', { error: 'range: 503', hostFailed: true, version: 1 }],
   ])('parses the header when the file has %s', async (_case, stored) => {
     mockFindUnique.mockResolvedValue(fileRow(stored));
 

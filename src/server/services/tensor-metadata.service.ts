@@ -38,6 +38,10 @@ import { LRUCache } from 'lru-cache';
 import { dbWrite } from '~/server/db/client';
 import { cacheHitCounter, cacheMissCounter } from '~/server/prom/client';
 import type { ModelTensorAnalysis, ModelTensorSummary } from '~/utils/model-tensor-metadata';
+import {
+  CHECKPOINT_WEIGHT_FILE_TYPES,
+  STANDALONE_WEIGHT_FILE_TYPES,
+} from '~/utils/model-tensor-metadata';
 
 // Readers ignore a row stored under another version. Bumping it also means setting the column back
 // to NULL and resetting the backfill cursor (see the fill job), which reads only NULL rows.
@@ -45,10 +49,11 @@ const TENSOR_SUMMARY_VERSION = 1;
 
 /**
  * Why a file has no summary. A file still being read, or whose read the host or network failed, is
- * `retryable`: the fill job reads it again after `retryAt`, until `attempts` runs out.
+ * `retryable`: the fill job reads it again after `retryAt`, until `attempts` runs out and it is
+ * stored as `hostFailed`. A plain `{ error }` is a file that itself can't be read.
  */
 export type TensorSummaryFailure =
-  | { error: string }
+  | { error: string; hostFailed?: true }
   | { error: string; retryable: true; attempts: number; retryAt: string };
 
 /** What the fill wrote: the header's summary, or why the file has none. */
@@ -77,7 +82,12 @@ export function readRetryMarker(stored: unknown) {
 
 /** The file itself was found unreadable, not just its host down at the time. */
 export function isUnreadableTensorSummary(stored: unknown) {
-  return isCurrentTensorSummary(stored) && 'error' in stored && !('retryable' in stored);
+  return (
+    isCurrentTensorSummary(stored) &&
+    'error' in stored &&
+    !('retryable' in stored) &&
+    !('hostFailed' in stored)
+  );
 }
 
 /**
@@ -100,6 +110,38 @@ export async function storeTensorSummary(
     data: { tensorSummary: stored },
   });
   return count ? stored : null;
+}
+
+/**
+ * Marks the scanned files in scope, of these files or this model, that have no summary yet as due
+ * for the fill job, which reads them on its next run: after a relabel or a model's type change
+ * brings files into scope without a rescan.
+ */
+export async function queueTensorSummaryReads(scope: { fileIds: number[] } | { modelId: number }) {
+  const due: StoredTensorSummary = {
+    error: 'not read yet',
+    retryable: true,
+    attempts: 0,
+    retryAt: new Date().toISOString(),
+    version: TENSOR_SUMMARY_VERSION,
+  };
+  await dbWrite.modelFile.updateMany({
+    where: {
+      ...('fileIds' in scope
+        ? { id: { in: scope.fileIds } }
+        : { modelVersion: { modelId: scope.modelId } }),
+      tensorSummary: { equals: Prisma.DbNull },
+      scannedAt: { not: null },
+      OR: [
+        { type: { in: STANDALONE_WEIGHT_FILE_TYPES } },
+        {
+          type: { in: [...CHECKPOINT_WEIGHT_FILE_TYPES] },
+          modelVersion: { model: { type: 'Checkpoint' } },
+        },
+      ],
+    },
+    data: { tensorSummary: due },
+  });
 }
 
 const CACHE_NAME = 'tensor-metadata-full';

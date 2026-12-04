@@ -109,7 +109,7 @@ describe('fillTensorSummaries', () => {
     expect(result.outage).toBe(false);
     expect(writes()).toEqual([
       { id: 1, tensorSummary: retryMarker(hostDown().message, 2) },
-      { id: 2, tensorSummary: { error: hostDown().message, version: 1 } },
+      { id: 2, tensorSummary: { error: hostDown().message, hostFailed: true, version: 1 } },
     ]);
     expect(replaced()).toEqual([marker(1), marker(4)]);
     expect(tensorSummaryFillCounter.inc).toHaveBeenCalledWith({ result: 'retryable' }, 1);
