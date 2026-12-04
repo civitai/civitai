@@ -1,32 +1,36 @@
 package server
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
 	"github.com/civitai/civitai/apps/feed-go/internal/usercreator"
 )
 
-func userCreatorCaseNamed(t *testing.T, name string) userCreatorCase {
+// fullCase is the golden's `full` case (a served card from an entry).
+func fullCase(t *testing.T) userCreatorCase {
 	t.Helper()
 	for _, c := range loadUserCreatorGolden(t) {
-		if c.Name == name {
+		if c.Name == "full" {
 			return c
 		}
 	}
-	t.Fatalf("no user-creator case %q", name)
+	t.Fatal("no user-creator case full")
 	return userCreatorCase{}
 }
 
 // Off (the default), every request is the `user-creator-off` fallback, proxied as it came with nothing
 // read; on without the cache, `user-creator-unconfigured`.
 func TestUserCreatorOffAndUnconfigured(t *testing.T) {
-	c := userCreatorCaseNamed(t, "full")
+	c := fullCase(t)
 	for _, k := range []struct {
 		name   string
 		mutate func(*Server)
@@ -54,7 +58,7 @@ func TestUserCreatorOffAndUnconfigured(t *testing.T) {
 // The viewers not answered here are handed back before the cache is read: signed out, a verified
 // crawler, a banned session, an API key's user, a moderator.
 func TestUserCreatorViewerHandBacks(t *testing.T) {
-	c := userCreatorCaseNamed(t, "full")
+	c := fullCase(t)
 	for _, k := range []struct {
 		name    string
 		user    *auth.SessionUser
@@ -82,7 +86,7 @@ func TestUserCreatorViewerHandBacks(t *testing.T) {
 // Inputs the schema refuses, or this port does not answer, are handed back before the cache is read;
 // so is any method but GET.
 func TestUserCreatorInputHandBacks(t *testing.T) {
-	c := userCreatorCaseNamed(t, "full")
+	c := fullCase(t)
 	for in, reason := range map[string]string{
 		`{"json":{"username":"creator101"}}`: usercreator.ReasonUsername,
 		`{"json":{}}`:                        usercreator.ReasonNoID,
@@ -110,7 +114,7 @@ func TestUserCreatorInputHandBacks(t *testing.T) {
 
 // A served case whose entry is gone is the cache-miss hand-back through the public route, proxied.
 func TestUserCreatorMissHandedBack(t *testing.T) {
-	c := userCreatorCaseNamed(t, "full")
+	c := fullCase(t)
 	c.Entry = nil
 	reg := prometheus.NewRegistry()
 	s, _, up := userCreatorServer(t, reg, c)
@@ -122,5 +126,59 @@ func TestUserCreatorMissHandedBack(t *testing.T) {
 	l := map[string]string{"feed_endpoint": EndpointUserCreator, "mode": "serve", "reason": usercreator.ReasonCacheMiss}
 	if v, _ := metricValue(t, reg, "feed_go_fallback_total", l); v != 1 {
 		t.Errorf("fallback%v = %v, want 1", l, v)
+	}
+}
+
+// edgeCachedNode answers as Node's edgeCacheIt does for a signed-in user.getCreator: a public TTL, the
+// purge tags, and a body.
+type edgeCachedNode struct{ calls int }
+
+func (n *edgeCachedNode) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	n.calls++
+	w.Header().Set("Cache-Control", "public, max-age=60, s-maxage=180, stale-while-revalidate=30")
+	w.Header().Set("Cache-Tag", "user-creator-101")
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, `{"result":{"data":{"json":null}}}`)
+}
+
+// A hand-back is written with the private Cache-Control and no Cache-Tag, Node's body unchanged: the edge
+// keeps it under the /api/trpc-go URL, which no purge reaches. The switch off is a hand-back too. Control:
+// another route's hand-back keeps Node's headers.
+func TestUserCreatorHandBackIsPrivate(t *testing.T) {
+	c := fullCase(t)
+	for _, k := range []struct {
+		name   string
+		mutate func(*Server)
+	}{
+		{"cache miss", func(s *Server) { s.UserCreator.Cache = testkit.NewRedis() }},
+		{"switch off", func(s *Server) { s.ServeUserCreator = false }},
+	} {
+		s, _, _ := userCreatorServer(t, prometheus.NewRegistry(), c)
+		node := &edgeCachedNode{}
+		s.Fallback = node
+		k.mutate(s)
+		w := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, userCreatorRequest(c.Input, &auth.SessionUser{ID: 7}, nil))
+		if node.calls != 1 || w.Header().Get(ServedByHeader) != ServedByNode {
+			t.Fatalf("%s: proxied %d times, served by %q; want 1 and node", k.name, node.calls, w.Header().Get(ServedByHeader))
+		}
+		if cc := w.Header().Get("Cache-Control"); cc != apipolicy.PrivateCacheControl() {
+			t.Errorf("%s: Cache-Control %q, want the private %q", k.name, cc, apipolicy.PrivateCacheControl())
+		}
+		if tag := w.Header().Get("Cache-Tag"); tag != "" {
+			t.Errorf("%s: Cache-Tag %q, want none", k.name, tag)
+		}
+		if body := w.Body.String(); body != `{"result":{"data":{"json":null}}}` {
+			t.Errorf("%s: body %q, want Node's", k.name, body)
+		}
+	}
+	// Control: the same Node answer handed back on another route keeps its headers.
+	s := &Server{Metrics: NewMetrics(prometheus.NewRegistry()), Log: quietLog(), AllowedOrigins: allowed}
+	node := &edgeCachedNode{}
+	w := httptest.NewRecorder()
+	s.handBack(node, w, userCreatorRequest(c.Input, nil, nil), EndpointCommentSection, fallback.New("x"))
+	if node.calls != 1 || w.Header().Get("Cache-Tag") != "user-creator-101" ||
+		w.Header().Get("Cache-Control") == apipolicy.PrivateCacheControl() {
+		t.Errorf("another route's hand-back: calls %d, headers %v; want Node's", node.calls, w.Header())
 	}
 }

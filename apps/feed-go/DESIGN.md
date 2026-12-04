@@ -7037,8 +7037,16 @@ Known divergences, none in the body, each accepted:
   `user-creator-*` tags; this route answers with the private Cache-Control and no Cache-Tag, because it
   writes no tagged-URL record, and an answer the edge kept without one could not be purged by a profile
   write. So the edge does not keep an answer served here: a repeat of the same URL reaches this service
-  instead of the edge, and a card is never stale after a purge. Being uncacheable, the answer is devalue
-  for a web client that reads it, where Node's cacheable answer is superjson; the client reads both;
+  instead of the edge, and a card served here is never stale after a purge. Being uncacheable, the answer
+  is devalue for a web client that reads it, where Node's cacheable answer is superjson; the client reads
+  both;
+- **Hand-backs are made private too.** A request reaches this service only on the Go transport's
+  `/api/trpc-go/user.getCreator`, which the ingress rewrites to `/api/trpc/` before it arrives. Handed back,
+  Node files the `/api/trpc/` URL under the tags while the edge keeps the `/api/trpc-go/` one, so a profile
+  write's purge would never reach it. So every hand-back on this route (the switch off included) is
+  written with the private Cache-Control and no Cache-Tag, Node's body unchanged
+  (`privateHandBackEndpoints`, `TestUserCreatorHandBackIsPrivate`). The other Go-transport procedures use
+  no tags, so their hand-backs keep Node's headers;
 - the per-caller headers `responseMeta` adds and the `next.config.mjs` headers: the gap every Go-served
   tRPC route has (§9);
 - the Node cache's hit and miss counters and the edge-cache records count only the calls Node still answers;

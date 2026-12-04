@@ -2016,6 +2016,9 @@ func (s *Server) handBack(upstream http.Handler, w http.ResponseWriter, r *http.
 		return
 	}
 	w.Header().Set(ServedByHeader, ServedByNode)
+	if privateHandBackEndpoints[endpoint] {
+		w = &privateCacheWriter{ResponseWriter: w}
+	}
 	s.proxyVia(upstream, w, r, endpoint)
 }
 

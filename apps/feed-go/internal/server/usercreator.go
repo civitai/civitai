@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/commentv3"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
@@ -106,3 +107,41 @@ func (s *Server) computeUserCreator(ctx context.Context, r *http.Request) (*comp
 	}
 	return out, nil
 }
+
+// privateHandBackEndpoints are the endpoints whose hand-backs are written with the private Cache-Control
+// and no Cache-Tag, whatever the Node app answered (handBack).
+//
+// user.getCreator: Node's edgeCacheIt answers it with a public TTL and files the URL it SAW under the
+// `user-creator-<id>` tags, so a profile write can purge it. A request reaches this service only on the
+// Go transport's /api/trpc-go/user.getCreator, which the ingress rewrites to /api/trpc/ before it arrives
+// and which the edge caches as its own entry; so Node files the /api/trpc/ URL, the edge keeps the
+// /api/trpc-go/ one, and the purge never reaches it. Kept private, no hand-back can be served stale after
+// a profile write (DESIGN.md §26.4). The body is Node's, unchanged.
+var privateHandBackEndpoints = map[string]bool{EndpointUserCreator: true}
+
+// privateCacheWriter replaces the proxied answer's Cache-Control with the private one and drops its
+// Cache-Tag, before the headers are written.
+type privateCacheWriter struct {
+	http.ResponseWriter
+	wrote bool
+}
+
+func (p *privateCacheWriter) WriteHeader(code int) {
+	if !p.wrote {
+		p.wrote = true
+		h := p.Header()
+		h.Set("Cache-Control", apipolicy.PrivateCacheControl())
+		h.Del("Cache-Tag")
+	}
+	p.ResponseWriter.WriteHeader(code)
+}
+
+func (p *privateCacheWriter) Write(b []byte) (int, error) {
+	if !p.wrote {
+		p.WriteHeader(http.StatusOK)
+	}
+	return p.ResponseWriter.Write(b)
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer (the proxy flushes through it).
+func (p *privateCacheWriter) Unwrap() http.ResponseWriter { return p.ResponseWriter }

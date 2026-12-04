@@ -119,8 +119,9 @@ func TestServeAppendsMissingMaskedFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var keys []string
-	for _, f := range v.(superjson.Object) {
+	obj := v.(superjson.Object)
+	keys := make([]string, 0, len(obj))
+	for _, f := range obj {
 		keys = append(keys, f.Key)
 	}
 	if got := strings.Join(keys, ","); got != "id,showcaseHat,excludeFromEventPoints,excludeFromLeaderboards" {
