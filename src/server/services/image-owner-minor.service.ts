@@ -96,9 +96,12 @@ async function applyOwnerMinor(action: OwnerMinorAction, imageId: number, userId
       WHERE ${ownerImageSql(imageId, userId)} AND ${write.where}
       RETURNING id, before.queues AND "needsReview" = ${MINOR_REVIEW_QUEUE} AS queued
     ), logged AS (
-      INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details)
+      -- Stamped after the lock wait, not at transaction start: a ruling written while this waited
+      -- must read as older than the owner's row, not newer.
+      INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details, "createdAt")
       SELECT ${userId}, 'image', ${write.activity}, id,
-        jsonb_build_object('by', ${OWNER_ACTOR}::text, 'queued', COALESCE(queued, FALSE))
+        jsonb_build_object('by', ${OWNER_ACTOR}::text, 'queued', COALESCE(queued, FALSE)),
+        clock_timestamp()
       FROM written
       ON CONFLICT DO NOTHING
     )

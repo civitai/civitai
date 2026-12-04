@@ -36,21 +36,38 @@ export const notOwnerWrittenSql = (alias: string) =>
   `${alias}.details->>'by' IS DISTINCT FROM '${OWNER_ACTOR}'`;
 
 /**
- * SQL: the image aliased `imageAlias` is rated R or above and flagged minor by its owner's own
- * `minor:true`, with no ruling since. A plain accept out of the minor queue clears the flag at that
- * rating, so it must not run unseen over the owner's word: the moderator clears it explicitly or
- * removes the image.
+ * SQL: the ModActivity row aliased `alias` is a moderator's ruling that lets the image's minor flag be
+ * cleared: `minorRuledSql` without a moderator's `minor:true`, which affirms the flag rather than
+ * deciding it may go.
  */
-export const ownerSelfFlagUnruledSql = (imageAlias: string) => `(
-  ${imageAlias}."nsfwLevel" >= 4 AND ${imageAlias}.minor AND EXISTS (
+const minorReleasedSql = (alias: string) => `(
+  ${alias}.activity IN (${MINOR_RULED_ACTIVITIES.map((a) => `'${a}'`).join(', ')})
+  OR (${alias}.activity = 'minor:false' AND ${notOwnerWrittenSql(alias)})
+  OR (${alias}.activity = 'review' AND ${alias}.details->>'queue' = '${MINOR_REVIEW_QUEUE}')
+)`;
+
+/**
+ * SQL: the image aliased `imageAlias`, at any rating, is flagged minor by its owner's own
+ * `minor:true`, with no ruling since that lets the flag be cleared. A model's minor lift keeps it.
+ */
+export const ownerSelfFlagHeldSql = (imageAlias: string) => `(
+  ${imageAlias}.minor AND EXISTS (
     SELECT 1 FROM "ModActivity" own
     WHERE own."entityType" = 'image' AND own."entityId" = ${imageAlias}.id
       AND own.activity = '${OWNER_MINOR_FLAG_ACTIVITY}' AND own.details->>'by' = '${OWNER_ACTOR}'
       AND NOT EXISTS (
         SELECT 1 FROM "ModActivity" ruled
         WHERE ruled."entityType" = 'image' AND ruled."entityId" = own."entityId"
-          AND ${minorRuledSql('ruled')}
+          AND ${minorReleasedSql('ruled')}
           AND ruled."createdAt" >= own."createdAt"
       )
   )
 )`;
+
+/**
+ * SQL: `ownerSelfFlagHeldSql` on an image rated R or above. A plain accept out of the minor queue
+ * clears the flag at that rating, so it must not run unseen over the owner's word: the moderator
+ * clears it explicitly or removes the image.
+ */
+export const ownerSelfFlagUnruledSql = (imageAlias: string) =>
+  `(${imageAlias}."nsfwLevel" >= 4 AND ${ownerSelfFlagHeldSql(imageAlias)})`;

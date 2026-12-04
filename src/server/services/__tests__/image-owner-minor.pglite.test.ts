@@ -675,4 +675,33 @@ describe("an owner's writes take turns on the budget", () => {
     await ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER });
     expect(onTx).toEqual([`lock ${0x4f4d0001},${OWNER}`, 'write']);
   });
+
+  it("stamps the owner's row when it is written, not when the transaction began", async () => {
+    await seed({ nsfwLevel: 8 });
+    let began = '';
+    const tx = {
+      // A lock wait: the transaction began, then time passed before the write.
+      $executeRaw: async () => {
+        await holder.db.exec('BEGIN');
+        const { rows } = await holder.db.query<{ t: string }>('SELECT now()::timestamp::text AS t');
+        began = rows[0].t;
+        await holder.db.exec('SELECT pg_sleep(0.3)');
+        return 0;
+      },
+      $queryRaw: dbMock.dbWrite.$queryRaw,
+    };
+    dbMock.dbWrite.$transaction.mockImplementationOnce((async (cb: (t: typeof tx) => unknown) => {
+      try {
+        return await cb(tx);
+      } finally {
+        await holder.db.exec('COMMIT');
+      }
+    }) as never);
+    await ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER });
+    const { rows } = await holder.db.query<{ waited: number }>(
+      `SELECT extract(epoch FROM "createdAt" - $1::timestamp)::float AS waited FROM "ModActivity"`,
+      [began]
+    );
+    expect(rows[0].waited).toBeGreaterThanOrEqual(0.25);
+  });
 });

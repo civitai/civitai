@@ -283,6 +283,43 @@ describe.each(queues)('$name', ({ seed, load, idField = 'id', urlField = 'url' }
   });
 });
 
+describe('/images/minor owner flags', () => {
+  // Both images are R-rated, owner-flagged and asked for review, with no ruling since.
+  beforeEach(async () => {
+    await db.exec(`
+      UPDATE "Image" SET ingestion = 'Scanned', minor = true, "nsfwLevel" = 4
+        WHERE id IN (${WITHHELD}, ${CONTROL});
+      INSERT INTO "ModActivity" ("entityType", "entityId", activity, details) VALUES
+        ('image', ${WITHHELD}, 'minor:true', '{"by":"owner"}'), ('image', ${WITHHELD}, 'requestMinorReview', NULL),
+        ('image', ${CONTROL}, 'minor:true', '{"by":"owner"}'), ('image', ${CONTROL}, 'requestMinorReview', NULL);`);
+  });
+  const load = async () =>
+    (
+      await run(
+        import('../../../routes/images/[slug]/+page.server'),
+        '/images/minor',
+        WITHOUT_GRANT,
+        {
+          slug: 'minor',
+        }
+      )
+    ).items as Row[];
+
+  it('does not say a withheld image was owner-flagged or owner-asked', async () => {
+    expect(scan(await load(), WITHHELD)).toMatchObject({
+      ownerAskedReview: false,
+      ownerSelfFlagged: false,
+    });
+  });
+
+  it('says so on the control image', async () => {
+    expect(scan(await load(), CONTROL)).toMatchObject({
+      ownerAskedReview: true,
+      ownerSelfFlagged: true,
+    });
+  });
+});
+
 describe('/audit/generator-restrictions remix sources', () => {
   const sources = async (user: User) => {
     const { getRemixSources } = await import('../user-restriction.service');

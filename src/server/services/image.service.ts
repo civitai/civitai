@@ -9471,7 +9471,7 @@ export const toggleImageFlag = async ({
     if (clearing) await assertMayLoosenImages([id], { csamReview });
     throw throwNotFoundError();
   }
-  // A moderator's `minor:false` is a ruling on the flag: the owner minor cooldown reads it.
+  // A moderator's `minor:false` or `minor:true` is a ruling on the flag: the owner minor cooldown reads it.
   await trackModActivity(moderatorId, {
     entityType: 'image',
     entityId: id,
