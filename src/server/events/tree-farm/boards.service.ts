@@ -42,7 +42,7 @@ export const TREE_FARM_CLAIM_END = new Date('2027-01-08T00:00:00.000Z');
  */
 export const TREE_FARM_MILESTONES = [
   { id: 'nameplate', cosmeticName: 'Tree Farm Evergreen Nameplate' },
-  { id: 'badge', cosmeticName: 'Tree Farm Badge' },
+  { id: 'badge', cosmeticName: 'Tree Farm Ornament Badge' },
   { id: 'garland', cosmeticName: 'Tree Farm Ornament Garland' },
   { id: 'frame-anim', cosmeticName: 'Tree Farm Twinkle Frame (Animated)' },
   { id: 'background-anim', cosmeticName: 'Tree Farm Snowy Farm (Animated)' },
