@@ -30,9 +30,7 @@ type ScanOutput = Partial<ImageScanningOutput> & {
   csam?: boolean | null;
 };
 
-/** The age classifier's skip reason when it found no person to classify. */
 export const NO_HUMAN_SKIP_REASON = 'no_human_detection';
-/** The human recognizer's label for an image with no person in it. */
 export const NO_HUMAN_LABEL = 'no_human';
 
 /**
