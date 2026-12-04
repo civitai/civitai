@@ -32,9 +32,19 @@ export type TreeFarmLine = {
   trees: TreeFarmTree[];
 };
 
+export type TreeFarmMyOrnament = {
+  cosmeticId: number;
+  name: string;
+  url: string | null;
+  shape: string | null;
+  color: string | null;
+  tier: string | null;
+  hungToday: boolean;
+};
+
 export type TreeFarmMine = {
   starterCosmeticId: number | null;
-  ornaments: { cosmeticId: number; hungToday: boolean }[];
+  ornaments: TreeFarmMyOrnament[];
   readyToday: number;
   nextResetAt: Date;
 };
