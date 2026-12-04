@@ -8,6 +8,7 @@ import { IMAGE_WRITE_TABLES_SQL, withholdImageSql } from '~/__tests__/pglite-ima
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import { ownerSelfFlagHeldSql } from '@civitai/shared/minor-review-activity';
+import { getUsageLimitDef } from '~/shared/constants/usage-limits';
 
 // Policy: an owner may flag their own image as showing a minor and ask a moderator to review the
 // flag; only a moderator clears it. A flag on an image rated above PG-13 also sends it to the minor
@@ -364,8 +365,9 @@ describe('a withheld image, as its owner sees it', () => {
 // Policy: flags that queue and review requests share one daily queue budget (the review-request
 // cap). Once it is spent a flag still sets, but nothing more from this owner enters the queue.
 describe("an owner's daily minor-queue budget", () => {
-  const LIMIT = 5;
-  const spent = [...queuedRows('requestMinorReview', 3), ...queuedRows('minor:true', 2)];
+  const LIMIT = getUsageLimitDef('images.minor-review-requests').base;
+  // Mixed on purpose: review requests and queued flags both count against the one budget.
+  const spent = [...queuedRows('requestMinorReview', 3), ...queuedRows('minor:true', LIMIT - 3)];
 
   it('logs whether a flag queued the image, so the budget can count it', async () => {
     await seed({ nsfwLevel: 8 });

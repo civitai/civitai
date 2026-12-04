@@ -878,10 +878,8 @@ export const removeBlockedImages = createJob(
     // writer in by default and silently. It is "retract only where a human takedown decision on
     // THIS SPECIFIC IMAGE is affirmatively on record", and the record is `ModActivity`.
     //
-    // `ModActivity` writers are all server-side (`trackModActivity`, the moderator app, the auth
-    // hub, and `image-owner-minor.service`, which writes no takedown activity), and none lets a
-    // client choose a row's activity or actor, so unlike an `Image.metadata` marker it cannot be
-    // forged:
+    // Every `ModActivity` writer is server-side and sets its own activity and actor; none takes
+    // them from a client, so unlike an `Image.metadata` marker it cannot be forged:
     // `Image.metadata` is a `z.record(z.string(), z.any())` that `createImage` spreads verbatim
     // into the row, so a marker stored there is writable by the image's own uploader, in EITHER
     // polarity. Under a positive discriminator the forgeable direction would be worse than the

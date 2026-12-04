@@ -65,7 +65,7 @@ export type ImageModActivity = {
     | 'retractedMedia:view'
     // A version showcase removal: the version it was removed from.
     | `versionShowcaseRemove:${number}`
-    // A moderator's flag toggle, as the moderator app writes it.
+    // A moderator's flag toggle.
     | `${'minor' | 'poi'}:${boolean}`
     | ReturnType<typeof shownActivity>
     | typeof LIKENESS_REQUEST_ACTIVITY;
