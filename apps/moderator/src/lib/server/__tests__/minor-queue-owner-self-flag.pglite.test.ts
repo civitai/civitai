@@ -78,11 +78,10 @@ CREATE TABLE "Appeal" (
   "entityRemovedAt" TIMESTAMP(3)
 );
 CREATE FUNCTION update_nsfw_levels_new(ids INTEGER[]) RETURNS VOID LANGUAGE SQL AS $$ SELECT $$;
--- The local dump's unique key: a second, different activity on the same image must still land.
+-- Append-only, as in production: no unique key, so a repeated activity gets its own row.
 CREATE TABLE "ModActivity" (
   "id" SERIAL PRIMARY KEY, "userId" INTEGER, "activity" TEXT NOT NULL, "entityType" TEXT,
-  "entityId" INTEGER, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now(), "details" JSONB,
-  UNIQUE ("activity", "entityType", "entityId")
+  "entityId" INTEGER, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now(), "details" JSONB
 );
 CREATE TABLE "Report" ("id" SERIAL PRIMARY KEY, "status" TEXT, "statusSetBy" INTEGER, "statusSetAt" TIMESTAMP(3));
 `;
@@ -167,20 +166,11 @@ describe("a plain Accept on the owner's own minor flag", () => {
 
   // A moderator's minor:true affirms the flag (the queue's set-flag correction, a bulk confirm); it
   // is not a decision to let a plain Accept clear it. It still counts for the cooldown and the chip.
-  // The schema's ModActivity is append-only (the 2026-08 migration dropped the unique key the local
-  // dump still has), so the moderator's row lands beside the owner's same-named one.
   it("stays refused after a moderator's own minor:true", async () => {
-    const KEY = '"ModActivity_activity_entityType_entityId_key"';
-    await db.exec(`ALTER TABLE "ModActivity" DROP CONSTRAINT ${KEY}`);
-    try {
-      await db.exec(`INSERT INTO "ModActivity" ("userId", "activity", "entityType", "entityId")
-        VALUES (${MOD}, 'minor:true', 'image', ${SELF_FLAGGED_R})`);
-      await expect(accept(SELF_FLAGGED_R)).rejects.toBeInstanceOf(OwnerSelfFlaggedMinorError);
-      expect(await imageOf(SELF_FLAGGED_R)).toEqual({ minor: true, needsReview: 'minor' });
-    } finally {
-      await db.exec(`DELETE FROM "ModActivity" WHERE "userId" = ${MOD};
-        ALTER TABLE "ModActivity" ADD CONSTRAINT ${KEY} UNIQUE ("activity", "entityType", "entityId")`);
-    }
+    await db.exec(`INSERT INTO "ModActivity" ("userId", "activity", "entityType", "entityId")
+      VALUES (${MOD}, 'minor:true', 'image', ${SELF_FLAGGED_R})`);
+    await expect(accept(SELF_FLAGGED_R)).rejects.toBeInstanceOf(OwnerSelfFlaggedMinorError);
+    expect(await imageOf(SELF_FLAGGED_R)).toEqual({ minor: true, needsReview: 'minor' });
   });
 
   it("is refused no longer after a moderator's own minor:false", async () => {
