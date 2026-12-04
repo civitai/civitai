@@ -10,8 +10,9 @@ import type * as ImageService from '~/server/services/image.service';
  * field it has, so a projection that passed it through would fail.
  */
 
-const { mockGetImageGenerationData } = vi.hoisted(() => ({
+const { mockGetImageGenerationData, mockGetImageDetail } = vi.hoisted(() => ({
   mockGetImageGenerationData: vi.fn(),
+  mockGetImageDetail: vi.fn(),
 }));
 
 vi.mock('../../../../event-engine-common/services/metrics', () => ({
@@ -25,6 +26,7 @@ vi.mock('~/server/clickhouse/client', () => ({ clickhouse: {} }));
 vi.mock('~/server/services/image.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageService>()),
   getImageGenerationData: (...args: unknown[]) => mockGetImageGenerationData(...args),
+  getImageDetail: (...args: unknown[]) => mockGetImageDetail(...args),
 }));
 
 import { imageRouter } from '../image.router';
@@ -132,5 +134,29 @@ describe('image.getPublicProcessData', () => {
     await expect(callerFor(undefined, ON).getGenerationData({ id: 3 })).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });
+  });
+});
+
+// `image.getDetail`: the resources used are generation data; the tags are not.
+describe('image.getDetail with generationDataRequiresLogin', () => {
+  const DETAIL = {
+    resources: [{ id: 9, modelVersion: { id: 9, name: 'v1' }, detected: false }],
+    tags: [{ automated: false, tag: { id: 1, name: 'cat', isCategory: false } }],
+  };
+  beforeEach(() => {
+    mockGetImageDetail.mockReset().mockResolvedValue(DETAIL);
+  });
+
+  it('ON, signed out: tags only', async () => {
+    const detail = await callerFor(undefined, ON).getDetail({ id: 3 });
+    expect(Object.keys(detail).sort()).toEqual(['tags']);
+    expect(detail).toEqual({ tags: DETAIL.tags });
+  });
+
+  it.each([
+    ['OFF, signed out', undefined, OFF],
+    ['ON, signed in', { id: 7 }, ON],
+  ] as const)('%s: unchanged', async (_l, user, features) => {
+    await expect(callerFor(user, features).getDetail({ id: 3 })).resolves.toEqual(DETAIL);
   });
 });

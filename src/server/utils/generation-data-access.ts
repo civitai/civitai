@@ -18,6 +18,25 @@ export function assertGenerationDataAccess({
     throwAuthorizationError(GENERATION_DATA_SIGN_IN_MESSAGE);
 }
 
+/** True when this request's viewer may not read generation data (signed out, flag on). */
+export function generationDataWithheld({
+  user,
+  features,
+}: {
+  user?: unknown;
+  features: { generationDataRequiresLogin?: boolean } | null | undefined;
+}) {
+  return generationDataSignInRequired({ signedIn: !!user, features });
+}
+
+/**
+ * An image row without its `meta` (prompt, settings) when `withheld`. `meta` reads `null`, which
+ * every reader already handles for an image with no metadata or with `hideMeta`.
+ */
+export function withoutImageMetaIf<T extends { meta?: unknown }>(withheld: boolean, image: T): T {
+  return withheld ? ({ ...image, meta: null } as T) : image;
+}
+
 type ExternalMeta = {
   source?: { name?: string; homepage?: string };
   referenceUrl?: string;

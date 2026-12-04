@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import type * as Trpc from '~/utils/trpc';
 import type * as FeatureFlagsProvider from '~/providers/FeatureFlagsProvider';
+import { makeTrpcProxy } from '../../../../test/trpcProxyStub';
 
 // `generationDataRequiresLogin`: while it is on, the procedure refuses a signed-out caller, so the
 // panel must not send the request for one and shows a sign-in prompt in its place. Off, nothing
@@ -14,7 +15,9 @@ const { useQuery } = vi.hoisted(() => ({
   ),
 }));
 
-const flags: { generationDataRequiresLogin?: boolean } = {};
+const { flags } = vi.hoisted(() => ({
+  flags: {} as { generationDataRequiresLogin?: boolean },
+}));
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof FeatureFlagsProvider>()),
   useOptionalFeatureFlags: () => flags,
@@ -22,13 +25,7 @@ vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
 
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof Trpc>()),
-  trpc: {
-    image: {
-      getGenerationData: { useQuery },
-      removeResource: { useMutation: () => ({ mutate: vi.fn(), isPending: false }) },
-    },
-    useUtils: () => ({ image: { getGenerationData: { setData: vi.fn() } } }),
-  },
+  trpc: makeTrpcProxy({ 'image.getGenerationData': { useQuery } }),
 }));
 
 import { ImageGenerationData } from './ImageGenerationData';

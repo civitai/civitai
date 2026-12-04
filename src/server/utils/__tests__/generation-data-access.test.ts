@@ -1,0 +1,45 @@
+import { describe, expect, it } from 'vitest';
+import {
+  assertGenerationDataAccess,
+  generationDataWithheld,
+  withoutImageMetaIf,
+} from '~/server/utils/generation-data-access';
+
+/** The one rule every gated read applies: signed out AND `generationDataRequiresLogin` on. */
+
+const ON = { generationDataRequiresLogin: true };
+
+describe('generationDataWithheld', () => {
+  it.each([
+    ['signed out, flag on', undefined, ON, true],
+    ['signed out, flag off', undefined, {}, false],
+    ['signed out, no flags', undefined, null, false],
+    ['signed in, flag on', { id: 1 }, ON, false],
+    ['signed in, flag off', { id: 1 }, {}, false],
+  ] as const)('%s → %s', (_l, user, features, expected) => {
+    expect(generationDataWithheld({ user, features })).toBe(expected);
+  });
+});
+
+describe('assertGenerationDataAccess', () => {
+  it('refuses only a signed-out viewer with the flag on, as UNAUTHORIZED', () => {
+    expect(() => assertGenerationDataAccess({ user: undefined, features: ON })).toThrow(
+      expect.objectContaining({ code: 'UNAUTHORIZED' })
+    );
+    expect(() => assertGenerationDataAccess({ user: undefined, features: {} })).not.toThrow();
+    expect(() => assertGenerationDataAccess({ user: { id: 1 }, features: ON })).not.toThrow();
+  });
+});
+
+describe('withoutImageMetaIf', () => {
+  const image = { id: 1, url: 'u', meta: { prompt: 'a lighthouse at dusk' } };
+
+  it('withheld: `meta` is null and nothing else changes', () => {
+    expect(withoutImageMetaIf(true, image)).toEqual({ id: 1, url: 'u', meta: null });
+    expect(image.meta).toEqual({ prompt: 'a lighthouse at dusk' });
+  });
+
+  it('not withheld: the same object', () => {
+    expect(withoutImageMetaIf(false, image)).toBe(image);
+  });
+});

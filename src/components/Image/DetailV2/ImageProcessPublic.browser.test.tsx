@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import type * as Trpc from '~/utils/trpc';
 import type * as FeatureFlagsProvider from '~/providers/FeatureFlagsProvider';
+import { makeTrpcProxy } from '../../../../test/trpcProxyStub';
 
 // The tools/techniques and external-source cards keep rendering for a signed-out viewer while
 // `generationDataRequiresLogin` is on, from `image.getPublicProcessData`. Everyone else reads them
@@ -18,7 +19,9 @@ const { fullQuery, publicQuery } = vi.hoisted(() => ({
   publicQuery: vi.fn(),
 }));
 
-const flags: { generationDataRequiresLogin?: boolean } = {};
+const { flags } = vi.hoisted(() => ({
+  flags: {} as { generationDataRequiresLogin?: boolean },
+}));
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof FeatureFlagsProvider>()),
   useOptionalFeatureFlags: () => flags,
@@ -26,12 +29,10 @@ vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
 
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof Trpc>()),
-  trpc: {
-    image: {
-      getGenerationData: { useQuery: fullQuery },
-      getPublicProcessData: { useQuery: publicQuery },
-    },
-  },
+  trpc: makeTrpcProxy({
+    'image.getGenerationData': { useQuery: fullQuery },
+    'image.getPublicProcessData': { useQuery: publicQuery },
+  }),
 }));
 
 import { ImageProcess } from './ImageProcess';

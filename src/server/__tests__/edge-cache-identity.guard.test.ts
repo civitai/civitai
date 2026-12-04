@@ -685,12 +685,17 @@ const LEDGER: Record<string, LedgerEntry> = {
       'everyone and stays edge-cached; any other image answers 200 only to its owner or a ' +
       'moderator, so the handler sets ctx.cache.skip when the same read says it is not ' +
       'visibleSignedOut. ' +
-      'Behaviour is pinned by image-resources-visibility.behavior.test.ts.',
+      'It also forwards `features: ctx.features`, read only for generationDataRequiresLogin: ' +
+      'while that flag is on, a signed-out viewer is refused (UNAUTHORIZED) before any read, and ' +
+      'the handler sets ctx.cache.skip for every answer (variesBySignIn), so a signed-in 200 ' +
+      'never reaches the edge. Flag off, `features` changes nothing. ' +
+      'Behaviour is pinned by image-resources-visibility.behavior.test.ts (including its ' +
+      'generationDataRequiresLogin cases).',
     gate: 'assertImageVisibleToViewer(',
     sharedRead: 'dbRead.$queryRaw',
     skipWhen: '!visibleSignedOut',
-    identity: ['ctx.user'],
-    forwards: ['getImageResources|viewer|uses'],
+    identity: ['ctx.features', 'ctx.user'],
+    forwards: ['getImageResources|features|uses', 'getImageResources|viewer|uses'],
     directUses: 0,
   },
   'image.getStats': {
@@ -754,6 +759,22 @@ const LEDGER: Record<string, LedgerEntry> = {
   // third — which is why `callerAwareOptOut` grew the guard branch above in the same
   // change. If the opt-out is ever removed, the derivation puts the procedure back in
   // `risky` and the `unledgered` assertion fails until someone re-reads this.
+  'article.getCivitaiNews': {
+    status: 'accepted-variance',
+    why:
+      'The body reads ctx.features.generationDataRequiresLogin directly: while that flag is on, ' +
+      'the news cover images carry no prompt or settings, for EVERY caller, so the body never ' +
+      'differs between signed-in and signed-out callers. It does differ by the flag, which is ' +
+      'staged per site (a Flipt segment on the domain context property); the edge entry is per ' +
+      'URL, which carries the host. A per-user rollout of that flag would make this unsafe.',
+    closes:
+      'Remove this entry when generationDataRequiresLogin is retired (fully on and the branch ' +
+      'deleted, or removed), or this procedure stops reading it. ' +
+      'Checked by: this test failing as a stale entry.',
+    identity: ['ctx.features'],
+    forwards: [],
+    directUses: 1,
+  },
   'user.getCreator': {
     status: 'accepted-variance',
     why:

@@ -1,6 +1,7 @@
 import { usageLimits } from '~/shared/constants/usage-limits';
 import {
   assertGenerationDataAccess,
+  generationDataWithheld,
   toPublicProcessData,
 } from '~/server/utils/generation-data-access';
 import { TRPCError } from '@trpc/server';
@@ -161,15 +162,19 @@ export const imageRouter = router({
   getDetail: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)
-    .query(({ input, ctx }) =>
-      getImageDetail({
+    .query(async ({ input, ctx }) => {
+      const detail = await getImageDetail({
         ...input,
         userId: ownerOrModeratorViewer(ctx)?.id,
         isModerator: ctx.user?.isModerator,
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         music: canSeeSongs(ctx.user ?? undefined),
-      })
-    ),
+      });
+      // `generationDataRequiresLogin`: the resources used are generation data; tags are not.
+      if (!generationDataWithheld(ctx)) return detail;
+      const { resources: _resources, ...withoutResources } = detail;
+      return withoutResources;
+    }),
   /**
    * @ported-to-go feed-go · status: shadow · see ports/manifest.json (id: image.getInfinite).
    * Changing this behaviour? Update apps/feed-go/internal/server/server.go, apps/feed-go/internal/feed/infinite.go in the same PR; CI lists every port a PR touches.

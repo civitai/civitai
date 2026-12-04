@@ -1,4 +1,5 @@
 import { bustUserCreator } from '~/server/services/user-creator.service';
+import { generationDataWithheld, withoutImageMetaIf } from '~/server/utils/generation-data-access';
 import {
   getProfileAbout,
   getProfileCustomization,
@@ -71,6 +72,22 @@ export const getUserContentOverviewHandler = async ({
     throw throwDbError(error);
   }
 };
+function withoutProfileCoverMeta<
+  P extends {
+    coverImage?: { meta?: unknown } | null;
+    defaultCoverImage?: { meta?: unknown } | null;
+    sfwCoverImage?: { meta?: unknown } | null;
+  }
+>(profile: P): P {
+  return {
+    ...profile,
+    coverImage: profile.coverImage && withoutImageMetaIf(true, profile.coverImage),
+    defaultCoverImage:
+      profile.defaultCoverImage && withoutImageMetaIf(true, profile.defaultCoverImage),
+    sfwCoverImage: profile.sfwCoverImage && withoutImageMetaIf(true, profile.sfwCoverImage),
+  };
+}
+
 export const getUserProfileHandler = async ({
   input,
   ctx,
@@ -131,7 +148,10 @@ export const getUserProfileHandler = async ({
       }
     }
 
-    return { ...user, showcaseHat: await getShowcaseHatForUser(user.id) };
+    // `generationDataRequiresLogin`: no cover prompt or settings for a signed-out viewer.
+    const withheld = generationDataWithheld(ctx);
+    const profile = withheld && user.profile ? withoutProfileCoverMeta(user.profile) : user.profile;
+    return { ...user, profile, showcaseHat: await getShowcaseHatForUser(user.id) };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);

@@ -5,6 +5,7 @@ import { renderWithProviders } from '../../../../test/component-setup';
 import { setMediaDragData } from '~/components/EdgeMedia/media-drag-data';
 import type * as TrpcModule from '~/utils/trpc';
 import type * as ResourceResidencyModule from '~/components/ResourceLoad/ResourceResidency';
+import type * as FeatureFlagsProviderModule from '~/providers/FeatureFlagsProvider';
 
 // The panel uses a bare Zustand hook and two independently gated tRPC queries.
 // Keep those dependencies controlled while exercising both render and local-file paths.
@@ -19,6 +20,15 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
     }),
   };
 });
+
+// `generationDataRequiresLogin`, read through the provider. Off (empty) unless a test turns it on.
+const { flags } = vi.hoisted(() => ({
+  flags: {} as { generationDataRequiresLogin?: boolean },
+}));
+vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
+  ...(await importOriginal<typeof FeatureFlagsProviderModule>()),
+  useOptionalFeatureFlags: () => flags,
+}));
 
 vi.mock('~/store/metadata-extraction.store', () => ({
   useMetadataExtractionStore: vi.fn(),
@@ -95,8 +105,8 @@ async function selectFile(file: File) {
   input!.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
-async function dropLink(dataTransfer: DataTransfer) {
-  await renderWithProviders(<MetadataExtractionPanel />);
+async function dropLink(dataTransfer: DataTransfer, user?: { id: number }) {
+  await renderWithProviders(<MetadataExtractionPanel />, user ? { user } : {});
   page
     .getByText('Drop an image or video here or click to select')
     .element()
@@ -105,6 +115,7 @@ async function dropLink(dataTransfer: DataTransfer) {
 
 describe('MetadataExtractionPanel (store + multi-query / tRPC-backed)', () => {
   beforeEach(() => {
+    delete flags.generationDataRequiresLogin;
     getGenerationDataMock.mockReset();
     resolveImageMetaMock.mockReset();
     storeMock.mockReset();
@@ -227,6 +238,44 @@ describe('MetadataExtractionPanel (store + multi-query / tRPC-backed)', () => {
     expect(store.setIsVideo).toHaveBeenCalledWith(true);
     expect(store.setFileUrl).toHaveBeenCalledWith(url);
     expect(URL.createObjectURL).not.toHaveBeenCalled();
+  });
+
+  // `generationDataRequiresLogin` on: a dropped site video's generation data is for signed-in
+  // viewers only, so a signed-out viewer gets the sign-in prompt and no request.
+  test('flag on, signed out: a dropped site video shows the sign-in prompt and sends nothing', async () => {
+    flags.generationDataRequiresLogin = true;
+    const transfer = new DataTransfer();
+    setMediaDragData(transfer, { url: 'https://example.test/v.mp4', mediaId: 43, type: 'video' });
+    await dropLink(transfer);
+
+    await expect.element(page.getByText('Sign in to see generation data')).toBeInTheDocument();
+    expect(getGenerationDataMock).toHaveBeenCalledWith(
+      { id: 43, type: 'video', withPreview: true },
+      expect.objectContaining({ enabled: false })
+    );
+    expect(
+      getGenerationDataMock.mock.calls.some(
+        ([input, opts]) => (input as { id?: number }).id === 43 && opts?.enabled === true
+      )
+    ).toBe(false);
+    expect(
+      page.getByText('No generation metadata found in this image or video.').query()
+    ).toBeNull();
+  });
+
+  test('flag on, signed in: a dropped site video is fetched as before', async () => {
+    flags.generationDataRequiresLogin = true;
+    const transfer = new DataTransfer();
+    setMediaDragData(transfer, { url: 'https://example.test/v.mp4', mediaId: 44, type: 'video' });
+    await dropLink(transfer, { id: 7 });
+
+    await vi.waitFor(() =>
+      expect(getGenerationDataMock).toHaveBeenCalledWith(
+        { id: 44, type: 'video', withPreview: true },
+        expect.objectContaining({ enabled: true })
+      )
+    );
+    expect(page.getByText('Sign in to see generation data').query()).toBeNull();
   });
 
   test.each([

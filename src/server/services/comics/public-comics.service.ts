@@ -1,4 +1,5 @@
 import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
+import { generationDataWithheld } from '~/server/utils/generation-data-access';
 import { TRPCError } from '@trpc/server';
 import { Prisma } from '@prisma/client';
 import * as z from 'zod';
@@ -51,7 +52,7 @@ export type PublicComicsCtx = Pick<
   Context,
   'user' | 'apiKeyId' | 'apiKeyType' | 'subject' | 'tokenScope'
 > & {
-  features: Pick<Context['features'], 'isGreen'>;
+  features: Pick<Context['features'], 'isGreen'> & { generationDataRequiresLogin?: boolean };
 };
 
 // ALL comic counters come from `ComicProjectMetric` — a Postgres rollup
@@ -823,6 +824,7 @@ export async function getPublicComicForReader({
     }
   }
 
+  const promptWithheld = generationDataWithheld(ctx);
   const chapters = filteredChapters.map((ch) => {
     const isEa =
       ch.availability === Availability.EarlyAccess &&
@@ -846,8 +848,13 @@ export async function getPublicComicForReader({
       earlyAccessConfig: eaConfig,
       earlyAccessEndsAt: ch.earlyAccessEndsAt,
       panelCount: ch.panels.length,
-      // Strip panels server-side for locked EA chapters (security)
-      panels: isLocked ? [] : ch.panels,
+      // Strip panels server-side for locked EA chapters (security). `generationDataRequiresLogin`:
+      // no panel prompt for a signed-out viewer.
+      panels: isLocked
+        ? []
+        : promptWithheld
+        ? ch.panels.map((panel) => ({ ...panel, prompt: '' }))
+        : ch.panels,
     };
   });
 

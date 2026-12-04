@@ -1,4 +1,5 @@
 import { isSessionOrFullUserKey, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
+import { generationDataWithheld } from '~/server/utils/generation-data-access';
 import { TRPCError } from '@trpc/server';
 import type { Context, ProtectedContext } from '../createContext';
 import { reportListedViewerOf, seesReportListed } from '~/server/utils/report-listed-viewer';
@@ -262,6 +263,7 @@ export const getBountyHandler = async ({ input, ctx }: { input: GetByIdInput; ct
     const flagLevel = bountyNsfwFlagLevel(bounty, textRated.get(bounty.id));
 
     const files = await getFilesByEntity({ id: bounty.id, type: 'Bounty' });
+    const metaWithheld = generationDataWithheld(ctx);
 
     return {
       ...publicBounty,
@@ -293,7 +295,9 @@ export const getBountyHandler = async ({ input, ctx }: { input: GetByIdInput; ct
         imageForViewer(
           {
             ...image,
-            meta: (image?.meta ?? {}) as ImageMetaProps,
+            // `generationDataRequiresLogin`: no prompt or settings for a signed-out viewer; the
+            // carousel shows no prompt popover for an image without meta.
+            meta: (metaWithheld ? null : image?.meta ?? {}) as ImageMetaProps,
             metadata: image?.metadata as MixedObject,
           },
           actsAsModerator(ctx)

@@ -123,7 +123,11 @@ beforeAll(async () => {
 });
 
 // `scoped`: a personal key limited to reading media; without it the call is a browser session.
-const call = async (id: number, who: Who, { scoped = false } = {}) => {
+const call = async (
+  id: number,
+  who: Who,
+  { scoped = false, gated = false }: { scoped?: boolean; gated?: boolean } = {}
+) => {
   const cache = { canCache: true, skip: false };
   const key = scoped
     ? {
@@ -133,7 +137,10 @@ const call = async (id: number, who: Who, { scoped = false } = {}) => {
         tokenScope: TokenScope.MediaRead,
       }
     : {};
-  const ctx = { ...key, user: viewers[who], features: { canViewNsfw: true }, cache };
+  const features = gated
+    ? { canViewNsfw: true, generationDataRequiresLogin: true }
+    : { canViewNsfw: true };
+  const ctx = { ...key, user: viewers[who], features, cache };
   const resources = await getImageResourcesHandler({ input: { id }, ctx: ctx as never });
   return { versionIds: resources.map((r) => r.modelVersionId), skip: cache.skip };
 };
@@ -146,6 +153,31 @@ const hidden: [string, number][] = [
   ['an image held for csam review', 107],
   ['an image held for minor review', 108],
 ];
+
+// `generationDataRequiresLogin`: the resources used are generation data. On, a signed-out caller is
+// refused before anything is read, and no answer is edge-cached (the edge replays one body per URL
+// to every caller, and the answer now depends on whether the caller is signed in). Off, the cases
+// above hold unchanged.
+describe('image.getResources with generationDataRequiresLogin on', () => {
+  it('refuses a signed-out caller with UNAUTHORIZED, before the resources are read', async () => {
+    const reads = vi.mocked(dbMock.dbRead.$queryRaw).mock.calls.length;
+    await expect(call(101, 'anonymous', { gated: true })).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    expect(vi.mocked(dbMock.dbRead.$queryRaw).mock.calls.length).toBe(reads);
+  });
+
+  it.each(['stranger', 'owner', 'moderator'] as const)(
+    'returns a clean image’s resources to a signed-in %s, kept out of the edge cache',
+    async (who) => {
+      expect(await call(101, who, { gated: true })).toEqual({ versionIds: [11], skip: true });
+    }
+  );
+
+  it('control: the same signed-in read with the flag off stays edge-cacheable', async () => {
+    expect(await call(101, 'stranger')).toEqual({ versionIds: [11], skip: false });
+  });
+});
 
 describe('image.getResources follows by-id image visibility', () => {
   describe.each(hidden)('%s', (_, id) => {

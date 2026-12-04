@@ -28,6 +28,19 @@ describe('shouldSkipExpectedNotFoundLog', () => {
     expect(httpErrors.shouldSkipExpectedNotFoundLog(PATH, notFound())).toBe(true);
   });
 
+  it('skips NOT_FOUND on image.getPublicProcessData, the public part of the same read', () => {
+    expect(httpErrors.shouldSkipExpectedNotFoundLog('image.getPublicProcessData', notFound())).toBe(
+      true
+    );
+  });
+
+  it('pins the full allowlist', () => {
+    expect(httpErrors.EXPECTED_NOT_FOUND_LOG_SKIPS).toEqual([
+      { path: 'image.getGenerationData', code: 'NOT_FOUND' },
+      { path: 'image.getPublicProcessData', code: 'NOT_FOUND' },
+    ]);
+  });
+
   it.each([
     'image.get',
     'generation.getGenerationData',
