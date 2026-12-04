@@ -25,6 +25,5 @@ const showcaseClockSkew = 5 * time.Minute
 // ShowcaseMayBeLive reports whether a Node server can be inside the showcase window at now. False is
 // exact: no Node server answers a showcase hat then.
 func ShowcaseMayBeLive(now time.Time) bool {
-	// Placeholder.
-	return true
+	return !now.Before(showcaseStart.Add(-showcaseClockSkew)) && now.Before(showcaseEnd.Add(showcaseClockSkew))
 }

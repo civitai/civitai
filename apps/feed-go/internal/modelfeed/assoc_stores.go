@@ -100,39 +100,48 @@ type PackedHiddenPrefs struct {
 // undecodable value, and getCached then refills it); any other Redis error is returned (Node's
 // read throws).
 func (p *PackedHiddenPrefs) HiddenUserIDs(ctx context.Context, userID int) ([]int, bool, error) {
+	hidden, blockedBy, blocked, ok, err := p.Lists(ctx, userID)
+	if !ok || err != nil {
+		return nil, false, err
+	}
+	ids := make([]int, 0, len(hidden)+len(blockedBy)+len(blocked))
+	ids = append(ids, hidden...)
+	ids = append(ids, blockedBy...)
+	return append(ids, blocked...), true, nil
+}
+
+// Lists is HiddenUserIDs with the three lists apart, for a caller that treats them differently
+// (getCommentExcludedUserIds drops the blocked-by list on the viewer's own content): HiddenUsers,
+// BlockedByUsers and BlockedUsers.getCached({ userId }), each in its cached order. The same one
+// pipeline and the same misses and errors.
+func (p *PackedHiddenPrefs) Lists(ctx context.Context, userID int) (hidden, blockedBy, blocked []int, ok bool, err error) {
 	key := p.Prefix + "packed:user:" + strconv.Itoa(userID) + ":hidden-prefs"
 	cmds := make([]*redis.StringCmd, len(hiddenPrefsFields))
-	_, err := p.Redis.Pipelined(ctx, func(pipe redis.Pipeliner) error {
+	_, err = p.Redis.Pipelined(ctx, func(pipe redis.Pipeliner) error {
 		for i, f := range hiddenPrefsFields {
 			cmds[i] = pipe.HGet(ctx, key, f)
 		}
 		return nil
 	})
 	if err != nil && !errors.Is(err, redis.Nil) {
-		return nil, false, err
+		return nil, nil, nil, false, err
 	}
-	ids := make([]int, 0, len(cmds))
-	for _, cmd := range cmds {
+	lists := make([][]int, len(cmds))
+	for i, cmd := range cmds {
 		b, err := cmd.Bytes()
 		if errors.Is(err, redis.Nil) || (err == nil && len(b) == 0) {
-			return nil, false, nil
+			return nil, nil, nil, false, nil
 		}
 		if err != nil {
-			return nil, false, err
+			return nil, nil, nil, false, err
 		}
 		list, ok := decodeUserList(b)
 		if !ok {
-			return nil, false, nil
+			return nil, nil, nil, false, nil
 		}
-		ids = append(ids, list...)
+		lists[i] = list
 	}
-	return ids, true, nil
-}
-
-// Lists is HiddenUserIDs with the three lists apart. Placeholder: the split read follows in the next
-// commit.
-func (p *PackedHiddenPrefs) Lists(ctx context.Context, userID int) (hidden, blockedBy, blocked []int, ok bool, err error) {
-	return nil, nil, nil, false, nil
+	return lists[0], lists[1], lists[2], true, nil
 }
 
 // decodeUserList decodes one field: a list of `{ id, username }` rows.

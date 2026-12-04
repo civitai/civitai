@@ -59,8 +59,19 @@ func (a CommentAuthor) ProfilePicture() any { return a.picture }
 // entries on every call (the lookup builds them per call), each holding the shared `data` values. A
 // key the record lacks is undefined, as Node's `cosmetic.<key>` is.
 func (a CommentAuthor) Cosmetics() []any {
-	// Placeholder.
-	return nil
+	out := make([]any, 0, len(a.cosmetics))
+	for _, c := range a.cosmetics {
+		cosmetic := make(superjson.Object, 0, 5)
+		for _, k := range []string{"id", "data", "type", "source", "name"} {
+			v, ok := c.record.Get(k)
+			if !ok {
+				v = superjson.Undefined{}
+			}
+			cosmetic = append(cosmetic, superjson.Field{Key: k, Val: v})
+		}
+		out = append(out, superjson.Object{{Key: "data", Val: c.data}, {Key: "cosmetic", Val: cosmetic}})
+	}
+	return out
 }
 
 // CommentAuthors is getCosmeticsAndProfilePicturesForUsers(ids) for the commentv3 route (the showcase
@@ -74,8 +85,86 @@ func (a CommentAuthor) Cosmetics() []any {
 // from the replica (profilePicturesFrom, cosmeticsFrom); a user-cosmetics miss falls back
 // (`user-cosmetics-miss`): its lookup reads the primary.
 func (s *Sources) CommentAuthors(ctx context.Context, ids []int) (map[int]CommentAuthor, error) {
-	// Placeholder: the port follows in the next commit.
-	return nil, fallback.New("comment-authors-unimplemented")
+	ids = Unique(ids)
+	stage1 := NewBatch()
+	pictures := s.Packed.Queue(stage1, KeyProfilePictures, ids, 0)
+	userCosmetics := s.Packed.Queue(stage1, KeyUserCosmetics, ids, 0)
+	stage1.Exec(ctx)
+	pics, err := s.profilePicturesFrom(ctx, ids, pictures.Entries())
+	if err != nil {
+		return nil, err
+	}
+	ucGot := userCosmetics.Entries()
+	if miss := Missing(ids, ucGot); len(miss) > 0 {
+		return nil, fallback.Safef("user-cosmetics-miss", "%d ids", len(miss))
+	}
+	type equipped struct {
+		cosmeticID int
+		data       any
+	}
+	perUser := map[int][]equipped{}
+	var cosmeticIDs []int
+	for _, id := range ids {
+		e := ucGot[id]
+		if e.NotFound {
+			continue
+		}
+		for _, item := range asList(ObjectField(e.Ordered(), "cosmetics")) {
+			m, ok := item.(superjson.Object)
+			if !ok {
+				return nil, fallback.New("user-cosmetics-shape")
+			}
+			cid, ok := Int(ObjectField(m, "cosmeticId"))
+			if !ok {
+				return nil, fallback.New("user-cosmetics-shape")
+			}
+			data, has := m.Get("data")
+			if !has {
+				data = superjson.Undefined{}
+			}
+			perUser[id] = append(perUser[id], equipped{cosmeticID: cid, data: shared(data)})
+			cosmeticIDs = append(cosmeticIDs, cid)
+		}
+	}
+	records := map[int]superjson.Object{}
+	if cosmeticIDs = Unique(cosmeticIDs); len(cosmeticIDs) > 0 {
+		stage2 := NewBatch()
+		read := s.Packed.Queue(stage2, KeyCosmetics, cosmeticIDs, ttlDay)
+		stage2.Exec(ctx)
+		if records, err = s.cosmeticsFrom(ctx, cosmeticIDs, read.Entries()); err != nil {
+			return nil, err
+		}
+		// One `data` value per cosmetic, for every user who wears it (cosmeticCache.fetch returns one
+		// object per id).
+		for id, rec := range records {
+			if d, ok := rec.Get("data"); ok {
+				records[id] = withField(rec, "data", shared(d))
+			}
+		}
+	}
+	out := map[int]CommentAuthor{}
+	for _, id := range ids {
+		var a CommentAuthor
+		has := false
+		if p, ok := pics[id]; ok {
+			a.picture, has = viewerPicture(p), true
+		}
+		for _, c := range perUser[id] {
+			rec, ok := records[c.cosmeticID]
+			if !ok {
+				continue
+			}
+			if t, _ := rec.Get("type"); t == cosmeticSidebarBackground {
+				continue
+			}
+			a.cosmetics = append(a.cosmetics, commentCosmetic{data: c.data, record: rec})
+			has = true
+		}
+		if has {
+			out[id] = a
+		}
+	}
+	return out, nil
 }
 
 // viewerPicture is imageForViewer(picture, false) on a profile-pictures record: its metadata without

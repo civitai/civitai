@@ -2,6 +2,7 @@ package commentv3
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 )
@@ -93,8 +94,21 @@ const imageSongsClause = ` AND (i."type" != 'audio' OR i."userId" = $31)`
 
 // imageVisibleStmt is the statement and its arguments for the image and the viewer.
 func imageVisibleStmt(imageID, viewerID int, music bool) (string, []any) {
-	// Placeholder.
-	return "", nil
+	v := viewerID
+	args := make([]any, 0, 31)
+	args = append(args,
+		imageID, v,
+		"Scanned", "Blocked", "NotFound", "Error", "Knights Vote", "permanent", "permanent",
+		v, v, v, v, v, v, v, v, v,
+		32, v, v, v,
+		"csam", "minor", v,
+		4, v, v,
+		60, v,
+	)
+	if music {
+		return imageVisibleText + "\n  ", args
+	}
+	return imageVisibleText + imageSongsClause + "\n  ", append(args, v)
 }
 
 // ModelVisibleSQL is getModelVisibleToViewer's read (`dbRead.model.findUnique({ where: { id },
@@ -115,7 +129,46 @@ func rawStmt(sql string, args []any) *stmt {
 // the viewer's own, and not `poi` unless the viewer's (isModelVisibleTo, with the session's user as
 // the poi viewer).
 func assertReadable(ctx context.Context, db Querier, req Request) (ownerID int, err error) {
-	// Placeholder.
+	switch req.Input.Entity.Type {
+	case "image":
+		sql, args := imageVisibleStmt(req.Input.Entity.ID, req.ViewerID, req.Music)
+		rows, err := queryMaps(ctx, db, rawStmt(sql, args))
+		if err != nil {
+			return 0, err
+		}
+		if len(rows) == 0 {
+			return 0, fallback.New(ReasonImageNotVisible)
+		}
+		owner, err := toInt(rows[0]["userId"])
+		if err != nil {
+			return 0, fmt.Errorf("commentv3: image userId: %w", err)
+		}
+		return owner, nil
+	case "model":
+		rows, err := queryMaps(ctx, db, rawStmt(ModelVisibleSQL, []any{req.Input.Entity.ID}))
+		if err != nil {
+			return 0, err
+		}
+		if len(rows) == 0 {
+			return 0, fallback.New(ReasonModelNotVisible)
+		}
+		status, err := toString(rows[0]["status"])
+		if err != nil {
+			return 0, fmt.Errorf("commentv3: model status: %w", err)
+		}
+		owner, err := toInt(rows[0]["userId"])
+		if err != nil {
+			return 0, fmt.Errorf("commentv3: model userId: %w", err)
+		}
+		poi, err := toBoolPtr(rows[0]["poi"])
+		if err != nil {
+			return 0, fmt.Errorf("commentv3: model poi: %w", err)
+		}
+		if !ModelVisibleTo(status, owner, poi != nil && *poi, req.ViewerID) {
+			return 0, fallback.New(ReasonModelNotVisible)
+		}
+		return owner, nil
+	}
 	return 0, fallback.New(ReasonEntityOther)
 }
 
@@ -123,6 +176,6 @@ func assertReadable(ctx context.Context, db Querier, req Request) (ownerID int, 
 // who is not a moderator, the viewer also the poi viewer: published or the viewer's own, and not
 // `poi` unless the viewer owns it (canViewPoiModel, canViewOwnerOnly).
 func ModelVisibleTo(status string, ownerID int, poi bool, viewerID int) bool {
-	// Placeholder.
-	return false
+	own := viewerID > 0 && viewerID == ownerID
+	return (status == "Published" || own) && (!poi || own)
 }

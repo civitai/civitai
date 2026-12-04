@@ -9,6 +9,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
@@ -75,8 +77,53 @@ var errInvalid = fallback.New("input-invalid")
 // cursor past ASCII, whose length zod counts in UTF-16 units), ReasonEntityOther for an entity type
 // other than image and model (valid or not), ReasonEntityRange for an id past int4.
 func ParseInput(raw map[string]any) (Input, error) {
-	// Placeholder: the port follows in the next commit.
-	return Input{}, errInvalid
+	for k := range raw {
+		if !inputKeys[k] && !transportKeys[k] {
+			return Input{}, fallback.Newf("input-unknown-key", "%s", k)
+		}
+	}
+	entityType, ok := raw["entityType"].(string)
+	if !ok {
+		return Input{}, errInvalid
+	}
+	if entityType != "image" && entityType != "model" {
+		return Input{}, fallback.New(ReasonEntityOther)
+	}
+	id, ok := number(raw["entityId"])
+	if !ok || id != math.Trunc(id) || id < 1 {
+		return Input{}, errInvalid
+	}
+	if id > math.MaxInt32 {
+		return Input{}, fallback.New(ReasonEntityRange)
+	}
+	in := Input{Entity: Entity{Type: entityType, ID: int(id)}, Sort: SortOldest}
+	if v, has := raw["sort"]; has {
+		s, ok := v.(string)
+		if !ok {
+			return Input{}, errInvalid
+		}
+		switch Sort(s) {
+		case SortNewest, SortOldest, SortMostReactions:
+			in.Sort = Sort(s)
+		default:
+			return Input{}, errInvalid
+		}
+	}
+	if v, has := raw["cursor"]; has {
+		s, ok := v.(string)
+		if !ok || len(s) > maxCursorLength || !ascii(s) {
+			return Input{}, errInvalid
+		}
+		in.Cursor = s
+	}
+	if v, has := raw["hidden"]; has {
+		b, ok := v.(bool)
+		if !ok {
+			return Input{}, errInvalid
+		}
+		in.Hidden = b
+	}
+	return in, nil
 }
 
 func ascii(s string) bool {
@@ -176,8 +223,110 @@ type Request struct {
 // excluded authors (concurrently, as the handler runs them), then the page, the lock and (a model's
 // first page) the counts, then the authors.
 func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) {
-	// Placeholder: the port follows in the next commit.
-	return nil, fallback.New("comment-section-unimplemented")
+	sf, ok := surfaces[req.Input.Entity.Type]
+	if !ok {
+		return nil, fallback.New(ReasonEntityOther)
+	}
+	if ShowcaseMayBeLive(req.Now) {
+		return nil, fallback.New(ReasonShowcaseWindow)
+	}
+	var ownerID int
+	var hidden, blockedBy, blocked []int
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() (err error) {
+		ownerID, err = assertReadable(gctx, d.Replica, req)
+		return err
+	})
+	g.Go(func() error {
+		var ok bool
+		var err error
+		hidden, blockedBy, blocked, ok, err = d.Prefs.Lists(gctx, req.ViewerID)
+		if err != nil {
+			return fallback.Wrap(ReasonPrefsUnread, err)
+		}
+		if !ok {
+			return fallback.New(ReasonPrefsMiss)
+		}
+		return nil
+	})
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	// assertImageVisibleToViewer's owner block check (amIBlockedByUser, the blocked-by cache): the
+	// viewer is never a moderator here.
+	if req.Input.Entity.Type == "image" && ownerID != req.ViewerID && slices.Contains(blockedBy, ownerID) {
+		return nil, fallback.New(ReasonOwnerBlocked)
+	}
+	// isViewerContentOwner reads the entity's owner only when the blocked-by list is not empty;
+	// getThreadEntityOwnerId reads the same row's userId the visibility read returned.
+	viewer := Viewer{
+		UserID:          req.ViewerID,
+		ExcludedUserIDs: BoundExcludedUserIDs(hidden, blockedBy, blocked, len(blockedBy) > 0 && ownerID == req.ViewerID),
+	}
+
+	opts := SectionOptions{Sort: req.Input.Sort, Cursor: req.Input.Cursor, Budget: sf.budget, ReplyDepth: sf.replyDepth}
+	withCounts := sf.leavesOutHidden && req.Input.Cursor == ""
+	if sf.leavesOutHidden {
+		opts.Hidden = HiddenExclude
+		if req.Input.Hidden {
+			opts.Hidden = HiddenOnly
+		}
+	}
+	var page *Page
+	var lock Lock
+	var counts Counts
+	g, gctx = errgroup.WithContext(ctx)
+	g.Go(func() (err error) {
+		page, err = GetSection(gctx, d.Replica, req.Input.Entity, viewer, opts, req.Mask)
+		return err
+	})
+	g.Go(func() (err error) {
+		lock, err = SectionLock(gctx, d.Replica, req.Input.Entity)
+		return err
+	})
+	if withCounts {
+		g.Go(func() (err error) {
+			counts, err = CountSection(gctx, d.Replica, req.Input.Entity, viewer)
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		if reason, ok := IsHandBack(err); ok {
+			if reason != ReasonCursor && reason != ReasonOptions {
+				// decorate's masking (profanity.MaskReason).
+				reason = "comment-mask-" + reason
+			}
+			return nil, fallback.New(reason)
+		}
+		return nil, err
+	}
+
+	var authorIDs []int
+	for _, c := range page.Comments {
+		if c.User != nil && !slices.Contains(authorIDs, c.User.ID) {
+			authorIDs = append(authorIDs, c.User.ID)
+		}
+	}
+	authors := map[int]AuthorExtras{}
+	if len(authorIDs) > 0 {
+		var err error
+		if authors, err = d.Authors.CommentAuthors(ctx, authorIDs); err != nil {
+			return nil, err
+		}
+	}
+
+	var countsVal any = superjson.Undefined{}
+	if withCounts {
+		countsVal = superjson.Object{{Key: "visible", Val: int64(counts.Visible)}, {Key: "hidden", Val: int64(counts.Hidden)}}
+	}
+	return superjson.Object{
+		{Key: "comments", Val: commentsWire(page.Comments, authors)},
+		{Key: "rootIds", Val: intsWire(page.RootIDs)},
+		{Key: "children", Val: childrenWire(page.Children)},
+		{Key: "nextCursor", Val: stringOrNull(page.NextCursor)},
+		{Key: "locked", Val: lock.Locked},
+		{Key: "counts", Val: countsVal},
+	}, nil
 }
 
 // BoundExcludedUserIDs is boundExcludedUserIds (src/server/utils/excluded-user-ids.ts): the hidden,
@@ -185,8 +334,25 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 // order, cut to MaxExcludedUserIDs. The order is Node's safety priority: the viewer's own blocked
 // list is the part an overflow drops first.
 func BoundExcludedUserIDs(hidden, blockedBy, blocked []int, isContentOwner bool) []int {
-	// Placeholder.
-	return nil
+	lists := [][]int{hidden, blockedBy, blocked}
+	if isContentOwner {
+		lists = [][]int{hidden, blocked}
+	}
+	seen := map[int]bool{}
+	out := []int{}
+	for _, l := range lists {
+		for _, id := range l {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	if len(out) > MaxExcludedUserIDs {
+		out = out[:MaxExcludedUserIDs]
+	}
+	return out
 }
 
 // MaxExcludedUserIDs is MAX_EXCLUDED_USER_IDS.
