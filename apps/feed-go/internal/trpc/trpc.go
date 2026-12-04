@@ -62,7 +62,9 @@ func ParseInput(r *http.Request) (map[string]any, error) {
 //     as it is, and a z.object rejects it.
 //   - `meta` and its `values` are matched case-sensitively too (superjson reads `meta?.values`); a
 //     `meta` or `values` that is null or absent carries no annotation.
-//   - the only annotation applied is a top-level `undefined`. A `bigint` or `Date` is refused: the app
+//   - the only annotation applied is a top-level `undefined`; a nested one (`a.0`, `a.b`) is left as the
+//     null superjson wrote there, and refused over any other value (the app reads undefined there). A
+//     `bigint` or `Date` is refused: the app
 //     converts the value before its schema reads it (a BigInt or a Date, or a throw: 400), which a
 //     string here cannot stand for, and the parsers mean to fall back on one (feed `cursor`, modelfeed
 //     `model-cursor`). A path with a backslash is refused (superjson's parsePath throws on a stray
@@ -129,12 +131,50 @@ func DecodeEnvelope(raw []byte) (map[string]any, error) {
 		// Only top-level keys are meaningful for this procedure's flat input.
 		switch name {
 		case "undefined":
+			// A nested path (superjson's parsePath splits on "."): the app sets that member to undefined.
+			// superjson writes the member as null, which the readers here read as the app reads its
+			// undefined (a required entry refused, an optional one absent); any other value there is not
+			// what the app reads, so the input is refused (handed to the app). The top-level delete below
+			// leaves such a path untouched.
+			if v, found := atPath(out, path); found && v != nil {
+				return nil, envErr("annotation", false, fmt.Errorf("superjson undefined annotation at %q over a value that is not null", path))
+			}
 			delete(out, path)
 		default:
 			return nil, envErr("annotation-type", false, fmt.Errorf("unsupported superjson annotation %q at %q", name, path))
 		}
 	}
 	return out, nil
+}
+
+// atPath is the value at a nested superjson path (two or more "."-separated segments: an object key, or
+// a list index) in out, and whether every segment resolved. A top-level path is not looked up (false):
+// DecodeEnvelope deletes that key itself.
+func atPath(out map[string]any, path string) (any, bool) {
+	segs := strings.Split(path, ".")
+	if len(segs) < 2 {
+		return nil, false
+	}
+	var cur any = out
+	for _, seg := range segs {
+		switch c := cur.(type) {
+		case map[string]any:
+			v, ok := c[seg]
+			if !ok {
+				return nil, false
+			}
+			cur = v
+		case []any:
+			i, err := strconv.Atoi(seg)
+			if err != nil || i < 0 || i >= len(c) {
+				return nil, false
+			}
+			cur = c[i]
+		default:
+			return nil, false
+		}
+	}
+	return cur, true
 }
 
 // metaValues is a superjson meta's `values` (read case-sensitively, as `meta?.values` is), nil when

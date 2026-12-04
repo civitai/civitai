@@ -2865,6 +2865,45 @@ Tests: `internal/feed/infinite_client_keys_test.go`, and the golden fixture
 `infinite/client-keys-ignored` (a row of `goldenInfinitePorts`; its expected answer is the generator's
 page for the input without the two keys, byte-identical to `next-cursor-ignored`'s).
 
+### 14.2.10 JSON nulls (`FEED_GO_INFINITE_NULL_PARITY`, default off)
+
+One switch (`Server.InfiniteNullParity`; the reader `feed.InfiniteNullRefused`, `internal/feed/infinite_null.go`,
+read by the route ahead of the parser); off, the parser reads a null on any key as the key absent and
+serves the page, as it always did. It changes nothing while
+`FEED_GO_SERVE_INFINITE` is off, except what the shadow computes.
+
+`getInfiniteImagesSchema` types every key `.optional()` or `.default(…)`, never `.nullish()`, so a JSON
+null (one with no superjson `undefined` annotation; `trpc.DecodeEnvelope` removes those) is the
+schema's 400 on every key but these, whatever else the input holds:
+
+- `fromPlatform`, `notPublished`, `scheduled`: `z.coerce.boolean`, so `Boolean(null)`, false. Read so
+  already.
+- `browsingLevel`, `preCapBrowsingLevel`: applyDomainFeature runs ahead of the input parser and sets
+  each to `(null ?? 0) & cap || cap`, the domain cap, where there is one; the schema sees the null only
+  where nothing is capped. Named by the reader and decided by the route once the viewer,
+  and so the cap, resolves: under a cap the page (the level read as absent, which is the cap too);
+  with none the 400 (a verified crawler, whose cap is decided apart, is handed back). A banned viewer
+  is no case of its own: trpcViewer moves it off `ctx.user`, so its cap is the signed-out one there
+  as here.
+
+Refused too: a null entry of a list key (each list's element is required) and a null
+`hubExcludedSources` entry or its `type` / `targetId`. A key outside the schema is stripped whatever
+its value. The refusal (`input-invalid`, safe detail `null`, `feed.NullRefusedPath` naming the first
+path in key order) is read before every other key and answered as the `sort` refusal is (§14.2,
+refusals row): the schema's BAD_REQUEST with this service's message, `Invalid input: <path> does not
+accept null` (fixed-answer kind `infinite-input-null`), once everything ahead of the validator ran as
+the app runs it (a scoped key's 403 first; an undecided session, a verified crawler or an input not
+read as the app reads it is the hand-back). A batch of one (`FEED_GO_INFINITE_SERVE_BATCH`) writes no
+error envelope here, so it is handed back as it came, never served; `X-Feed-Go-No-Handback` decides
+only that request's hand-back (the 503), as everywhere.
+
+Measured (2026-12-03, signed out): `{"limit":1,"cursor":null}` was answered 200 with a page here and
+400 `invalid_union` by the app; `limit`, `withMeta` and `userId` null were the app's 400, and
+`fromPlatform`, `notPublished`, `browsingLevel` and `preCapBrowsingLevel` null its page.
+
+Tests: `internal/feed/infinite_null_test.go` (every schema key classified, the port-off reading of
+each), `internal/server/infinite_null_test.go`.
+
 ### 14.3 Flags
 
 | Flag | Node effect | Here |
