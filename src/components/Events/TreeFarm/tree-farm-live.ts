@@ -1,3 +1,4 @@
+import type { QueryClient } from '@tanstack/react-query';
 import { useQueryClient } from '@tanstack/react-query';
 import { getQueryKey } from '@trpc/react-query';
 import { useCallback, useRef } from 'react';
@@ -55,6 +56,44 @@ const lineHasTree = (line: unknown, treeId: number) =>
   !!(line as { trees?: LineTree[] } | undefined)?.trees?.some((t) => t.treeId === treeId);
 
 /**
+ * Applies a hung push to the cached line and tree placements, and returns it, or null when it is
+ * not this event's or not on a tree any cached line shows. The viewer's own hang from another tab
+ * also calls `refreshMine`: only the tab that hung it ran the mutation, so this one still offers
+ * the ornament as ready to hang.
+ */
+export function applyHungPush(
+  queryClient: QueryClient,
+  raw: unknown,
+  { viewerId, refreshMine }: { viewerId: number | undefined; refreshMine: () => void }
+): TreeFarmHungPush | null {
+  const push = readHungPush(raw, TREE_FARM_EVENT);
+  if (!push) return null;
+  if (viewerId != null && push.placement.placerId === viewerId) refreshMine();
+  const lineKey = getQueryKey(trpc.treeFarm.getLine);
+  const onLine = queryClient
+    .getQueriesData({ queryKey: lineKey, exact: false })
+    .some(([, line]) => lineHasTree(line, push.treeId));
+  if (!onLine) return null;
+
+  queryClient.setQueriesData(
+    { queryKey: lineKey, exact: false },
+    (line: { trees: LineTree[] } | undefined) => applyHungToLine(line, push)
+  );
+  for (const query of queryClient
+    .getQueryCache()
+    .findAll({ queryKey: getQueryKey(trpc.placement.getStickerPlacementsAndCounts) })) {
+    const input = (query.queryKey[1] as { input?: { imageIds?: unknown } } | undefined)?.input;
+    const next = addPlacementToBundle(
+      query.state.data as StickerPlacementBundle | undefined,
+      input?.imageIds,
+      push.placement
+    );
+    if (next) queryClient.setQueryData(query.queryKey, next);
+  }
+  return push;
+}
+
+/**
  * Mount once on the line, with the line's `liveTopic`. Keeps the line and the ornaments on its trees
  * live for signed-in viewers. `onHung` sees a hang after it is applied to the cached line and
  * placements (e.g. to animate a new ornament); `onLine` fires when the line's re-read is scheduled,
@@ -80,34 +119,11 @@ export function useTreeFarmLive({
 
   const handleHung = useCallback(
     (raw: unknown) => {
-      const push = readHungPush(raw, TREE_FARM_EVENT);
-      if (!push) return;
-      // The viewer's own hang from another tab: only the tab that hung it ran the
-      // mutation, so this one still offers the ornament as ready to hang.
-      if (viewerId != null && push.placement.placerId === viewerId)
-        void utils.treeFarm.getMine.invalidate();
-      const lineKey = getQueryKey(trpc.treeFarm.getLine);
-      const onLine = queryClient
-        .getQueriesData({ queryKey: lineKey, exact: false })
-        .some(([, line]) => lineHasTree(line, push.treeId));
-      if (!onLine) return;
-
-      queryClient.setQueriesData(
-        { queryKey: lineKey, exact: false },
-        (line: { trees: LineTree[] } | undefined) => applyHungToLine(line, push)
-      );
-      for (const query of queryClient
-        .getQueryCache()
-        .findAll({ queryKey: getQueryKey(trpc.placement.getStickerPlacementsAndCounts) })) {
-        const input = (query.queryKey[1] as { input?: { imageIds?: unknown } } | undefined)?.input;
-        const next = addPlacementToBundle(
-          query.state.data as StickerPlacementBundle | undefined,
-          input?.imageIds,
-          push.placement
-        );
-        if (next) queryClient.setQueryData(query.queryKey, next);
-      }
-      callbacks.current.onHung?.(push);
+      const push = applyHungPush(queryClient, raw, {
+        viewerId,
+        refreshMine: () => void utils.treeFarm.getMine.invalidate(),
+      });
+      if (push) callbacks.current.onHung?.(push);
     },
     [queryClient, utils, viewerId]
   );

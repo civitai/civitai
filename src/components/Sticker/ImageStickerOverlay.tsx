@@ -22,6 +22,13 @@ import { useStickerHistoryStep } from '~/store/sticker-history.store';
  */
 const ARM_AT = 0.6;
 
+/** Armed after the observer reports `ratio` on screen; with `revealOnce`, leaving never disarms. */
+export function nextArmed(armed: boolean, ratio: number, revealOnce: boolean) {
+  if (ratio >= ARM_AT) return true;
+  if (ratio === 0 && !revealOnce) return false;
+  return armed;
+}
+
 /**
  * The overlay for one image: placed stickers, and the one being positioned.
  *
@@ -102,8 +109,7 @@ export function ImageStickerOverlay({
         // already settled — the carousel keeps the slide either side mounted,
         // so stepping right and back again never remounts anything, and a
         // one-shot arm has nothing left to play.
-        if (entry.intersectionRatio >= ARM_AT) setArmed(true);
-        else if (entry.intersectionRatio === 0 && !revealOnce) setArmed(false);
+        setArmed((current) => nextArmed(current, entry.intersectionRatio, revealOnce));
       },
       // The gap between the two is deliberate. Arming at a sliver meant the
       // reveal ran while the slide was still sliding in — and a drag nudged a
