@@ -721,9 +721,9 @@ const finishedFor = (
 
 /**
  * The scan of the comment's current text: clean, finished and not clean (flagged, or failed), or
- * not yet in (none, in flight, for older text, or clean but not yet recorded as cleared). A clean
- * verdict the verdict path never recorded, as after an edit that left the scanned text unchanged, is
- * recorded here first, so the gate does not wait on the sweep for it.
+ * not yet in (none, in flight, for older text, or clean but not yet recorded as cleared for an
+ * author in standing). A clean verdict the verdict path never recorded, as after an edit that left
+ * the scanned text unchanged, is recorded here first.
  */
 async function currentTextScan(row: FpMirrorFactsRow) {
   const { commentId, version } = row;
@@ -738,6 +738,14 @@ async function currentTextScan(row: FpMirrorFactsRow) {
   return readFpTextScan(kyselyWrite, commentId, hash);
 }
 
+/** The mirror row's text version and its text's scan hash; undefined with no row or no hash. */
+async function currentFpScanKey(commentId: number) {
+  const version = await readFpMirrorVersion(kyselyWrite, commentId);
+  if (version === undefined) return undefined;
+  const hash = (await currentScanContentHashes('CommentV3', [commentId])).get(commentId);
+  return hash ? { version, hash } : undefined;
+}
+
 /**
  * Records the comment's current text as cleared when its finished scan is clean, after a verdict is
  * applied. Never throws: a failure here must not fail the verdict, and the sweep's backstop clears
@@ -745,12 +753,9 @@ async function currentTextScan(row: FpMirrorFactsRow) {
  */
 export async function clearFpScanAfterVerdict(commentId: number) {
   try {
-    const version = await readFpMirrorVersion(kyselyWrite, commentId);
-    if (version === undefined) return;
-    const hash = (await currentScanContentHashes('CommentV3', [commentId])).get(commentId);
-    if (!hash) return;
+    const current = await currentFpScanKey(commentId);
     // The version bound refuses a stale clear.
-    await clearFpScans(kyselyWrite, [{ commentId, version, hash }]);
+    if (current) await clearFpScans(kyselyWrite, [{ commentId, ...current }]);
   } catch (error) {
     if (isMissingColumnError(error))
       return log('warning', 'scan clear skipped: column not migrated', { commentId });
@@ -764,12 +769,9 @@ export async function clearFpScanAfterVerdict(commentId: number) {
  */
 export async function unclearFpScanAfterVerdict(commentId: number) {
   try {
-    const version = await readFpMirrorVersion(kyselyWrite, commentId);
-    if (version === undefined) return;
-    const hash = (await currentScanContentHashes('CommentV3', [commentId])).get(commentId);
-    if (!hash) return;
-    if (await unclearFpScan(kyselyWrite, { commentId, version, hash }))
-      log('info', 'scan clear withdrawn', { commentId, version });
+    const current = await currentFpScanKey(commentId);
+    if (current && (await unclearFpScan(kyselyWrite, { commentId, ...current })))
+      log('info', 'scan clear withdrawn', { commentId, version: current.version });
   } catch (error) {
     if (isMissingColumnError(error))
       return log('warning', 'scan unclear skipped: column not migrated', { commentId });
