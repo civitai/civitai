@@ -21,6 +21,7 @@ const cookiesSchema = z.object({
   // browsingLevel: z.coerce.number().optional(),
   disableHidden: booleanString().optional(),
   showEventCosmetics: booleanString().optional(),
+  showGalleryCreators: booleanString().optional().catch(undefined),
   eventPointPops: z.enum(EVENT_POINT_POPS).optional().catch(undefined),
   mode: z.enum(['SFW', 'NSFW', 'All']).optional(),
   referrals: z
@@ -74,6 +75,7 @@ function parseCookiesObj(cookies: TmpCookiesObj) {
     // browsingLevel: cookies?.['level'],
     disableHidden: cookies?.['disableHidden'],
     showEventCosmetics: cookies?.['showEventCosmetics'],
+    showGalleryCreators: cookies?.['showGalleryCreators'],
     eventPointPops: cookies?.['eventPointPops'],
     mode: cookies?.['mode'],
     referrals: {

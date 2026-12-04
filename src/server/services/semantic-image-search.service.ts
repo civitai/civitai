@@ -219,7 +219,9 @@ export async function searchSemanticImages({
         excludedUserIds: [...excludedUserIds, ...alsoExcludedUserIds],
         disablePoi: addons.disablePoi,
         disableMinor: addons.disableMinor,
-        include: ['cosmetics', 'tagIds'],
+        include: input.includeProfilePictures
+          ? ['cosmetics', 'tagIds', 'profilePictures']
+          : ['cosmetics', 'tagIds'],
       }),
       user,
       asModerator,
