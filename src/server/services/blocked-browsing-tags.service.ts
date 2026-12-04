@@ -211,8 +211,9 @@ export async function getShowcaseImageFilter({
 }
 
 /**
- * `getShowcaseImageFilter`, except that the minor exclusion applies to a rated SFW image only if it is
- * set for some SFW level: it is for mature images. An unrated image is held to it like a mature one. Tag and poi rules still apply at `browsingLevel`.
+ * `getShowcaseImageFilter`, except that the minor exclusion is judged by the image's own level:
+ * a mature or unrated image keeps it, but a rated SFW image is held to it only when an addon sets
+ * it for some SFW level. Tag and poi rules still apply at `browsingLevel`.
  */
 export async function getShowcaseImageFilterByImageLevel(
   args: Parameters<typeof getShowcaseImageFilter>[0]

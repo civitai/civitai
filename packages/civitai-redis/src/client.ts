@@ -3050,9 +3050,8 @@ const REDIS_KEYS_UNPREFIXED = {
   BLOCKS: {
     REGISTRY: 'packed:caches:block-registry',
     /**
-     * RECIPE RUNNER: when the orchestrator first answered NOT_FOUND for a final attempt's workflow,
-     * keyed `blocks:recipe-runner-workflow-gone:${attemptId}`, value epoch ms. Written by
-     * `noteWorkflowGone`, cleared by `clearWorkflowGone`; 30-minute TTL.
+     * When the orchestrator first answered NOT_FOUND for a final attempt's workflow; value epoch ms.
+     * Suffix `:<attemptId>`.
      */
     RECIPE_RUNNER_WORKFLOW_GONE: 'blocks:recipe-runner-workflow-gone',
     TOKEN_RATE_LIMIT: 'blocks:token-rate-limit',

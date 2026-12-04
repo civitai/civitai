@@ -56,6 +56,9 @@ type Deps struct {
 	// HostsWriter, when set (FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK), writes a looked-up miss back to the
 	// hosts cache as Node's fetch writes it (writeHosts); nil writes nothing.
 	HostsWriter redis.UniversalClient
+	// Primary answers the statements Node sends to the primary (the visibility's target, space and
+	// subscription reads); nil hands the visibility back.
+	Primary Querier
 	// Now stamps a written entry's cachedAt (nil: clock.Now).
 	Now func() time.Time
 }
@@ -131,16 +134,23 @@ func number(v any) (float64, bool) {
 // domain has a cap: an absent level becomes the cap), then the schema's default (PG) where nothing set
 // it, then viewerBrowsingLevel (held to SFW on the green domain).
 func (in CardsInput) CardsLevel(domainCap int, green bool) int {
+	return routerLevel(in.Level, browsing.PG, domainCap, green)
+}
+
+// routerLevel is the level a placement procedure's service is called with, for a viewer who is not a
+// moderator: applyDomainFeature on the raw input (an absent level becomes the domain's cap where it
+// has one), the schema's default where nothing set it, then viewerBrowsingLevel.
+func routerLevel(input *int, def, domainCap int, green bool) int {
 	req := 0
-	if in.Level != nil {
-		req = browsing.OnlySelectable(*in.Level)
+	if input != nil {
+		req = browsing.OnlySelectable(*input)
 	}
 	var level int
 	switch {
 	case domainCap != 0:
 		level = browsing.ClampToCap(req, domainCap)
-	case in.Level == nil:
-		level = browsing.PG
+	case input == nil:
+		level = def
 	default:
 		level = req
 	}

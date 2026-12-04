@@ -22,6 +22,8 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
 	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
+	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
+	"github.com/civitai/civitai/apps/feed-go/internal/usercreator"
 )
 
 // FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED (Server.TRPCHandBackNestedUndefined) on every route that reads
@@ -60,6 +62,10 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			"x", "input-unknown-key", "other"},
 		{ProcedureCommentSection, func(s *Server, r *http.Request) error { _, err := s.computeCommentSection(ctx, r); return err },
 			"x", "input-unknown-key", "other"},
+		{ProcedureRemixVisibility, func(s *Server, r *http.Request) error { _, err := s.computeRemixVisibility(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
+		{ProcedureUserCreator, func(s *Server, r *http.Request) error { _, err := s.computeUserCreator(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
 	}
 	request := func(procedure, input string) *http.Request {
 		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/trpc/"+procedure+"?input="+url.QueryEscape(input), nil)
@@ -71,7 +77,8 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 		return &Server{
 			Resolver: &auth.Resolver{}, Infinite: &feed.InfiniteDeps{}, Models: &modelfeed.Deps{},
 			HomeBlock: &homeblock.Deps{}, ResourceSelect: &resourceselect.Deps{}, Associated: &modelfeed.AssocDeps{},
-			RemixGallery: &remixgallery.Deps{}, CommentSection: &commentv3.Deps{},
+			RemixGallery: &remixgallery.Deps{Primary: &testkit.DB{}}, CommentSection: &commentv3.Deps{},
+			UserCreator:    &usercreator.Deps{Cache: testkit.NewRedis()},
 			AllowedOrigins: allowed, TRPCAnswerMalformed: true, TRPCHandBackNestedUndefined: on,
 		}
 	}
@@ -159,13 +166,15 @@ func TestTRPCInputReadersLedger(t *testing.T) {
 		t.Errorf("trpc.ParseInput / DecodeEnvelope callers outside tests: %v, want %v (parseTRPCInput only)", directs, want)
 	}
 	want := map[string]int{
-		"internal/server/server.go":         3, // prepareViewer, prepareInfiniteViewer, prepareModelGetAllViewer
-		"internal/server/homeblock.go":      1,
-		"internal/server/resourceselect.go": 1,
-		"internal/server/remixgallery.go":   1,
-		"internal/server/commentv3.go":      1,
-		"internal/server/associated.go":     1,
-		"internal/server/empty_hydrate.go":  1, // requestFilterKeys (the empty-hydrate note's keys)
+		"internal/server/server.go":          3, // prepareViewer, prepareInfiniteViewer, prepareModelGetAllViewer
+		"internal/server/homeblock.go":       1,
+		"internal/server/resourceselect.go":  1,
+		"internal/server/remixgallery.go":    1,
+		"internal/server/remixvisibility.go": 1,
+		"internal/server/commentv3.go":       1,
+		"internal/server/usercreator.go":     1,
+		"internal/server/associated.go":      1,
+		"internal/server/empty_hydrate.go":   1, // requestFilterKeys (the empty-hydrate note's keys)
 	}
 	if !reflect.DeepEqual(vias, want) {
 		t.Errorf("parseTRPCInput callers: %v, want %v", vias, want)

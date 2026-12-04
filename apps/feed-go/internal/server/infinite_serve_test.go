@@ -231,11 +231,13 @@ func TestPublicEndpointCoversEveryPublicRoute(t *testing.T) {
 		"/api/trpc/image.getInfinite":                      "infinite",
 		"/api/trpc/homeBlock.getHomeBlock":                 "home-block",
 		"/api/trpc/placement.getRemixGalleryCardSummaries": "remix-gallery-cards",
+		"/api/trpc/placement.getRemixGalleryVisibility":    "remix-gallery-visibility",
 		"/api/trpc/image.getInfinite,model.getAll":         "",
 		"/api/trpc/model.getById":                          "",
 		"/api/trpc-go/image.getInfinite":                   "",
 		"/api/trpc/model.getResourceSelect":                "resource-select",
 		"/api/trpc/commentv3.getSection":                   "comment-section",
+		"/api/trpc/user.getCreator":                        "user-creator",
 	} {
 		if got := PublicEndpoint(path); got != want {
 			t.Errorf("PublicEndpoint(%q) = %q, want %q", path, got, want)

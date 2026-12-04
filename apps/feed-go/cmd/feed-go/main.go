@@ -43,6 +43,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/server"
 	"github.com/civitai/civitai/apps/feed-go/internal/sysredis"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
+	"github.com/civitai/civitai/apps/feed-go/internal/usercreator"
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
 )
 
@@ -505,8 +506,10 @@ func opensPrimary(cfg *config.Config) bool {
 	return cfg.OpensPrimary()
 }
 
-// primaryMaxConns bounds the primary pool, used only by the written-back miss lookups that read it
-// (hydrate.PrimaryCaches; DESIGN.md §3.1).
+// primaryMaxConns bounds the primary pool: the written-back miss lookups that read it
+// (hydrate.PrimaryCaches; DESIGN.md §3.1) and, with FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY on,
+// placement.getRemixGalleryVisibility's three sequential primary reads per request (DESIGN.md §25.4).
+// Size it before that switch serves real traffic.
 const primaryMaxConns = 4
 
 func run(log *slog.Logger) error {
@@ -581,7 +584,9 @@ func run(log *slog.Logger) error {
 	packed := &hydrate.PackedReader{Redis: cache, Prefix: cfg.CacheKeyPrefix}
 	sources := &hydrate.Sources{Packed: packed, Cache: cache, Replica: pool}
 	var primary hydrate.Querier
-	if opensPrimary(cfg) {
+	// The remix-gallery visibility's primary reads (FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY) share the pool.
+	var remixPrimary remixgallery.Querier
+	if opensPrimary(cfg) || cfg.RemixGalleryServeVisibility {
 		primaryCfg, err := dbpool.Config(cfg.PrimaryDatabaseURL, dbpool.Settings{MaxConns: primaryMaxConns})
 		if err != nil {
 			return err
@@ -594,7 +599,12 @@ func run(log *slog.Logger) error {
 			return err
 		}
 		defer primaryPool.Close()
-		primary = primaryPool
+		if opensPrimary(cfg) {
+			primary = primaryPool
+		}
+		if cfg.RemixGalleryServeVisibility {
+			remixPrimary = primaryPool
+		}
 	}
 	// One blocked-tag list (one memo, as in Node) and one addon source for every reader.
 	blocked := &feed.BlockedTags{Cache: cache, Prefix: cfg.CacheKeyPrefix}
@@ -1145,12 +1155,16 @@ func run(log *slog.Logger) error {
 		// either (the hosts negative cache and the viewer's hidden-preferences hash, read only).
 		RemixGallery: &remixgallery.Deps{
 			Replica: pool,
+			// placement.getRemixGalleryVisibility's target, space and subscription reads, which Node
+			// sends to the primary (nil with the visibility off).
+			Primary: remixPrimary,
 			Hosts:   packed,
 			Hidden:  &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 			// FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK: a looked-up miss written back as Node writes it.
 			HostsWriter: remixHostsWriter(cfg, cache),
 		},
-		ServeRemixCards: cfg.RemixGalleryServeCards,
+		ServeRemixCards:      cfg.RemixGalleryServeCards,
+		ServeRemixVisibility: cfg.RemixGalleryServeVisibility,
 		// The `storylines` and `remix-gallery` flags, per viewer (nil without FLIPT_URL: every
 		// card-summaries request is handed back).
 		StorylinesReader:   storylinesFlag,
@@ -1177,6 +1191,9 @@ func run(log *slog.Logger) error {
 		// The comment masking filter: the site-search check's lists and its `profanity-managed-list`
 		// switch, the ones maskProfanityInHtml reads.
 		CommentProfanity: searchProfanity,
+		// user.getCreator reads the creator-card cache entry only, never writes it (a miss is handed back).
+		UserCreator:      &usercreator.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix},
+		ServeUserCreator: cfg.ServeUserCreator,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR: a flagged viewer's later Hot pages, lead excluded.
 		ServePersonalLeadCursor: cfg.GetAllServePersonalLeadCursor,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1: a flagged viewer's Hot page 1, led by their lead.
@@ -1441,9 +1458,11 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS", cfg.GalleryAnswerUnmappedSorts)
 	log.Info("public homeBlock.getHomeBlock", "FEED_GO_SERVE_HOME_BLOCK", cfg.ServeHomeBlock,
 		"FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS", cfg.HomeBlockServeUserCollections)
+	log.Info("public placement.getRemixGalleryVisibility", "FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", cfg.RemixGalleryServeVisibility)
 	log.Info("public placement.getRemixGalleryCardSummaries", "FEED_GO_REMIX_GALLERY_SERVE_CARDS", cfg.RemixGalleryServeCards,
 		"FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", cfg.RemixGalleryHostsWriteBack)
 	log.Info("public commentv3.getSection", "FEED_GO_SERVE_COMMENT_SECTION", cfg.ServeCommentSection, "flag_read", music != nil)
+	log.Info("public user.getCreator", "FEED_GO_SERVE_USER_CREATOR", cfg.ServeUserCreator)
 	log.Info("public model.getResourceSelect", "FEED_GO_RESOURCE_SELECT_SERVE", cfg.ResourceSelectServe,
 		"search configured", rawSearch != nil)
 	log.Info("public model.getAll", "FEED_GO_SERVE_MODEL_GETALL", cfg.ServeModelGetAll,

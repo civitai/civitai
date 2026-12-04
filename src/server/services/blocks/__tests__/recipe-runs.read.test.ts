@@ -5,6 +5,7 @@ import type { KeySet } from '~/server/services/blocks/recipe-runs.origin-sig';
 import {
   entityPayload,
   JwksFetcher,
+  memorySeqStore,
   SeqGuard,
 } from '~/server/services/blocks/recipe-runs.origin-sig';
 
@@ -39,7 +40,7 @@ const keys: KeySet = {
       ? { kty: 'OKP', crv: 'Ed25519', kid: KID, x: publicX, use: 'sig' }
       : undefined,
 };
-const origin = () => ({ keys, seqs: new SeqGuard() });
+const origin = () => ({ keys, seqs: new SeqGuard(memorySeqStore()) });
 
 type Entity = { urn: string; schemas: unknown; rev: unknown; body: Record<string, unknown> };
 /** `meta.signing` as signing.md defines it, signed with the issuer's own key unless told otherwise. */
@@ -303,7 +304,7 @@ describe('recipeRunsReader().getRecords origin check', () => {
     const foreign = frame({ ...e, meta: { signing: signing(e, '0001', { iss: 'evil.example' }) } });
     const got = await get(foreign + upsert(B, {}) + live, [A, B], {
       keys: anyIssuer,
-      seqs: new SeqGuard(),
+      seqs: new SeqGuard(memorySeqStore()),
     });
     expect(got.records.has(A)).toBe(false);
     expect(got.records.has(B)).toBe(true);
@@ -325,10 +326,26 @@ describe('recipeRunsReader().getRecords origin check', () => {
     };
     const got = await get(upsert(A, {}) + upsert(B, {}) + live, [A, B], {
       keys: down,
-      seqs: new SeqGuard(),
+      seqs: new SeqGuard(memorySeqStore()),
     });
     expect(got.complete).toBe(false);
     expect(got.records.size).toBe(0);
+  });
+
+  it('is incomplete, and does not accept the record, when the seq store cannot answer for it', async () => {
+    const memory = memorySeqStore();
+    const storeDownForA = new SeqGuard({
+      accept: async (urn, seq, rev) => {
+        if (urn === A) throw new Error('db down');
+        return memory.accept(urn, seq, rev);
+      },
+    });
+    const got = await get(upsert(A, {}) + upsert(B, {}) + live, [A, B], {
+      keys,
+      seqs: storeDownForA,
+    });
+    expect(got.complete).toBe(false);
+    expect([...got.records.keys()]).toEqual([B]);
   });
 });
 
@@ -393,36 +410,6 @@ describe('recipeRunsReader().listIndex', () => {
   });
 });
 
-describe('SeqGuard', () => {
-  it('compares seqs as integers, so 9 is below 10 whatever their width', () => {
-    const g = new SeqGuard();
-    expect(g.accept('u', '10', 'r2')).toBe(true);
-    expect(g.accept('u', '9', 'r1')).toBe(false);
-    expect(g.accept('u', '010', 'r2')).toBe(true);
-    expect(g.accept('u', '11', 'r3')).toBe(true);
-  });
-
-  it('refuses a seq that is not a decimal integer', () => {
-    expect(new SeqGuard().accept('u', '-1', 'r')).toBe(false);
-  });
-
-  it('accepts an equal seq only for the same rev', () => {
-    const g = new SeqGuard();
-    expect(g.accept('u', '5', 'r1')).toBe(true);
-    expect(g.accept('u', '5', 'r1')).toBe(true);
-    expect(g.accept('u', '5', 'r2')).toBe(false);
-  });
-
-  it('forgets the oldest URN past its bound, and only that one', () => {
-    const g = new SeqGuard(2);
-    g.accept('a', '5', 'r');
-    g.accept('b', '5', 'r');
-    g.accept('c', '5', 'r');
-    expect(g.accept('a', '1', 'r')).toBe(true);
-    expect(g.accept('c', '1', 'r')).toBe(false);
-  });
-});
-
 describe('recipeRunsReader().getRecords with the JWKS fetcher', () => {
   const A = `${RUN}a`;
   const B = `${RUN}b`;
@@ -441,13 +428,21 @@ describe('recipeRunsReader().getRecords with the JWKS fetcher', () => {
   };
   const setUp = () => {
     let now = 1_000_000;
-    const o = { keys: new JwksFetcher(() => now), seqs: new SeqGuard() };
+    const keys = new JwksFetcher(() => now);
+    const o = { keys, seqs: new SeqGuard(memorySeqStore()) };
     const reader = read.recipeRunsReader(o)!;
     const getRecords = async (text: string) => {
       stream = text;
       return reader.getRecords(read.RECIPE_RUNS_SCHEMAS.run, [A, B]);
     };
-    return { getRecords, advance: (ms: number) => (now += ms) };
+    // Every key-set fetch the fetcher starts, the background refresh included.
+    const fetches = vi.spyOn(
+      keys as unknown as { fetchKeys(iss: string): Promise<unknown> },
+      'fetchKeys'
+    );
+    /** Waits until every fetch started so far has written (or failed to write) the cache. */
+    const settle = () => Promise.allSettled(fetches.mock.results.map((r) => r.value));
+    return { reader, getRecords, settle, advance: (ms: number) => (now += ms) };
   };
   const up =
     (...kids: string[]) =>
@@ -455,7 +450,7 @@ describe('recipeRunsReader().getRecords with the JWKS fetcher', () => {
       Response.json({ keys: kids.map(jwk) });
   const down = () => new Response('', { status: 503 });
 
-  it('is incomplete for a new kid while the cached set cannot be refreshed, then refuses it once a fresh set lacks it', async () => {
+  it('holds a new kid pending while the cached set cannot be refreshed, then refuses it once a fresh set lacks it', async () => {
     const { getRecords, advance } = setUp();
     jwks = up('k1');
     expect((await getRecords(upsertKid(A, 'k1') + upsertKid(B, 'k1') + live)).complete).toBe(true);
@@ -463,12 +458,15 @@ describe('recipeRunsReader().getRecords with the JWKS fetcher', () => {
     // Inside the refetch window: the cached set may predate a rotated-in key.
     jwks = down;
     const inWindow = await getRecords(upsertKid(A, 'k2') + upsertKid(B, 'k1') + live);
-    expect(inWindow.complete).toBe(false);
+    expect(inWindow.complete).toBe(true);
+    expect([...inWindow.pending]).toEqual([A]);
+    expect(inWindow.records.has(B)).toBe(true);
 
     // Window passed, but the refetch fails: the cache cannot say k2 is unknown either.
     advance(6 * 60_000);
     const refetchFailed = await getRecords(upsertKid(A, 'k2') + upsertKid(B, 'k1') + live);
-    expect(refetchFailed.complete).toBe(false);
+    expect(refetchFailed.complete).toBe(true);
+    expect([...refetchFailed.pending]).toEqual([A]);
     expect(refetchFailed.records.has(A)).toBe(false);
 
     // A set fetched since k2 was first asked for lacks it: a real refusal, the read complete.
@@ -476,12 +474,11 @@ describe('recipeRunsReader().getRecords with the JWKS fetcher', () => {
     jwks = up('k1');
     const refused = await getRecords(upsertKid(A, 'k2') + upsertKid(B, 'k1') + live);
     expect(refused.complete).toBe(true);
+    expect(refused.pending.size).toBe(0);
     expect(refused.records.has(A)).toBe(false);
     expect(refused.records.has(B)).toBe(true);
   });
 
-  /** Lets a background refresh finish (its json() and cache write) before the next read. */
-  const settle = () => new Promise((r) => setTimeout(r, 5));
   const jwksCalls = () =>
     fetchMock.mock.calls.filter(([u]) => String(u).includes('/.well-known/jwks.json')).length;
 
@@ -535,18 +532,19 @@ describe('recipeRunsReader().getRecords with the JWKS fetcher', () => {
     release();
     expect((await first).complete).toBe(true);
     const joined = await second;
-    expect(joined.complete).toBe(false);
+    expect([...joined.pending]).toEqual([A]);
     expect(joined.records.has(A)).toBe(false);
 
     // A fetch started after k2 was asked for, and lacking it, refuses it: the read completes.
     advance(6 * 60_000);
     const after = await getRecords(upsertKid(A, 'k2') + upsertKid(B, 'k1') + live);
     expect(after.complete).toBe(true);
+    expect(after.pending.size).toBe(0);
     expect(after.records.has(A)).toBe(false);
   });
 
   it('refreshes a set older than an hour, so a removed kid stops verifying', async () => {
-    const { getRecords, advance } = setUp();
+    const { getRecords, advance, settle } = setUp();
     jwks = up('k1', 'k9');
     expect((await getRecords(upsertKid(A, 'k9') + upsertKid(B, 'k1') + live)).records.has(A)).toBe(
       true
@@ -563,7 +561,7 @@ describe('recipeRunsReader().getRecords with the JWKS fetcher', () => {
   });
 
   it('keeps the old set when the hourly refresh fails', async () => {
-    const { getRecords, advance } = setUp();
+    const { getRecords, advance, settle } = setUp();
     jwks = up('k1');
     await getRecords(upsertKid(A, 'k1') + upsertKid(B, 'k1') + live);
     advance(61 * 60_000);
@@ -578,7 +576,7 @@ describe('recipeRunsReader().getRecords with the JWKS fetcher', () => {
   });
 
   it('accepts a kid a stale set confirmed unknown once the hourly refresh has it', async () => {
-    const { getRecords, advance } = setUp();
+    const { getRecords, advance, settle } = setUp();
     jwks = up('k1');
     await getRecords(upsertKid(A, 'k1') + upsertKid(B, 'k1') + live);
     advance(6 * 60_000);
@@ -606,5 +604,70 @@ describe('recipeRunsReader().getRecords with the JWKS fetcher', () => {
     const got = await getRecords(upsertKid(A, 'k2') + upsertKid(B, 'k1') + live);
     expect(got.complete).toBe(true);
     expect(got.records.has(A)).toBe(true);
+  });
+
+  it('a forger kid X then a rotated-in kid Y inside one window: no read stalls, Y is accepted once the window ends, and the verdict is posted', async () => {
+    const loop = await import('~/server/services/blocks/recipe-runner-loop.service');
+    const PIPE = 'urn:data.civitai.com:recipe-runs/pipes/spam';
+    const signed = (urn: string, body: Record<string, unknown>, kid: string) => {
+      const e = { urn, schemas: [], rev: 1, body };
+      return frame({ ...e, meta: { signing: signing(e, '0001', { kid }) } });
+    };
+    const pipeBody = {
+      reportType: 'Spam',
+      recipe: { urn: 'urn:air:recipe:spam', digest: 'sha256:abcdef12' },
+      mode: 'shadow',
+      enabled: true,
+    };
+    let pipeKid = 'kx';
+    fetchMock.mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.includes('/.well-known/jwks.json')) return jwks();
+      if (u.includes(encodeURIComponent(read.RECIPE_RUNS_SCHEMAS.pipe)))
+        return sse(signed(PIPE, pipeBody, pipeKid) + live);
+      return sse(signed(A, { pipe: PIPE, status: 'settled' }, 'k1') + live);
+    });
+    const { reader, advance } = setUp();
+    const calls: { fn: string }[] = [];
+    const mirror = () =>
+      loop.mirrorFinalAttempt(
+        'att',
+        'settled',
+        { id: 'wf-1', steps: [{ output: { outcome: 'hidden', priority: 'high' } }] } as never,
+        {
+          on: async () => true,
+          readAttempt: async () => ({ urn: A, charged: 5 }),
+          call: async (c) => {
+            calls.push(c);
+            return { kind: 'written' } as never;
+          },
+          stillShadow: (runUrn) => loop.stillShadow(runUrn, reader, { spam: 'auth_1' }),
+        }
+      );
+    const readPipe = () => reader.getRecords(read.RECIPE_RUNS_SCHEMAS.pipe, [PIPE]);
+
+    // X: a relay writer's record under a kid the fresh set lacks. Pending, the read complete.
+    jwks = up('k1');
+    await mirror();
+    expect(calls).toEqual([]);
+    const x = await readPipe();
+    expect(x.complete).toBe(true);
+    expect([...x.pending]).toEqual([PIPE]);
+
+    // Y, inside the same window: the real pipe, re-signed under a rotated-in kid. The refetch budget
+    // is spent, so Y waits without a fetch, and the verdict is not lost.
+    advance(60_000);
+    pipeKid = 'ky';
+    jwks = up('k1', 'ky');
+    const fetchesBefore = jwksCalls();
+    await mirror();
+    expect(calls).toEqual([]);
+    expect([...(await readPipe()).pending]).toEqual([PIPE]);
+    expect(jwksCalls()).toBe(fetchesBefore);
+
+    // The window ends: the refetch has Y, the pipe reads as shadow, and the verdict is posted.
+    advance(5 * 60_000);
+    await mirror();
+    expect(calls.map((c) => c.fn)).toEqual(['run-update', 'verdict-post']);
   });
 });

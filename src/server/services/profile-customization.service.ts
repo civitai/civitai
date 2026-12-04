@@ -7,7 +7,7 @@ import type {
 import * as z from 'zod';
 import type { ShowcaseItemSchema } from '~/server/schema/user-profile.schema';
 import {
-  pageThemeColors,
+  visiblePageTheme,
   pageThemeOrNull,
   pageThemeSetsChange,
   profilePageThemeSchema,
@@ -222,13 +222,7 @@ export async function getProfileCustomization({
 
   return {
     background: visible && imageForViewer(visible, !!isModerator),
-    pageTheme:
-      green && sfwPageTheme
-        ? {
-            ...pageThemeColors(sfwPageTheme),
-            ...(pageTheme?.reactions && { reactions: pageTheme.reactions }),
-          }
-        : pageTheme,
+    pageTheme: visiblePageTheme({ isMember: member, green, pageTheme, sfwPageTheme }),
     stored,
   };
 }

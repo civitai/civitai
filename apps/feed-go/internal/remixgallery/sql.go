@@ -74,52 +74,63 @@ func (b *builder) imageNotRestricted() string {
 	return `((i."nsfwLevel" & ` + b.arg(nsfwBrowsingLevelsFlag) + `) = 0 OR NOT i."modelRestricted")`
 }
 
+// hostRef writes the host image's reference into a fragment where Node interpolates `host`: a column
+// (the same text at each use) or a bound id (a new parameter at each use, as Prisma.sql binds each
+// interpolation of a value).
+type hostRef func() string
+
+// column is a hostRef naming a column.
+func column(c string) hostRef { return func() string { return c } }
+
+// bound is a hostRef binding id afresh at each use.
+func (b *builder) bound(id int) hostRef { return func() string { return b.arg(id) } }
+
 // minorHostCeiling is minorHostCeiling(host).
-func (b *builder) minorHostCeiling(host string) string {
+func (b *builder) minorHostCeiling(host hostRef) string {
 	return `
         AND (
           i."nsfwLevel" <= ` + b.arg(minorHostMaxLevel) + `
           OR NOT EXISTS (
-            SELECT 1 FROM "Image" h WHERE h.id = ` + host + ` AND ` + hostIsMinor("h") + `
+            SELECT 1 FROM "Image" h WHERE h.id = ` + host() + ` AND ` + hostIsMinor("h") + `
           )
         )`
 }
 
 // hostContentBand is hostContentBand(host).
-func (b *builder) hostContentBand(host string) string {
+func (b *builder) hostContentBand(host hostRef) string {
 	return `
         AND (
           COALESCE(
             (SELECT s.settings ->> 'contentRule' FROM "PlacementSpace" s
               WHERE s.surface = ` + b.arg(Surface) + ` AND s."entityType" = 'image'
-                AND s."entityId" = ` + host + `),
+                AND s."entityId" = ` + host() + `),
             (SELECT s.settings ->> 'contentRule' FROM "PlacementSpace" s
-              JOIN "Image" hp ON hp.id = ` + host + `
+              JOIN "Image" hp ON hp.id = ` + host() + `
               WHERE s.surface = ` + b.arg(Surface) + ` AND s."entityType" = 'post'
                 AND s."entityId" = hp."postId"),
             (SELECT s.settings ->> 'contentRule' FROM "PlacementSpace" s
-              JOIN "Image" hu ON hu.id = ` + host + `
+              JOIN "Image" hu ON hu.id = ` + host() + `
               WHERE s.surface = ` + b.arg(Surface) + ` AND s."entityType" = 'user'
                 AND s."entityId" = hu."userId"),
             ` + b.arg(defaultContentRule) + `
           ) = 'any'
-          OR i."nsfwLevel" <= (SELECT h."nsfwLevel" FROM "Image" h WHERE h.id = ` + host + `)
+          OR i."nsfwLevel" <= (SELECT h."nsfwLevel" FROM "Image" h WHERE h.id = ` + host() + `)
         )`
 }
 
 // hostGalleryOpen is hostGalleryOpen(host).
-func (b *builder) hostGalleryOpen(host string) string {
+func (b *builder) hostGalleryOpen(host hostRef) string {
 	return `
         COALESCE(
           (SELECT s.mode FROM "PlacementSpace" s
             WHERE s.surface = ` + b.arg(Surface) + ` AND s."entityType" = 'image'
-              AND s."entityId" = ` + host + `),
+              AND s."entityId" = ` + host() + `),
           (SELECT s.mode FROM "PlacementSpace" s
-            JOIN "Image" hp ON hp.id = ` + host + `
+            JOIN "Image" hp ON hp.id = ` + host() + `
             WHERE s.surface = ` + b.arg(Surface) + ` AND s."entityType" = 'post'
               AND s."entityId" = hp."postId"),
           (SELECT s.mode FROM "PlacementSpace" s
-            JOIN "Image" hu ON hu.id = ` + host + `
+            JOIN "Image" hu ON hu.id = ` + host() + `
             WHERE s.surface = ` + b.arg(Surface) + ` AND s."entityType" = 'user'
               AND s."entityId" = hu."userId"),
           ` + b.arg(defaultMode) + `
@@ -129,7 +140,7 @@ func (b *builder) hostGalleryOpen(host string) string {
 // postedImageIsVisible is postedImageIsVisible(levels, host). The Availability value is bound as text
 // and cast twice (`::text::"Availability"`): the driver here cannot encode a string for an enum
 // parameter it has no type for, and Node's single cast binds the same value (NodeText undoes it).
-func (b *builder) postedImageIsVisible(levels int, host string) string {
+func (b *builder) postedImageIsVisible(levels int, host hostRef) string {
 	return `
         AND p."publishedAt" IS NOT NULL
         AND p."publishedAt" < now()
@@ -146,7 +157,7 @@ func (b *builder) postedImageIsVisible(levels int, host string) string {
 }
 
 // entryIsVisible is entryIsVisible(levels, host).
-func (b *builder) entryIsVisible(levels int, host string) string {
+func (b *builder) entryIsVisible(levels int, host hostRef) string {
 	return `
         AND pl.status = 'approved'` + b.postedImageIsVisible(levels, host)
 }
@@ -191,7 +202,7 @@ func entriesSQL(ids []int, levels int) (string, []any) {
 		sb.WriteString(b.arg(id))
 	}
 	sb.WriteString(`)`)
-	sb.WriteString(b.entryIsVisible(levels, `pl."targetId"`))
+	sb.WriteString(b.entryIsVisible(levels, column(`pl."targetId"`)))
 	sb.WriteString(`
     )
     SELECT "hostId", "imageId", url, type, "nsfwLevel", username, total
@@ -259,7 +270,7 @@ func storylinesSQL(ids []int, levels int, excluded []int) (string, []any) {
               OR (blk."userId" = st."userId" AND blk."targetUserId" = h."userId"))
         )
         AND `)
-	sb.WriteString(b.hostGalleryOpen(`st."sparkImageId"`))
+	sb.WriteString(b.hostGalleryOpen(column(`st."sparkImageId"`)))
 	sb.WriteString(`
     )
     SELECT l."storylineId", l.title, l."hostId", l.username, l.total, pv.previews
@@ -289,7 +300,7 @@ func storylinesSQL(ids []int, levels int, excluded []int) (string, []any) {
             AND (i."nsfwLevel" & ~(`)
 	sb.WriteString(b.storylineCeiling())
 	sb.WriteString(` * 2 - 1)) = 0`)
-	sb.WriteString(b.postedImageIsVisible(levels, `l."hostId"`))
+	sb.WriteString(b.postedImageIsVisible(levels, column(`l."hostId"`)))
 	sb.WriteString(`
           ORDER BY c.id, i.index NULLS LAST, i.id
         ) firsts
@@ -325,8 +336,9 @@ func NormalizeSQL(sql string) string {
 	return out.String()
 }
 
-// NodeText is a statement of this package as Node writes it: the Availability value's text cast
-// (postedImageIsVisible) is the one place the text differs.
+// NodeText is a statement of this package as Node writes it: an enum value's text cast (`$n::text::"E"`,
+// where Node writes `$n::"E"`: postedImageIsVisible's Availability, hostIsShowable's ingestion states) is
+// the one place the text differs.
 func NodeText(sql string) string {
-	return strings.ReplaceAll(sql, `::text::"Availability"`, `::"Availability"`)
+	return strings.ReplaceAll(sql, `::text::"`, `::"`)
 }

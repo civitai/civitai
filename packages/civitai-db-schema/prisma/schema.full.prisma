@@ -13083,3 +13083,13 @@ model KnightsShopPurchase {
   @@unique([playerId, requestKey])
   @@index([playerId, createdAt])
 }
+
+/// Per recipe-runs URN, the highest relay `seq` the recipe runner has accepted and that record's
+/// `rev`, so a replayed older record is refused across restarts and pods. Written only by
+/// `pgSeqStore` (src/server/services/blocks/recipe-runs.origin-sig.ts), one compare-and-set upsert.
+model RecipeRunSeq {
+  urn       String   @id
+  seq       Decimal  @db.Decimal(40, 0)
+  rev       String
+  updatedAt DateTime @default(now())
+}

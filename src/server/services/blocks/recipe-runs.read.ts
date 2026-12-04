@@ -1,8 +1,10 @@
 import { env } from '~/env/server';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import type { KeySet, RelayEntity } from '~/server/services/blocks/recipe-runs.origin-sig';
+import { kyselyWrite } from '~/server/db/kyselyDb';
 import {
   JwksFetcher,
+  pgSeqStore,
   SeqGuard,
   verifyOrigin,
 } from '~/server/services/blocks/recipe-runs.origin-sig';
@@ -22,13 +24,14 @@ import { outboundFetch } from '~/server/utils/fetch-timeout';
  *   an incomplete report list or report read, are used as they are (a report with no body gets no
  *   run);
  * - closing a run on a re-pinned recipe needs a complete fresh pipe read and closes nothing without
- *   one; the tick's pipe read and the mirror's shadow check treat a pipe the read did not return as
- *   not served.
+ *   one; the tick's pipe read skips a pipe the read did not return; the mirror's shadow check, for a
+ *   run or pipe the read did not return, leaves the final mirror and its verdict for the next tick.
  *
  * Every body is origin-checked (`recipe-runs.origin-sig.ts`) before the loop sees it. A record that
- * fails is left out; the read stays complete unless the key set could not be had or every requested
- * record failed (see `getRecords`). To the loop a record left out is one it was not sent this tick:
- * a run left out only costs a resend that run-request answers `unchanged`.
+ * fails is left out; one signed under a kid the key set cannot yet judge is left out and listed in
+ * `pending`. The read stays complete unless the key set could not be had or every requested record
+ * was refused (see `getRecords`). To the loop a record left out is one it was not sent this tick: a
+ * run left out only costs a resend that run-request answers `unchanged`.
  */
 
 export const RECIPE_RUNS_SCHEMAS = {
@@ -54,6 +57,12 @@ export interface IndexList {
 export interface RecordRead {
   records: Map<string, Record<string, unknown>>;
   complete: boolean;
+  /**
+   * URNs the relay sent whose signing kid the key set cannot judge yet (a key rotated in since the
+   * last fetch): left out of `records` for now. A caller that acts on a record being absent must
+   * check this set first (`requestRuns` does; `stillShadow` reads any absent record as unread).
+   */
+  pending: Set<string>;
 }
 
 export interface RecipeRunsReader {
@@ -251,8 +260,10 @@ export interface OriginCheck {
 /**
  * The bodies of `urns`, each checked against its origin signature. A record that fails is left out
  * and logged (`recipe-runs record refused`), and the read stays complete, so one bad record cannot
- * stall a pipe. Keys that cannot be had (or cannot yet say a new kid is unknown), or every requested
- * record failing, make it incomplete. Records for URNs not asked for are dropped.
+ * stall a pipe. A record under a kid the key set cannot judge yet is left out, logged the same way
+ * (`kid_pending`) and listed in `pending`, and it too leaves the read complete, so a relay writer
+ * minting fresh kids cannot stall reads. Keys that cannot be had, or every requested record refused,
+ * make it incomplete. Records for URNs not asked for are dropped.
  */
 async function getRecords(
   base: string,
@@ -261,6 +272,7 @@ async function getRecords(
   origin: OriginCheck
 ): Promise<RecordRead> {
   const records = new Map<string, Record<string, unknown>>();
+  const pending = new Set<string>();
   let complete = true;
   let sent = 0;
   let refused = 0;
@@ -281,8 +293,10 @@ async function getRecords(
         records.set(urn, entity.body);
         continue;
       }
-      refused += 1;
-      if (checked.code === 'keys_unavailable') complete = false;
+      if (checked.code === 'kid_pending') pending.add(urn);
+      else refused += 1;
+      if (checked.code === 'keys_unavailable' || checked.code === 'seq_unavailable')
+        complete = false;
       logToAxiom({
         name: 'recipe-runs-read',
         type: 'error',
@@ -300,10 +314,13 @@ async function getRecords(
     });
   }
   if (sent > 0 && refused === sent) complete = false;
-  return { records, complete };
+  return { records, complete, pending };
 }
 
-const defaultOrigin: OriginCheck = { keys: new JwksFetcher(), seqs: new SeqGuard() };
+const defaultOrigin: OriginCheck = {
+  keys: new JwksFetcher(),
+  seqs: new SeqGuard(pgSeqStore(kyselyWrite)),
+};
 
 let warnedUnconfigured = false;
 

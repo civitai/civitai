@@ -123,10 +123,14 @@ func PublicEndpoint(path string) string {
 		return EndpointHomeBlock
 	case ProcedureRemixCards:
 		return EndpointRemixCards
+	case ProcedureRemixVisibility:
+		return EndpointRemixVisibility
 	case ProcedureResourceSelect:
 		return EndpointResourceSelect
 	case ProcedureCommentSection:
 		return EndpointCommentSection
+	case ProcedureUserCreator:
+		return EndpointUserCreator
 	}
 	return ""
 }
