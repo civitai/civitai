@@ -317,8 +317,8 @@ export function useAppWork({
               if (error instanceof SandboxApiError && error.code === 'already_exists') {
                 void deps.current.sandboxes.list
                   .refetch()
-                  .then(({ data: fresh }) => {
-                    const found = fresh ? openExisting(fresh) : 'none';
+                  .then(({ isError, data: fresh }) => {
+                    const found = !isError && fresh ? openExisting(fresh) : 'none';
                     if (found === 'none') fail(serverRefusal(null));
                     else if (found !== 'opened') fail(serverRefusal(null), found.empty);
                   })
