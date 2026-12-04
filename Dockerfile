@@ -275,6 +275,17 @@ COPY --from=builder --chown=nextjs:nodejs /app/scripts/feed-bench/server.cjs /ap
 COPY --from=builder /app/scripts/ci/assert-standalone-boot-graph.mjs /tmp/assert-standalone-boot-graph.mjs
 RUN node /tmp/assert-standalone-boot-graph.mjs /app server.js trpc-server/server.cjs trpc-server/next-compat.cjs && rm -f /tmp/assert-standalone-boot-graph.mjs
 
+# Build-consistency gate: the server (`.next/standalone`) and the client assets (`.next/static`)
+# above are two separate COPY layers, each cached on its own. If one is reused from an earlier
+# `next build` of the same commit while the other comes from this one, the server names a build id
+# whose `/_next/static/<id>/_buildManifest.js` the image does not have: browsers get 404s for the
+# client manifests while every page still answers 200. This fails the image build instead. It
+# checks `.next/static/$(cat .next/BUILD_ID)/_buildManifest.js` and every static file the shipped
+# `.next/build-manifest.json` names. Runs here, against what ships, for the same reason as the
+# gate above. Exits 2 when it cannot observe its input.
+COPY --from=builder /app/scripts/ci/assert-next-static-matches-build.mjs /tmp/assert-next-static-matches-build.mjs
+RUN node /tmp/assert-next-static-matches-build.mjs /app && rm -f /tmp/assert-next-static-matches-build.mjs
+
 # From the bundle-budget stage, and last on purpose: every step above runs while that stage
 # is still computing the report; only these two wait for it.
 # Bundle-budget report (report-only) — surfaced on the PR by the bundle-comment step,
