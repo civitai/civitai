@@ -39,8 +39,11 @@ const REMIX_CARDS = 'placement.getRemixGalleryCardSummaries';
 const REMIX_CARDS_INPUT = { imageIds: [1, 2, 3], browsingLevel: 1 };
 const RESOURCE_SELECT = 'model.getResourceSelect';
 const RESOURCE_SELECT_INPUT = { tab: 'all', selectSource: 'generation', limit: 20 };
-/** The Go-transport procedures that keep batching while their flag is off (not feed procedures). */
-const BATCHED_WHEN_OFF = new Set([REMIX_CARDS, RESOURCE_SELECT]);
+/**
+ * The Go-transport procedures outside NEVER_BATCH_PROCEDURES: their callers decide batching while the
+ * flag is off (the card summaries batch in the cohort; the resource picker's callers pass skipBatch).
+ */
+const CALLER_BATCHED = new Set([REMIX_CARDS, RESOURCE_SELECT]);
 
 const allTransport = (enabled: boolean) => {
   setFeedGoTransportEnabled(enabled);
@@ -117,8 +120,8 @@ it('the Go-transport procedures are exactly these five', () => {
 
 // A batched request names several procedures in one path and cannot be routed by path, so no
 // Go-transport procedure is batched while its own flag is on. The feed procedures are never batched
-// at all (NEVER_BATCH_PROCEDURES, for their own reasons); the remix card summaries and the resource
-// picker keep batching while their flag is off, so turning a flag on changes nothing for anyone
+// at all (NEVER_BATCH_PROCEDURES, for their own reasons); the card summaries and the resource picker
+// batch as their callers ask while their flag is off, so turning a flag on changes nothing for anyone
 // outside its cohort.
 it('no Go-transport procedure is batched while its flag is on', () => {
   (globalThis as { window?: unknown }).window = { isAuthed: true };
@@ -130,9 +133,9 @@ it('no Go-transport procedure is batched while its flag is on', () => {
   allTransport(true);
   for (const path of GO_TRANSPORT_PROCEDURES) expect(shouldBatch(op(path)), path).toBe(false);
   allTransport(false);
-  for (const path of BATCHED_WHEN_OFF) expect(shouldBatch(op(path)), path).toBe(true);
+  for (const path of CALLER_BATCHED) expect(shouldBatch(op(path)), path).toBe(true);
   for (const path of GO_TRANSPORT_PROCEDURES)
-    if (!BATCHED_WHEN_OFF.has(path)) expect(NEVER_BATCH_PROCEDURES.has(path), path).toBe(true);
+    if (!CALLER_BATCHED.has(path)) expect(NEVER_BATCH_PROCEDURES.has(path), path).toBe(true);
 });
 
 /**
@@ -633,7 +636,7 @@ describe('feedGoTransportRemixCards', () => {
 
 /**
  * `feedGoTransportResourceSelect`: the same transport for `model.getResourceSelect`, behind its OWN
- * flag. Like the card summaries it is batched while its flag is off. Literal paths.
+ * flag. Its callers pass skipBatch, so it is unbatched with the flag on or off. Literal paths.
  */
 describe('feedGoTransportResourceSelect', () => {
   it('OFF (the default): the picker goes to /api/trpc as before', async () => {
@@ -643,17 +646,6 @@ describe('feedGoTransportResourceSelect', () => {
     expect(sent).toHaveLength(1);
     expect(sent[0].method).toBe('GET');
     expect(sent[0].url).toContain('/api/trpc/model.getResourceSelect?');
-    expect(sent[0].url).not.toContain('/api/trpc-go');
-  });
-
-  it('OFF, in the batch cohort: batched on /api/trpc as before', async () => {
-    signIn();
-    setTrpcBatchingEnabled(true);
-    await callQuery(RESOURCE_SELECT, RESOURCE_SELECT_INPUT);
-
-    expect(sent).toHaveLength(1);
-    expect(sent[0].url).toContain('/api/trpc/model.getResourceSelect?');
-    expect(sent[0].url).toContain('batch=1');
     expect(sent[0].url).not.toContain('/api/trpc-go');
   });
 
