@@ -61,6 +61,7 @@ describe('ImageSearchUpload — a file dropped before the source is entered', ()
 
     await expect.element(page.getByText(HINT)).toBeVisible();
     await expect.element(page.getByText('held-cat.png', { exact: false })).toBeVisible();
+    await new Promise((r) => setTimeout(r, 200));
     expect(presigns).toHaveLength(0);
   });
 
