@@ -1156,7 +1156,7 @@ export type BlockWorkflowSnapshot = {
      * Present ONLY on the `estimate` reply of a pass-through `step`, a registered
      * `step` and a `kind: 'workflow'` body (single and batch). `null` there when no
      * quote could be had (pass-through only: the token mint failed or the
-     * orchestrator returned no price); the other two kinds refuse an unquoted
+     * orchestrator rejected, failed or gave no price); the other two kinds refuse an unquoted
      * estimate. ABSENT on every other snapshot — other kinds, submit, poll, cancel
      * and every refusal — and from an older host; absent is not `null`.
      */

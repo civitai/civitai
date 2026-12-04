@@ -14444,7 +14444,8 @@ async function estimatePassThroughStepWorkflow(opts: {
       workflowId: 'wf_estimate',
       status: 'pending' as const,
       // `total` is the RESERVATION (`max(maxBuzz, quote)`); `quoted` is the quote on
-      // its own, `null` when there is none (mint failed, unpriced, unavailable).
+      // its own, `null` when there is none (mint failed, or the whatif was
+      // rejected, unpriced or unavailable).
       cost: { total, quoted: quotedBuzz },
       ...(stepQuote ? { stepQuote } : {}),
       ...budgetFields,
@@ -15308,8 +15309,8 @@ async function estimateMultiStepWorkflow(opts: {
       workflowId: 'wf_estimate',
       status: 'pending' as const,
       // `quoted` is the whole workflow's GENERATION quote, without the fee. Here it
-      // is always `total - authorFee` (no floor), carried for one shape on every
-      // estimate whose reservation is built from a quote.
+      // is always `total - authorFee` (no floor); carried so the pass-through,
+      // registered-step and workflow estimates share one shape (operator decision).
       cost: { total: shownBuzz, authorFee: shownAuthorFeeBuzz, quoted: quote.quotedBuzz },
       ...estimateBudgetFields(shownBuzz, workflowCeiling),
     },
