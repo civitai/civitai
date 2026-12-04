@@ -4,6 +4,7 @@ import {
   defaultSpot,
   formatCountdown,
   goalProgress,
+  groupByOrnamentTier,
   orderOrnaments,
   ornamentTray,
   secondsUntil,
@@ -102,5 +103,38 @@ describe('orderOrnaments', () => {
       { cosmeticId: 4, hungToday: false },
     ];
     expect(orderOrnaments(list).map((o) => o.cosmeticId)).toEqual([2, 4, 1, 3]);
+  });
+});
+
+describe('groupByOrnamentTier', () => {
+  const item = (id: number, unitAmount: number, tier?: unknown) => ({
+    id,
+    unitAmount,
+    cosmetic: { data: { tier } },
+  });
+
+  it('lists tiers lowest first and each tier cheapest first', () => {
+    const groups = groupByOrnamentTier([
+      item(1, 3000, 'rare'),
+      item(2, 500, 'common'),
+      item(3, 1500, 'uncommon'),
+      item(4, 500, 'common'),
+      item(5, 3000, 'Legendary'),
+    ]);
+    expect(groups.map((g) => [g.tier, g.items.map((i) => i.id)])).toEqual([
+      ['common', [2, 4]],
+      ['uncommon', [3]],
+      ['rare', [1]],
+      ['legendary', [5]],
+    ]);
+  });
+
+  it('puts an item with no tier or an unknown one last instead of dropping it', () => {
+    const groups = groupByOrnamentTier([
+      item(1, 500, 'mythic'),
+      item(2, 500),
+      item(3, 500, 'rare'),
+    ]);
+    expect(groups.map((g) => g.items.map((i) => i.id))).toEqual([[3], [2], [1]]);
   });
 });

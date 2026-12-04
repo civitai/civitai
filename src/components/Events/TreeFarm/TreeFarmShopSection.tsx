@@ -1,4 +1,5 @@
 import { EventShop } from '~/components/Events/ScoredEvent/EventShop';
+import { TreeFarmOrnamentShelf } from './TreeFarmOrnamentShelf';
 import { TREE_FARM_EVENT } from './tree-farm.types';
 
 export function TreeFarmShopSection() {
@@ -12,6 +13,8 @@ export function TreeFarmShopSection() {
           ? 'More ornaments to hang. Some only come from the Mystery Box.'
           : 'More ornaments to hang.'
       }
-    />
+    >
+      <TreeFarmOrnamentShelf event={TREE_FARM_EVENT} color="var(--mantine-color-red-5)" />
+    </EventShop>
   );
 }
