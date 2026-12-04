@@ -35,7 +35,8 @@ export const FEED_GO_SSR_PREFETCH_OUTCOMES = [
   'timeout',
   // The call failed, or its answer did not decode: Node's resolver ran.
   'error',
-  // The request's entity is outside the `feed-go-ssr-prefetch-infinite` rollout: Node's resolver.
+  // The request's entity is outside the procedure's rollout (`feed-go-ssr-prefetch-infinite`,
+  // `feed-go-ssr-prefetch-user-creator`): Node's resolver.
   'flag_off',
   // The request carries an API credential (feed-go is sent only its presence and hands it back):
   // Node's resolver, without asking.
@@ -48,6 +49,7 @@ export const FEED_GO_SSR_PREFETCH_OUTCOMES = [
   'overload',
   // Taken for parity (FEED_GO_SSR_PREFETCH_PARITY_RATE): Node's resolver seeded the state, and its
   // value was handed to the shadow sampler as an `infinite` sample (feed-go compares it).
+  // image.getInfinite only; `skipped_bot_cache` likewise.
   'parity',
 ] as const;
 export type FeedGoSsrPrefetchOutcome = (typeof FEED_GO_SSR_PREFETCH_OUTCOMES)[number];
@@ -64,7 +66,7 @@ export const FEED_GO_SSR_CALL_OUTCOMES = [
 export type FeedGoSsrCallOutcome = (typeof FEED_GO_SSR_CALL_OUTCOMES)[number];
 
 /** The procedures this prefetch covers (`procedure`). */
-export const FEED_GO_SSR_PREFETCH_PROCEDURES = ['image.getInfinite'] as const;
+export const FEED_GO_SSR_PREFETCH_PROCEDURES = ['image.getInfinite', 'user.getCreator'] as const;
 export type FeedGoSsrPrefetchProcedure = (typeof FEED_GO_SSR_PREFETCH_PROCEDURES)[number];
 
 /** A feed-go fallback reason as it may appear on a label. */
