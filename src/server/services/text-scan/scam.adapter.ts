@@ -86,6 +86,7 @@ async function applyCommentV3TextScan(args: ApplyArgs) {
       );
       await hideFlaggedFpComment(args.entityId, { textHash: args.textHash });
     });
+  if (args.outcome.triggeredLabels.length) steps.push(() => unclearFpComment(args.entityId));
   const failed = (await Promise.allSettled(steps.map((step) => step()))).find(
     (r): r is PromiseRejectedResult => r.status === 'rejected'
   );
@@ -97,11 +98,22 @@ async function applyCommentV3TextScan(args: ApplyArgs) {
   await clearFpScanAfterVerdict(args.entityId);
 }
 
+/** A Feature Pages comment's text recorded as clear stops being so once a verdict on it is not. */
+async function unclearFpComment(commentId: number) {
+  const { unclearFpScanAfterVerdict } = await import(
+    '~/server/services/feature-pages/mirror.service'
+  );
+  await unclearFpScanAfterVerdict(commentId);
+}
+
 export const scamModerationAdapters = Object.fromEntries(
   SCAM_ENTITY_TYPES.map((entityType) => [
     entityType,
     createTextScanAdapter(entityType, {
       applyTextScan: entityType === 'CommentV3' ? applyCommentV3TextScan : holdThenScam(entityType),
+      ...(entityType === 'CommentV3' && {
+        applyFailure: ({ entityId }) => unclearFpComment(entityId),
+      }),
     }),
   ])
 ) as Record<ScamEntityType, ModerationAdapter>;

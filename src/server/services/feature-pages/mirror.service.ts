@@ -31,6 +31,7 @@ import {
   recordFpPush,
   recordFpScanAttempt,
   releaseFpLeases,
+  unclearFpScan,
 } from '@civitai/db-queries/feature-page-comments';
 import { constants } from '~/server/common/constants';
 import { dbKV } from '~/server/db/db-helpers';
@@ -745,6 +746,25 @@ export async function clearFpScanAfterVerdict(commentId: number) {
     if (isMissingColumnError(error))
       return log('warning', 'scan clear skipped: column not migrated', { commentId });
     log('error', 'scan clear failed', { commentId, error: (error as Error).message });
+  }
+}
+
+/**
+ * Withdraws the clear of the comment's current text when a later verdict on it is not clean. Throws
+ * on failure, so the verdict's apply is retried rather than leaving the text recorded as clear.
+ */
+export async function unclearFpScanAfterVerdict(commentId: number) {
+  try {
+    const version = await readFpMirrorVersion(kyselyWrite, commentId);
+    if (version === undefined) return;
+    const hash = (await currentScanContentHashes('CommentV3', [commentId])).get(commentId);
+    if (!hash) return;
+    if (await unclearFpScan(kyselyWrite, { commentId, version, hash }))
+      log('info', 'scan clear withdrawn', { commentId, version });
+  } catch (error) {
+    if (isMissingColumnError(error))
+      return log('warning', 'scan unclear skipped: column not migrated', { commentId });
+    throw error;
   }
 }
 

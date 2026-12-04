@@ -8,7 +8,10 @@ import {
   type KeyObject,
 } from 'jose';
 import * as z from 'zod';
-import { recordFpAuthorErasure } from '@civitai/db-queries/feature-page-comments';
+import {
+  type FpAuthorErasureResult,
+  recordFpAuthorErasure,
+} from '@civitai/db-queries/feature-page-comments';
 import { env } from '~/env/server';
 import { kyselyWrite } from '~/server/db/kyselyDb';
 import { forgetFeaturePageViewerHandle } from '~/server/services/feature-pages.service';
@@ -147,12 +150,17 @@ export async function verifyFpAuthorErase(
 /**
  * Records a verified erasure and marks the author's mirror rows erased, then forgets the author's
  * viewer handle. `capped`: the hourly cap of new erasures is reached and nothing was written.
+ * `handleKept`: recorded, but the handle could not be forgotten; a repeat records nothing new and
+ * tries the forget again.
  */
-export async function recordFpAuthorErase(erase: VerifiedFpErase) {
+export async function recordFpAuthorErase(
+  erase: VerifiedFpErase
+): Promise<FpAuthorErasureResult | { handleKept: true }> {
   const result = await recordFpAuthorErasure(kyselyWrite, {
     ...erase,
     hourlyCap: env.FEATURE_PAGES_ERASE_HOURLY_CAP,
   });
-  if (!('capped' in result)) await forgetFeaturePageViewerHandle(erase.userId);
+  if ('capped' in result) return result;
+  if (!(await forgetFeaturePageViewerHandle(erase.userId))) return { handleKept: true };
   return result;
 }

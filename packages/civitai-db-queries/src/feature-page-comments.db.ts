@@ -262,7 +262,8 @@ export type FpPushRecord = {
 };
 
 /**
- * Records one push outcome and frees the lease. What was pushed is always recorded. The schedule
+ * Records one push outcome and frees the lease. What was pushed is always recorded, except that
+ * 'erased' is final: a push in flight when the erasure landed cannot overwrite it. The schedule
  * (next push, attempts, and on success the pending digest and the restriction owed) is written only
  * if nothing changed the row since it was read; otherwise the row is due again at once with its
  * attempts reset.
@@ -271,7 +272,8 @@ export async function recordFpPush(db: Kysely<DB>, commentId: number, r: FpPushR
   await rows(
     db,
     `UPDATE "FeaturePageCommentMirror" SET
-       "pushedState" = COALESCE($2, "pushedState"),
+       "pushedState" = CASE WHEN "pushedState" = 'erased' THEN 'erased'
+         ELSE COALESCE($2, "pushedState") END,
        "pushedDigest" = CASE WHEN $3::boolean THEN $4 ELSE "pushedDigest" END,
        "platformDigest" = CASE WHEN $5::boolean THEN $6 ELSE "platformDigest" END,
        urn = COALESCE($7, urn),
@@ -474,6 +476,28 @@ export function clearFpScans(
   );
 }
 
+/**
+ * Withdraws the clear of the comment's text version when the finished verdict on `hash` is not
+ * clean (raised labels, or failed), so a clear never outlives a later verdict on the same text.
+ * Returns whether it withdrew one.
+ */
+export async function unclearFpScan(
+  db: Kysely<DB>,
+  { commentId, version, hash }: { commentId: number; version: number; hash: string }
+) {
+  const withdrawn = await rows(
+    db,
+    `UPDATE "FeaturePageCommentMirror" m SET "scanClearVersion" = NULL
+     WHERE m."commentId" = $1 AND m.version = $2 AND m."scanClearVersion" = $2
+       AND EXISTS (SELECT 1 FROM "EntityModeration" em WHERE em."entityType" = 'CommentV3'
+         AND em."entityId" = m."commentId" AND em."contentHash" = $3
+         AND ${fpTextScan('em')} = 'not clean')
+     RETURNING m."commentId"`,
+    [commentId, version, hash]
+  );
+  return withdrawn.length > 0;
+}
+
 type ScanCandidate = {
   commentId: number;
   scanStatus: string | null;
@@ -610,12 +634,21 @@ export async function countFpSubjectWaits(db: Kysely<DB>) {
   return { waiting: row?.n ?? 0, oldestMinutes: row?.oldestMinutes ?? 0 };
 }
 
-/** The scan of the comment's text with this contentHash (fpTextScan). */
+/**
+ * The scan of the comment's text with this contentHash (fpTextScan). A clean scan reads 'pending'
+ * until its text version is recorded in `scanClearVersion`, unless the author is not in standing
+ * (never recorded; the standing gate holds it): the rule liftModeratorFpHide holds by.
+ */
 export async function readFpTextScan(db: Kysely<DB>, commentId: number, contentHash: string) {
   const [row] = await rows<{ scan: 'clean' | 'not clean' | 'pending' }>(
     db,
-    `SELECT ${fpTextScan('em')} AS scan
+    `SELECT CASE WHEN ${fpTextScan(
+      'em'
+    )} = 'clean' AND m."scanClearVersion" IS DISTINCT FROM m.version
+         AND ${fpAuthorInStanding('u')} THEN 'pending' ELSE ${fpTextScan('em')} END AS scan
      FROM (SELECT 1) one
+     LEFT JOIN "FeaturePageCommentMirror" m ON m."commentId" = $1
+     LEFT JOIN "User" u ON u.id = m."userId"
      LEFT JOIN "EntityModeration" em ON em."entityType" = 'CommentV3' AND em."entityId" = $1
        AND em."contentHash" = $2`,
     [commentId, contentHash]

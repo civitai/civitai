@@ -74,6 +74,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       await log({ type: 'error', outcome: 'capped', userId, kid });
       return res.status(503).json({ error: 'rate_capped' });
     }
+    if ('handleKept' in result) {
+      await log({ type: 'error', outcome: 'handle_kept', userId, kid });
+      return res.status(503).json({ error: 'cache_unavailable' });
+    }
     await log({ outcome: result.recorded, userId, kid, marked: result.marked });
     return res.status(200).json({ userId, recorded: result.recorded });
   } catch (error) {
