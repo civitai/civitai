@@ -27,6 +27,9 @@ const READ_TIMEOUT_MS = 30_000;
 // unreadable.
 const MAX_READ_ATTEMPTS = 5;
 const RETRY_DELAY_MS = 60 * 60 * 1000;
+// Outage pushbacks a file takes before one counts as an attempt: files that keep failing in a way
+// that looks like an outage still reach hostFailed.
+const MAX_POSTPONEMENTS = 24;
 // The summary comes from the uploader's own header and is stored durably, so it is bounded.
 const MAX_SUMMARY_BYTES = 8 * 1024;
 // Reads started by scan webhooks at once on a pod; past it a file is left due for the fill job.
@@ -108,10 +111,12 @@ export function tensorReadErrorMessage(error: unknown) {
 
 const retryAt = () => new Date(Date.now() + RETRY_DELAY_MS).toISOString();
 
-/** The same retry marker, due an hour on. */
-export function postponed(marker: RetryMarker): TensorSummaryFailure {
+/** The same retry marker, due an hour on, until it has been pushed back too often. */
+export function postponed(error: unknown, marker: RetryMarker): TensorSummaryFailure {
+  const postponements = (marker.postponements ?? 0) + 1;
+  if (postponements >= MAX_POSTPONEMENTS) return hostFailure(error, marker);
   const { version: _version, ...failure } = marker;
-  return { ...failure, retryAt: retryAt() };
+  return { ...failure, postponements, retryAt: retryAt() };
 }
 
 /** A host failure: retryable until the file has used its attempts. */

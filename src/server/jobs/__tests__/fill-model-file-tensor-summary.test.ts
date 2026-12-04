@@ -147,6 +147,27 @@ describe('fillTensorSummaries', () => {
     expect(tensorSummaryFillCounter.inc).toHaveBeenCalledWith({ result: 'deferred' }, reads);
   });
 
+  it('spends an attempt on a file an outage has pushed back too often', async () => {
+    const marker = {
+      version: 1,
+      error: 'earlier failure',
+      retryable: true,
+      attempts: 1,
+      retryAt: '2026-12-01T00:00:00.000Z',
+      postponements: 23,
+    };
+    const read: TensorSummaryReader = async () => {
+      throw hostDown();
+    };
+    const files = Array.from({ length: 20 }, (_, i) => file(i + 1, { tensorSummary: marker }));
+
+    await fillTensorSummaries(files, read);
+
+    expect(writes().length).toBeGreaterThan(0);
+    for (const { tensorSummary } of writes())
+      expect(tensorSummary).toEqual(retryMarker(hostDown().message, 2));
+  });
+
   it('stays an outage once it has skipped reads, even if slower reads then succeed', async () => {
     const read: TensorSummaryReader = async ({ id }) => {
       if (id <= 10) throw hostDown();

@@ -54,7 +54,7 @@ const TENSOR_SUMMARY_VERSION = 1;
  */
 export type TensorSummaryFailure =
   | { error: string; hostFailed?: true }
-  | { error: string; retryable: true; attempts: number; retryAt: string };
+  | { error: string; retryable: true; attempts: number; retryAt: string; postponements?: number };
 
 /** What the fill wrote: the header's summary, or why the file has none. */
 export type StoredTensorSummary = { version: number } & (ModelTensorSummary | TensorSummaryFailure);

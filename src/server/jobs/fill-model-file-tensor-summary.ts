@@ -236,7 +236,7 @@ export async function fillTensorSummaries(
     const marker = readRetryMarker(file.tensorSummary);
     if (outage) {
       deferred++;
-      if (marker) await storeTensorSummary(file, postponed(marker), marker);
+      if (marker) await storeTensorSummary(file, postponed(error, marker), marker);
       continue;
     }
     const failure = hostFailure(error, marker);
