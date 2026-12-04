@@ -248,6 +248,7 @@ describe('feed_transport measurement: transport tag follows the link the request
       ['image.getImagesAsPostsInfinite', 1],
       ['image.getInfinite', 0.1],
       ['model.getAll', 1],
+      ['model.getResourceSelect', 1],
       ['placement.getRemixGalleryCardSummaries', 0.02],
     ]);
     for (const p of FEED_TRANSPORT_SAMPLE_RATES.keys())

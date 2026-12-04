@@ -14,6 +14,7 @@ import {
   setFeedGoTransportInfiniteEnabled,
   setFeedGoTransportModelGetAllEnabled,
   setFeedGoTransportRemixCardsEnabled,
+  setFeedGoTransportResourceSelectEnabled,
 } from '~/utils/trpc-go-transport';
 
 /**
@@ -36,12 +37,17 @@ const IMAGES = 'image.getInfinite';
 const IMAGES_INPUT = { limit: 50, browsingLevel: 1, period: 'Week' };
 const REMIX_CARDS = 'placement.getRemixGalleryCardSummaries';
 const REMIX_CARDS_INPUT = { imageIds: [1, 2, 3], browsingLevel: 1 };
+const RESOURCE_SELECT = 'model.getResourceSelect';
+const RESOURCE_SELECT_INPUT = { tab: 'all', selectSource: 'generation', limit: 20 };
+/** The Go-transport procedures that keep batching while their flag is off (not feed procedures). */
+const BATCHED_WHEN_OFF = new Set([REMIX_CARDS, RESOURCE_SELECT]);
 
 const allTransport = (enabled: boolean) => {
   setFeedGoTransportEnabled(enabled);
   setFeedGoTransportModelGetAllEnabled(enabled);
   setFeedGoTransportInfiniteEnabled(enabled);
   setFeedGoTransportRemixCardsEnabled(enabled);
+  setFeedGoTransportResourceSelectEnabled(enabled);
 };
 
 beforeEach(() => {
@@ -51,6 +57,7 @@ beforeEach(() => {
   setFeedGoTransportModelGetAllEnabled(false);
   setFeedGoTransportInfiniteEnabled(false);
   setFeedGoTransportRemixCardsEnabled(false);
+  setFeedGoTransportResourceSelectEnabled(false);
   delete (globalThis as { window?: unknown }).window;
   vi.stubGlobal(
     'fetch',
@@ -70,6 +77,7 @@ afterEach(() => {
   setFeedGoTransportModelGetAllEnabled(false);
   setFeedGoTransportInfiniteEnabled(false);
   setFeedGoTransportRemixCardsEnabled(false);
+  setFeedGoTransportResourceSelectEnabled(false);
   delete (globalThis as { window?: unknown }).window;
   vi.unstubAllGlobals();
 });
@@ -97,19 +105,21 @@ it('GO_TRANSPORT_URL is the edge route prefix /api/trpc-go', () => {
 
 // Literal: each of these has its own flag and its own exact edge route; a procedure added or dropped
 // here without its route (or route without it) must be a visible change.
-it('the Go-transport procedures are exactly these four', () => {
+it('the Go-transport procedures are exactly these five', () => {
   expect([...GO_TRANSPORT_PROCEDURES].sort()).toEqual([
     'image.getImagesAsPostsInfinite',
     'image.getInfinite',
     'model.getAll',
+    'model.getResourceSelect',
     'placement.getRemixGalleryCardSummaries',
   ]);
 });
 
 // A batched request names several procedures in one path and cannot be routed by path, so no
 // Go-transport procedure is batched while its own flag is on. The feed procedures are never batched
-// at all (NEVER_BATCH_PROCEDURES, for their own reasons); the remix card summaries keep batching
-// while their flag is off, so turning the flag on changes nothing for anyone outside its cohort.
+// at all (NEVER_BATCH_PROCEDURES, for their own reasons); the remix card summaries and the resource
+// picker keep batching while their flag is off, so turning a flag on changes nothing for anyone
+// outside its cohort.
 it('no Go-transport procedure is batched while its flag is on', () => {
   (globalThis as { window?: unknown }).window = { isAuthed: true };
   setTrpcBatchingEnabled(true);
@@ -120,9 +130,9 @@ it('no Go-transport procedure is batched while its flag is on', () => {
   allTransport(true);
   for (const path of GO_TRANSPORT_PROCEDURES) expect(shouldBatch(op(path)), path).toBe(false);
   allTransport(false);
-  expect(shouldBatch(op(REMIX_CARDS))).toBe(true);
+  for (const path of BATCHED_WHEN_OFF) expect(shouldBatch(op(path)), path).toBe(true);
   for (const path of GO_TRANSPORT_PROCEDURES)
-    if (path !== REMIX_CARDS) expect(NEVER_BATCH_PROCEDURES.has(path), path).toBe(true);
+    if (!BATCHED_WHEN_OFF.has(path)) expect(NEVER_BATCH_PROCEDURES.has(path), path).toBe(true);
 });
 
 /**
@@ -178,9 +188,22 @@ describe('the /api/trpc-go rewrite', () => {
     expect(
       rewriteFor(rewrites, '/api/trpc-go/placement.getRemixGalleryCardSummaries')?.destination
     ).toBe('/api/trpc/placement.getRemixGalleryCardSummaries');
-    expect(rewriteFor(rewrites, '/api/trpc-go/placement.getRemixGalleryVisibility')).toBeUndefined();
+    expect(
+      rewriteFor(rewrites, '/api/trpc-go/placement.getRemixGalleryVisibility')
+    ).toBeUndefined();
     expect(
       rewriteFor(rewrites, `/api/trpc-go/placement.getRemixGalleryCardSummaries,${ORDINARY}`)
+    ).toBeUndefined();
+  });
+
+  it('sends the resource picker back to /api/trpc (literal paths), and aliases nothing near it', async () => {
+    const rewrites = await loadRewrites();
+    expect(rewriteFor(rewrites, '/api/trpc-go/model.getResourceSelect')?.destination).toBe(
+      '/api/trpc/model.getResourceSelect'
+    );
+    expect(rewriteFor(rewrites, '/api/trpc-go/model.getResourceSelectModels')).toBeUndefined();
+    expect(
+      rewriteFor(rewrites, `/api/trpc-go/model.getResourceSelect,${ORDINARY}`)
     ).toBeUndefined();
   });
 
@@ -604,6 +627,83 @@ describe('feedGoTransportRemixCards', () => {
     expect(sent[0].url).toContain('/api/trpc/image.getInfinite?');
     expect(sent[1].url).toContain('/api/trpc-go/placement.getRemixGalleryCardSummaries?'); // positive control
     expect(sent[2].url).toContain('/api/trpc/placement.getRemixGalleryCardSummaries?');
+    expect(sent[2].url).not.toContain('/api/trpc-go');
+  });
+});
+
+/**
+ * `feedGoTransportResourceSelect`: the same transport for `model.getResourceSelect`, behind its OWN
+ * flag. Like the card summaries it is batched while its flag is off. Literal paths.
+ */
+describe('feedGoTransportResourceSelect', () => {
+  it('OFF (the default): the picker goes to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(RESOURCE_SELECT, RESOURCE_SELECT_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/model.getResourceSelect?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('OFF, in the batch cohort: batched on /api/trpc as before', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    await callQuery(RESOURCE_SELECT, RESOURCE_SELECT_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/model.getResourceSelect?');
+    expect(sent[0].url).toContain('batch=1');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: it goes to /api/trpc-go/model.getResourceSelect as a GET', async () => {
+    signIn();
+    setFeedGoTransportResourceSelectEnabled(true);
+    await callQuery(RESOURCE_SELECT, RESOURCE_SELECT_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/model.getResourceSelect?');
+    expect(sent[0].url).toContain('input=');
+  });
+
+  it('ON, signed in, in the batch cohort: unbatched on the Go path', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    setFeedGoTransportResourceSelectEnabled(true);
+    await callQuery(RESOURCE_SELECT, RESOURCE_SELECT_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc-go/model.getResourceSelect?');
+    expect(sent[0].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed out: it stays on /api/trpc', async () => {
+    setFeedGoTransportResourceSelectEnabled(true);
+    await callQuery(RESOURCE_SELECT, RESOURCE_SELECT_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/model.getResourceSelect?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: other procedures are not moved, and their flags do not move the picker', async () => {
+    signIn();
+    setFeedGoTransportResourceSelectEnabled(true);
+    await callQuery(MODELS, MODELS_INPUT);
+    await callQuery(RESOURCE_SELECT, RESOURCE_SELECT_INPUT);
+    setFeedGoTransportResourceSelectEnabled(false);
+    setFeedGoTransportEnabled(true);
+    setFeedGoTransportModelGetAllEnabled(true);
+    setFeedGoTransportInfiniteEnabled(true);
+    setFeedGoTransportRemixCardsEnabled(true);
+    await callQuery(RESOURCE_SELECT, RESOURCE_SELECT_INPUT);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/model.getAll?');
+    expect(sent[1].url).toContain('/api/trpc-go/model.getResourceSelect?'); // positive control
+    expect(sent[2].url).toContain('/api/trpc/model.getResourceSelect?');
     expect(sent[2].url).not.toContain('/api/trpc-go');
   });
 });
