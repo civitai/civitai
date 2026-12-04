@@ -100,8 +100,8 @@ func TestNullParityAnswersTheAppsZodError(t *testing.T) {
 	}
 	// answered: nulls the app's zod rejects (single-key, or beside other keys); handedBack: enum keys
 	// and multi-issue inputs; accepted: keys whose schema takes null.
-	if answered != 43 || handedBack != 9 || accepted != 5 {
-		t.Fatalf("answered %d, handed back %d, accepted %d; want 43, 9, 5", answered, handedBack, accepted)
+	if answered != 44 || handedBack != 9 || accepted != 5 {
+		t.Fatalf("answered %d, handed back %d, accepted %d; want 44, 9, 5", answered, handedBack, accepted)
 	}
 }
 

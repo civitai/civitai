@@ -172,23 +172,41 @@ describe('/models filters and the address bar', () => {
     expect(lastRequest().types).toEqual(['LORA']);
   });
 
+  test('Download Available is written to the URL and applied to the feed', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.click(page.getByText('Download Available', { exact: true }));
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect.poll(() => router.query.downloadable).toBe(true);
+    expect(lastRequest().downloadable).toBe(true);
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters', exact: true }));
+    await userEvent.click(page.getByRole('button', { name: 'Clear all filters' }));
+
+    await expect.poll(() => lastRequest().downloadable).toBeFalsy();
+    expect(router.query.downloadable).toBeUndefined();
+  });
+
   test('a URL carrying filters loads filtered, and the URL is left as it was', async () => {
     // The stored filters differ on purpose: a bookmark must not inherit the visitor's own.
     localStorage.setItem(
       'model-filters',
       JSON.stringify({ types: ['Checkpoint'], checkpointType: 'Merge' })
     );
-    router.query = { types: 'LORA', baseModels: ['SDXL 1.0'] };
+    router.query = { types: 'LORA', baseModels: ['SDXL 1.0'], downloadable: 'true' };
 
     await mount();
 
     await expect.poll(() => lastRequest().baseModels).toEqual(['SDXL 1.0']);
     expect(lastRequest().types).toEqual(['LORA']);
+    expect(lastRequest().downloadable).toBe(true);
     // Not even on the first render, before the store has caught up with the URL.
     expect(mocks.requested.map((request) => request.checkpointType)).toEqual(
       mocks.requested.map(() => undefined)
     );
-    expect(router.query).toEqual({ types: 'LORA', baseModels: ['SDXL 1.0'] });
+    expect(router.query).toEqual({ types: 'LORA', baseModels: ['SDXL 1.0'], downloadable: 'true' });
     // Nothing may have stripped the params, and the stored filters must not have leaked in.
     expect(router.replace).not.toHaveBeenCalled();
   });

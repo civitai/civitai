@@ -88,6 +88,7 @@ export const modelQueryParamSchema = z
       .optional(),
     checkpointType: z.enum(CheckpointType).optional(),
     supportsGeneration: booleanString().optional(),
+    downloadable: booleanString().optional(),
     status: z
       .preprocess((val) => (Array.isArray(val) ? val : [val]), z.enum(ModelStatus).array())
       .optional(),
@@ -146,6 +147,7 @@ const MODEL_BROWSE_FILTER_KEYS = [
   'fileFormats',
   'availability',
   'supportsGeneration',
+  'downloadable',
   'earlyAccess',
   'paidAccess',
   'hidePaid',

@@ -712,6 +712,7 @@ export const getModelsRaw = async ({
     priceMin,
     priceMax,
     supportsGeneration,
+    downloadable,
     fromPlatform,
     needsReview,
     collectionId,
@@ -1231,6 +1232,23 @@ export const getModelsRaw = async ({
         audience,
         'gc'
       )})`
+    );
+  }
+
+  if (downloadable) {
+    // Paid versions count: Hide Paid is the filter for those.
+    AND.push(
+      Prisma.sql`EXISTS (
+        SELECT 1 FROM "ModelVersion" dmv
+        WHERE dmv."modelId" = m.id
+          AND dmv.status = 'Published'::"ModelStatus"
+          AND dmv."usageControl" = 'Download'::"ModelUsageControl"
+          ${
+            hidePrivateModels || publicVersionsOnly
+              ? Prisma.sql`AND dmv.availability = 'Public'::"Availability"`
+              : Prisma.empty
+          }
+      )`
     );
   }
 

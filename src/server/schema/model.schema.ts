@@ -138,6 +138,8 @@ export const getAllModelsSchema = z.object({
   ids: commaDelimitedNumberArray().optional(),
   modelVersionIds: commaDelimitedNumberArray().optional(),
   supportsGeneration: booleanString().optional(),
+  /** Models with a published version whose creator allows downloads (usageControl Download). */
+  downloadable: booleanString().optional(),
   fromPlatform: booleanString().optional(),
   followed: booleanString().optional(),
   // Restrict to creators currently on the "new & upcoming" board. Server resolves
