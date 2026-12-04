@@ -12,6 +12,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
+import { getMyTrainingModelsHandler } from '~/server/controllers/model.controller';
 import { buildDeletedFilesQuery, processDeletedFiles } from '~/server/jobs/purge-replaced-files';
 import {
   deleteFile,
@@ -24,13 +25,17 @@ import {
 // `deletedAt` filter or a widened purge predicate fails here.
 
 const SCHEMA = `
+  CREATE TYPE "ModelStatus" AS ENUM ('Draft', 'Training', 'Published', 'Deleted');
   CREATE TABLE "Model" (
-    id int PRIMARY KEY, "userId" int, status text, "deletedAt" timestamp(3), name text, mode text
+    id int PRIMARY KEY, "userId" int, status "ModelStatus", "deletedAt" timestamp(3), name text,
+    mode text
   );
   CREATE TYPE "ModelUploadType" AS ENUM ('Created', 'Trained');
   CREATE TABLE "ModelVersion" (
     id int PRIMARY KEY, "modelId" int, "trainingStatus" text, "uploadType" "ModelUploadType",
-    name text, "trainingDetails" jsonb
+    name text, "trainingDetails" jsonb, status "ModelStatus" DEFAULT 'Draft',
+    "trainedWords" text[] DEFAULT '{}', "createdAt" timestamp(3) DEFAULT now(),
+    "updatedAt" timestamp(3) DEFAULT now()
   );
   CREATE TABLE "ModelFile" (
     id int PRIMARY KEY, "modelVersionId" int, url text, name text, "overrideName" text, type text,
@@ -80,6 +85,10 @@ beforeAll(async () => {
   dbWrite.modelFile.findFirst.mockImplementation((a) => h.prisma.modelFile.findFirst(a));
   dbRead.modelFile.findMany.mockImplementation((a) => h.prisma.modelFile.findMany(a));
   dbWrite.modelFile.findMany.mockImplementation((a) => h.prisma.modelFile.findMany(a));
+  dbRead.modelVersion.findMany.mockImplementation((a) => h.prisma.modelVersion.findMany(a));
+  dbRead.modelVersion.count.mockImplementation((a) => h.prisma.modelVersion.count(a));
+  dbRead.modelVersion.groupBy.mockImplementation(((a: never) =>
+    h.prisma.modelVersion.groupBy(a)) as never);
   dbWrite.$queryRaw.mockImplementation((...a: Parameters<typeof h.prisma.$queryRaw>) =>
     h.prisma.$queryRaw(...a)
   );
@@ -136,6 +145,14 @@ describe('a deleted file is gone from owner and public reads', () => {
       labelType: null,
     } as never);
     expect(items.map((f: { id: number }) => f.id)).toEqual([1]);
+  });
+
+  it("the owner's training list", async () => {
+    const { items } = await getMyTrainingModelsHandler({
+      input: {} as never,
+      ctx: { user: { id: OWNER }, features: {} } as never,
+    });
+    expect(items.map((v) => v.files.map((f) => f.id))).toEqual([[1]]);
   });
 
   it('the download read, by type and by file id', async () => {
