@@ -18,6 +18,7 @@ import { nanoBananaVersionIds } from '~/shared/form-graph/generation/image/nano-
 import { openaiVersionIds } from '~/shared/form-graph/generation/image/openai.graph';
 import { seedreamVersionIds } from '~/shared/form-graph/generation/image/seedream.graph';
 import { flux3VideoVersionIds } from '~/shared/generation/version-ids';
+import { flux3VersionIds } from '~/shared/form-graph/generation/image/flux3.graph';
 import { geminiOmniVersionIds } from '~/shared/form-graph/generation/video/gemini-omni.graph';
 import { createFlux3VideoInput } from '../flux3-video.handler';
 import { createFormGraphStepInput } from '../index';
@@ -145,6 +146,41 @@ describe('flux3.handler', () => {
       resolution: '1k',
       images: [IMAGE.url, IMAGE2.url],
     });
+  });
+
+  it('3.1 is the default and sends version 3.1', async () => {
+    const create = await dispatch({ workflow: 'txt2img', ecosystem: 'Flux3', prompt: 'a cat' });
+    expect(firstInput(create)).toMatchObject({ model: 'flux3', version: '3.1' });
+  });
+
+  it('a user gated from 3.1 defaults to FLUX 3 and sends no version', async () => {
+    const create = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'Flux3',
+      prompt: 'a cat',
+      gateRules: [
+        {
+          availableTo: 'moderators',
+          presentation: 'hidden',
+          ecosystems: [],
+          workflows: [],
+          modelVersionIds: [flux3VersionIds['3.1']],
+        },
+      ],
+    });
+    expect(firstInput(create)).toMatchObject({ model: 'flux3' });
+    expect(firstInput(create)).not.toHaveProperty('version');
+  });
+
+  it('picking FLUX 3 sends no version', async () => {
+    const create = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'Flux3',
+      prompt: 'a cat',
+      model: { id: flux3VersionIds['3'] },
+    });
+    expect(firstInput(create)).toMatchObject({ model: 'flux3' });
+    expect(firstInput(create)).not.toHaveProperty('version');
   });
 });
 
