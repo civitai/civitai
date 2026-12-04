@@ -111,7 +111,8 @@ ${TEXT_SCAN_HOLD_TABLE_SQL}
 ${DEFERRED_BLOCK_EFFECT_TABLE_SQL}
 CREATE TABLE "ImageTagForReview" ("imageId" INTEGER, "tagId" INTEGER);
 CREATE TABLE "TagsOnImageDetails" ("imageId" INTEGER, "tagId" INTEGER, "disabled" BOOLEAN);
-CREATE TABLE "ModActivity" ("entityType" TEXT, "entityId" INTEGER, "activity" TEXT);
+CREATE TABLE "ModActivity" (id SERIAL PRIMARY KEY, "userId" INTEGER, "entityType" TEXT, "entityId" INTEGER, "activity" TEXT,
+  "details" JSONB, "createdAt" TIMESTAMP NOT NULL DEFAULT now());
 CREATE TABLE "JobQueue" ("type" TEXT, "entityType" TEXT, "entityId" INTEGER, "data" JSONB,
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now(),
   PRIMARY KEY ("entityType", "entityId", "type"));
@@ -990,7 +991,10 @@ describe('a restore that leaves the image with no rating', () => {
     ['an approved appeal', approve],
     ['an accept', () => acceptImage({ csamReview: true, imageId: IMAGE_ID, userId: 2 })],
   ])('%s does not re-audit an image a moderator reviewed before', async (_, restore) => {
-    await db.query(`INSERT INTO "ModActivity" VALUES ('image', $1, 'review')`, [IMAGE_ID]);
+    await db.query(
+      `INSERT INTO "ModActivity" ("entityType", "entityId", "activity") VALUES ('image', $1, 'review')`,
+      [IMAGE_ID]
+    );
 
     await restore();
 

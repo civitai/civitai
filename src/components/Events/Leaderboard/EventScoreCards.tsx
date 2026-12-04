@@ -1,6 +1,7 @@
 import { Text } from '@mantine/core';
 import clsx from 'clsx';
 import type { ComponentProps } from 'react';
+import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import { numberWithCommas } from '~/utils/number-helpers';
 
@@ -14,7 +15,23 @@ export type EventScoreEntry = {
   score: number;
   /** Null when the account is gone: the row stays, unnamed. */
   user: NonNullable<UserAvatarProps['user']> | null;
+  /** A piece of event art the player chose to show beside their name, e.g. an ornament. */
+  art?: { url: string; name: string } | null;
 };
+
+function Art({ art, size }: { art: NonNullable<EventScoreEntry['art']>; size: number }) {
+  return (
+    <EdgeImage
+      src={art.url}
+      alt={art.name}
+      title={art.name}
+      options={{ height: size * 2, optimized: true }}
+      style={{ height: size, width: 'auto' }}
+      className="shrink-0 object-contain drop-shadow-md"
+      data-testid="leaderboard-art"
+    />
+  );
+}
 
 function Score({ score, unit, size }: { score: number; unit: EventScoreUnit; size: 'lg' | 'sm' }) {
   return (
@@ -65,6 +82,11 @@ export function EventScorePodiumCard({
         {entry.user && (
           <UserAvatar user={entry.user} avatarSize={72} withDecorations={false} linkToProfile />
         )}
+        {entry.art && (
+          <div className="absolute bottom-0 left-1/2 ml-6">
+            <Art art={entry.art} size={44} />
+          </div>
+        )}
       </div>
       <div className="flex min-w-0 max-w-full flex-col items-center gap-1">
         <Text fw={800} truncate maw="100%" c={entry.user ? undefined : 'dimmed'}>
@@ -96,6 +118,7 @@ export function EventScoreRow({
       <div className="min-w-0 flex-1">
         <Name user={entry.user} fallback={fallbackName} />
       </div>
+      {entry.art && <Art art={entry.art} size={28} />}
       <Score score={entry.score} unit={unit} size="sm" />
     </li>
   );

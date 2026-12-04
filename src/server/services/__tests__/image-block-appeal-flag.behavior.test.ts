@@ -138,6 +138,8 @@ beforeAll(async () => {
     ALTER TABLE "Image" ADD COLUMN minor boolean NOT NULL DEFAULT false, ADD COLUMN poi boolean NOT NULL DEFAULT false;
     CREATE TABLE "ModerationRule" (id int PRIMARY KEY, action text NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
     CREATE TABLE "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
+    CREATE TABLE "ModActivity" (id serial PRIMARY KEY, "userId" int, "entityType" text,
+      activity text, "entityId" int, details jsonb, "createdAt" timestamp NOT NULL DEFAULT now());
     CREATE DOMAIN "JobQueueType" AS text;
     CREATE TABLE "JobQueue" (
       "entityId" int NOT NULL, "entityType" "EntityType" NOT NULL, type "JobQueueType" NOT NULL, data jsonb,

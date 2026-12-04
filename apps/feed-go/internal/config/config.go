@@ -117,6 +117,10 @@ type Config struct {
 	// `placement.getRemixGalleryCardSummaries` on the public route (DESIGN.md §22). Off, every request
 	// there is the `remix-gallery-cards-off` fallback, proxied to the Node app unchanged.
 	RemixGalleryServeCards bool
+	// RemixGalleryHostsWriteBack is FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK (default off): write a
+	// looked-up hosts-cache miss back as Node's fetch writes it (DESIGN.md §22.5). Off, a miss is
+	// answered from the replica and nothing is written.
+	RemixGalleryHostsWriteBack bool
 	// ResourceSelectServe is FEED_GO_RESOURCE_SELECT_SERVE (default off): compute
 	// `model.getResourceSelect` on the public route (DESIGN.md §23). Off, every request there is the
 	// `resource-select-off` fallback, proxied to the Node app unchanged.
@@ -904,6 +908,7 @@ func Load() (*Config, error) {
 		ServeHomeBlock:                   boolEnv("FEED_GO_SERVE_HOME_BLOCK", false),
 		HomeBlockServeUserCollections:    boolEnv("FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS", false),
 		RemixGalleryServeCards:           boolEnv("FEED_GO_REMIX_GALLERY_SERVE_CARDS", false),
+		RemixGalleryHostsWriteBack:       boolEnv("FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", false),
 		ResourceSelectServe:              boolEnv("FEED_GO_RESOURCE_SELECT_SERVE", false),
 		ServeCommentSection:              boolEnv("FEED_GO_SERVE_COMMENT_SECTION", false),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),

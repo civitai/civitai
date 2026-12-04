@@ -629,7 +629,6 @@ export async function getLine() {
     : { trees: [], treesShipped: 0 };
   return {
     capacity: TREE_CAPACITY,
-    /** The signals topic this line's hangs and ships go to (useTreeFarmLive). */
     liveTopic: await liveLineTopic(),
     notesEnabled: areOrnamentNotesOn(),
     northPole: { ...northPoleClock(), band: skyBandAt(), timeZone: NORTH_POLE_TIME_ZONE },
