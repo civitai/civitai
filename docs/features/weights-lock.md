@@ -12,8 +12,9 @@ can download them, the owner and moderators included.
   or purchase exception: file downloads, attachments, training epochs, and the epoch urls stored in
   the version's training-data metadata. Only Civitai's generation service fetches the files, and
   only with a credential named in `LOCKED_WEIGHTS_API_KEY_IDS` (deployment config). Being allowed to
-  fetch for generation in general is not enough; while that list is unset, no one fetches a locked
-  version's files and it does not generate. Set it before locking anything.
+  fetch for generation in general is not enough; while that list is unset, no download link fetches a
+  locked version's files. The model-version mini route still hands the url to the orchestrator's
+  own service token. Set the list before locking anything.
 - One system path is exempt: the CSAM report pipeline's own fetch of a reported version's files.
 - The owner can't delete the locked version, the model that holds it, or one of its files. Merging
   it, replacing one of its files, moving a training checkpoint into it, and attaching one of its
