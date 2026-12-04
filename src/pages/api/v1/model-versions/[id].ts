@@ -22,6 +22,7 @@ import {
   readModelVersionPrivacyViaPrisma,
 } from '~/server/services/hot-reads-6.reads';
 import type { ModelVersionApiReturn } from '~/server/selectors/modelVersion.selector';
+import type { TrainingDetailsObj } from '~/server/schema/model-version.schema';
 import { getImagesForModelVersion } from '~/server/services/image.service';
 import { getVaeFiles, holdShowcaseImages } from '~/server/services/model.service';
 import {
@@ -298,10 +299,20 @@ export async function prepareModelVersionResponse(
   let version = servedName != null ? { ...storedVersion, description: null } : storedVersion;
   if (served.neutral.has(modelId)) {
     const [{ files: _files, ...neutral }] = neutralVersionText(
-      [{ ...version, files: [] }],
+      [
+        {
+          ...version,
+          trainingDetails: version.trainingDetails as TrainingDetailsObj | null,
+          files: [],
+        },
+      ],
       getDisplayName(model.type)
     );
-    version = { ...neutral, name: servedVersionName(served, modelId, version.id, version.name) };
+    version = {
+      ...neutral,
+      trainingDetails: neutral.trainingDetails as Prisma.JsonValue,
+      name: servedVersionName(served, modelId, version.id, version.name),
+    };
   }
   const vae = !!vaeId ? await getVaeFiles({ vaeIds: [vaeId] }) : [];
   files.push(...vae);
