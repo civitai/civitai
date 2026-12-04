@@ -9505,6 +9505,7 @@ export const toggleImageFlag = async ({
     ids: [id],
     flag,
     value: !clearing,
+    moderatorId,
     ...(clearing && { withheldFor: { csamReview } }),
   });
   if (!written.length) {
@@ -9512,36 +9513,61 @@ export const toggleImageFlag = async ({
     if (clearing) await assertMayLoosenImages([id], { csamReview });
     throw throwNotFoundError();
   }
-  // A moderator's `minor:false` or `minor:true` is a ruling on the flag: the owner minor cooldown reads it.
-  await trackModActivity(moderatorId, {
-    entityType: 'image',
-    entityId: id,
-    activity: `${flag}:${!clearing}`,
-  });
 
   return true;
 };
 
-/** With `withheldFor`, a row `moderatorWithheldSql` withholds from that caller is left as it is. Returns the ids written. */
+/**
+ * With `withheldFor`, a row `moderatorWithheldSql` withholds from that caller is left as it is.
+ * With `moderatorId`, each written row's `${flag}:${value}` ModActivity row is written in the same
+ * statement: the owner minor release and cooldown read it, so a flag must never commit without it.
+ * Returns the ids written.
+ */
 export const updateImagesFlag = async ({
   ids,
   flag,
   value,
   withheldFor,
+  moderatorId,
 }: Pick<ToggleImageFlagInput, 'flag'> & {
   ids: number[];
   value: boolean;
   withheldFor?: { csamReview: boolean };
+  moderatorId?: number;
 }) => {
   if (ids.length === 0) return [];
 
-  const rows = await kyselyWrite
-    .updateTable('Image as i')
-    .set({ [flag]: value, updatedAt: new Date() })
-    .where('i.id', 'in', ids)
-    .$if(!!withheldFor, (qb) => qb.where(notWithheldRowSql(withheldFor!)))
-    .returning('i.id')
-    .execute();
+  const update = (db: typeof kyselyWrite) =>
+    db
+      .updateTable('Image as i')
+      .set({ [flag]: value, updatedAt: new Date() })
+      .where('i.id', 'in', ids)
+      .$if(!!withheldFor, (qb) => qb.where(notWithheldRowSql(withheldFor!)))
+      .returning('i.id');
+  const rows =
+    moderatorId === undefined
+      ? await update(kyselyWrite).execute()
+      : await kyselyWrite
+          .with('written', () => update(kyselyWrite))
+          .with('logged', (db) =>
+            db
+              .insertInto('ModActivity')
+              .columns(['userId', 'entityType', 'entityId', 'activity'])
+              .expression((eb) =>
+                eb
+                  .selectFrom('written')
+                  .select([
+                    sql<number>`${moderatorId}::int`.as('userId'),
+                    sql<string>`'image'`.as('entityType'),
+                    'written.id as entityId',
+                    sql<string>`${`${flag}:${value}`}`.as('activity'),
+                  ])
+              )
+              .onConflict((oc) => oc.doNothing())
+          )
+          .selectFrom('written')
+          .select('written.id')
+          .execute();
   // Only the rows it wrote: a gone id is neither reported nor reindexed.
   const written = rows.map((r) => r.id);
   await afterImagesFlagWritten({ ids: written, flag });

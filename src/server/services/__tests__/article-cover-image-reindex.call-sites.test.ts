@@ -145,6 +145,9 @@ describe("a moderator's minor flag write", () => {
     if (!holder.db) {
       holder.db = new PGlite();
       await holder.db.exec(IMAGE_WRITE_TABLES_SQL);
+      await holder.db
+        .exec(`CREATE TABLE IF NOT EXISTS "ModActivity" (id serial PRIMARY KEY, "userId" int, "entityType" text,
+        activity text, "entityId" int, details jsonb, "createdAt" timestamp NOT NULL DEFAULT now());`);
     }
     await holder.db.exec(
       `DELETE FROM "Image"; INSERT INTO "Image" (id) VALUES (${IMAGE_ID}), (89);`

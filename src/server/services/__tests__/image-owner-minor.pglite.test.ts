@@ -7,6 +7,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { IMAGE_WRITE_TABLES_SQL, withholdImageSql } from '~/__tests__/pglite-image-writes';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
+import { ownerSelfFlagHeldSql } from '@civitai/shared/minor-review-activity';
 
 // Policy: an owner may flag their own image as showing a minor and ask a moderator to review the
 // flag; only a moderator clears it. A flag on an image rated above PG-13 also sends it to the minor
@@ -569,6 +570,73 @@ describe("a moderator's minor toggle in the main app", () => {
       flagged: true,
       queued: false,
     });
+  });
+});
+
+// Decision: the toggle's flag and its ModActivity row commit together. Release and the cooldown read
+// the row, and the toggle flips whatever is stored, so a flag written without its row would be
+// flipped back by the moderator's retry. Do not move the row back to a write after the flag.
+describe("a moderator's minor toggle writes the flag and its ruling together", () => {
+  const refuseActivity = (on: boolean) =>
+    holder.db.exec(
+      on
+        ? `CREATE OR REPLACE FUNCTION refuse_mod_activity() RETURNS trigger AS $$
+             BEGIN RAISE EXCEPTION 'mod activity refused'; END $$ LANGUAGE plpgsql;
+           CREATE TRIGGER refuse_mod_activity BEFORE INSERT ON "ModActivity"
+             FOR EACH ROW EXECUTE FUNCTION refuse_mod_activity();`
+        : `DROP TRIGGER IF EXISTS refuse_mod_activity ON "ModActivity";`
+    );
+  const toggle = () =>
+    toggleImageFlag({ id: IMAGE, flag: 'minor', csamReview: false, moderatorId: 5 });
+
+  it('leaves the flag as it was when its ruling row cannot be written', async () => {
+    await seed({ nsfwLevel: 8, minor: true });
+    dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: true } as never);
+    await refuseActivity(true);
+    try {
+      await expect(toggle()).rejects.toThrow('mod activity refused');
+    } finally {
+      await refuseActivity(false);
+    }
+    expect((await image()).minor).toBe(true);
+    expect(await log()).toEqual([]);
+  });
+
+  it('clears the flag on the retry instead of flipping it back', async () => {
+    await seed({ nsfwLevel: 8, minor: true });
+    dbMock.dbWrite.image.findUnique.mockImplementation((async () => ({
+      minor: (await image()).minor,
+    })) as never);
+    await refuseActivity(true);
+    try {
+      await toggle().catch(() => undefined);
+    } finally {
+      await refuseActivity(false);
+    }
+    await toggle();
+    expect((await image()).minor).toBe(false);
+    expect(await log()).toEqual([{ userId: 5, activity: 'minor:false', details: null }]);
+  });
+});
+
+// Mod Studio clears a flag through /api/mod/update-image-flag, then writes this row itself
+// (apps/moderator setImageFlag): the moderator as userId, `minor:false`, no details. That row must
+// release an owner's flag; the cooldown half is "a moderator's own minor:false" above.
+describe("Mod Studio's minor:false row", () => {
+  const held = async () =>
+    (
+      await holder.db.query<{ held: boolean }>(
+        `SELECT ${ownerSelfFlagHeldSql('i')} AS held FROM "Image" i WHERE id = ${IMAGE}`
+      )
+    ).rows[0].held;
+
+  it("releases the owner's flag", async () => {
+    await seed({ nsfwLevel: 1 });
+    await ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER });
+    expect(await held()).toBe(true);
+    await holder.db.exec(`INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId")
+      VALUES (5, 'image', 'minor:false', ${IMAGE})`);
+    expect(await held()).toBe(false);
   });
 });
 
