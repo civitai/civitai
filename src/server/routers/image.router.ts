@@ -10,6 +10,7 @@ import {
   isSessionOrFullUserKey,
   ownerOrModeratorViewer,
 } from '~/server/auth/full-user-credential';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { canSeeSongs } from '~/server/services/image-visibility.service';
 import { getSongPeaks } from '~/server/services/song-peaks.service';
 import * as z from 'zod';
@@ -166,7 +167,7 @@ export const imageRouter = router({
       const detail = await getImageDetail({
         ...input,
         userId: ownerOrModeratorViewer(ctx)?.id,
-        isModerator: ctx.user?.isModerator,
+        isModerator: actsAsModerator(ctx),
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         music: canSeeSongs(ctx.user ?? undefined),
       });

@@ -77,8 +77,8 @@ const caller = (userId = VIEWER, credential: object = {}, isModerator = false) =
     ...credential,
   } as never);
 
-const mint = (userId = VIEWER, imageId = 1, credential: object = {}) =>
-  caller(userId, credential)
+const mint = (userId = VIEWER, imageId = 1, credential: object = {}, isModerator = false) =>
+  caller(userId, credential, isModerator)
     .mintPromptProvenance({ imageId })
     .then(
       (result) => ({ ok: true as const, token: result.provenance }),
@@ -210,6 +210,21 @@ describe('orchestrator.mintPromptProvenance', () => {
       code: 'NOT_FOUND',
     });
     expect((await mint(OWNER, 1, { ...key, tokenScope: TokenScope.Full })).ok).toBe(true);
+  });
+
+  // The system account's scoped key is the one key `withModeratorRightsFor` leaves the role on.
+  it("mints for a moderator on another's unpublished image on a session, and not on a scoped key", async () => {
+    const systemMod = { id: constants.system.user.id, isModerator: true };
+    const scoped = {
+      apiKeyId: 7,
+      apiKeyType: 'User',
+      subject: { type: 'apiKey', id: 7 },
+      tokenScope: TokenScope.AIServicesRead,
+    };
+    expect(withModeratorRightsFor(systemMod, scoped)?.isModerator).toBe(true);
+    await seed({ post: { '"publishedAt"': 'NULL' } });
+    expect((await mint(systemMod.id, 1, {}, true)).ok).toBe(true);
+    expect(await mint(systemMod.id, 1, scoped, true)).toEqual({ ok: false, code: 'NOT_FOUND' });
   });
 
   const refusals: [string, Parameters<typeof seed>[0]][] = [

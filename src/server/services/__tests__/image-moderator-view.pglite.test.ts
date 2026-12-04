@@ -309,6 +309,10 @@ describe.each([
   ],
   ['image.get', (credential: Credential) => modImageCaller(credential).get({ id: IMAGE })],
   [
+    'image.getDetail',
+    (credential: Credential) => modImageCaller(credential).getDetail({ id: IMAGE }),
+  ],
+  [
     'image.getStats',
     (credential: Credential) => modImageCaller(credential).getStats({ id: IMAGE }),
   ],
