@@ -119,6 +119,13 @@ describe('getImageHandler reads moderator rights from the credential', () => {
     expect(await get({ subject: { type: 'oauth' } })).toBeInstanceOf(Error);
   });
 
+  it('serves the image on a scoped key when no block stands (control)', async () => {
+    expect(await get({ subject: { type: 'oauth' } })).toMatchObject({
+      id: 1,
+      user: { id: UPLOADER },
+    });
+  });
+
   it('skips it for a moderator on a session (control)', async () => {
     uploaderBlocksStaff(true);
     expect(await get({})).toMatchObject({ id: 1, user: { id: UPLOADER } });
