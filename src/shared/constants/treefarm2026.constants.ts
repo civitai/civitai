@@ -31,3 +31,11 @@ export const TREE_FARM_2026_NEW_ACCOUNTS_ALLOWED = true;
 
 /** Ornaments with a note one player may hang per hour. Notes themselves are the `treeFarm2026Notes` flag. */
 export const ORNAMENT_NOTES_PER_HOUR = 10;
+
+/** Why a milestone's Claim is or is not offered to this viewer. */
+export type TreeFarmMilestoneReason =
+  | 'locked'
+  | 'claimed'
+  | 'closed'
+  | 'not-eligible'
+  | 'claimable';

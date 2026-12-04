@@ -11,9 +11,9 @@ import type { AppRouter } from '~/server/routers';
  *
  * `transport` is STRUCTURAL: `~/utils/trpc` puts this link inside each branch of its
  * `shouldUseGoTransport` split, so the tag is the link the request left on, never a re-derived
- * predicate. Like-for-like: both arms are GET-sized, unbatched requests. The procedures are in
- * `NEVER_BATCH_PROCEDURES` (`~/utils/trpc`), and the node arm skips a request that would be sent as
- * POST (`skip`), which the go arm can never carry. Not recorded: a signed-out request (it can never take the Go path, so it is in
+ * predicate. Like-for-like: both arms are GET-sized, unbatched requests. The node arm skips a request
+ * that would be sent as POST or batched (`skip`), which the go arm can never carry: the feed procedures
+ * are never batched (`NEVER_BATCH_PROCEDURES`), the others only while their flag is off. Not recorded: a signed-out request (it can never take the Go path, so it is in
  * neither arm), an aborted one (a cancel is neither arm's latency), and a request sampled out.
  *
  * Sampling is per request and blind to the transport: each arm's link draws once per request from
@@ -34,6 +34,7 @@ export const FEED_TRANSPORT_SAMPLE_RATES: ReadonlyMap<string, number> = new Map(
   ['image.getInfinite', 0.1],
   // ~85 signed-in calls a second: 2% is enough to compare the arms.
   ['placement.getRemixGalleryCardSummaries', 0.02],
+  ['model.getResourceSelect', 1],
 ]);
 
 /**

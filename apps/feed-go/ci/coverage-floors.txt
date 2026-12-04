@@ -44,6 +44,8 @@ internal/modelfeed 92
 # nodeanswer: set below its expected 100% until a CI run measures it (tests are not run locally).
 internal/nodeanswer 90
 internal/profanity 92
+# remixgallery: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/remixgallery 85
 # resourceselect: first set without a measured run (tests run in CI only); raise it to the measured value.
 internal/resourceselect 85
 internal/safe 100
