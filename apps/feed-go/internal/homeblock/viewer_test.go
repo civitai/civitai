@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/jspack"
@@ -111,5 +112,19 @@ func TestServeUserCollection(t *testing.T) {
 	d.ServeUserCollections = true
 	if _, err := Serve(context.Background(), d, Request{ID: 9, Domain: "green"}); err != nil {
 		t.Errorf("a system Collection block: %v, want the answer without a Collection read", err)
+	}
+	// A user-owned clone of the system Collection block (sourceId set, userId 1001): fromSystem, so
+	// shared without a Collection read, whichever way the switch is set.
+	for _, on := range []bool{true, false} {
+		d, db, _ := store([]row{{id: 31, metadata: `{}`, typ: "Collection", userID: 1001, sourceID: 9}}, map[string][]byte{
+			systemKey: systemEntry(systemMap, time.Minute),
+			key:       ent,
+		})
+		d.Now = func() time.Time { return cloneNow }
+		collectionRows(db, nil, errors.New("must not be read"))
+		d.ServeUserCollections = on
+		if _, err := Serve(context.Background(), d, Request{ID: 31, Domain: "green"}); err != nil {
+			t.Errorf("a user's clone of a system Collection block, switch %v: %v, want the answer without a Collection read", on, err)
+		}
 	}
 }
