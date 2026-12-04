@@ -355,9 +355,13 @@ export const BOX_TIER_ORDER = [
   { id: 'asc' },
 ] satisfies Prisma.BoxTierOrderByWithRelationInput[];
 
-/** The box art for a team, from `params.art[team]` ({ closed, open } image urls). */
+/**
+ * The box art for a team, from `params.art[team]` ({ closed, open } image urls), else
+ * `params.art.default`: the art for an event without teams, a signed-out viewer, or a team with none.
+ */
 function boxArtFor(params: BoxParams, team: string | undefined): BoxArt | null {
-  const art = (params.art as Record<string, unknown> | undefined)?.[team ?? ''];
+  const byTeam = params.art as Record<string, unknown> | undefined;
+  const art = (team !== undefined ? byTeam?.[team] : undefined) ?? byTeam?.default;
   if (!art || typeof art !== 'object') return null;
   const { closed, open } = art as Record<string, unknown>;
   return {
@@ -653,6 +657,8 @@ export type MysteryBoxCatalogEntry = {
   contents: { contentId: number; tierId: number; team: string | null }[];
   /** The event's teams, including any with nothing of its own in the box. */
   teams: string[];
+  /** The box's art for a viewer not on a team. */
+  art: BoxArt | null;
 };
 
 /**
@@ -695,6 +701,7 @@ export async function buildCatalogEntries(
           team: team ?? null,
         })),
         teams,
+        art: boxArtFor((box.params ?? {}) as BoxParams, undefined),
       };
     })
   );
