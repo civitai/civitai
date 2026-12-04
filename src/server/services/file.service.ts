@@ -9,10 +9,13 @@ import { getBountyEntryFilteredFiles } from '~/server/services/bountyEntry.servi
 import { getPrimaryFile } from '~/server/utils/model-helpers';
 import { ScanResultCode } from '~/shared/utils/prisma/enums';
 import { ModelUsageControl } from '~/shared/utils/prisma/enums';
-import { canViewArticle } from '~/server/services/article-read';
+import { articleReadSelect, canReadArticle } from '~/server/services/article-read';
+import { canViewBounty } from '~/server/services/bounty-visibility';
+import { getUsersBlockingViewer } from '~/server/services/user-preferences.service';
+import { parseKey } from '~/utils/s3-utils';
 import { hasFailedScan } from '~/server/utils/failed-scan';
 import { logToAxiom, safeError } from '~/server/logging/client';
-import { resolveDownloadUrl } from '~/utils/delivery-worker';
+import { resolveDownloadUrl, safeDecodeURIComponent } from '~/utils/delivery-worker';
 import type { ResolveAttribution } from '~/utils/resolve-attribution';
 import type { NameableFile, NameableModel, NameableVersion } from '~/utils/model-file-naming';
 import { resolveModelFileName } from '~/utils/model-file-naming';
@@ -21,6 +24,7 @@ import { isDefined } from '~/utils/type-guards';
 import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
 import { ownerViewOrModerator } from '~/server/auth/full-user-credential';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
+import { classifyUploadKey, parseUploadObjectUrl } from '~/server/utils/model-file-url-bound';
 import { dbRead } from '../db/client';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
 import { readModelVersionForFileViaKysely } from '~/server/services/hot-reads-5.reads';
@@ -75,20 +79,46 @@ function callerMetadata(metadata: unknown) {
   );
 }
 
+/** An attachment url a user sets must name their own upload in one of our upload buckets. */
+export function assertOwnUploadUrls(urls: string[], userId: number) {
+  for (const url of urls) {
+    const parsed = parseUploadObjectUrl(url);
+    if (parsed.ok && classifyUploadKey(parsed.key, userId).kind === 'own-upload') continue;
+    throw throwBadRequestError(
+      "This file's upload could not be matched to your account. Upload the file again."
+    );
+  }
+}
+
 export const updateEntityFiles = async ({
   tx,
   entityId,
   entityType,
   files,
   ownRights,
+  userId,
 }: {
   tx: Prisma.TransactionClient;
   entityId: number;
   entityType: string;
   files: BaseFileSchema[];
   ownRights: boolean;
+  /** Who is saving: a new or changed url must be their own upload. */
+  userId: number;
 }) => {
   const updatedFiles = files.filter((f) => f.id);
+  const storedUrls = new Map(
+    (
+      await tx.file.findMany({
+        where: { id: { in: updatedFiles.map((f) => f.id as number) }, entityId, entityType },
+        select: { id: true, url: true },
+      })
+    ).map((f) => [f.id, f.url])
+  );
+  assertOwnUploadUrls(
+    files.filter((f) => !f.id || storedUrls.get(f.id) !== f.url).map((f) => f.url),
+    userId
+  );
 
   // A file saved again at the same url keeps its check result; a new url is checked afresh. The
   // result is read inside this UPDATE, from the row as it is written, so a moderator's change to it
@@ -146,12 +176,17 @@ export const getFileWithPermission = async ({
   userId,
   isModerator,
   ownerView,
+  redCapable,
+  attribution,
 }: {
   fileId: number;
   userId?: number;
   isModerator?: boolean;
   /** The request carries the owner's view (a session or a full-scope key). */
   ownerView: boolean;
+  /** For a bounty entry file that is a model file, which is served under the model's gates. */
+  redCapable: boolean;
+  attribution: ResolveAttribution;
 }) => {
   const file = await dbRead.file.findUnique({
     where: { id: fileId },
@@ -160,8 +195,21 @@ export const getFileWithPermission = async ({
 
   if (!file) return null;
 
+  const viewer = { id: ownerViewerId(userId, ownerView), isModerator };
+  const blockedBy = (ownerId: number | null) =>
+    ownerId !== null &&
+    getUsersBlockingViewer({ id: userId, isModerator }).then((ids) => ids.has(ownerId));
+
   switch (file.entityType) {
     case 'BountyEntry': {
+      const entry = await dbRead.bountyEntry.findUnique({
+        where: { id: file.entityId },
+        select: { userId: true, bounty: { select: { availability: true, userId: true } } },
+      });
+      if (!entry) return null;
+      if (!isModerator && !canViewBounty(entry.bounty, viewer)) return null;
+      if ((await blockedBy(entry.bounty.userId)) || (await blockedBy(entry.userId))) return null;
+
       const bountyEntryFiles = await getBountyEntryFilteredFiles({
         id: file.entityId,
         userId,
@@ -172,22 +220,87 @@ export const getFileWithPermission = async ({
         return null;
       }
 
-      return file;
+      const modelFile = await findModelFileForKey(file.url);
+      if (!modelFile) return file;
+      const download = await getFileForModelVersion({
+        modelVersionId: modelFile.modelVersionId,
+        fileId: modelFile.id,
+        user: { id: userId, isModerator },
+        poiOwnerView: ownerView,
+        attribution,
+        redCapable,
+      });
+      return download.status === 'success' ? file : null;
     }
     case 'Article': {
+      if (modelFileKeyOwner(file.url) !== undefined) return null;
       const article = await dbRead.article.findUnique({
+        where: { id: file.entityId },
+        select: articleReadSelect,
+      });
+      if (!article) return isModerator ? file : null;
+      if (!canReadArticle(article, viewer)) return null;
+      return (await blockedBy(article.userId)) ? null : file;
+    }
+    case 'Bounty': {
+      if (modelFileKeyOwner(file.url) !== undefined) return null;
+      const bounty = await dbRead.bounty.findUnique({
         where: { id: file.entityId },
         select: { availability: true, userId: true },
       });
-      if (!article) return isModerator ? file : null;
-      return canViewArticle(article, { id: ownerViewerId(userId, ownerView), isModerator })
-        ? file
-        : null;
+      if (!bounty) return isModerator ? file : null;
+      if (!canViewBounty(bounty, viewer)) return null;
+      return (await blockedBy(bounty.userId)) ? null : file;
     }
     default:
-      return file;
+      return null;
   }
 };
+
+// Where model files are uploaded: `model/<userId>/…` (`<userId>/model/…` before 2023-08), and
+// `modelVersion/<versionId>/…` for a training checkpoint. Matched at any segment, so a bucket left
+// in front of the key by an unrecognised host still matches.
+const MODEL_KEY =
+  /(?:^|\/)((?:model\/([1-9]\d*)|([1-9]\d*)\/model|modelVersion\/([1-9]\d*))\/[^/].*)$/;
+
+/** The storage keys the delivery worker would try for `url`, as `getDownloadUrl` derives them. */
+function deliveryKeys(url: string) {
+  const { key } = parseKey(url);
+  return [safeDecodeURIComponent(key), key];
+}
+
+/**
+ * The key `url` names where model files live, with the user or the checkpoint's version it belongs
+ * to; undefined when it names anything else.
+ */
+function modelFileKeyOwner(url: string) {
+  for (const key of deliveryKeys(url)) {
+    const match = MODEL_KEY.exec(key);
+    if (!match) continue;
+    const [, modelKey, userId, legacyUserId, modelVersionId] = match;
+    return modelVersionId
+      ? { key: modelKey, modelVersionId: Number(modelVersionId) }
+      : { key: modelKey, userId: Number(userId ?? legacyUserId) };
+  }
+  return undefined;
+}
+
+/** The model file stored at the same key as `url`, looked up among the key owner's models. */
+async function findModelFileForKey(url: string) {
+  const owner = modelFileKeyOwner(url);
+  if (!owner) return null;
+  const name = owner.key.slice(owner.key.lastIndexOf('/') + 1);
+  const candidates = await dbRead.modelFile.findMany({
+    where: {
+      url: { endsWith: name },
+      ...('userId' in owner
+        ? { modelVersion: { model: { userId: owner.userId } } }
+        : { modelVersionId: owner.modelVersionId }),
+    },
+    select: { id: true, url: true, modelVersionId: true },
+  });
+  return candidates.find((f) => modelFileKeyOwner(f.url)?.key === owner.key) ?? null;
+}
 
 /** Maps ModelFileType (with spaces) to ModelFileComponentType (camelCase) */
 const fileTypeToComponentTypeMap: Record<string, ModelFileComponentType> = {

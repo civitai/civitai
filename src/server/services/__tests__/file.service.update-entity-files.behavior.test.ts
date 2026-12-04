@@ -3,6 +3,7 @@ import type { Transaction } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { envMock } from '~/__tests__/mocks/env.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import {
   fileCheckState,
@@ -37,8 +38,10 @@ const OWN_FILE = 1;
 const SECOND_FILE = 2;
 const OTHER_ITEMS_FILE = 3;
 const MOD = 7;
-const URL = 'https://storage.example.com/default/8/lora.safetensors';
-const NEW_URL = 'https://storage.example.com/default/8/other.safetensors';
+const ENTRANT = 8;
+const STORAGE = 'https://storage.example.com/uploads';
+const URL = `${STORAGE}/default/${ENTRANT}/lora.safetensors`;
+const NEW_URL = `${STORAGE}/default/${ENTRANT}/other.safetensors`;
 const CHECKED = {
   sha256Server: 'F'.repeat(64),
   hashCheckedAt: '2026-10-20T00:00:00Z',
@@ -211,6 +214,7 @@ const save = (list: ReturnType<typeof file>[], entityId = ENTRY) =>
         entityType: 'BountyEntry',
         files: list as never,
         ownRights: true,
+        userId: ENTRANT,
       });
     } finally {
       current = null;
@@ -229,6 +233,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  envMock.set({ S3_UPLOAD_ENDPOINT: 'https://storage.example.com', S3_UPLOAD_BUCKET: 'uploads' });
   await db.exec(`TRUNCATE "File", "ModActivity" RESTART IDENTITY`);
   current = null;
   beforeFileWrite = null;
@@ -414,5 +419,24 @@ describe('updateEntityFiles', () => {
     await save([file(OWN_FILE)]);
 
     expect((await files()).map((f) => f.id)).toEqual([OWN_FILE, OTHER_ITEMS_FILE]);
+  });
+});
+
+describe('which url a save may set', () => {
+  it.each([
+    ['another host', `https://elsewhere.example.com/uploads/default/${ENTRANT}/a.zip`],
+    ["another user's upload", `${STORAGE}/default/9/a.zip`],
+    ['a model checkpoint', `${STORAGE}/modelVersion/5/a.zip`],
+  ])('refuses a new file at %s, and changes nothing', async (_, url) => {
+    await expect(save([file(undefined, { url })])).rejects.toThrow(/matched to your account/);
+    await expect(save([file(OWN_FILE, { url })])).rejects.toThrow(/matched to your account/);
+    expect(await files()).toEqual([]);
+  });
+
+  it('keeps a file saved again at a url it would refuse as new', async () => {
+    const legacy = `https://legacy.example.com/${ENTRANT}/default/lora.safetensors`;
+    await seed(OWN_FILE, ENTRY, {}, legacy);
+    await save([file(OWN_FILE, { url: legacy })]);
+    expect((await files()).map((r) => r.url)).toEqual([legacy]);
   });
 });
