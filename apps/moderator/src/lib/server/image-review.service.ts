@@ -15,10 +15,7 @@ import {
 } from './csam-queue-set-aside';
 import { outOfCsamQueuePending as outOfPending } from '@civitai/db-queries/csam-queue';
 import { pendingDeleteQueued } from '@civitai/db-queries/pending-deletes';
-import {
-  MINOR_RULED_ACTIVITIES,
-  OWNER_MINOR_REVIEW_ACTIVITY,
-} from '@civitai/shared/minor-review-activity';
+import { minorRuledSql, OWNER_MINOR_REVIEW_ACTIVITY } from '@civitai/shared/minor-review-activity';
 import type { MediaType } from '$lib/media/edge-url';
 import { FLAG_KEPT_THROUGH_BLOCK, type ImageReviewType } from '$lib/image-review';
 import { DEFAULT_REPORT_REASONS } from '$lib/reports';
@@ -155,7 +152,7 @@ export async function getImageReviewQueue({
           AND NOT EXISTS (
             SELECT 1 FROM "ModActivity" ruled
             WHERE ruled."entityType" = 'image' AND ruled."entityId" = i.id
-              AND ruled.activity = ANY(${[...MINOR_RULED_ACTIVITIES]}::text[])
+              AND ${sql.raw(minorRuledSql('ruled'))}
               AND ruled."createdAt" >= req."createdAt"
           )
       )`

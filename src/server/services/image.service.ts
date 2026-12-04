@@ -44,7 +44,11 @@ import {
 import { ingestionResolveRefusal } from '@civitai/shared/image-ingestion';
 import { mirrorBlockedHashesSql, NEWEST_BLOCKLIST_ROW_SQL } from '@civitai/shared/held-media';
 import { randomUUID } from 'crypto';
-import { chunk, isEqual, truncate, uniq, uniqBy } from 'lodash-es';
+import { chunk, isEqual, partition, truncate, uniq, uniqBy } from 'lodash-es';
+import {
+  MINOR_QUEUE_REVIEW_DETAILS,
+  MINOR_REVIEW_QUEUE,
+} from '@civitai/shared/minor-review-activity';
 import {
   filterViewableModelVersions,
   modelVersionVisibilitySelect,
@@ -1597,11 +1601,21 @@ export async function handleUnblockImages({
 
     if (moderatorId) {
       // A kept row must not log 'review': that is a takedown activity, which licenses retraction.
-      if (restoredIds.length)
+      // A restore out of the minor queue is a ruling on the flag: the owner minor cooldown reads it.
+      const fromMinor = new Set(grouped[MINOR_REVIEW_QUEUE] ?? []);
+      const [minorRestored, otherRestored] = partition(restoredIds, (id) => fromMinor.has(id));
+      if (otherRestored.length)
         await trackModActivity(moderatorId, {
           entityType: 'image',
-          entityId: restoredIds,
+          entityId: otherRestored,
           activity: 'review',
+        });
+      if (minorRestored.length)
+        await trackModActivity(moderatorId, {
+          entityType: 'image',
+          entityId: minorRestored,
+          activity: 'review',
+          details: MINOR_QUEUE_REVIEW_DETAILS,
         });
       if (keptIds.size)
         await trackModActivity(moderatorId, {

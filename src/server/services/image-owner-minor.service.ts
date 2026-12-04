@@ -1,6 +1,8 @@
 import { Prisma } from '@prisma/client';
 import {
-  MINOR_RULED_ACTIVITIES,
+  minorRuledSql,
+  OWNER_ACTOR,
+  OWNER_MINOR_FLAG_ACTIVITY,
   OWNER_MINOR_REVIEW_ACTIVITY,
 } from '@civitai/shared/minor-review-activity';
 import { notWithheldTargetSql } from '@civitai/shared/retracted-media-tier';
@@ -18,7 +20,6 @@ import { isDefined } from '~/utils/type-guards';
 // An image's owner may flag it as showing a minor, and may ask a moderator to review the flag.
 // The owner can only tighten: nothing here clears `minor`.
 
-export const OWNER_MINOR_FLAG_ACTIVITY = 'minor:true';
 export const MINOR_REVIEW_COOLDOWN_DAYS = 7;
 
 export const MINOR_REVIEW_UNAVAILABLE =
@@ -39,17 +40,18 @@ const ownerImageSql = (imageId: number, userId: number) => Prisma.sql`
 const notRuledRecentlySql = Prisma.sql`NOT EXISTS (
     SELECT 1 FROM "ModActivity" ma
     WHERE ma."entityType" = 'image' AND ma."entityId" = "Image".id
-      AND ma.activity IN (${Prisma.join([...MINOR_RULED_ACTIVITIES])})
+      AND ${Prisma.raw(minorRuledSql('ma'))}
       AND ma."createdAt" > now() - ${Prisma.raw(`interval '${MINOR_REVIEW_COOLDOWN_DAYS} days'`)}
   )`;
 
-/** Images an owner has sent to the minor queue in the last day, by request or by a flag that
- *  queued, stay under the review-request cap: one budget for both doors.
+/** The owner's ModActivity rows that sent an image to the minor queue in the last day, by request
+ *  or by a flag that queued, stay under the review-request cap: one budget for both doors. A repeat
+ *  request on the same image counts again.
  *  shortcut: two concurrent calls can each read the last free slot, so the cap can overshoot by the
  *  number of racing calls; the per-procedure rate limits bound that. */
 const ownerQueueBudgetLeftSql = (userId: number) => Prisma.sql`(
     SELECT count(*) FROM "ModActivity" q
-    WHERE q."userId" = ${userId} AND q.details->>'by' = 'owner' AND q.details->>'queued' = 'true'
+    WHERE q."userId" = ${userId} AND q.details->>'by' = ${OWNER_ACTOR} AND q.details->>'queued' = 'true'
       AND q.activity IN (${OWNER_MINOR_FLAG_ACTIVITY}, ${OWNER_MINOR_REVIEW_ACTIVITY})
       AND q."createdAt" > now() - interval '1 day'
   ) < ${getUsageLimitDef('images.minor-review-requests').base}`;
@@ -103,7 +105,7 @@ async function applyOwnerMinor(action: OwnerMinorAction, imageId: number, userId
     ), logged AS (
       INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details)
       SELECT ${userId}, 'image', ${write.activity}, id,
-        jsonb_build_object('by', 'owner', 'queued', COALESCE(queued, FALSE))
+        jsonb_build_object('by', ${OWNER_ACTOR}::text, 'queued', COALESCE(queued, FALSE))
       FROM written
     )
     SELECT id, "postId", COALESCE(queued, FALSE) AS queued FROM written

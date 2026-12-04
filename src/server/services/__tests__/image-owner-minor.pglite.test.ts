@@ -367,3 +367,36 @@ describe("an owner's daily minor-queue budget", () => {
     });
   });
 });
+
+// Policy: the cooldown holds whichever door a moderator's ruling on the flag came through. A
+// restore out of another queue, or a row the owner wrote, never starts it.
+describe('the cooldown after a moderator ruling, by door', () => {
+  const logged = (activity: string, details: string | null, userId = 5) =>
+    holder.db
+      .exec(`INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details)
+      VALUES (${userId}, 'image', '${activity}', ${IMAGE}, ${
+      details === null ? 'NULL' : `'${details}'`
+    })`);
+  const request = () => code(requestImageMinorReview({ imageId: IMAGE, userId: OWNER }));
+
+  it.each([
+    ['the minor queue keeping it', 'minorQueueAccept', null],
+    ['the minor queue clearing it', 'clearMinor', null],
+    ["a moderator's own minor:false", 'minor:false', null],
+    ['an unblock out of the minor queue', 'review', '{"queue":"minor"}'],
+  ])('starts on %s', async (_door, activity, details) => {
+    await seed({ minor: true });
+    await logged(activity, details);
+    expect(await request()).toBe('BAD_REQUEST');
+  });
+
+  it.each([
+    ['a restore out of another queue', 'review', null, 5],
+    ['a restore tagged with another queue', 'review', '{"queue":"poi"}', 5],
+    ['a minor:false the owner wrote', 'minor:false', '{"by":"owner"}', OWNER],
+  ])('does not start on %s', async (_door, activity, details, userId) => {
+    await seed({ minor: true });
+    await logged(activity, details, userId);
+    expect(await request()).toBe('ok');
+  });
+});

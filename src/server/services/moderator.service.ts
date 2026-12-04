@@ -261,6 +261,8 @@ type CsamReportModActivity = {
 
 type ModActivity = {
   entityId?: number | number[];
+  /** Stored in `ModActivity.details`; written only for rows with an `entityId`. */
+  details?: Record<string, string>;
 } & (
   | PublishRequestHoldModActivity
   | ServiceDealReviewModActivity
@@ -316,6 +318,15 @@ export async function trackModActivity(
   }
 
   if (input.entityId && !Array.isArray(input.entityId)) input.entityId = [input.entityId];
+  if (input.details) {
+    await client.$executeRaw`
+      INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details)
+      SELECT ${userId}, ${input.entityType}, ${input.activity}, UNNEST(${input.entityId}::int[]),
+        ${JSON.stringify(input.details)}::jsonb
+      ON CONFLICT DO NOTHING
+    `;
+    return;
+  }
   await client.$executeRaw`
     INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId")
     SELECT ${userId}, ${input.entityType}, ${input.activity}, UNNEST(${input.entityId}::int[])

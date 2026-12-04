@@ -1,4 +1,5 @@
 import { sql, type RawBuilder } from '@civitai/db/kysely';
+import { notOwnerWrittenSql } from '@civitai/shared/minor-review-activity';
 import { BOX_OPENING_REWARD_STATUS, MOD_GRANT_SOURCE_PREFIX } from '@civitai/shared/mystery-box';
 import { dbRead } from './db';
 import type { FpCommentState } from '$lib/fp-comment';
@@ -985,7 +986,7 @@ function activitySources({ userId, bucket, activity, entityType, before }: ModAc
           .where('ma.activity', 'not in', RATING_ACTIVITIES)
           // An owner's own minor flag or review request is not enforcement: unfiltered, an owner
           // could push every moderator action off the capped history the next strike is decided on.
-          .where(sql<boolean>`ma.details->>'by' IS DISTINCT FROM 'owner'`)
+          .where(sql.raw<boolean>(notOwnerWrittenSql('ma')))
       )
       .$if(bucket === 'rating', (q) => q.where('ma.activity', 'in', RATING_ACTIVITIES))
       .$if(!!activity, (q) =>

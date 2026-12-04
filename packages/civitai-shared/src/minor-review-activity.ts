@@ -7,7 +7,29 @@
 export const MINOR_KEPT_ACTIVITY = 'minorQueueAccept';
 /** A moderator accepted an image out of the minor queue and cleared the flag. */
 export const MINOR_CLEARED_ACTIVITY = 'clearMinor';
-/** Every moderator ruling on an image's minor flag. */
+/** Every activity the minor queue logs when a moderator accepts an image out of it. */
 export const MINOR_RULED_ACTIVITIES = [MINOR_KEPT_ACTIVITY, MINOR_CLEARED_ACTIVITY] as const;
+/** The minor queue's `needsReview` key. */
+export const MINOR_REVIEW_QUEUE = 'minor';
+/** `details` on the `review` row the main app's unblock writes for an image restored out of the minor queue. */
+export const MINOR_QUEUE_REVIEW_DETAILS = { queue: MINOR_REVIEW_QUEUE };
+/** An image's owner flagged their own image as showing a minor. */
+export const OWNER_MINOR_FLAG_ACTIVITY = 'minor:true';
 /** An image's owner asked a moderator to review the flag. */
 export const OWNER_MINOR_REVIEW_ACTIVITY = 'requestMinorReview';
+/** `details.by` on a row the image's owner wrote, not a moderator. */
+export const OWNER_ACTOR = 'owner';
+/**
+ * SQL: the ModActivity row aliased `alias` is a moderator's ruling on an image's minor flag, through
+ * any door: the minor queue's accept, a moderator's own `minor:false`, or the main app's unblock out of
+ * the minor queue. Rows an owner wrote never count.
+ */
+export const minorRuledSql = (alias: string) => `(
+  ${alias}.activity IN (${MINOR_RULED_ACTIVITIES.map((a) => `'${a}'`).join(', ')})
+  OR (${alias}.activity = 'minor:false' AND ${alias}.details->>'by' IS DISTINCT FROM '${OWNER_ACTOR}')
+  OR (${alias}.activity = 'review' AND ${alias}.details->>'queue' = '${MINOR_REVIEW_QUEUE}')
+)`;
+
+/** SQL: the ModActivity row aliased `alias` was not written by an image's owner. */
+export const notOwnerWrittenSql = (alias: string) =>
+  `${alias}.details->>'by' IS DISTINCT FROM '${OWNER_ACTOR}'`;
