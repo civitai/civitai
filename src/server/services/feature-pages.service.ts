@@ -225,10 +225,13 @@ export async function getFeaturePageViewerHandle(userId: number): Promise<string
   });
 }
 
-/** Drops the viewer's cached handle, so an erased account's is never served again. */
+/**
+ * Drops the viewer's cached handle, so an erased account's is never served again. Resolves false when
+ * the cache could not be reached and the handle may still be cached.
+ */
 export async function forgetFeaturePageViewerHandle(userId: number) {
   const key = viewerHandleKey(userId);
-  await clusterCacheGuard.writeBestEffort('feature-pages.viewerHandleForget', async () => {
+  return clusterCacheGuard.writeBestEffort('feature-pages.viewerHandleForget', async () => {
     await redis.del(key);
     await redis.del(`${key}:miss`);
   });
