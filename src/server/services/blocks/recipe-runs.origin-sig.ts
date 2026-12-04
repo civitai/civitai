@@ -210,9 +210,10 @@ export interface SeqStore {
 
 /**
  * The guard in Postgres (`RecipeRunSeq`), so a restart or another pod still refuses a replayed lower
- * seq. Postgres rather than the cache Redis, which may evict a key and with it the guard. One
- * statement: the upsert advances only on a higher seq, and an equal seq with the same rev is read back
- * from the row as it stood before the statement, so the common re-read writes nothing.
+ * seq. Postgres rather than the cache Redis, which may evict a key and with it the guard. The upsert
+ * advances only on a higher seq, and an equal seq with the same rev is read back from the row as it
+ * stood before the statement, so the common re-read writes nothing. A refusal is checked once more in
+ * a second statement, against the row as committed.
  */
 export function pgSeqStore(db: Kysely<DB>): SeqStore {
   return {
@@ -246,7 +247,17 @@ export function pgSeqStore(db: Kysely<DB>): SeqStore {
             .as('ok')
         )
         .executeTakeFirstOrThrow();
-      return row.ok === true;
+      if (row.ok === true) return true;
+      // The EXISTS above reads the snapshot from before the statement. If another caller committed this
+      // same (seq, rev) while the upsert waited on its row lock, only a new statement sees it.
+      const same = await db
+        .selectFrom('RecipeRunSeq')
+        .select('urn')
+        .where('urn', '=', urn)
+        .where('seq', '=', seq)
+        .where('rev', '=', rev)
+        .executeTakeFirst();
+      return same !== undefined;
     },
   };
 }
