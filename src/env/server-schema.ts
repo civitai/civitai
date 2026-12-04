@@ -1431,10 +1431,8 @@ export const serverSchema = z
     // unset, behaviour is identical to single-secret. Pairs with the talos-side
     // APPS_TEKTON_TRIGGER_SECRET_NEXT to complete the three-secret rotation.
     FORGEJO_WEBHOOK_SECRET_NEXT: z.string().optional(),
-    // Internal minter for per-developer Forgejo push tokens. When BOTH are set,
-    // dev tokens are minted by POSTing to `${FORGEJO_TOKEN_MINTER_URL}/mint` with
-    // the shared secret in X-Minter-Secret, and no per-user Forgejo password is
-    // used to mint. When either is unset the password path is used.
+    // Internal minter for per-developer Forgejo push tokens: used when BOTH are
+    // set, otherwise the password path is used.
     FORGEJO_TOKEN_MINTER_URL: z.string().url().optional(),
     FORGEJO_TOKEN_MINTER_SECRET: z.string().optional(),
     BLOCK_BUILD_CALLBACK_SECRET: z.string().optional(),

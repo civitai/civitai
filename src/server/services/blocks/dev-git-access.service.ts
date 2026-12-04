@@ -239,9 +239,8 @@ export async function ensureForgejoIdentity(userId: number): Promise<ForgejoIden
       isForgejoTokenMinterConfigured,
       deleteForgejoUser,
     } = await import('./forgejo.service');
-    // With the token minter configured, the token is minted without the user's
-    // password, so the password createForgejoUser returns is not needed (Forgejo's
-    // admin create still requires one; it is generated and discarded).
+    // The minter path needs no password; createForgejoUser still generates one
+    // (Forgejo requires it) and it is discarded.
     const useMinter = isForgejoTokenMinterConfigured();
     const email = `dev-${userId}@apps.civitai.invalid`;
     let { password, created } = await createForgejoUser({ username: forgejoUsername, email });

@@ -1190,19 +1190,9 @@ export function isForgejoTokenMinterConfigured(): boolean {
 }
 
 /**
- * Mint a fine-grained access token FOR a Forgejo dev user through the internal
- * token minter, instead of authenticating as the user with a password.
- *
- *   POST {FORGEJO_TOKEN_MINTER_URL}/mint
- *   X-Minter-Secret: {FORGEJO_TOKEN_MINTER_SECRET}
- *   {"username":"dev-<id>","name":"<token name>","scopes":[...]}
- *   → 200 {"token":"<sha1>"}
- *
- * The minter answers 400 for a username outside `dev-<digits>`, 401 for a wrong
- * secret and 5xx when the mint itself fails. Every non-2xx, a 2xx without a
- * token, and a network/timeout failure throw an Error, as mintForgejoUserToken
- * does, so callers (ensureForgejoIdentity's claim rollback) behave the same on
- * either path. The secret is never put in an error message.
+ * Mint a dev user's Forgejo access token through the internal token minter,
+ * without the user's password. Any failure throws, as mintForgejoUserToken does.
+ * The secret is never put in an error message.
  */
 export async function mintForgejoUserTokenViaMinter(opts: {
   username: string;

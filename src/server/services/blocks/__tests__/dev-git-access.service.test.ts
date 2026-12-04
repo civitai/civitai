@@ -44,8 +44,6 @@ vi.mock('../forgejo.service', () => mockForgejo);
 
 beforeEach(() => {
   vi.clearAllMocks();
-  // Default: minter NOT configured, so the existing password-path cases below run
-  // exactly as before. The minter cases opt in.
   mockForgejo.isForgejoTokenMinterConfigured.mockReturnValue(false);
 });
 
