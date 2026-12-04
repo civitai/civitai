@@ -737,7 +737,7 @@ export async function clearFpScanAfterVerdict(commentId: number) {
   try {
     const version = await readFpMirrorVersion(kyselyWrite, commentId);
     if (version === undefined) return;
-    // Hashed outside any lock; the version bound in the update refuses an edit since this read.
+    // The version bound in the update refuses a stale clear.
     const hash = (await currentScanContentHashes('CommentV3', [commentId])).get(commentId);
     if (!hash) return;
     await clearFpScans(kyselyWrite, [{ commentId, version, hash }]);
