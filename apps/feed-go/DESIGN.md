@@ -6743,15 +6743,15 @@ numbers as doubles) and written as superjson, or devalue for a signed-in web cli
 | `resource-select-coverage` | coverage-next on without loading open to all (membership by tier) |
 | `resource-select-tab` | `featured`; `recent` outside the generator (a database read per picker source) |
 | `resource-select-bookmarks-missing` | a liked tab whose viewer has no Model bookmark collection (Node creates one: a write) |
-| `resource-select-official-pin` | the default browse's first page while an official model of a requested type exists |
+| `resource-select-official-pin` | the default browse's first page while an official model of a requested type exists, unless `FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN` is on and Node's record cache answers every such id (§23.6) |
 | official-models cache reasons (`official-models-*`) | its read, only where Node reads it (§15.2.2) |
 | `resource-select-search` | the search failed or answered something that is not a search response |
 | `resource-select-hit`, `resource-select-value` | a hit transformModelHits throws on or reads otherwise (no `tags`, a non-ISO date, ...); a value JSON.parse or the writers here read otherwise (duplicate key, `__proto__`, escaped surrogate, -0, U+2028) |
 
 ### 23.3 Flags and settings
 
-`FEED_GO_RESOURCE_SELECT_SERVE` (default off). Every env name of this route starts
-`FEED_GO_RESOURCE_SELECT_`. The search backend is the one `GET /api/v1/models`' text search reads
+`FEED_GO_RESOURCE_SELECT_SERVE` (default off) and, under it, `FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN`
+(default off, §23.6). Every env name of this route starts `FEED_GO_RESOURCE_SELECT_`. The search backend is the one `GET /api/v1/models`' text search reads
 (SEARCH_HOST, SEARCH_API_KEY), called without the model search's circuit or concurrency slot
 (`SearchRaw`): Node runs the picker's call on a limiter of its own (MEILI_RESOURCE_SELECT_CONCURRENCY,
 500) with a 10 s timeout and no circuit. Here the serve slots bound the calls in flight and the
@@ -6767,8 +6767,7 @@ superjson and devalue bytes. The filter and hit transform there are transcriptio
 real input schema, over the same responses and requires the same request and bytes.
 `TestResourceSelectGolden` requires the same of this route.
 
-Known divergences: the pinned first page is handed back (porting it means building index records from
-Postgres, or reading them from the index, which differs when the index is stale); Node's own limiter
+Known divergences: Node's own limiter
 (MEILI_RESOURCE_SELECT_CONCURRENCY) and 10 s timeout are not mirrored: a search slower than this
 service's bound is handed back and Node runs it again, so under a slow index the picker's searches can
 double;
@@ -6790,6 +6789,45 @@ generator (served), 1 featured (handed back), 20 default first pages (`all`, no 
 6 asked for Checkpoints (handed back while an official Checkpoint exists) and the rest for LoRA-family or
 other types, and every other call a query, filter or later page (served). About 7% of calls are handed
 back by shape; the fallback counter by reason measures it after the flip.
+
+### 23.6 The pinned first page (`FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN`, default off)
+
+The default browse's first page leads with the official models of the requested types. Node builds
+their records from Postgres (`getModelSearchIndexRecords`: the index document builder, with its showcase
+holds, report-listed images and withheld attributes), and since this switch's PR through
+`officialPinRecordsCache`: a createCachedObject on `packed:caches:resource-select-official-pin`, per model
+id, 60 s, `staleWhileRevalidate` off (the key's EX is the ttl, so a present entry is fresh), filled
+with SET NX (`fillIfAbsent`: a fill whose read began before a bust cannot overwrite the bust's 10 s
+debounce marker), msgpackr bytes. Node writes it; this service only reads it (`resourceselect.PackedPin`, one pipeline of GETs).
+
+On, the page is served when the cache answers every pinned id: each entry read as fetch reads it
+(`jspack.DecodeBigInt`, then `jspack.Wire`): a record (`cachedAt` dropped), or a notFound marker (the id
+left out, as Node leaves it). An absent key, a bust's debounce marker, a value filed under another id,
+one that does not decode or that Node's writers would write otherwise is
+`resource-select-official-pin`, read before the search so a miss costs none; Node then builds the
+records and fills the cache. The records go through transformModelHits (`transformHit`, which reads a
+record's Dates and undefined members as they are) and the pin's per-request filter (`keepPinned`:
+hide-paid pricing, the requested type's base models), and lead the page in the official list's order.
+
+The building, and every privacy rule in it, stays in Node: the cache is the seam. Its cost is
+staleness, the operator's call (2026-12-04, "Redis-cached records, 60 s"): a change to an official model
+reaches the pin, Node's and this service's alike, up to 60 s later. A takedown (`updateModelById`'s mode
+change) and a showcase-hold change (`bustModelGallerySettings`) bust the model's entry
+(`bustOfficialPinRecords`, official ids only), and an image block, moderator or CSAM
+(`imageBlockSteps`), busts every official entry (`bustAllOfficialPinRecords`: the set is small); both
+in `src/server/services/official-pin-bust.ts`, a leaf module so those paths' import cycles do not
+grow. For
+those the 60 s is a worst case: a read in the bust's 10 s window is built and not cached, and a lagging
+replica read after it can still cache a pre-change record for one ttl. The busts fail open (a cache
+error leaves the record to the ttl, never fails the takedown, hold or block). With no bust, the ttl
+applies: a report-listing that is not a block, an official model unpublished or deleted (still pinned
+up to 60 s), and one newly published (its notFound marker keeps it out up to 60 s).
+
+Parity: the two pinned fixtures in `testdata/golden/resource-select/` hold each id's cache bytes (packed
+by msgpackr) and Node's answer computed over what `unpack` reads back. The Node test runs the real
+service warm (from those bytes: nothing built or written) and cold (its records built, revived without
+msgpackr: the same bytes, and the fill writes the fixture's entries with EX 60), and both feed-go golden
+tests serve the page from the same bytes.
 
 ## 24. `commentv3.getSection` (tRPC; served only behind `FEED_GO_SERVE_COMMENT_SECTION`, default off)
 

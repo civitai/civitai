@@ -3486,6 +3486,10 @@ const REDIS_KEYS_UNPREFIXED = {
     OVERVIEW_USERS: 'packed:caches:overview-users',
     FEATURED_MODELS: 'packed:featured-models-2',
     OFFICIAL_MODELS: 'packed:caches:official-models',
+    // Per model id, 60 s: the resource picker's official-pin records (officialPinRecordsCache in
+    // src/server/services/resource-select.service.ts). feed-go reads it (apps/feed-go/internal/
+    // resourceselect/pin.go: KeyOfficialPin), so the name is shared: change both or neither.
+    RESOURCE_SELECT_OFFICIAL_PIN: 'packed:caches:resource-select-official-pin',
     // Per viewer and browsing level: the model ids that lead their first page of Hot.
     PERSONAL_HOT_LEAD: 'packed:caches:personal-hot-lead',
     // Global: models with a recent new version, the lead's candidates.
