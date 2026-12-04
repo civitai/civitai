@@ -305,6 +305,15 @@ async function fetchWakeSeed(app: string) {
   }
 }
 
+/** App hibernate: the user's sleeping records as civitai has them NOW; `null` when unreadable. */
+async function readSleepingNow() {
+  try {
+    return await trpcVanilla.appHibernation.listMine.query();
+  } catch {
+    return null;
+  }
+}
+
 /** The app switcher chip's status dot, per state, beside `APP_STATUS`'s words for it. */
 const STATUS_DOT: Record<Sandbox['state'], string> = {
   running: 'bg-green-6',
@@ -565,13 +574,8 @@ export function AppAssistantWorkspace({
       // Right after an open had to create: the records as civitai has them NOW (the list here can
       // be as stale as the app list was). Unreadable, the last list answers.
       hasRecord: async (key, { fresh }) => {
-        if (!fresh) return cached(key);
-        try {
-          const records = await trpcVanilla.appHibernation.listMine.query();
-          return records.some((s) => s.app === key);
-        } catch {
-          return cached(key);
-        }
+        const records = fresh ? await readSleepingNow() : null;
+        return records ? records.some((s) => s.app === key) : cached(key);
       },
     });
   };
@@ -579,9 +583,8 @@ export function AppAssistantWorkspace({
     Promise.reject(new WakeSeedError('Not ready', 'unavailable'))
   );
 
-  // "WORK ON THIS APP" — `?work=<slug>`: the team's copy of the app is opened (started if paused,
-  // woken if asleep) or created with its files, and a fresh one gets a new chat. See
-  // `AppAssistantWork`. `startByHand` is defined further down, so it is reached through a ref.
+  // "Work on this app" (`useAppWork`): `startByHand` is defined further down, so it is reached
+  // through a ref.
   const startPausedRef = useRef<(sandbox: Sandbox) => void>(() => undefined);
   // The drift check's export and the reset's delete, defined further down with the page's own.
   const workExportRef = useRef<(sandbox: Sandbox) => Promise<Blob>>(() =>
@@ -599,12 +602,8 @@ export function AppAssistantWorkspace({
     // record this browser woke THAT copy from goes with it (the lineage rule `forgetSleepingOf`
     // follows); any other record may be the app's only real copy, and stops the reset.
     sleepingRecordFor: async (copy) => {
-      let records: Array<{ app: string; sha256: string }>;
-      try {
-        records = await trpcVanilla.appHibernation.listMine.query();
-      } catch {
-        return null;
-      }
+      const records = await readSleepingNow();
+      if (!records) return null;
       const record = records.find((s) => s.app === copy.app);
       if (!record) return { kind: 'none' };
       return lineageOf(userIdRef.current, copy.name) === record.sha256
@@ -639,14 +638,7 @@ export function AppAssistantWorkspace({
     enabled: workOnApp,
     sandboxes,
     hibernate,
-    // The records as civitai has them NOW: an arrival never creates a copy over a sleeping one.
-    readSleeping: async () => {
-      try {
-        return await trpcVanilla.appHibernation.listMine.query();
-      } catch {
-        return null;
-      }
-    },
+    readSleeping: readSleepingNow,
     wake: (app) => wakeRef.current(app),
     startPaused: (sandbox) => startPausedRef.current(sandbox),
     onOpened: (sandbox, fresh) => {
@@ -1594,7 +1586,6 @@ export function AppAssistantWorkspace({
       setSlot(null);
       // A message of the user's (or Set up itself) answers the fork's Set up card.
       dismissForkSetup();
-      // And the "Work on this app" card.
       dismissWorkArrival();
       // A sent submit is told to the reply to this message, and to an edit of it, not after.
       submittedRef.current = heldSubmitAfterSend(submittedRef.current, edit);

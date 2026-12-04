@@ -297,7 +297,6 @@ describe('the listing ⋮ menu — "Work on this app"', () => {
     await renderStorePage(detail());
     const before = m.workTargetInputs.length;
     await page.getByTestId('apps-listing-actions-menu').click();
-    // The open menu asked for itself, and still shows nothing.
     await expect.poll(() => m.workTargetInputs.length).toBeGreaterThan(before);
     expect(page.getByTestId('apps-listing-work-on-app').elements()).toHaveLength(0);
   });

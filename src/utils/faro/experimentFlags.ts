@@ -62,6 +62,7 @@ export const RUM_EXPERIMENT_FLAGS = [
   { flag: 'feedGoTransport', attr: 'exp_feed_go_transport' },
   { flag: 'feedGoTransportModelGetAll', attr: 'exp_feed_go_transport_model_get_all' },
   { flag: 'feedGoTransportInfinite', attr: 'exp_feed_go_transport_infinite' },
+  { flag: 'feedGoTransportHomeBlock', attr: 'exp_feed_go_transport_home_block' },
   { flag: 'feedGoTransportRemixCards', attr: 'exp_feed_go_transport_remix_cards' },
   { flag: 'feedGoTransportResourceSelect', attr: 'exp_feed_go_transport_resource_select' },
   // Client shadow compare cohort, for `shadow_compare` (~/utils/faro/shadowCompare) and its cost.
