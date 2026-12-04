@@ -21,7 +21,6 @@ const RATE_LIMIT = {
   keyName: 'webhooks:featurePagesAuthorErase',
   rules: [{ limit: 30, period: 60 }],
 };
-/** One in this many rate-limit refusals is logged. */
 const RATE_LIMIT_LOG_SAMPLE = 10;
 
 const bodySchema = z.object({ jws: z.string().min(1).max(8_192) });

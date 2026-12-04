@@ -737,9 +737,9 @@ export async function clearFpScanAfterVerdict(commentId: number) {
   try {
     const version = await readFpMirrorVersion(kyselyWrite, commentId);
     if (version === undefined) return;
-    // The version bound in the update refuses a stale clear.
     const hash = (await currentScanContentHashes('CommentV3', [commentId])).get(commentId);
     if (!hash) return;
+    // The version bound refuses a stale clear.
     await clearFpScans(kyselyWrite, [{ commentId, version, hash }]);
   } catch (error) {
     if (isMissingColumnError(error))

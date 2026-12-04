@@ -374,7 +374,7 @@ export type FpAuthorErasureResult =
 
 /**
  * Records the data platform's erasure of an author, and marks the author's mirror rows erased, in
- * one transaction. A repeat records nothing new and re-marks only rows a lost mark left behind.
+ * one transaction. A repeat records nothing new and marks only rows not yet erased.
  * `priorStates` keeps each changed row's previous pushedState, the first one seen winning. Once
  * `hourlyCap` new erasures are recorded in the last hour, a further new author is refused and nothing
  * is written.
