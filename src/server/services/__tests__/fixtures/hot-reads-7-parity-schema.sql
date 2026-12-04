@@ -22,7 +22,7 @@ CREATE TABLE "hot_reads_7_parity"."Model" (
   "nsfwLevel"       INTEGER NOT NULL DEFAULT 0,
   "sfwName"         TEXT,
   "sfwCoverImageId" INTEGER,
-  "meta"            JSONB
+  "meta"            JSONB   NOT NULL DEFAULT '{}'
 );
 
 CREATE TABLE "hot_reads_7_parity"."Post" (

@@ -58,7 +58,8 @@ vi.mock('~/server/utils/endpoint-helpers', () => ({
  * DOMAIN clamp reads the domain alone; the viewer-level cases set it.
  */
 function fakeClaims(over: Partial<BlockTokenClaims>): BlockTokenClaims {
-  const viewer = 'viewerBrowsingLevel' in over ? {} : { viewerBrowsingLevel: over.maxBrowsingLevel };
+  const viewer =
+    'viewerBrowsingLevel' in over ? {} : { viewerBrowsingLevel: over.maxBrowsingLevel };
   return {
     iss: 'civitai',
     aud: 'civitai-app-block',
@@ -144,7 +145,7 @@ describe('/api/v1/blocks/generation-resources — projection + clamp + bounds', 
     const res = await invoke({ ids: '100' });
 
     expect(res.statusCode).toBe(200);
-    expect(mockGetResourceData).toHaveBeenCalledWith([100]);
+    expect(mockGetResourceData).toHaveBeenCalledWith([100], expect.anything());
     expect(res.body.items).toEqual([
       {
         versionId: 100,
@@ -215,7 +216,10 @@ describe('/api/v1/blocks/generation-resources — projection + clamp + bounds', 
   });
 
   it('RED domain + a PG-only viewer: mature resources are dropped, SFW-only', async () => {
-    claimsBox.claims = fakeClaims({ maxBrowsingLevel: allBrowsingLevelsFlag, viewerBrowsingLevel: 1 });
+    claimsBox.claims = fakeClaims({
+      maxBrowsingLevel: allBrowsingLevelsFlag,
+      viewerBrowsingLevel: 1,
+    });
     mockGetResourceData.mockResolvedValue([
       row({ id: 100 }),
       row({ id: 200, image: { id: 2, url: 'x', nsfwLevel: NsfwLevel.R } }),
@@ -270,7 +274,7 @@ describe('/api/v1/blocks/generation-resources — projection + clamp + bounds', 
     claimsBox.claims = fakeClaims({ maxBrowsingLevel: sfwBrowsingLevelsFlag });
     mockGetResourceData.mockResolvedValue([]);
     await invoke({ ids: ['1', '2', '2', '3'] });
-    expect(mockGetResourceData).toHaveBeenCalledWith([1, 2, 3]);
+    expect(mockGetResourceData).toHaveBeenCalledWith([1, 2, 3], expect.anything());
   });
 
   it('400s when more than 30 ids are requested', async () => {

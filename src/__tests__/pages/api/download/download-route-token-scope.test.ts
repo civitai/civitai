@@ -7,7 +7,6 @@ import {
   type DatabaseConnection,
 } from 'kysely';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type * as RegionBlocking from '~/server/utils/region-blocking';
 import type * as FliptClient from '~/server/flipt/client';
 import { TokenScope, TokenScopePresets } from '~/shared/constants/token-scope.constants';
 
@@ -66,11 +65,11 @@ vi.mock('~/server/services/file.service', () => ({
   getFileForModelVersion: mockGetFileForModelVersion,
   getDownloadFilename: () => 'file.safetensors',
 }));
-const region = vi.hoisted(() => ({ restricted: false }));
-vi.mock('~/server/utils/region-blocking', async (importOriginal) => ({
-  ...(await importOriginal<typeof RegionBlocking>()),
-  isRegionRestricted: () => region.restricted,
-}));
+// The restriction list is read from the environment at import; ZZ is restricted, US is not.
+const region = vi.hoisted(() => {
+  vi.stubEnv('REGION_RESTRICTION_CONFIG', 'ZZ:2000-01-01');
+  return { restricted: false };
+});
 vi.mock('~/server/services/user.service', () => ({
   bustUserDownloadsCache: vi.fn().mockResolvedValue(undefined),
 }));
@@ -160,6 +159,7 @@ async function download(route: (typeof ROUTES)[number], caller: Caller | null) {
     query: { ...query, ...(queryToken ? { token: 'the-key' } : {}) },
     headers: {
       'user-agent': 'python-requests/2.31',
+      'cf-ipcountry': region.restricted ? 'ZZ' : 'US',
       ...(caller?.context && !queryToken ? { authorization: 'Bearer the-key' } : {}),
     },
     socket: { remoteAddress: '203.0.113.7' },

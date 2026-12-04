@@ -99,10 +99,10 @@ describe.skipIf(!parityUrl)('hot reads 7: Kysely returns exactly what Prisma ret
     `);
     await exec(`
       INSERT INTO ${t('Model')} (id, "sfwName", nsfw, "nsfwLevel", "sfwCoverImageId", meta) VALUES
-        (${M_FACE}, 'Face title', false, 1, NULL, NULL), (${M_NO_FACE}, NULL, false, 1, NULL, NULL),
-        (${M_EMPTY_FACE}, '', false, 1, NULL, NULL),
+        (${M_FACE}, 'Face title', false, 1, NULL, '{}'), (${M_NO_FACE}, NULL, false, 1, NULL, '{}'),
+        (${M_EMPTY_FACE}, '', false, 1, NULL, '{}'),
         (${M_FACE_2}, 'Second face', true, 29, 5, '{"comFaceRemoved": true}'),
-        (${M_MATURE}, NULL, true, 28, NULL, NULL)
+        (${M_MATURE}, NULL, true, 28, NULL, '{}')
     `);
     await exec(`
       INSERT INTO ${t('ItemDefinition')} (id, type, status) VALUES
