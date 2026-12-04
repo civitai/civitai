@@ -77,7 +77,6 @@ const RED = { canViewNsfw: true };
 
 beforeEach(() => {
   vi.clearAllMocks();
-  // The linked component's own file row, as the linked-file read finds it.
   dbMock.dbRead.modelFile.findMany.mockResolvedValue([
     {
       id: 77,
@@ -605,6 +604,7 @@ describe('model.getById face by host, signed out', () => {
         expect(versions[0].files[0].overrideName).toBe('red-override-name.safetensors');
         expect(versions[0].trainingDetails).toMatchObject({
           samplePrompts: ['red sample prompt'],
+          samplesOverrides: [{ lyrics: 'red sample lyrics', duration: 30 }],
           negativePrompt: 'red negative prompt',
         });
         expect(versions[0].linkedComponents[0]).toMatchObject({

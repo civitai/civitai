@@ -208,8 +208,7 @@ export type ModelFaceAudience =
  * .red a viewer with no mature levels (anyone signed out included) gets a mature model's .com pair,
  * or the neutral name when it has none or the re-check took it off .com. A link preview of a
  * mature model shows its .red pair; otherwise a link preview is drawn as for a signed-out viewer.
- * The owner's or a moderator's editor
- * read keeps the stored .red pair on either host.
+ * The owner's or a moderator's editor read keeps the stored .red pair on either host.
  */
 export function servedModelFace(
   model: {
