@@ -57,7 +57,7 @@ function TreeCard({ tree, now }: { tree: TreeFarmTree; now: Date | null }) {
           alt={`Tree ${tree.slot + 1}`}
           className="block h-auto w-full rounded-xl"
         />
-        <ImageStickerOverlay imageId={tree.imageId} alwaysShow />
+        <ImageStickerOverlay imageId={tree.imageId} alwaysShow revealOnce />
         {full && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-black/60">
             <IconTruckDelivery size={32} />
