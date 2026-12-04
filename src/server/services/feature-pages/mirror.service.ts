@@ -113,9 +113,15 @@ const SUBJECT_WAIT_ALERT_MINUTES = 24 * 60;
 const log = (type: 'info' | 'error' | 'warning', message: string, payload: MixedObject) =>
   logToAxiom({ name: 'feature-pages-mirror', type, message, payload });
 
+/**
+ * Forgets the author's viewer handle, then marks their rows erased; false, marking nothing, when the
+ * handle could not be forgotten. Forget first: an erased row is never due again, so a forget that
+ * failed after the mark would never be retried.
+ */
 async function markAuthorErased(userId: number) {
+  if (!(await forgetFeaturePageViewerHandle(userId))) return false;
   await markFpAuthorErased(kyselyWrite, userId);
-  await forgetFeaturePageViewerHandle(userId);
+  return true;
 }
 
 const isFpMirrorOn = () => isFlipt(FLIPT_FEATURE_FLAGS.FEATURE_PAGES_MIRROR);
@@ -405,7 +411,11 @@ async function pushRow(e: Evaluated): Promise<PushResult> {
       cas
     );
   };
-  const fail = async (status: number | 'unreachable', step: string): Promise<PushResult> => {
+  const fail = async (
+    status: number | 'unreachable',
+    step: string,
+    mayGiveUp = true
+  ): Promise<PushResult> => {
     // Rate limited: due again after the current backoff, without spending an attempt.
     if (status === 429) {
       await record({ ...sofar(), nextPushAt: backoff(Math.max(row.pushAttempts, 1), false) });
@@ -414,7 +424,7 @@ async function pushRow(e: Evaluated): Promise<PushResult> {
     }
     const attempts = row.pushAttempts + 1;
     // Only a visible push gives up at the cap, and never one waiting for its feature subject.
-    const next = backoff(attempts, state === 'visible' && !row.subjectMissingAt);
+    const next = backoff(attempts, mayGiveUp && state === 'visible' && !row.subjectMissingAt);
     // Given up: parked, so the dirty pass does not requeue it until what it should hold changes.
     await record({
       ...sofar(),
@@ -447,7 +457,9 @@ async function pushRow(e: Evaluated): Promise<PushResult> {
     return 'skipped';
   };
   const erased = async () => {
-    await markAuthorErased(row.userId);
+    // Never parked: the want of a row erased only on the platform does not change to requeue it.
+    if (!(await markAuthorErased(row.userId)))
+      return fail('unreachable', 'forget viewer handle', false);
     log('info', 'author erased on the platform', { commentId: row.commentId });
     return 'removed' as const;
   };
@@ -468,7 +480,7 @@ async function pushRow(e: Evaluated): Promise<PushResult> {
   if (state === 'erased') {
     const r = await send(PLATFORM_AUTHOR_ERASE_PATH, { uid: row.userId });
     if (r.kind !== 'ok' && r.kind !== 'erased') return failed(r, 'erase');
-    await markAuthorErased(row.userId);
+    if (!(await markAuthorErased(row.userId))) return fail('unreachable', 'forget viewer handle');
     log('info', 'pushed', { commentId: row.commentId, state, userId: row.userId });
     return 'pushed';
   }
