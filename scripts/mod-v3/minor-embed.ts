@@ -473,22 +473,22 @@ async function main() {
             `job query failed: ${masked(error instanceof Error ? error.message : String(error))}`
           );
         }
-        // Desk, 2026-12-04: hide the stored workflow (its body holds the image url) once read. A soft delete:
-        // the orchestrator marks it deleted and does not purge it.
-        try {
-          await request(
-            'DELETE',
-            `/v2/consumer/workflows/${encodeURIComponent(wf.id!)}`,
-            await bearer()
-          );
-          console.error(`workflow ${wf.id} deleted (soft)`);
-        } catch (error) {
-          console.error(
-            `workflow delete failed: ${masked(
-              error instanceof Error ? error.message : String(error)
-            )}`
-          );
-        }
+      }
+      // Desk, 2026-12-04: hide every terminal workflow (its body holds the image url), success too, after any
+      // job read. A soft delete: the orchestrator marks it deleted and does not purge it.
+      try {
+        await request(
+          'DELETE',
+          `/v2/consumer/workflows/${encodeURIComponent(wf.id!)}`,
+          await bearer()
+        );
+        console.error(`workflow ${wf.id} deleted (soft)`);
+      } catch (error) {
+        console.error(
+          `workflow delete failed: ${masked(
+            error instanceof Error ? error.message : String(error)
+          )}`
+        );
       }
       appendFileSync(idPath, Buffer.from(Int32Array.from(okIds).buffer));
       appendFileSync(vecPath, Buffer.from(Float32Array.from(vecs).buffer));

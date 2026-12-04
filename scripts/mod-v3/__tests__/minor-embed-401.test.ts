@@ -176,6 +176,24 @@ describe.skipIf(process.platform === 'win32')('minor-embed end to end', () => {
     );
   }, 60_000);
 
+  // SEC, 2026-12-04: the stored workflow holds the image url, so it is deleted when the step succeeds too.
+  it('soft-deletes a succeeded workflow without reading its jobs', async () => {
+    const h = await harness((_req, res) =>
+      json(res, 200, {
+        id: 'wf-1',
+        status: 'succeeded',
+        steps: [{ name: '11', status: 'succeeded', output: { embedding: Array(256).fill(0.5) } }],
+      })
+    );
+    const [status, stderr] = await h.run(join(h.dir, 'vectors'));
+    expect(status).toBe(0);
+    expect(stderr).toContain('1/1: 1 ok');
+    expect(h.calls.map((c) => `${c.method} ${c.url}`)).toContain(
+      'DELETE /v2/consumer/workflows/wf-1'
+    );
+    expect(h.calls.some((c) => c.url?.startsWith('/v1/consumer/jobs/query'))).toBe(false);
+  }, 60_000);
+
   it('refuses --only-ids naming more than one id', async () => {
     const h = await harness((_req, res) => json(res, 500, {}));
     const [status, stderr] = await h.run(join(h.dir, 'vectors'), '11,12');
