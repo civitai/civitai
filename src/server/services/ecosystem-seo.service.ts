@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { CacheTTL } from '~/server/common/constants';
 import { dbRead } from '~/server/db/client';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
+import { getEcosystemStats, type EcosystemSeoStats } from '~/server/services/ecosystem-seo-stats';
 import { imagesForModelVersionsCache } from '~/server/services/image.service';
 import { baseModelRecords, ecosystemByKey } from '~/shared/constants/basemodel.constants';
 import {
@@ -12,18 +13,14 @@ import {
 } from '~/shared/constants/ecosystem-seo.constants';
 
 const TTL = CacheTTL.day; // 24h — see docs/features/ecosystem-seo-pages.md
-// Bump when the cached EcosystemSeoData shape changes, so stale entries are ignored instead of
+// Bump when the cached EcosystemSeoData shape or a stat's definition changes, so stale entries are ignored instead of
 // deserialized into the new shape (e.g. examples gained `type`; stats gained the media fallback).
-const CACHE_VERSION = 'v4';
+const CACHE_VERSION = 'v5';
 /** PG-only. Model.nsfw flag alone isn't enough; nsfwLevel catches SFW-flagged models with R+ imagery. */
 const SFW_MAX_NSFW_LEVEL = 1;
 const LORA_TYPES = ['LORA', 'LoCon', 'DoRA'];
 
-export type EcosystemSeoStats = {
-  modelCount: number;
-  loraCount: number;
-  generationCount: number;
-};
+export type { EcosystemSeoStats };
 
 export type EcosystemSeoLora = {
   modelId: number;
@@ -110,7 +107,7 @@ async function computeEcosystemSeoData(config: EcosystemSeoConfig): Promise<Ecos
   const mediaType = mediaTypeForConfig(config);
   const featuredModelIds = config.featuredModels.map((m) => m.modelId);
   const [stats, topLoras, featuredModels, featuredExamples, peerLoraCounts] = await Promise.all([
-    getStats(baseModelIn),
+    getEcosystemStats(dbRead, scopedBaseModels),
     getTopLoras(baseModelIn, featuredModelIds, mediaType),
     resolveFeaturedModels(config, mediaType),
     resolveFeaturedExamples(config),
@@ -157,46 +154,6 @@ async function getLoraCount(baseModelIn: Prisma.Sql): Promise<number> {
       AND m.type::text IN (${Prisma.join(LORA_TYPES)})
   `);
   return Number(rows[0]?.lora_count ?? 0);
-}
-
-async function getStats(baseModelIn: Prisma.Sql): Promise<EcosystemSeoStats> {
-  const rows = await dbRead.$queryRaw<
-    { model_count: bigint; lora_count: bigint; generation_count: bigint }[]
-  >(Prisma.sql`
-    WITH eco_models AS (
-      SELECT DISTINCT m.id, m.type
-      FROM "Model" m
-      JOIN "ModelVersion" mv ON mv."modelId" = m.id
-      WHERE mv."baseModel" IN (${baseModelIn})
-        AND m.status = 'Published' AND m.nsfw = false
-    )
-    SELECT
-      count(*)::bigint AS model_count,
-      count(*) FILTER (WHERE type IN ('LORA','LoCon','DoRA'))::bigint AS lora_count,
-      COALESCE(sum(mm."generationCount"), 0)::bigint AS generation_count
-    FROM eco_models em
-    LEFT JOIN "ModelMetric" mm ON mm."modelId" = em.id
-  `);
-  const row = rows[0];
-  let generationCount = Number(row?.generation_count ?? 0);
-  // Engine/API ecosystems (Kling, Grok, Seedance, …) don't accrue ModelMetric.generationCount:
-  // generations run through the hosted engine, not a community checkpoint, so nothing increments
-  // the model's metric. Fall back to the count of media actually created with the ecosystem
-  // on-site (via resource links) so the "generated" stat reflects real usage instead of 0.
-  if (generationCount === 0) {
-    const mediaRows = await dbRead.$queryRaw<{ media_count: bigint }[]>(Prisma.sql`
-      SELECT count(DISTINCT ir."imageId")::bigint AS media_count
-      FROM "ImageResourceNew" ir
-      JOIN "ModelVersion" mv ON mv.id = ir."modelVersionId"
-      WHERE mv."baseModel" IN (${baseModelIn})
-    `);
-    generationCount = Number(mediaRows[0]?.media_count ?? 0);
-  }
-  return {
-    modelCount: Number(row?.model_count ?? 0),
-    loraCount: Number(row?.lora_count ?? 0),
-    generationCount,
-  };
 }
 
 async function getTopLoras(
@@ -311,7 +268,7 @@ async function resolveFeaturedModels(
   const metricByModel = new Map(metrics.map((m) => [m.modelId, m]));
   const availableVersionIds = new Set(availableCheckpoints.map((c) => c.id));
 
-  // Engine/hosted models have no ModelMetric.generationCount (see getStats). For those featured
+  // Engine/hosted models have no ModelMetric.generationCount (see getEcosystemStats). For those featured
   // versions only, fall back to the count of media created with that specific version — bounded
   // and gated to zero-metric versions, so it never scans a big community checkpoint's images.
   const zeroGenVersionIds = config.featuredModels
