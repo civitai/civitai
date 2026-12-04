@@ -19,6 +19,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/homeblock"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
+	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
 	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
 )
 
@@ -54,6 +55,8 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			"x", "input-unknown-key", "other"},
 		{ProcedureAssociated, func(s *Server, r *http.Request) error { _, _, err := s.prepareAssociated(ctx, r); return err },
 			"x", "input-unknown-key", "other"},
+		{ProcedureRemixCards, func(s *Server, r *http.Request) error { _, err := s.computeRemixCards(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
 	}
 	request := func(procedure, input string) *http.Request {
 		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/trpc/"+procedure+"?input="+url.QueryEscape(input), nil)
@@ -65,6 +68,7 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 		return &Server{
 			Resolver: &auth.Resolver{}, Infinite: &feed.InfiniteDeps{}, Models: &modelfeed.Deps{},
 			HomeBlock: &homeblock.Deps{}, ResourceSelect: &resourceselect.Deps{}, Associated: &modelfeed.AssocDeps{},
+			RemixGallery:   &remixgallery.Deps{},
 			AllowedOrigins: allowed, TRPCAnswerMalformed: true, TRPCHandBackNestedUndefined: on,
 		}
 	}
@@ -155,6 +159,7 @@ func TestTRPCInputReadersLedger(t *testing.T) {
 		"internal/server/server.go":         3, // prepareViewer, prepareInfiniteViewer, prepareModelGetAllViewer
 		"internal/server/homeblock.go":      1,
 		"internal/server/resourceselect.go": 1,
+		"internal/server/remixgallery.go":   1,
 		"internal/server/associated.go":     1,
 		"internal/server/empty_hydrate.go":  1, // requestFilterKeys (the empty-hydrate note's keys)
 	}
