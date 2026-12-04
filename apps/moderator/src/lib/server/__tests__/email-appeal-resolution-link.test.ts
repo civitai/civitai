@@ -53,6 +53,24 @@ describe('emailAppealResolution', () => {
     ]);
   });
 
+  it.each([
+    [[2], [2], 'all'],
+    [[1, 2], [1], 'some'],
+    [[1, 2], [], undefined],
+  ] as const)(
+    'images %j with %j kept for review send %s',
+    async (imageIds, keptForReviewIds, kept) => {
+      await emailAppealResolution({
+        to: 'a@b.test',
+        username: 'a',
+        approved: true,
+        imageIds: [...imageIds],
+        keptForReviewIds: [...keptForReviewIds],
+      });
+      expect(send.mock.calls[0][0].keptForReview).toBe(kept);
+    }
+  );
+
   it('still sends the email, linking to .red, when the rating read fails', async () => {
     execute.mockRejectedValue(new Error('read failed'));
     await emailAppealResolution({ to: 'a@b.test', username: 'a', approved: true, imageIds: [2] });

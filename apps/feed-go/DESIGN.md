@@ -6479,6 +6479,98 @@ Known divergences, none in the body, each accepted:
   window without a bust. A bust (`bustSystemHomeBlockCaches`, on the system-block writers) sets
   `cachedAt` to 0, which reads as stale here (`home-block-source-stale`) at once.
 
+## 22. `placement.getRemixGalleryCardSummaries` (tRPC; served only behind `FEED_GO_REMIX_GALLERY_SERVE_CARDS`, default off)
+
+The remix counts, preview thumbnails and spark storylines a surface's feed cards show, for up to 100
+host images at once. Its Node CPU is three Kysely statements and their row handling per call, at a
+high call rate (most calls come from signed-in sessions, so the port answers them, not only signed-out
+callers). It writes nothing: the hosts negative cache and the viewer's hidden-preferences hash are read
+only. No shadow: parity is pinned by fixtures the running Node service is checked against (§22.4).
+
+### 22.1 What the Node path does
+
+Router `src/server/routers/placement.router.ts` (`getRemixGalleryCardSummaries`: `publicProcedure`,
+input `getRemixGalleryCardSummariesSchema`: `imageIds` 1 to 100 positive integers, `browsingLevel`
+defaulting to PG), after `applyDomainFeature` (the raw level stripped of Blocked for a non-moderator,
+then clamped to the domain cap, an absent level becoming the cap), then `viewerBrowsingLevel` (SFW on
+the green domain). It asks for the spark storylines when `features.storylines && features.remixGallery`
+(two Flipt flags), for `{ id, isModerator }` of the session user. `getRemixGalleryCardSummaries`
+(`src/server/services/remix-gallery.service.ts`) runs, concurrently:
+
+1. `getRemixEntrySummaries`: `getRemixGalleryHostsWithEntries` (`remix-gallery-hosts.cache.ts`, a
+   createCachedObject at `packed:caches:remix-gallery-hosts:<id>`: `{ hostId }` or a notFound marker,
+   a miss looked up with `queryHostsWithEntries` and filled with SET NX) narrows the ids to hosts with
+   any placement; then one statement over them returns each host's top 4 visible approved entries
+   (pinned, then position, then newest) and their total (`count(*) OVER`), under `entryIsVisible`;
+2. `getSparkStorylineSummaries` (when asked): the viewer's excluded users (`getViewerExcludedIds`:
+   hidden users, then a block either way), then one statement returning each host's newest 4 listed
+   storylines with up to 5 chapter-image previews (a jsonb array) and their total.
+
+The answer is `{ [hostId]: { count, entries, storylines? } }`, a host with storylines and no entry
+getting `{ count: 0, entries: [] }`. Nothing in the chain changes the cache policy: a signed-out
+answer carries the public TTL, a session's none.
+
+### 22.2 What is served, and what is handed back
+
+Served (`internal/remixgallery`, `computeRemixCards`): an unbatched GET whose input is
+`{ imageIds, browsingLevel? }` with a numeric level, from a signed-out caller or a signed-in session
+that is not a moderator, an API key's user or a banned session. Whether the storylines are listed is
+read per viewer from Flipt (`storylines`, then `remix-gallery` only when the first is on), with the
+entity id and context Node's flags use (`internal/fliptuser`). The three statements are Node's text
+(`sql.go`; the Availability value bound as text and cast twice, the one rewrite) with Node's arguments
+in Node's order; a host's entry is read from the shared hosts cache, a miss from the replica with the
+lookup's statement (and not cached); the viewer's excluded users from the hidden-preferences hash. The
+answer is written in Node's key order (hosts ascending), as superjson, or devalue for a signed-in web
+client that reads it (`TRPC_WRITE_DEVALUE`).
+
+| Reason | Why |
+|---|---|
+| `remix-gallery-cards-off` | the switch is off (nothing is read) |
+| `remix-gallery-unconfigured` | no stores wired |
+| `method`, `input-envelope` | not a GET; a batch, no input, or an envelope the app's input transformer reads differently |
+| `input-invalid`, `input-unknown-key` | outside the schema, or a level the middleware rewrites (a string, a JSON null, past int32); a key zod would strip |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares (a verified crawler's cap and cache policy are not modelled) |
+| `remix-gallery-moderator`, `remix-gallery-api-key`, `remix-gallery-banned` | viewers this port does not answer yet |
+| `remix-gallery-flag-unknown` | a storylines flag that could not be read (no `FLIPT_URL`, or a failed read): Node evaluates it, falling back to its static availability when Flipt is down |
+| `remix-gallery-hidden-prefs-miss`, `remix-gallery-hidden-prefs-failed` | a signed-in viewer's hidden or blocked users not cached (Node reads the database and fills the hash), or unreadable; read only where Node reads them |
+| `remix-gallery-excluded-cap` | more than 30 000 excluded ids, where Node's cap could drop some |
+| `remix-gallery-previews` | a previews column that is not the array of `{url, type, nsfwLevel}` the statement builds |
+| `remix-gallery-value` | a string holding U+2028 / U+2029 (JSON.stringify writes them otherwise than the writer here) |
+
+### 22.3 Flags and settings
+
+`FEED_GO_REMIX_GALLERY_SERVE_CARDS` (default off): off, the route is the `remix-gallery-cards-off`
+fallback before anything else. The two Flipt flags the router reads are read per viewer from
+`FLIPT_URL` (cached per viewer, `fliptuser.UserFlag`), so a kill switch flipped in Flipt reaches this
+route as it reaches Node. Every env name of this route starts `FEED_GO_REMIX_GALLERY_`. The route shares the serve
+slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and
+`remix-gallery-cards` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web client's
+Go transport (per-procedure flag) or the ingress routes the procedure here; nothing in this change does.
+
+### 22.4 Parity evidence and known divergences
+
+`testdata/golden/remix-gallery/` holds, per fixture, the rows the replica returns, the cache entries,
+the statements Node sends (text and arguments) and Node's answer as superjson and devalue bytes, written
+by `gen-remix-gallery.mjs`. Its statement text and row assembly are transcriptions, so
+`src/server/services/__tests__/remix-gallery-card-summaries.feed-go-golden.test.ts` runs the real
+service over the same rows and requires the same statements and bytes; `TestRemixCardsGolden` requires
+the same of this route through the public mux. `TestIntegrationCardSummaries` (`-tags integration`)
+runs the statements against Postgres over every visibility clause.
+
+Known divergences, each accepted:
+
+- a hosts-cache miss is answered from the replica and not written back: with this route serving most
+  calls the entries are filled only by the Node paths still reading the cache, so misses (one cheap
+  indexed statement each) grow until a write-back is ported;
+- the storylines flags are evaluated by the Flipt server, not by Node's in-process engine: the two
+  agree on a flag's plain on/off and its segments (both flags are segment-scoped or enabled outright as
+  of 2026-12-03); with Flipt down Node falls back to each flag's static availability (mods, granted
+  users) where this route hands the request back;
+- the gap every Go-served tRPC route has (§9): `responseMeta`'s per-caller headers and the
+  `next.config.mjs` headers are not sent, and the client version is not read;
+- `feed_go_requests_total{feed_endpoint="remix-gallery-cards"}` counts the calls served here; Node's own
+  counters count only the calls it still answers.
+
 ## 23. `model.getResourceSelect` (tRPC; served only behind `FEED_GO_RESOURCE_SELECT_SERVE`, default off)
 
 The generator's resource picker: one page of models-index documents for a tab, filters and a query.

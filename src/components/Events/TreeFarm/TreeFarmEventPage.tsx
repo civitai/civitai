@@ -1,4 +1,5 @@
 import { Container } from '@mantine/core';
+import { ShowEventHomeBlock } from '~/components/HomeBlocks/ShowEventHomeBlock';
 import { Meta } from '~/components/Meta/Meta';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { trpc } from '~/utils/trpc';
@@ -7,6 +8,7 @@ import clsx from 'clsx';
 import { Text } from '@mantine/core';
 import { TreeFarmGoalCard } from './TreeFarmGoalCard';
 import { TreeFarmGoalSection } from './TreeFarmGoalSection';
+import { TreeFarmHangHint } from './TreeFarmHangHint';
 import { TreeFarmLeaderboardPreview } from './TreeFarmLeaderboardPreview';
 import { TreeFarmLineSection } from './TreeFarmLineSection';
 import { TreeFarmOrnamentsSection } from './TreeFarmOrnamentsSection';
@@ -17,8 +19,10 @@ import {
   useSkyBlend,
   useTreeFarmGoal,
   useTreeFarmLine,
+  useTreeFarmMine,
   useTreeFarmMyMilestones,
 } from './tree-farm.data';
+import { TREE_FARM_EVENT } from './tree-farm.types';
 
 export function TreeFarmEventPage() {
   const currentUser = useCurrentUser();
@@ -26,6 +30,8 @@ export function TreeFarmEventPage() {
   const { data: line } = useTreeFarmLine();
   const { data: goal } = useTreeFarmGoal();
   const { data: mine } = useTreeFarmMyMilestones();
+  const { data: ornaments } = useTreeFarmMine();
+  const ownsOrnament = signedIn && ornaments.ornaments.length > 0;
   const sky = useSkyBlend();
   const utils = trpc.useUtils();
 
@@ -34,6 +40,7 @@ export function TreeFarmEventPage() {
       <Meta title="Holiday Tree Farm | Civitai" canonical="/events/treefarm2026" />
       <Container size="lg" className="@container">
         <div className="flex flex-col gap-10 pb-10">
+          <ShowEventHomeBlock event={TREE_FARM_EVENT} title="the Tree Farm" />
           <header
             className={clsx(styles.surface, 'relative flex flex-col rounded-3xl @md:min-h-[360px]')}
           >
@@ -79,8 +86,13 @@ export function TreeFarmEventPage() {
               <TreeFarmGoalCard goal={goal} />
             </div>
           </header>
-          <TreeFarmLineSection trees={line.trees} />
           <TreeFarmOrnamentsSection trees={line.trees} signedIn={signedIn} />
+          {ownsOrnament && (
+            <div className="flex flex-col gap-4">
+              <TreeFarmHangHint />
+              <TreeFarmLineSection trees={line.trees} />
+            </div>
+          )}
           <TreeFarmGoalSection
             goal={goal}
             mine={signedIn ? mine : []}
@@ -93,8 +105,8 @@ export function TreeFarmEventPage() {
             }
           />
           <TreeFarmLeaderboardPreview signedIn={signedIn} />
-          <TreeFarmShippedSection />
           <TreeFarmShopSection />
+          <TreeFarmShippedSection />
         </div>
       </Container>
     </>

@@ -1,7 +1,8 @@
 /**
  * Which paths of an app's files are never copied into a fork's seed or committed to a source
  * repo: secrets, git metadata, dependencies and build output. Pure (no I/O), shared by
- * `app-fork-start.service.ts` and `app-source-repo.plan.ts`.
+ * `app-fork-start.service.ts`, `app-source-repo.plan.ts` and the "Work on this app" fingerprint
+ * (`app-source-fingerprint.ts`, which the page runs too).
  */
 
 /** Top-level directories that hold dependencies or build output, never source. */
