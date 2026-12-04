@@ -333,6 +333,15 @@ describe('getFileWithPermission for a file stored where model files live', () =>
     expect(await read({ userId: STRANGER })).toBeNull();
   });
 
+  it.each([
+    ['a dot segment', `${B2}/default/${ENTRANT}/..%2F..%2F${MODEL_KEY}`],
+    ['a separator encoded twice', `${B2}/default/${ENTRANT}/x%252F..%252F..%252F${MODEL_KEY}`],
+    ['an empty segment', `${B2}/default/${ENTRANT}//${MODEL_KEY.split('/').pop()}`],
+  ])('refuses an entry file whose key storage could read differently: %s', async (_, url) => {
+    entryOfModelFile(url, { modelMode: 'TakenDown' });
+    expect(await read({ userId: STRANGER })).toBeNull();
+  });
+
   it('serves under the entry rules a model-space file that is no model file', async () => {
     const other = `${B2}/model/${ENTRANT}/other/${MODEL_KEY.split('/').pop()}`;
     entryOfModelFile(other, { modelMode: 'TakenDown' });

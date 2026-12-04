@@ -203,6 +203,7 @@ export const getFileWithPermission = async ({
   });
 
   if (!file) return null;
+  if (!isModerator && !deliveryKeyIsCanonical(file.url)) return null;
 
   const viewer = { id: ownerViewerId(userId, ownerView), isModerator };
   const awardedEntry = async (bountyId: number, entryId: number) =>
@@ -297,6 +298,20 @@ const UPLOAD_KEY = new RegExp(
 function deliveryKeys(url: string) {
   const { key } = parseKey(url);
   return [safeDecodeURIComponent(key), key];
+}
+
+/**
+ * Whether every reading of `url`'s key names the same path as the one matched here. The delivery
+ * worker is outside this repo, so a key it might resolve differently (a `.`/`..` or empty segment,
+ * a `\`, or a separator that a further decode would add) is refused rather than matched.
+ */
+function deliveryKeyIsCanonical(url: string) {
+  const [decoded, raw] = deliveryKeys(url);
+  const again = safeDecodeURIComponent(decoded);
+  if (decoded.split('/').length !== again.split('/').length) return false;
+  return [raw, decoded, again]
+    .flatMap((key) => key.split('/'))
+    .every((segment) => segment !== '' && !/^\.{1,2}$/.test(segment) && !segment.includes('\\'));
 }
 
 /**
