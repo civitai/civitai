@@ -177,6 +177,7 @@ import { withSpan } from '~/server/utils/otel-helpers';
 import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
 import { isStatementTimeout } from '~/server/utils/statement-timeout';
 import {
+  classifyMetricHash,
   createMetricRefresher,
   imageMetricsSwrEnabled,
   resolveMetricsStaleWhileRevalidate,
@@ -4579,6 +4580,27 @@ const guardedColdReadMs = (guard: ImageMetricsGuard | undefined, remainingMs: nu
 const suppressesCacheWarming = (guard: ImageMetricsGuard) =>
   (guard.mode === 'ssr' && guard.anonymous) || imageMetricsBreakerOpen(guard.mode);
 
+// `image-metrics-anon-guard`'s read: the cached hashes the SWR arm would serve (fresh, stale or
+// unstamped), and nothing else. A cold, unanswered or overstale id (past SWR_MAX_STALE_SECONDS: its
+// refreshes are not landing) is left out, so it reads as stats unknown and the browser's fill-in
+// reads it the guarded way, which also repopulates it. Queues no refresh and reads no ClickHouse.
+// Reads through `readImageMetricHashesForSwr`, so the fallback arm's timeout counter and logs keep
+// meaning the fallback arm only.
+const getCacheOnlyImageMetricsObject = async (ids: number[]): Promise<ImageMetricsObject> => {
+  const uniqueIds = [...new Set(ids)];
+  if (!uniqueIds.length) return {};
+  const hashes = await readImageMetricHashesForSwr(uniqueIds, STALE_METRIC_CACHE_TIMEOUT_MS);
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const result: ImageMetricsObject = {};
+  uniqueIds.forEach((id, index) => {
+    const hash = hashes[index];
+    const swrClass = classifyMetricHash(hash, nowSeconds);
+    if (hash && (swrClass === 'fresh' || swrClass === 'stale' || swrClass === 'unstamped'))
+      result[id] = shapeCachedMetricHash(id, hash);
+  });
+  return result;
+};
+
 const getCachedImageMetricsObject = async (ids: number[]): Promise<ImageMetricsObject> => {
   const uniqueIds = [...new Set(ids)];
   if (!uniqueIds.length) return {};
@@ -4718,7 +4740,7 @@ export const getImageMetricsObject = async (
   const guard = requestedGuard && imageMetricsGuardEnabled() ? requestedGuard : undefined;
   if (guard && servesFromCacheOnly(guard)) {
     countCacheOnlyImageMetricsRead();
-    return getCachedImageMetricsObject(data.map((d) => d.id));
+    return getCacheOnlyImageMetricsObject(data.map((d) => d.id));
   }
   if (imageMetricsSwrEnabled()) {
     // One budget for the whole call, the flag-OFF read's own: the SWR cache read and any

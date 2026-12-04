@@ -239,6 +239,17 @@ describe('image-metrics-anon-guard on the image page client read', () => {
     expect(ch.query).not.toHaveBeenCalled();
   });
 
+  it('a signed-out client read leaves an entry past the max-staleness bound unknown, for the fill-in', async () => {
+    // 7h old: past SWR_MAX_STALE_SECONDS (6h), so its refreshes are not landing.
+    staleHashes.set('metrics:Image:404', {
+      Like: '3',
+      _populatedAt: String(Math.floor(Date.now() / 1000) - 7 * 3_600),
+    });
+
+    expect((await read(404, anonPageRead))[404]).toBeUndefined();
+    expect(ch.query).not.toHaveBeenCalled();
+  });
+
   it('a signed-in client read still reads ClickHouse', async () => {
     expect((await read(402, signedInPageRead))[402]?.reactionLike).toBe(11);
     expect(ch.query).toHaveBeenCalledTimes(1);
