@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import React, { useEffect, useMemo } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
 import { useRouter } from 'next/router';
 import { AppFooter } from '~/components/AppLayout/AppFooter';
 import type { RenderSearchComponentProps } from '~/components/AppLayout/AppHeader/AppHeader';
@@ -62,7 +62,6 @@ export function AppLayout({
   loading,
   notFound,
   announcements,
-  collapseSubnavWhenHidden,
 }: {
   children: React.ReactNode;
   renderSearchComponent?: (opts: RenderSearchComponentProps) => React.ReactElement;
@@ -81,8 +80,6 @@ export function AppLayout({
   loading?: boolean;
   notFound?: boolean;
   announcements?: React.ReactNode;
-  /** See `SubNav`'s `collapseWhenHidden`. For a page that fills the screen and never scrolls. */
-  collapseSubnavWhenHidden?: boolean;
 }) {
   useAppLayoutPrompts();
 
@@ -102,7 +99,6 @@ export function AppLayout({
             scrollable={scrollable}
             footer={footer}
             announcements={announcements}
-            collapseSubnavWhenHidden={collapseSubnavWhenHidden}
           >
             {children}
           </MainContent>
@@ -131,6 +127,8 @@ export function AdhesiveFooter() {
   return <AdhesiveAd preserveLayout={!currentUser} />;
 }
 
+const CollapseSubnavContext = createContext<((collapse: boolean) => void) | null>(null);
+
 export function MainContent({
   children,
   subNav = <SubNav2 />,
@@ -138,7 +136,6 @@ export function MainContent({
   footer = <AppFooter />,
   scrollable = true,
   announcements,
-  collapseSubnavWhenHidden,
   ...props
 }: {
   children: React.ReactNode;
@@ -147,50 +144,69 @@ export function MainContent({
   scrollable?: boolean;
   footer?: React.ReactNode | null;
   announcements?: React.ReactNode;
-  collapseSubnavWhenHidden?: boolean;
 } & ScrollAreaProps) {
-  return scrollable ? (
-    <ScrollArea {...props}>
-      <main className="min-w-0 flex-1">
-        {subNav || pageNav ? (
-          <SubNav collapseWhenHidden={collapseSubnavWhenHidden}>
-            <VerifyEmailBanner />
-            <NavAnnouncementSlot />
-            {subNav}
-            {pageNav}
-          </SubNav>
-        ) : (
-          <>
-            <VerifyEmailBanner />
-            <NavAnnouncementSlot />
-          </>
-        )}
-        {announcements}
-        {children}
-      </main>
-      {footer}
-    </ScrollArea>
-  ) : (
-    <div className="no-scroll group flex flex-1 flex-col overflow-hidden">
-      <main className="flex flex-1 flex-col overflow-hidden">
-        {subNav || pageNav ? (
-          <SubNav collapseWhenHidden={collapseSubnavWhenHidden}>
-            <VerifyEmailBanner />
-            <NavAnnouncementSlot />
-            {subNav}
-            {pageNav}
-          </SubNav>
-        ) : (
-          <>
-            <VerifyEmailBanner />
-            <NavAnnouncementSlot />
-          </>
-        )}
-        {children}
-      </main>
-      {footer}
-    </div>
+  const [collapseSubnav, setCollapseSubnav] = useState(false);
+  return (
+    <CollapseSubnavContext.Provider value={setCollapseSubnav}>
+      {scrollable ? (
+        <ScrollArea {...props}>
+          <main className="min-w-0 flex-1">
+            {subNav || pageNav ? (
+              <SubNav collapseWhenHidden={collapseSubnav}>
+                <VerifyEmailBanner />
+                <NavAnnouncementSlot />
+                {subNav}
+                {pageNav}
+              </SubNav>
+            ) : (
+              <>
+                <VerifyEmailBanner />
+                <NavAnnouncementSlot />
+              </>
+            )}
+            {announcements}
+            {children}
+          </main>
+          {footer}
+        </ScrollArea>
+      ) : (
+        <div className="no-scroll group flex flex-1 flex-col overflow-hidden">
+          <main className="flex flex-1 flex-col overflow-hidden">
+            {subNav || pageNav ? (
+              <SubNav collapseWhenHidden={collapseSubnav}>
+                <VerifyEmailBanner />
+                <NavAnnouncementSlot />
+                {subNav}
+                {pageNav}
+              </SubNav>
+            ) : (
+              <>
+                <VerifyEmailBanner />
+                <NavAnnouncementSlot />
+              </>
+            )}
+            {children}
+          </main>
+          {footer}
+        </div>
+      )}
+    </CollapseSubnavContext.Provider>
   );
+}
+
+/**
+ * Asks the surrounding layout to collapse its subnav when it hides (`SubNav`'s
+ * `collapseWhenHidden`) for as long as the calling page is mounted with `enabled`. For a page sized
+ * to fill the screen, which never scrolls. The layout persists across client navigations, so the
+ * opt-in lives in the page: unmounting it, or turning it off, turns the collapse off and shows the bar.
+ */
+export function useCollapseSubnavWhenHidden(enabled: boolean) {
+  const setCollapse = useContext(CollapseSubnavContext);
+  useEffect(() => {
+    if (!enabled || !setCollapse) return;
+    setCollapse(true);
+    return () => setCollapse(false);
+  }, [enabled, setCollapse]);
 }
 
 export function SubNav({
@@ -206,15 +222,20 @@ export function SubNav({
    * Hidden, the bar gives up its layout box instead of keeping it. For a page sized to fill the
    * scroller (the App Assistant on `/apps/build`): nothing there scrolls, so a bar that only slid
    * away would never be scrolled back and would leave its height as an empty band for good.
-   * Collapsing moves the content up, so it is no transition; the bar comes back on a reset.
+   * Collapsing moves the content up, so it is no transition. Set through
+   * `useCollapseSubnavWhenHidden`; the bar comes back when that opt-in ends.
    */
   collapseWhenHidden?: boolean;
 } & React.HTMLProps<HTMLDivElement>) {
   // `visible` brings it back; a later scroll down can hide it again. So does a change of
-  // `collapseWhenHidden`: the layout persists across pages, and a page that collapses it must not
-  // hand the next one a bar that is hidden there.
-  const resetKey = useMemo(() => [visible, collapseWhenHidden], [visible, collapseWhenHidden]);
-  const hidden = useHideOnScroll(useScrollAreaRef(), { resetKey });
+  // `collapseWhenHidden` (it re-runs the hook): the layout persists across client navigations and
+  // the opt-in ends when the page that asked for it unmounts, so the next page must not inherit a
+  // bar hidden there. Collapsed, it stays hidden until then: collapsing grows the content, which can
+  // clamp the scroller that hid it back under `topZone`, and that scroll alone would show it again.
+  const hidden = useHideOnScroll(useScrollAreaRef(), {
+    resetKey: visible,
+    stayHidden: collapseWhenHidden,
+  });
 
   return (
     <div

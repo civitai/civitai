@@ -5,7 +5,7 @@
  * that scrolls: scrolling back up brings it back. The App Assistant is sized to fill the scroller,
  * so nothing there scrolls, and once a scroll inside it (the preview) hid the bar, its height and
  * margin stayed behind as an empty band between the header and the workspace for good. That page
- * opts in to `collapseSubnavWhenHidden`: hidden, the bar gives up its box and the workspace grows
+ * opts in with `useCollapseSubnavWhenHidden`: hidden, the bar gives up its box and the workspace grows
  * into it. Every other page keeps the reserved space, pinned by the control below.
  *
  * Renders the real `MainContent` (the real `ScrollArea` and `SubNav`) under a site-shaped shell, at
@@ -31,7 +31,9 @@ vi.mock('~/components/AppLayout/NavAnnouncementSlot/NavAnnouncementSlot', () => 
   NavAnnouncementSlot: () => <div style={{ height: 44 }} />,
 }));
 
-const { MainContent } = await import('~/components/AppLayout/AppLayout');
+const { MainContent, useCollapseSubnavWhenHidden } = await import(
+  '~/components/AppLayout/AppLayout'
+);
 
 const HEADER_HEIGHT = 60;
 const ANNOUNCEMENT_HEIGHT = 44;
@@ -40,6 +42,8 @@ const TABS_HEIGHT = 40;
 const SUBNAV_MARGIN = 12;
 /** What the bar costs the page: its two rows and its margin. 96px on the live page. */
 const SUBNAV_SPACE = ANNOUNCEMENT_HEIGHT + TABS_HEIGHT + SUBNAV_MARGIN;
+/** The workspace's height with the bar shown: the screen less the header and the bar. */
+const FILL_BEFORE = 780 - HEADER_HEIGHT - SUBNAV_SPACE;
 
 /**
  * Reads `useSubnavBottom` as the apps rail does. A sibling of the workspace, not part of it: its
@@ -49,8 +53,16 @@ function RailProbe() {
   return <div data-testid="rail" data-subnav-bottom={useSubnavBottom()} />;
 }
 
-function Workspace() {
+/** A page that opts in, as `/apps/build` does while its workspace is on screen. */
+function OptIn() {
+  useCollapseSubnavWhenHidden(true);
+  return null;
+}
+
+/** `overflow` is how far the preview's content runs past the preview, before the bar collapses. */
+function Workspace({ overflow }: { overflow?: number }) {
   const ref = useFillScrollParent<HTMLDivElement>();
+  const content = overflow == null ? 3000 : FILL_BEFORE + overflow;
   return (
     <div
       ref={ref}
@@ -58,24 +70,21 @@ function Workspace() {
       style={{ height: 'var(--assistant-fill-height, 900px)', flexShrink: 0 }}
     >
       <div data-testid="preview" style={{ height: '100%', overflowY: 'auto' }}>
-        <div style={{ height: 3000 }} />
+        <div style={{ height: content }} />
       </div>
     </div>
   );
 }
 
-function Page({ collapse }: { collapse?: boolean }) {
+function Page({ collapse, overflow }: { collapse?: boolean; overflow?: number }) {
   return (
     <div style={{ height: '100dvh', display: 'flex', flexDirection: 'column' }}>
       <div style={{ height: HEADER_HEIGHT, flexShrink: 0 }} />
       <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
-        <MainContent
-          subNav={<div style={{ height: TABS_HEIGHT }} />}
-          footer={null}
-          collapseSubnavWhenHidden={collapse}
-        >
+        <MainContent subNav={<div style={{ height: TABS_HEIGHT }} />} footer={null}>
+          {collapse && <OptIn />}
           <RailProbe />
-          <Workspace />
+          <Workspace overflow={overflow} />
         </MainContent>
       </div>
     </div>
@@ -95,6 +104,7 @@ async function mount(ui: ReactElement) {
   // header, filling the rest of the screen.
   expect(fill().top).toBe(HEADER_HEIGHT + SUBNAV_SPACE);
   expect(fill().height).toBe(NARROW_PHONE_VIEWPORT.height - HEADER_HEIGHT - SUBNAV_SPACE);
+  expect(fill().height).toBe(FILL_BEFORE);
   return result;
 }
 
@@ -109,7 +119,7 @@ async function scrollThePreview() {
   await nextLayout();
 }
 
-describe('MainContent: collapseSubnavWhenHidden', () => {
+describe('MainContent: useCollapseSubnavWhenHidden', () => {
   test('a hidden subnav gives its space to the workspace, which grows into it', async () => {
     await mount(<Page collapse />);
     const before = fill().height;
@@ -138,7 +148,43 @@ describe('MainContent: collapseSubnavWhenHidden', () => {
     expect(fill().height).toBe(before);
   });
 
-  test('a page without the opt-in gets the bar back after one that collapsed it', async () => {
+  /**
+   * 🔴 Collapsing grows the workspace, so the scroller that hid the bar can no longer be scrolled as
+   * far: here it overflows by 150px, is scrolled to 150 (past both thresholds), and after growing
+   * by 96 can only be scrolled to 54, so the browser clamps it under `topZone`. That scroll must not
+   * bring the bar back for a one-time 96px jump; only leaving the page does.
+   */
+  test('stays collapsed when the growth clamps the scroller that hid it under topZone', async () => {
+    await mount(<Page collapse overflow={150} />);
+    const preview = q('[data-testid="preview"]');
+    expect(preview.scrollHeight - preview.clientHeight).toBe(150);
+    // Every change of the bar's style: 'collapsed' or 'shown'.
+    const changes: string[] = [];
+    const seen = new MutationObserver(() => {
+      changes.push(subnav().style.display === 'none' ? 'collapsed' : 'shown');
+    });
+    seen.observe(subnav(), { attributes: true, attributeFilter: ['style'] });
+
+    preview.scrollTop = 150;
+    preview.dispatchEvent(new Event('scroll'));
+    await vi.waitFor(() => expect(changes).toContain('collapsed'));
+    // Frames for the growth, the clamp and the clamp's scroll event to land.
+    for (let i = 0; i < 5; i++) await nextLayout();
+    seen.disconnect();
+
+    expect(changes).toEqual(['collapsed']);
+    expect(subnav().getBoundingClientRect().height).toBe(0);
+    expect(fill().height).toBe(FILL_BEFORE + SUBNAV_SPACE);
+    // The control: the growth did clamp the preview under `topZone`, so its scroll was dispatched.
+    expect(preview.scrollTop).toBe(150 - SUBNAV_SPACE);
+  });
+
+  /**
+   * Leaving the page: the page that opted in unmounts while the layout stays mounted, as it does on
+   * a client navigation (`getLayout` returns `AppLayout` itself, the type `_app` renders for a
+   * default page, pinned in `build-page-views.browser.test.tsx`).
+   */
+  test('the bar comes back, on the same layout, once the page that opted in unmounts', async () => {
     const result = await mount(<Page collapse />);
     await scrollThePreview();
     expect(subnav().getBoundingClientRect().height).toBe(0);
@@ -147,7 +193,7 @@ describe('MainContent: collapseSubnavWhenHidden', () => {
     await result.rerender(<Page />);
     await nextLayout();
 
-    // The same bar, as when the layout persists across pages: a remount would reset it anyway.
+    // The same bar: a remount would show it again on its own.
     expect(subnav()).toBe(bar);
 
     expect(subnav().style.cssText).toBe('');

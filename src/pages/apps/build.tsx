@@ -1,10 +1,9 @@
 import { Button } from '@mantine/core';
 import { IconSparkles } from '@tabler/icons-react';
-import type { ReactNode } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
-import { AppLayout } from '~/components/AppLayout/AppLayout';
+import { AppLayout, useCollapseSubnavWhenHidden } from '~/components/AppLayout/AppLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { AppAssistantWorkspaceSkeleton } from '~/components/Apps/AppAssistant/AppAssistantWorkspaceSkeleton';
 import { AppsPageLayout } from '~/components/Apps/AppsPageLayout';
@@ -113,28 +112,10 @@ export const getServerSideProps = createServerSideProps<AppsBuildPageProps>({
   },
 });
 
-/**
- * Whether the viewer is an app author: the one term that decides `deIndex` (below) and whether the
- * assistant view's `?view=apps` shows their app list. Shared by the page and its layout, so the two
- * cannot disagree about which view is on screen.
- */
-function useIsAppAuthor() {
-  const currentUser = useCurrentUser();
-  const features = useFeatureFlags();
-  return currentUser
-    ? isAppDeveloper(currentUser, { appBlocksAuthor: features.appBlocksAuthor })
-    : false;
-}
-
-/** The assistant view shows the author's app list instead of the workspace. */
-function useShowsAppList() {
-  const isAuthor = useIsAppAuthor();
-  const router = useRouter();
-  return isAuthor && router.query.view === APPS_BUILD_APPS_VIEW;
-}
-
 export default function AppsBuildPage(props: AppsBuildPageProps) {
   const currentUser = useCurrentUser();
+  const features = useFeatureFlags();
+  const router = useRouter();
 
   /**
    * 🔴 `deIndex` IS PER-STATE, AND IT IS THE AUTHOR TERM THAT DECIDES IT — deliberately
@@ -145,8 +126,15 @@ export default function AppsBuildPage(props: AppsBuildPageProps) {
    * meant. (Nothing observable changes today: an anonymous crawler holds no store flag and gets
    * `notFound`.)
    */
-  const isAuthor = useIsAppAuthor();
-  const showApps = useShowsAppList();
+  const isAuthor = currentUser
+    ? isAppDeveloper(currentUser, { appBlocksAuthor: features.appBlocksAuthor })
+    : false;
+  // The author's app list, in place of the assistant view's workspace.
+  const showApps = isAuthor && router.query.view === APPS_BUILD_APPS_VIEW;
+  // The workspace is sized to fill the screen, so the page never scrolls, and a subnav hidden by a
+  // scroll inside it would never come back: it collapses instead, and the workspace grows into its
+  // space. Not the app list, which scrolls and would jump.
+  useCollapseSubnavWhenHidden(props.mode === 'assistant' && !showApps);
 
   if (props.mode === 'request') {
     // The shared layout, like every /apps page. Its rail follows the viewer's own flags: an
@@ -231,33 +219,14 @@ export default function AppsBuildPage(props: AppsBuildPageProps) {
 }
 
 /**
- * No footer in the assistant view: the workspace fills the viewport. Decided from the SSR props, so
- * the server render and the first client paint agree.
- *
- * For the same reason the workspace never scrolls, so a subnav hidden by a scroll inside it would
- * never come back: there it collapses instead, and the workspace grows into its space. Only the
- * workspace: the author's app list (`?view=apps`) scrolls, and a collapsing bar would make it jump.
+ * No footer in the assistant view: the workspace fills the viewport.
+ * Decided from the SSR props, so the server render and the first client paint agree. The default
+ * export stays a plain function declaration so the `/apps` layout guards can parse it.
  */
-function AppsBuildLayout({
-  mode,
-  children,
-}: {
-  mode: AppsBuildPageProps['mode'];
-  children: ReactNode;
-}) {
-  const showsAppList = useShowsAppList();
-  const assistant = mode === 'assistant';
-  const workspace = assistant && !showsAppList;
-  return (
-    <AppLayout footer={assistant ? null : undefined} collapseSubnavWhenHidden={workspace}>
-      {children}
-    </AppLayout>
-  );
-}
-
-/** The default export stays a plain function declaration so the `/apps` layout guards can parse it. */
 Page(AppsBuildPage, {
   getLayout: (page) => (
-    <AppsBuildLayout mode={(page.props as AppsBuildPageProps).mode}>{page}</AppsBuildLayout>
+    <AppLayout footer={(page.props as AppsBuildPageProps).mode === 'assistant' ? null : undefined}>
+      {page}
+    </AppLayout>
   ),
 });
