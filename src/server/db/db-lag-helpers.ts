@@ -35,6 +35,8 @@ const lagTracker = createLagTracker<RedisKeyTemplateCache>({
 type LaggingType =
   | 'model'
   | 'modelVersion'
+  // The cached set of weights-locked storage keys (weights-lock.service), as one entry.
+  | 'weightsLockedKeys'
   | 'resourceReview'
   | 'post'
   | 'postImages'

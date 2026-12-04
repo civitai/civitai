@@ -564,7 +564,8 @@ export const getModelHandler = async ({
         // for everyone else.
         flags: ctx.user?.isModerator ? version.flags : undefined,
         wildcardSetId,
-        files: files as Array<
+        // A weights-locked version's epoch urls reach no one, its owner and moderators included.
+        files: (isVersionWeightsLocked(version) ? withoutEpochUrls(files) : files) as Array<
           Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }
         >,
         baseModel: version.baseModel as BaseModel,

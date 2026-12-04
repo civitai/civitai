@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { CacheTTL } from '~/server/common/constants';
-import { dbRead, dbWrite } from '~/server/db/client';
+import { dbWrite } from '~/server/db/client';
+import { getDbWithoutLag, preventReplicationLag } from '~/server/db/db-lag-helpers';
 import { REDIS_KEYS } from '~/server/redis/client';
 import { bustFetchThroughCache, fetchThroughCache } from '~/server/utils/cache-helpers';
 import {
@@ -16,7 +17,9 @@ async function getLockedStorageKeys(): Promise<string[]> {
   return fetchThroughCache(
     REDIS_KEYS.CACHES.WEIGHTS_LOCKED_KEYS,
     async () => {
-      const rows = await dbRead.$queryRaw<{ url: string }[]>(Prisma.sql`
+      // Right after a lock changes, read the primary: a lagging replica would cache the old set.
+      const db = await getDbWithoutLag('weightsLockedKeys', 'all');
+      const rows = await db.$queryRaw<{ url: string }[]>(Prisma.sql`
         SELECT mf.url
         FROM "ModelFile" mf
         JOIN "ModelVersion" mv ON mv.id = mf."modelVersionId"
@@ -44,8 +47,10 @@ export async function isWeightsLockedStorageKey(...keys: string[]): Promise<bool
   );
 }
 
-export const bustWeightsLockedStorageKeys = () =>
-  bustFetchThroughCache(REDIS_KEYS.CACHES.WEIGHTS_LOCKED_KEYS);
+export async function bustWeightsLockedStorageKeys() {
+  await preventReplicationLag('weightsLockedKeys', 'all');
+  await bustFetchThroughCache(REDIS_KEYS.CACHES.WEIGHTS_LOCKED_KEYS);
+}
 
 /** After a file of `modelVersionId` is added or changed: a locked version's new key is locked at once. */
 export async function bustWeightsLockedStorageKeysForVersion(modelVersionId: number) {

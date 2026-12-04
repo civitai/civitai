@@ -55,6 +55,7 @@ import {
   assertVersionAcceptsNewUpload,
 } from '~/server/utils/model-file-replace';
 import { assertClientFileUrlAllowed } from '~/server/utils/model-file-url-bound';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import { bustWeightsLockedStorageKeysForVersion } from '~/server/services/weights-lock.service';
 import {
   cappedStudioDatasetVisibility,
@@ -875,6 +876,7 @@ export const getRecentTrainingData = async ({
             name: true,
             trainingStatus: true,
             trainingDetails: true,
+            flags: true,
             model: {
               select: {
                 id: true,
@@ -898,10 +900,12 @@ export const getRecentTrainingData = async ({
     }
 
     return {
-      items: data.map((file) => {
-        const item = { ...file, metadata: withoutServerOnlyKeys(file.metadata) };
-        // A deleted or taken-down model's epoch urls are withheld from everyone but moderators.
-        return !isModerator && isModelDeletedOrTakenDown(file.modelVersion.model)
+      items: data.map(({ modelVersion: { flags, ...modelVersion }, ...file }) => {
+        const item = { ...file, modelVersion, metadata: withoutServerOnlyKeys(file.metadata) };
+        // A deleted or taken-down model's epoch urls are withheld from everyone but moderators, and
+        // a weights-locked version's from everyone.
+        return isWeightsLocked(flags) ||
+          (!isModerator && isModelDeletedOrTakenDown(modelVersion.model))
           ? withoutEpochUrls([item])[0]
           : item;
       }),

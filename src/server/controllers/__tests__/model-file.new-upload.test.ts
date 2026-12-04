@@ -51,7 +51,8 @@ vi.mock('~/server/services/orchestrator/models', () => ({
   bustOrchestratorAirs: vi.fn(() => Promise.resolve()),
   bustOrchestratorScannedFileCache: vi.fn(() => Promise.resolve()),
 }));
-vi.mock('~/server/db/db-lag-helpers', () => ({
+vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   preventModelVersionLag: vi.fn(() => Promise.resolve()),
 }));
 
