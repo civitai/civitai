@@ -6,7 +6,6 @@ const { setCrucibleStartingImages } = await import(
   '~/server/services/crucible-starting-images.service'
 );
 const { getCrucibleStartingImagesForViewer } = await import('~/server/services/crucible.service');
-const { canChooseStartingImageMode } = await import('~/shared/constants/crucible.constants');
 
 const OWNER = 5;
 const MOD = 9;
@@ -82,19 +81,11 @@ describe('setCrucibleStartingImages', () => {
     expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
   });
 
+  // Enforce is moderator-only until the judge has a track record (civitai/civitai#11649).
   it('only lets a moderator switch a crucible to removing entries', async () => {
     dbMock.dbWrite.crucible.findUnique.mockResolvedValue(crucible('pending', 'flag'));
     await expect(set({ images: picked(1), mode: 'enforce' })).rejects.toThrow('Only moderators');
     expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
-  });
-
-  it("lets the creator keep a moderator's enforce", () => {
-    expect(
-      canChooseStartingImageMode('enforce', { isModerator: false, currentMode: 'enforce' })
-    ).toBe(true);
-    expect(canChooseStartingImageMode('enforce', { isModerator: false, currentMode: 'flag' })).toBe(
-      false
-    );
   });
 
   it('turns the check off when the images are cleared', async () => {
@@ -192,6 +183,15 @@ describe('setCrucibleStartingImages, choosing the images', () => {
     stored({ 1: {} });
     await expect(set({ images: picked(1) })).rejects.toThrow('image crucibles only');
     expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("lets the creator keep a moderator's enforce while it is pending", async () => {
+    dbMock.dbWrite.crucible.findUnique.mockResolvedValue(crucible('pending', 'enforce'));
+    stored({ 1: {} });
+    await expect(set({ images: picked(1), mode: 'enforce' })).resolves.toEqual({
+      imageIds: [1],
+      mode: 'enforce',
+    });
   });
 
   it('lets a moderator resave a running enforce crucible with the same images', async () => {
