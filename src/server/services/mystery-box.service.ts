@@ -359,9 +359,7 @@ export const BOX_TIER_ORDER = [
  * The box art for a team, from `params.art[team]` ({ closed, open } image urls), else
  * `params.art.default`: the art for an event without teams, a signed-out viewer, or a team with none.
  */
-function boxArtFor(params: BoxParams, team: string | undefined): BoxArt | null {
-  const byTeam = params.art as Record<string, unknown> | undefined;
-  const art = (team !== undefined ? byTeam?.[team] : undefined) ?? byTeam?.default;
+function artOf(art: unknown): BoxArt | null {
   if (!art || typeof art !== 'object') return null;
   const { closed, open } = art as Record<string, unknown>;
   return {
@@ -369,6 +367,15 @@ function boxArtFor(params: BoxParams, team: string | undefined): BoxArt | null {
     open: typeof open === 'string' ? open : undefined,
   };
 }
+
+function boxArtFor(params: BoxParams, team: string | undefined): BoxArt | null {
+  const byTeam = params.art as Record<string, unknown> | undefined;
+  return artOf((team !== undefined ? byTeam?.[team] : undefined) ?? byTeam?.default);
+}
+
+/** `params.art.pack`: the pile drawn for a pack of the box. Closed only; a pack is never drawn open. */
+const packArtFor = (params: BoxParams) =>
+  artOf((params.art as Record<string, unknown> | undefined)?.pack);
 
 function boxContentDisplay(entry: BoxPoolEntry) {
   const data = (entry.cosmeticData ?? {}) as {
@@ -448,6 +455,8 @@ export type MysteryBoxView = {
   /** The team whose contents are shown; undefined for an event without teams. */
   team: string | undefined;
   art: BoxArt | null;
+  /** The pack card's art; the card falls back to `art`. */
+  packArt?: BoxArt | null;
   /**
    * The listing selling it, when one is on sale and the event is playable for the viewer. A box no
    * longer sold can still be opened.
@@ -561,6 +570,7 @@ export async function buildMysteryBoxView(
     version: box.version,
     team,
     art: boxArtFor((box.params ?? {}) as BoxParams, team),
+    packArt: packArtFor((box.params ?? {}) as BoxParams),
     listing,
     packListing,
     tiers: tiers

@@ -726,6 +726,19 @@ describe('getMysteryBoxesForEvent', () => {
     mocks.boxViewer.mockResolvedValue({ team: 'Pink', playable: true });
     expect((await read())[0].art).toEqual({ closed: 'pink.png', open: undefined });
   });
+
+  it('draws the pack pile from params.art.pack, for every team, and none without one', async () => {
+    world.boxes[0].params = {
+      event: EVENT,
+      art: { default: { closed: 'tree.png' }, pack: { closed: 'pile.png' } },
+    };
+    expect((await read())[0].packArt).toEqual({ closed: 'pile.png', open: undefined });
+    mocks.boxViewer.mockResolvedValue({ team: 'Pink', playable: true });
+    expect((await read())[0].packArt).toEqual({ closed: 'pile.png', open: undefined });
+
+    world.boxes[0].params = { event: EVENT, art: { default: { closed: 'tree.png' } } };
+    expect((await read())[0].packArt).toBeNull();
+  });
 });
 
 describe('getMysteryBoxCatalogForEvent', () => {
