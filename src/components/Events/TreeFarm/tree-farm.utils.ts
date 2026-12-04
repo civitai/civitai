@@ -68,17 +68,6 @@ export function orderOrnaments<T extends { hungToday: boolean }>(ornaments: T[])
   return [...ornaments.filter((o) => !o.hungToday), ...ornaments.filter((o) => o.hungToday)];
 }
 
-/** The ornament "Hang" drops: the starter first, else any other not yet hung today. */
-export function nextOrnament(mine: {
-  starterCosmeticId: number | null;
-  ornaments: { cosmeticId: number; hungToday: boolean }[];
-}): number | null {
-  const ready = mine.ornaments.filter((o) => !o.hungToday);
-  return (
-    (ready.find((o) => o.cosmeticId === mine.starterCosmeticId) ?? ready[0])?.cosmeticId ?? null
-  );
-}
-
 /** The server sends a url only inside the domain ceiling; the viewer's own band is a mark to apply. */
 export const canShowTreeImage = (image: { viewable: boolean; withinViewerLevel?: boolean }) =>
   image.viewable && image.withinViewerLevel === true;
