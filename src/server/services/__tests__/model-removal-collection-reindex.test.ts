@@ -465,7 +465,8 @@ describe('deleting a model with a weights-locked version', () => {
     expect(mockDbWrite.$transaction).not.toHaveBeenCalled();
   });
 
-  it("refuses a moderator's permanent delete and removes nothing", async () => {
+  it("lets a moderator's permanent delete remove it: the lock never blocks a removal", async () => {
+    mockDbWrite.modelFile.findMany.mockResolvedValue([]);
     mockDbWrite.model.findUnique.mockResolvedValue({
       id: MODEL_ID,
       userId: OWNER_ID,
@@ -473,9 +474,22 @@ describe('deleting a model with a weights-locked version', () => {
       modelVersions: [{ id: VERSION_ID, flags: ModelVersionFlag.WeightsLocked }],
     });
 
-    await expect(permaDeleteModelById({ id: MODEL_ID, userId: 77 })).rejects.toThrow(/locked/);
+    await permaDeleteModelById({ id: MODEL_ID, userId: 77 });
     expect(
       mockDbWrite.$queryRaw.mock.calls.some(([s]) => isModelDelete(Array.from(s).join('?')))
-    ).toBe(false);
+    ).toBe(true);
+  });
+
+  it("lets a moderator's soft delete through", async () => {
+    lockedOnPrimary();
+    mockDbWrite.model.update.mockResolvedValue({
+      id: MODEL_ID,
+      userId: OWNER_ID,
+      nsfwLevel: 1,
+      modelVersions: [{ id: VERSION_ID }],
+    });
+
+    await deleteModelById({ id: MODEL_ID, userId: 77, isModerator: true });
+    expect(mockDbWrite.$transaction).toHaveBeenCalled();
   });
 });

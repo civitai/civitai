@@ -98,7 +98,7 @@ describe('deleteFile', () => {
     expect(mockDeleteObject).not.toHaveBeenCalled();
   });
 
-  it("refuses a weights-locked version's file, moderators included", async () => {
+  it("refuses the owner's delete of a weights-locked version's file, and lets a moderator remove it", async () => {
     dbMock.dbWrite.modelFile.findFirst.mockResolvedValue({
       type: 'Model',
       modelVersion: {
@@ -108,10 +108,13 @@ describe('deleteFile', () => {
       },
     } as never);
 
-    for (const isModerator of [false, true])
-      await expect(remove(isModerator)).rejects.toThrow(/locked/);
+    await expect(remove(false)).rejects.toThrow(/locked/);
     expect(await fileIds(db)).toContain(fileOf(versionOf(OWNER)));
     expect(mockDeleteObject).not.toHaveBeenCalled();
+
+    await lockVersion(versionOf(OWNER));
+    await remove(true);
+    expect(await fileIds(db)).not.toContain(fileOf(versionOf(OWNER)));
   });
 
   it('keeps the file when the version is locked after the check', async () => {

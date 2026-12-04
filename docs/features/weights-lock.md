@@ -15,10 +15,12 @@ can download them, the owner and moderators included.
   fetch for generation in general is not enough; while that list is unset, no one fetches a locked
   version's files and it does not generate. Set it before locking anything.
 - One system path is exempt: the CSAM report pipeline's own fetch of a reported version's files.
-- Deleting or merging the locked version, deleting the model that holds it, deleting or replacing
-  one of its files, moving a training checkpoint into it, and attaching one of its files' urls to
-  another version are refused until a moderator unlocks it. The old-drafts cleanup keeps a model
-  that holds a locked version.
+- The owner can't delete the locked version, the model that holds it, or one of its files. Merging
+  it, replacing one of its files, moving a training checkpoint into it, and attaching one of its
+  files' urls to another version are refused for everyone until a moderator unlocks it. The
+  old-drafts cleanup keeps a model that holds a locked version.
+- The lock never blocks a moderation remedy: a moderator's delete, permanent delete, unpublish and
+  content removal go through.
 
 ## Where it lives
 

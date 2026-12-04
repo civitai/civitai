@@ -624,7 +624,8 @@ export async function deleteFile({
   });
 
   if (!file) throw throwNotFoundError();
-  if (isWeightsLocked(file.modelVersion.flags)) throw weightsLockedFileError();
+  // The lock stops the owner pulling the weights; it never blocks a moderator's removal.
+  if (!isModerator && isWeightsLocked(file.modelVersion.flags)) throw weightsLockedFileError();
 
   // A dataset under review, or denied, stays on record for moderators; only they may remove it.
   if (
@@ -667,7 +668,11 @@ export async function deleteFile({
     AND mv."modelId" = m.id
     AND mf.id = ${id}
     ${isModerator ? Prisma.empty : Prisma.raw(`AND m."userId" = ${userId}`)}
-    AND (mv.flags & ${ModelVersionFlag.WeightsLocked}) = 0
+    ${
+      isModerator
+        ? Prisma.empty
+        : Prisma.sql`AND (mv.flags & ${ModelVersionFlag.WeightsLocked}) = 0`
+    }
     ${
       // Repeats the checks above at delete time, in case the run moved on in between.
       isModerator

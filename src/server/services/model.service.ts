@@ -1,7 +1,3 @@
-import {
-  ModelVersionFlag,
-  isWeightsLocked,
-} from '~/shared/constants/model-version-flags.constants';
 import type { withCuratedShowcases } from '~/server/services/version-showcase.service';
 import { queueLeftPrivateForKnights } from '~/server/services/knights/sources';
 import { deletePostRows } from '@civitai/db-queries/content-deletion';
@@ -2832,14 +2828,10 @@ export const permaDeleteModelById = async ({
       id: true,
       userId: true,
       nsfwLevel: true,
-      modelVersions: { select: { id: true, flags: true } },
+      modelVersions: { select: { id: true } },
     },
   });
   if (!model) throw new TRPCError({ code: 'NOT_FOUND', message: `No model with id ${id}` });
-  if (model.modelVersions.some((version) => isWeightsLocked(version.flags)))
-    throw throwBadRequestError(
-      "One of this model's versions has its weights locked, so it can't be deleted until a moderator unlocks them."
-    );
   // The ModelFile urls and version ids, read before the cascade removes them, for the storage
   // cleanup and the storage-resolver deregister after the delete.
   const versionIds = model.modelVersions.map((version) => version.id);

@@ -1686,7 +1686,8 @@ export const deleteVersionById = async ({
     const [run] = await tx.$queryRaw<{ trainingStatus: TrainingStatus | null; flags: number }[]>`
       SELECT "trainingStatus", flags FROM "ModelVersion" WHERE id = ${id} FOR UPDATE
     `;
-    if (run && isWeightsLocked(run.flags))
+    // The lock stops the owner pulling the weights; it never blocks a moderator's removal.
+    if (run && !isModerator && isWeightsLocked(run.flags))
       throw throwBadRequestError(
         "This version's weights are locked, so it can't be deleted until a moderator unlocks them."
       );

@@ -164,16 +164,18 @@ describe('deleteVersionById', () => {
     ]);
   });
 
-  it('refuses a weights-locked version, for a moderator too, and deletes nothing', async () => {
+  it("refuses the owner's delete of a weights-locked version, and lets a moderator remove it", async () => {
     const id = stubVersion(OWNER);
     await db.exec(
       `UPDATE "ModelVersion" SET flags = ${ModelVersionFlag.WeightsLocked} WHERE id = ${id}`
     );
 
-    await expect(deleteVersionById({ id, isModerator: true })).rejects.toThrow(/locked/i);
-
+    await expect(deleteVersionById({ id, isModerator: false })).rejects.toThrow(/locked/i);
     expect(await versionIds(db)).toContain(id);
     expect(mockDeleteModelFileObjects).not.toHaveBeenCalled();
+
+    await deleteVersionById({ id, isModerator: true });
+    expect(await versionIds(db)).not.toContain(id);
   });
 
   it('reports a database error and deletes nothing', async () => {
