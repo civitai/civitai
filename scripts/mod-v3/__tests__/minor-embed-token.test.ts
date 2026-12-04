@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { clientCredentials, failedStepDetail, failedWorkflowDetail, redact } from '../minor-embed';
+import {
+  clientCredentials,
+  failedStepDetail,
+  failedWorkflowDetail,
+  jobEventDetail,
+  redact,
+} from '../minor-embed';
 
 // Desk, 2026-12-04: the run uses a service client whose tokens live 15 minutes, so it must re-mint itself.
 const opts = {
@@ -140,5 +146,40 @@ describe('failedWorkflowDetail (allow-list)', () => {
       errors: ['image.civitai.com'],
     } as Parameters<typeof failedWorkflowDetail>[0]);
     expect(detail).toBe('{"status":"failed","reason":"no currency for <path>"}');
+  });
+});
+
+// SEC LOW-1/LOW-2, 2026-12-04: an internal address or a numeric id must not reach the desk log.
+describe('masked via failedStepDetail', () => {
+  it('masks an IPv4 address and a long digit run', () => {
+    expect(
+      failedStepDetail({
+        status: 'failed',
+        error: 'connect ECONNREFUSED 10.12.3.4:443 for image 12345678',
+      } as Parameters<typeof failedStepDetail>[0])
+    ).toBe('{"status":"failed","error":"connect ECONNREFUSED <ip>:443 for image <n>"}');
+  });
+});
+
+describe('jobEventDetail (allow-list)', () => {
+  it('prints the event type and reason keys, and names but never prints every other context key', () => {
+    expect(
+      jobEventDetail({
+        type: 'Failed',
+        context: {
+          reason: 'download failed for https://edge.example/k/x.jpeg',
+          prompt: 'a prompt',
+          is_csam: false,
+          error: { nested: 'x' },
+          'weird key/with path': 'v',
+        },
+      })
+    ).toBe(
+      '{"type":"Failed","reason":"download failed for <url>"} dropped context keys: prompt,is_csam,<key>'
+    );
+  });
+
+  it('says so when the job has no last event', () => {
+    expect(jobEventDetail(undefined)).toBe('no last event');
   });
 });

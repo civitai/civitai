@@ -9,20 +9,19 @@ const marker = () => join(dir, 'diag-steps.json');
 afterEach(() => dir && rmSync(dir, { recursive: true, force: true }));
 const fresh = () => (dir = mkdtempSync(join(tmpdir(), 'diag-')));
 
-// SEC, 2026-12-04: the 3-step limit is counted at one fixed path, so a fresh --out cannot reset it.
+// SEC, 2026-12-04: the step limit is counted at one fixed path, so a fresh --out cannot reset it.
 describe('reserveDiagSteps', () => {
-  it('seeds an absent marker at the one step the first probe sent, so a 2-step re-probe fills the limit', () => {
+  it('starts an absent marker at 0, so one step fills the limit and the next is refused', () => {
     fresh();
-    reserveDiagSteps(2, marker());
-    expect(JSON.parse(readFileSync(marker(), 'utf8'))).toEqual({ steps: 3 });
-    expect(() => reserveDiagSteps(1, marker())).toThrow('3 steps already sent');
+    reserveDiagSteps(1, marker());
+    expect(JSON.parse(readFileSync(marker(), 'utf8'))).toEqual({ steps: 1 });
+    expect(() => reserveDiagSteps(1, marker())).toThrow('1 steps already sent');
   });
 
   it('refuses a batch that would pass the limit without counting it', () => {
     fresh();
-    writeFileSync(marker(), JSON.stringify({ steps: 2 }));
-    expect(() => reserveDiagSteps(2, marker())).toThrow('would pass its 3-step limit');
-    expect(JSON.parse(readFileSync(marker(), 'utf8'))).toEqual({ steps: 2 });
+    expect(() => reserveDiagSteps(2, marker())).toThrow('would pass its 1-step limit');
+    expect(() => readFileSync(marker(), 'utf8')).toThrow();
   });
 
   it('refuses on a box without the marker folder, and on an unreadable marker', () => {

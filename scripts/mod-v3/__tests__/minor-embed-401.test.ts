@@ -3,15 +3,13 @@ import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import { spawn } from 'child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { createRequire } from 'module';
-import { createServer } from 'http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'http';
 import type { AddressInfo } from 'net';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, describe, expect, it } from 'vitest';
 
-// Desk, 2026-12-04: a 401 mid-run must stop the run (exit 1) and leave the batch's ids `pending`, so they are
-// never re-sent, and the token the orchestrator echoes must not reach the log.
 const script = resolve(__dirname, '../minor-embed.ts');
 // Absolute, because the child runs with a temp cwd that has no node_modules.
 const tsx = pathToFileURL(createRequire(script).resolve('tsx')).href;
@@ -23,88 +21,155 @@ afterEach(async () => {
   cleanup = [];
 });
 
-// The step marker is a fixed 'D:/...' path; off Windows that resolves under the child's cwd, so the test runs in
-// a temp dir with no override the script would have to honour. On Windows it would be the desk's real marker.
-describe.skipIf(process.platform === 'win32')('minor-embed on a 401', () => {
-  it('stops with exit 1, the batch left pending, and the echoed token redacted', async () => {
-    const db = await PGlite.create();
-    await db.exec(`CREATE TABLE "Image" (id int, url text, type text);
-      INSERT INTO "Image" VALUES (11, 'a/b.jpeg', 'image'), (12, 'c/d.jpeg', 'image');`);
-    const pg = new PGLiteSocketServer({ db, host: '127.0.0.1', port: 0 });
-    await pg.start();
-    const pgPort = (pg as unknown as { server: { address(): AddressInfo } }).server.address().port;
-    cleanup.push(async () => {
-      await pg.stop();
-      await db.close();
+type Call = { method?: string; url?: string; body: string };
+/** A replica with two images, a fake orchestrator answering with `answer`, and a runner for the script. */
+async function harness(answer: (req: IncomingMessage, res: ServerResponse, body: string) => void) {
+  const db = await PGlite.create();
+  await db.exec(`CREATE TABLE "Image" (id int, url text, type text);
+    INSERT INTO "Image" VALUES (11, 'a/b.jpeg', 'image'), (12, 'c/d.jpeg', 'image');`);
+  const pg = new PGLiteSocketServer({ db, host: '127.0.0.1', port: 0 });
+  await pg.start();
+  const pgPort = (pg as unknown as { server: { address(): AddressInfo } }).server.address().port;
+  cleanup.push(async () => {
+    await pg.stop();
+    await db.close();
+  });
+
+  const calls: Call[] = [];
+  const orch = createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      calls.push({ method: req.method, url: req.url, body });
+      answer(req, res, body);
     });
+  });
+  await new Promise<void>((r) => orch.listen(0, '127.0.0.1', r));
+  cleanup.push(() => new Promise((r) => orch.close(() => r())));
 
-    let posts = 0;
-    const orch = createServer((req, res) => {
-      if (req.method === 'POST') posts++;
-      res.writeHead(401, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'unauthorized', token: ECHOED }));
-    });
-    await new Promise<void>((r) => orch.listen(0, '127.0.0.1', r));
-    cleanup.push(() => new Promise((r) => orch.close(() => r())));
+  const dir = mkdtempSync(join(tmpdir(), 'minor-embed-e2e-'));
+  cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'sets.csv'), 'imageId,set\n11,eval\n12,train\n');
+  // The marker is a fixed 'D:/...' path; off Windows it resolves under the child's cwd.
+  mkdirSync(join(dir, 'D:/mod-v3-minor/work'), { recursive: true });
 
-    const dir = mkdtempSync(join(tmpdir(), 'minor-embed-401-'));
-    cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
-    writeFileSync(join(dir, 'sets.csv'), 'imageId,set\n11,eval\n12,train\n');
-    const out = join(dir, 'vectors');
-    mkdirSync(join(dir, 'D:/mod-v3-minor/work'), { recursive: true });
-    const marker = join(dir, 'D:/mod-v3-minor/work/diag-steps.json');
+  const run = (outDir: string, onlyIds = '11') => {
+    const child = spawn(
+      process.execPath,
+      [
+        '--import',
+        tsx,
+        script,
+        ...['--sets', join(dir, 'sets.csv'), '--out', outDir, '--token-env', 'TEST_TOKEN'],
+        ...['--max-steps', '1', '--sleep-ms', '0', '--only-ids', onlyIds],
+      ],
+      {
+        cwd: dir,
+        env: {
+          NODE_ENV: 'test',
+          PATH: process.env.PATH,
+          TEST_TOKEN: 'static-test-token',
+          DATABASE_URL: `postgres://postgres@127.0.0.1:${pgPort}/postgres?sslmode=disable`,
+          ORCHESTRATOR_ENDPOINT: `http://127.0.0.1:${(orch.address() as AddressInfo).port}`,
+          NEXT_PUBLIC_IMAGE_LOCATION: 'https://images.invalid',
+        },
+      }
+    );
+    let err = '';
+    child.stderr.on('data', (chunk) => (err += chunk));
+    return new Promise<[unknown, string]>((done) => child.on('exit', (code) => done([code, err])));
+  };
+  return { dir, calls, run, marker: join(dir, 'D:/mod-v3-minor/work/diag2-steps.json') };
+}
 
-    const run = (outDir: string) => {
-      const child = spawn(
-        process.execPath,
-        [
-          '--import',
-          tsx,
-          script,
-          ...['--sets', join(dir, 'sets.csv'), '--out', outDir, '--token-env', 'TEST_TOKEN'],
-          ...['--max-steps', '3', '--sleep-ms', '0'],
-        ],
-        {
-          cwd: dir,
-          env: {
-            NODE_ENV: 'test',
-            PATH: process.env.PATH,
-            TEST_TOKEN: 'static-test-token',
-            DATABASE_URL: `postgres://postgres@127.0.0.1:${pgPort}/postgres?sslmode=disable`,
-            ORCHESTRATOR_ENDPOINT: `http://127.0.0.1:${(orch.address() as AddressInfo).port}`,
-            NEXT_PUBLIC_IMAGE_LOCATION: 'https://images.invalid',
-          },
-        }
-      );
-      let err = '';
-      child.stderr.on('data', (chunk) => (err += chunk));
-      return new Promise<[unknown, string]>((done) =>
-        child.on('exit', (code) => done([code, err]))
-      );
-    };
-    const [status, stderr] = await run(out);
+const json = (res: ServerResponse, status: number, body: unknown) => {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(body));
+};
+
+// On Windows the marker path would be the desk's real one.
+describe.skipIf(process.platform === 'win32')('minor-embed end to end', () => {
+  // Desk, 2026-12-04: a 401 mid-run must stop the run (exit 1) and leave the batch's ids `pending`, so they are
+  // never re-sent, and the token the orchestrator echoes must not reach the log.
+  it('stops on a 401 with exit 1, the batch left pending, and the echoed token redacted', async () => {
+    const h = await harness((_req, res) =>
+      json(res, 401, { error: 'unauthorized', token: ECHOED })
+    );
+    const out = join(h.dir, 'vectors');
+    const [status, stderr] = await h.run(out);
 
     expect(stderr).toContain('STOPPED: HTTP 401 POST');
     expect(status).toBe(1);
-    expect(posts).toBe(1);
-    expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe(
-      'imageId,status\n11,pending\n12,pending\n'
-    );
-    expect(JSON.parse(readFileSync(join(out, 'sent.json'), 'utf8'))).toEqual({ sent: 2 });
+    expect(h.calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+    expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe('imageId,status\n11,pending\n');
+    expect(JSON.parse(readFileSync(join(out, 'sent.json'), 'utf8'))).toEqual({ sent: 1 });
     expect(stderr).not.toContain(ECHOED);
-    // Seeded at 1 (the first probe's step) plus this batch of 2.
-    expect(JSON.parse(readFileSync(marker, 'utf8'))).toEqual({ steps: 3 });
+    expect(JSON.parse(readFileSync(h.marker, 'utf8'))).toEqual({ steps: 1 });
 
     // SEC, 2026-12-04: a fresh --out has an empty sent.json, and must still be refused by the marker.
-    const [again, againErr] = await run(join(dir, 'fresh-out'));
-    expect(againErr).toContain('3 steps already sent by this build');
+    const [again, againErr] = await h.run(join(h.dir, 'fresh-out'));
+    expect(againErr).toContain('1 steps already sent by this build');
     expect(again).toBe(1);
-    expect(posts).toBe(1);
+    expect(h.calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+  }, 60_000);
+
+  // Desk, 2026-12-04: the step's reason sits only on its job's last event, which the v2 workflow hides.
+  it('reads the failed workflow jobs once, printing only the masked reason keys', async () => {
+    const h = await harness((req, res) => {
+      if (req.url === '/v1/consumer/jobs/query')
+        return json(res, 200, {
+          jobs: [
+            {
+              lastEvent: {
+                type: 'Failed',
+                context: {
+                  error: 'getaddrinfo ENOTFOUND image.civitai.com',
+                  prompt: 'SECRET-PROMPT',
+                },
+              },
+            },
+          ],
+        });
+      json(res, 200, { id: 'wf-1', status: 'failed', steps: [{ name: '11', status: 'failed' }] });
+    });
+    const [status, stderr] = await h.run(join(h.dir, 'vectors'));
+
+    expect(status).toBe(0);
+    const queries = h.calls.filter((c) => c.url === '/v1/consumer/jobs/query');
+    expect(queries).toHaveLength(1);
+    expect(JSON.parse(queries[0].body)).toEqual({ properties: { workflowId: 'wf-1' } });
+    expect(stderr).toContain(
+      'job event: {"type":"Failed","error":"getaddrinfo ENOTFOUND <name>"} dropped context keys: prompt'
+    );
+    expect(stderr).not.toContain('SECRET-PROMPT');
+    expect(JSON.parse(h.calls[0].body).ephemeral).toBe(false);
+  }, 60_000);
+
+  it('still records the batch as failed when the job read itself fails', async () => {
+    const h = await harness((req, res) => {
+      if (req.url === '/v1/consumer/jobs/query') return json(res, 403, { error: 'forbidden' });
+      json(res, 200, { id: 'wf-1', status: 'failed', steps: [{ name: '11', status: 'failed' }] });
+    });
+    const out = join(h.dir, 'vectors');
+    const [status, stderr] = await h.run(out);
+    expect(stderr).toContain('job query failed: HTTP 403 POST');
+    expect(status).toBe(0);
+    expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe(
+      'imageId,status\n11,pending\n11,failed\n'
+    );
+  }, 60_000);
+
+  it('refuses --only-ids naming more than one id', async () => {
+    const h = await harness((_req, res) => json(res, 500, {}));
+    const [status, stderr] = await h.run(join(h.dir, 'vectors'), '11,12');
+    expect(stderr).toContain('--only-ids must name exactly one id');
+    expect(status).toBe(1);
+    expect(h.calls).toHaveLength(0);
   }, 60_000);
 });
 
 describe('minor-embed step limit', () => {
-  // Desk, 2026-12-04: the diagnostic build may never send more than 3 steps, whatever the command says.
+  // Desk, 2026-12-04: the diagnostic build may never send more than 1 step, whatever the command says.
   it('refuses a --max-steps over the build limit before reading anything', async () => {
     const child = spawn(
       process.execPath,
@@ -112,12 +177,7 @@ describe('minor-embed step limit', () => {
         '--import',
         'tsx',
         script,
-        '--sets',
-        '/nonexistent.csv',
-        '--out',
-        '/nonexistent',
-        '--max-steps',
-        '4',
+        ...['--sets', '/nonexistent.csv', '--out', '/nonexistent', '--max-steps', '2'],
       ],
       {
         env: {
@@ -131,7 +191,7 @@ describe('minor-embed step limit', () => {
     let stderr = '';
     child.stderr.on('data', (chunk) => (stderr += chunk));
     const status = await new Promise((done) => child.on('exit', done));
-    expect(stderr).toContain("--max-steps 4 is over this build's 3-step limit");
+    expect(stderr).toContain("--max-steps 2 is over this build's 1-step limit");
     expect(status).toBe(1);
   }, 60_000);
 });

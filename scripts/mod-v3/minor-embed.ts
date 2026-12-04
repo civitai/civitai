@@ -1,7 +1,8 @@
 /**
- * Embeds the sets.csv images with wemm-2b through ephemeral orchestrator workflows (multimodalEmbedding, the
- * vector-sync step shape) and keeps only image id + vector. Media urls are built in memory per batch and go
- * only into the submit body: never written, printed or logged (errors are printed with urls replaced).
+ * Embeds the sets.csv images with wemm-2b through orchestrator workflows (multimodalEmbedding, the vector-sync
+ * step shape) and keeps only image id + vector. Media urls are built in memory per batch and go only into the
+ * submit body: never written, printed or logged here (errors are printed with urls replaced). This diagnostic
+ * build submits non-ephemeral workflows, so the orchestrator keeps the submitted body, url included.
  *
  *   DATABASE_URL=<replica> ORCHESTRATOR_ENDPOINT=<url> NEXT_PUBLIC_IMAGE_LOCATION=<edge base> \
  *   pnpm exec tsx scripts/mod-v3/minor-embed.ts --sets <dir>/sets.csv --out <dir>/vectors \
@@ -31,15 +32,15 @@ const DIMENSIONS = 256;
 const MODEL = 'wemm-2b';
 /** The image variant vector-sync embeds (apps/event-engine/src/vector-sync/embedder.ts), so vectors match the index's. */
 const IMAGE_PARAMS = 'anim=false,width=800,optimized=true';
-/** Desk, 2026-12-04: this is a diagnostic build, so no run of it may send more than 3 steps in total. */
-export const MAX_TOTAL_STEPS = 3;
+/** Desk, 2026-12-04: the second diagnostic build sends one step, over every run. */
+export const MAX_TOTAL_STEPS = 1;
 /**
  * Steps this build has sent, counted across every run whatever its --out, so a fresh --out cannot reset the
  * limit. The path is fixed: a box without its folder refuses to send rather than creating one.
  */
-export const DIAG_MARKER = 'D:/mod-v3-minor/work/diag-steps.json';
-/** An absent marker starts at 1: the probe at 444ffd74 already sent one step under this limit. */
-const DIAG_SEED = 1;
+export const DIAG_MARKER = 'D:/mod-v3-minor/work/diag2-steps.json';
+/** A fresh marker for a fresh build: the first build's steps were counted in its own marker. */
+const DIAG_SEED = 0;
 const TERMINAL = new Set(['succeeded', 'failed', 'expired', 'canceled']);
 
 export const arg = (name: string, fallback?: string, argv = process.argv) => {
@@ -76,7 +77,8 @@ export function workflowBody(items: { imageId: number; url: string }[]) {
     })),
     currencies: [],
     allowMatureContent: true,
-    ephemeral: true,
+    // Diagnostic: an ephemeral workflow's jobs are untracked, so its failure reason is kept nowhere.
+    ephemeral: false,
     tags: ['mod-v3-offline-embed'],
   };
 }
@@ -200,8 +202,10 @@ export const masked = (text: string) =>
     .replace(/[^\s"',()]*%[0-9A-Fa-f]{2}[^\s"',()]*/g, '<enc>')
     .replace(/[^\s"',()]*[\\/][^\s"',()]*/g, '<path>')
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<id>')
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, '<ip>')
     .replace(/[\w-]+(?:\.[\w-]+)*\.[A-Za-z][\w-]*/g, '<name>')
     .replace(/[\w-]{16,}/g, '<id>')
+    .replace(/\d{6,}/g, '<n>')
     .slice(0, 300);
 
 function detail(value: object | undefined) {
@@ -216,6 +220,34 @@ function detail(value: object | undefined) {
 export const failedStepDetail = (step: Step | undefined) =>
   step ? detail(step) : 'no step in the workflow';
 export const failedWorkflowDetail = (wf: Workflow) => detail(wf);
+
+/** The job event context keys that carry a failure reason; the rest (a prompt, scan flags) are never printed. */
+const EVENT_KEYS = ['error', 'reason', 'message', 'external_generation_error_message'] as const;
+
+type JobEvent = { type?: unknown; context?: Record<string, unknown> | null };
+/** One job's last event from /v1/consumer/jobs/query: its type, the reason keys masked, and which keys were dropped. */
+export function jobEventDetail(event: JobEvent | undefined) {
+  if (!event) return 'no last event';
+  const kept: Record<string, string | number> = {};
+  if (typeof event.type === 'string') kept.type = masked(event.type);
+  else if (typeof event.type === 'number') kept.type = event.type;
+  const context = event.context ?? {};
+  for (const key of EVENT_KEYS)
+    if (typeof context[key] === 'string') kept[key] = masked(context[key] as string);
+  const dropped = Object.keys(context)
+    .filter((k) => !(EVENT_KEYS as readonly string[]).includes(k))
+    .map((k) => (/^[A-Za-z_]{1,40}$/.test(k) ? k : '<key>'));
+  return `${JSON.stringify(kept)}${
+    dropped.length ? ` dropped context keys: ${dropped.join(',')}` : ''
+  }`;
+}
+
+/** Desk, 2026-12-04: this build sends exactly one chosen image. */
+export function oneId(pick: string | undefined) {
+  if (!pick || pick.split(',').length !== 1)
+    throw new Error('--only-ids must name exactly one id in this build: refusing to start');
+  return pick;
+}
 
 /** Counts `n` more steps against MAX_TOTAL_STEPS in the marker, or throws without writing. */
 export function reserveDiagSteps(n: number, marker = DIAG_MARKER) {
@@ -293,7 +325,7 @@ async function main() {
   const done = new Set<number>(existsSync(idPath) ? Array.from(readIds()) : []);
   for (const l of readFileSync(failPath, 'utf8').trim().split(/\r?\n/).slice(1))
     done.add(Number(l.split(',')[0]));
-  const todo = pickTodo(ids, done, arg('--only-ids'));
+  const todo = pickTodo(ids, done, oneId(arg('--only-ids')));
   console.error(
     `${ids.length} ids, ${done.size} done or failed, ${todo.length} to go, cap ${maxSteps} steps`
   );
@@ -304,12 +336,12 @@ async function main() {
   });
   await db.connect();
   await db.query('SET statement_timeout = 30000; SET default_transaction_read_only = on');
-  const request = async (
+  const request = async <T = Workflow>(
     method: 'GET' | 'POST',
     path: string,
     token: string,
     body?: unknown
-  ): Promise<Workflow> => {
+  ): Promise<T> => {
     const res = await fetch(`${endpoint}${path}`, {
       method,
       headers: {
@@ -321,7 +353,7 @@ async function main() {
     });
     const text = await res.text();
     if (!res.ok) throw new Error(`HTTP ${res.status} ${method} ${redact(text)}`);
-    return JSON.parse(text) as Workflow;
+    return JSON.parse(text) as T;
   };
 
   // The cap is cumulative across resumes: a resumed run cannot spend past it without the file being edited.
@@ -417,7 +449,26 @@ async function main() {
           if (detailed++ < 10) console.error(`step ${id} not ok: ${failedStepDetail(step)}`);
         }
       }
-      if (detailed) console.error(`workflow ${wf.id} detail: ${failedWorkflowDetail(wf)}`);
+      if (detailed) {
+        console.error(`workflow ${wf.id} detail: ${failedWorkflowDetail(wf)}`);
+        // One read of the jobs' last events: the v2 workflow hides its jobs, and only the job event carries a reason.
+        // A failed read is logged and the batch is still recorded as failed below.
+        try {
+          const { jobs } = await request<{ jobs?: { lastEvent?: JobEvent }[] }>(
+            'POST',
+            '/v1/consumer/jobs/query',
+            await bearer(),
+            { properties: { workflowId: wf.id } }
+          );
+          if (!jobs?.length) console.error('job query: no jobs');
+          for (const job of (jobs ?? []).slice(0, 10))
+            console.error(`job event: ${jobEventDetail(job.lastEvent)}`);
+        } catch (error) {
+          console.error(
+            `job query failed: ${masked(error instanceof Error ? error.message : String(error))}`
+          );
+        }
+      }
       appendFileSync(idPath, Buffer.from(Int32Array.from(okIds).buffer));
       appendFileSync(vecPath, Buffer.from(Float32Array.from(vecs).buffer));
       if (failed) appendFileSync(failPath, failed);
