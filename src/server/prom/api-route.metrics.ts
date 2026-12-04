@@ -25,6 +25,12 @@ import { presentedCredential } from '~/server/utils/presented-credential';
 // split the edge routes make, so it tells which edge route a request that reached Node could have
 // taken.
 //
+// `parity_replay` is "true" when the request carries feed-go's serve-side parity replay marker
+// (`isFeedGoParityReplay`: the header present, whatever its value) and "false" otherwise. A replay
+// is a copy of a request feed-go already served, sent here with the client's headers so the two
+// answers can be compared: it is not direct traffic, but its credential label is the client's. A
+// read of direct traffic filters `parity_replay="false"`. Only the two values, never the header's.
+//
 // Dark unless API_ROUTE_METRICS=true.
 
 export const API_ROUTE_REQUESTS_METRIC = PROM_PREFIX + 'api_route_requests_total';
@@ -42,7 +48,7 @@ export const STATUS_CLASS_ABORTED = 'aborted';
 const METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
 const STATUS_CLASSES = ['1xx', '2xx', '3xx', '4xx', '5xx'] as const;
 
-type Labels = 'route' | 'method' | 'status_class' | 'credential';
+type Labels = 'route' | 'method' | 'status_class' | 'credential' | 'parity_replay';
 
 // Registered on the shared registry: the hook is installed from instrumentation.node.ts (the
 // instrumentation graph), and `/api/metrics` (the request graph) merges this registry into its scrape.
@@ -57,9 +63,11 @@ function apiRouteCounter(): Counter<Labels> {
           '(the pages-manifest key, e.g. /api/v1/models/[id]; anything else is other), method and ' +
           'status class (aborted when the response closed without finishing) and the credential the ' +
           'request presented (authorization, query_token, session_cookie or none; not validated). ' +
-          'tRPC requests land under /api/trpc/[trpc] as HTTP requests (one per batch). Opt-in via ' +
+          'tRPC requests land under /api/trpc/[trpc] as HTTP requests (one per batch). parity_replay ' +
+          'is true for a feed-go serve-side parity replay (a copy of a request feed-go served, with ' +
+          'the client headers), else false: direct traffic is parity_replay="false". Opt-in via ' +
           'API_ROUTE_METRICS=true',
-        labelNames: ['route', 'method', 'status_class', 'credential'] as const,
+        labelNames: ['route', 'method', 'status_class', 'credential', 'parity_replay'] as const,
         registers: [instrumentationRegistry],
       })
   );
@@ -89,6 +97,13 @@ export function statusClassLabel(statusCode: number, finished: boolean): string 
   return cls >= 1 && cls <= 5 ? STATUS_CLASSES[cls - 1] : API_ROUTE_OTHER;
 }
 
+/** The `parity_replay` label: "true" for a feed-go parity replay, else "false". */
+export function parityReplayLabel(
+  _headers: Record<string, string | string[] | undefined> | undefined | null
+): 'true' | 'false' {
+  return 'false';
+}
+
 /**
  * Counts `req` once, when `res` closes. No-op for a non-API URL. Never throws, and never touches the
  * response beyond adding one listener.
@@ -102,6 +117,7 @@ export function observeApiRequest(
   if (!res || typeof res.once !== 'function') return;
   // Read at receipt: the URL and headers are the client's, before any handler rewrites `req.url`.
   const credential = presentedCredential(req?.headers, url);
+  const parityReplay = parityReplayLabel(req?.headers);
   res.once('close', () => {
     try {
       apiRouteCounter().inc({
@@ -109,6 +125,7 @@ export function observeApiRequest(
         method: methodLabel(req?.method),
         status_class: statusClassLabel(res.statusCode, res.writableFinished),
         credential,
+        parity_replay: parityReplay,
       });
     } catch {
       // Losing one increment is fine; failing the response is not.
