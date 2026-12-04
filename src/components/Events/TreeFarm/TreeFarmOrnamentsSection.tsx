@@ -6,6 +6,7 @@ import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { EventItemGrid } from '~/components/Events/ScoredEvent/EventItemCard';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
+import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
 import { formatDate } from '~/utils/date-helpers';
 import styles from './TreeFarm.module.scss';
 import {
@@ -74,9 +75,11 @@ export function TreeFarmOrnamentsSection({
           ))}
         </EventItemGrid>
       ) : (
-        <Text size="sm" c="dimmed">
-          Sign in to see and hang your ornaments.
-        </Text>
+        <LoginRedirect reason="perform-action">
+          <Button radius="xl" color="red" className="self-start">
+            Sign in to see and hang your ornaments
+          </Button>
+        </LoginRedirect>
       )}
     </section>
   );
