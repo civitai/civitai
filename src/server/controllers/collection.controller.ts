@@ -3,6 +3,7 @@ import { credentialViews } from '~/server/services/oauth/enforce-token-scope';
 import { readCollectionForViewer } from '~/server/services/collection-viewer';
 import { omit } from 'lodash-es';
 import { TRPCError } from '@trpc/server';
+import { CollectionSubmissionLimitError } from '~/server/services/collection-submission-limit';
 import { coverageAudience } from '~/server/services/generation/coverage-source';
 import { constants } from '~/server/common/constants';
 import type { Context, ProtectedContext } from '~/server/createContext';
@@ -762,9 +763,21 @@ export const addSimpleImagePostHandler = async ({
       publishedAt: collection.read === CollectionReadConfiguration.Public ? new Date() : undefined,
     });
 
-    // Everything that can refuse an entry without having charged anything runs inside this try.
-    // Once bulkSaveItems starts, fee legs may be on the ledger (never refunded, keyed on the
-    // image id), so from there the post and its images stay whatever happens.
+    const rollbackPost = () =>
+      deletePost({
+        id: post.id,
+        isModerator,
+        actor: { system: 'add-simple-image-post-rollback' },
+      }).catch((rollbackError) =>
+        logToAxiom({
+          type: 'error',
+          name: 'add-simple-image-post-rollback-failed',
+          message: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+          postId: post.id,
+          collectionId,
+        })
+      );
+
     let imageIds: number[];
     try {
       // createImage's own primary-DB post-owner check runs once per request per post;
@@ -799,19 +812,7 @@ export const addSimpleImagePostHandler = async ({
       }
     } catch (error) {
       // The refusal is what the user needs to see; a failed cleanup must not replace it.
-      await deletePost({
-        id: post.id,
-        isModerator,
-        actor: { system: 'add-simple-image-post-rollback' },
-      }).catch((rollbackError) =>
-        logToAxiom({
-          type: 'error',
-          name: 'add-simple-image-post-rollback-failed',
-          message: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
-          postId: post.id,
-          collectionId,
-        })
-      );
+      await rollbackPost();
       throw error;
     }
 
@@ -827,6 +828,10 @@ export const addSimpleImagePostHandler = async ({
         ownerView: credentialViews(ctx).asOwner,
       },
       permissions,
+    }).catch(async (error) => {
+      // Roll back only a pre-write quota refusal. Other failures may leave charges keyed to these images.
+      if (error instanceof CollectionSubmissionLimitError) await rollbackPost();
+      throw error;
     });
 
     // The entry is saved; a reward error must not surface as a failed entry and invite a resubmit.
