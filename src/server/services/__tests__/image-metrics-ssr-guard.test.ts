@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as FliptClient from '~/server/flipt/client';
+import type * as CachedFlagGate from '~/server/utils/cached-flag-gate';
 
 // `image-metrics-ssr-guard` on the image page's metric read, through getImageMetricsObject with
 // the REAL MetricService over a fake ClickHouse client: only process boundaries are mocked.
-// Both flags are ON throughout (image-metrics-swr is on in production), so a cached flag read
-// never decides a case.
+// image-metrics-swr is ON throughout, as in production.
 
 vi.hoisted(() => {
   // The event-engine logger is on at DEBUG under NODE_ENV=test and reads its level once, at import.
@@ -45,6 +45,11 @@ const { ch, isFliptSyncMock } = vi.hoisted(() => {
 
 vi.mock('~/server/clickhouse/client', () => ({ clickhouse: ch.client }));
 vi.mock('~/server/clickhouse/metrics-client', () => ({ clickhouseMetrics: undefined }));
+// The flag gates re-read Flipt on every call instead of once per 5s, so a case may turn a flag off.
+vi.mock('~/server/utils/cached-flag-gate', async (importOriginal) => ({
+  ...(await importOriginal<typeof CachedFlagGate>()),
+  createCachedFlagGate: (read: () => boolean | null) => () => read() === true,
+}));
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   isFliptSync: isFliptSyncMock,
@@ -194,5 +199,73 @@ describe('image-metrics-ssr-guard on the image page metric read', () => {
     expect((await read(301, ssrSignedIn))[301]?.reactionLike).toBe(3);
     await vi.waitFor(() => expect(ch.query).toHaveBeenCalledTimes(1), { timeout: 5_000 });
     expect(ch.query.mock.calls[0][0].query).toContain('301');
+  });
+});
+
+describe('image-metrics-anon-guard on the image page client read', () => {
+  const anonPageRead = { guard: { mode: 'fill' as const, anonymous: true, pageClientRead: true } };
+  const signedInPageRead = {
+    guard: { mode: 'fill' as const, anonymous: false, pageClientRead: true },
+  };
+  // `image.getStats`: the browser's fill-in, which must keep reading ClickHouse.
+  const anonFillIn = fill;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    globalThis.__civitaiImageMetricsGuard = undefined;
+    Object.assign(ch.state, { behaviour: 'answer', delayMs: 0, signals: [] });
+    staleHashes.clear();
+    FLAGS['image-metrics-anon-guard'] = true;
+    isFliptSyncMock.mockImplementation((key: string) => FLAGS[key] ?? null);
+    redisMock.redis.hGetAll.mockImplementation(async (key: string) => staleHashes.get(key) ?? {});
+    redisMock.redis.get.mockResolvedValue(null);
+    redisMock.redis.eval.mockResolvedValue(1);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    resetEnv();
+    delete FLAGS['image-metrics-anon-guard'];
+    FLAGS['image-metrics-ssr-guard'] = true;
+  });
+
+  it('a signed-out client read of a cold id answers unknown without querying ClickHouse', async () => {
+    const value = await read(400, anonPageRead);
+
+    expect(value[400]).toBeUndefined();
+    expect(ch.query).not.toHaveBeenCalled();
+  });
+
+  it('a signed-out client read serves a cached id and queues no refresh for it', async () => {
+    stale(401);
+
+    expect((await read(401, anonPageRead))[401]?.reactionLike).toBe(3);
+    // The refresher batches for 1s before it runs.
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(ch.query).not.toHaveBeenCalled();
+  });
+
+  it('a signed-in client read still reads ClickHouse', async () => {
+    expect((await read(402, signedInPageRead))[402]?.reactionLike).toBe(11);
+    expect(ch.query).toHaveBeenCalledTimes(1);
+  });
+
+  it("the browser's fill-in still reads ClickHouse for a signed-out viewer", async () => {
+    expect((await read(403, anonFillIn))[403]?.reactionLike).toBe(11);
+    expect(ch.query).toHaveBeenCalledTimes(1);
+  });
+
+  it('flag off: a signed-out client read reads ClickHouse as before', async () => {
+    FLAGS['image-metrics-anon-guard'] = false;
+
+    expect((await read(404, anonPageRead))[404]?.reactionLike).toBe(11);
+    expect(ch.query).toHaveBeenCalledTimes(1);
+  });
+
+  it('image-metrics-ssr-guard off: the anon guard does nothing, as the fill-in it relies on is off', async () => {
+    FLAGS['image-metrics-ssr-guard'] = false;
+
+    expect((await read(405, anonPageRead))[405]?.reactionLike).toBe(11);
+    expect(ch.query).toHaveBeenCalledTimes(1);
   });
 });
