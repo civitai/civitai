@@ -1,4 +1,6 @@
 import { bustUserCreator } from '~/server/services/user-creator.service';
+import { withoutProfileCoverMeta } from '~/server/utils/generation-data-access';
+import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
 import {
   getProfileAbout,
   getProfileCustomization,
@@ -131,7 +133,9 @@ export const getUserProfileHandler = async ({
       }
     }
 
-    return { ...user, showcaseHat: await getShowcaseHatForUser(user.id) };
+    const withheld = generationDataSignInRequired({ signedIn: !!ctx.user, features: ctx.features });
+    const profile = withheld && user.profile ? withoutProfileCoverMeta(user.profile) : user.profile;
+    return { ...user, profile, showcaseHat: await getShowcaseHatForUser(user.id) };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);

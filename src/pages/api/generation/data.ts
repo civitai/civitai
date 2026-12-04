@@ -1,4 +1,6 @@
 import { getRequestCredential } from '~/server/auth/request-credential';
+import { assertGenerationDataAccess } from '~/server/utils/generation-data-access';
+import { isMediaGenerationDataType } from '~/shared/utils/generation-data-access';
 import { getGenerationDataSchema } from '~/server/schema/generation.schema';
 import { getGenerationData } from '~/server/services/generation/generation.service';
 import { handleEndpointError, PublicEndpoint } from '~/server/utils/endpoint-helpers';
@@ -44,6 +46,10 @@ export default PublicEndpoint(
       if (!queryInput.success) return res.status(400).json({ message: queryInput.error.message });
 
       const features = getFeatureFlagsLazy({ user: session?.user, req });
+      // The 401 is `no-store` (`handleEndpointError`), so it never reaches the shared cache that a
+      // signed-out 200 from this route can.
+      if (isMediaGenerationDataType(queryInput.data.type))
+        assertGenerationDataAccess({ user: session?.user, features });
       const queryResult = await getGenerationData({
         query: queryInput.data,
         user: session?.user,

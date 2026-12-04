@@ -1,4 +1,6 @@
 import { gateRuleSchema } from '~/shared/generation/gates';
+import { assertGenerationDataAccess } from '~/server/utils/generation-data-access';
+import { isMediaGenerationDataType } from '~/shared/utils/generation-data-access';
 import { getByIdSchema } from './../schema/base.schema';
 import {
   checkResourcesCoverageSchema,
@@ -84,6 +86,7 @@ export const generationRouter = router({
     .meta({ requiredScope: TokenScope.AIServicesRead })
     .input(getGenerationDataSchema)
     .query(async ({ input, ctx }) => {
+      if (isMediaGenerationDataType(input.type)) assertGenerationDataAccess(ctx);
       const data = await getGenerationData({
         query: input,
         user: ctx.user,

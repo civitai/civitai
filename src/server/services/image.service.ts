@@ -1,3 +1,5 @@
+import { generationDataGateActive } from '~/shared/utils/generation-data-access';
+import { assertGenerationDataAccess } from '~/server/utils/generation-data-access';
 import {
   SONGS_UNAVAILABLE_MESSAGE,
   songAllowsRemix,
@@ -5264,18 +5266,25 @@ export const getImage = async ({
 /**
  * The resources on an image the viewer may open by id (`assertImageVisibleToViewer`), else
  * NOT_FOUND, and whether a signed-out viewer may open it too.
+ *
+ * `generationDataRequiresLogin`: the resources used are generation data, so while the flag is on a
+ * signed-out viewer is refused (UNAUTHORIZED) before anything is read, and the answer depends on
+ * whether the viewer is signed in (`variesBySignIn`), so it must not be shared between callers.
  */
 export const getImageResources = async ({
   id,
   viewer,
   ownerView,
   ownerSeesHeld = false,
+  features,
 }: GetByIdInput & {
   viewer?: { id: number; isModerator?: boolean };
   /** `credentialViews(ctx).asOwner`: without it the viewer is no owner of the image. */
   ownerView: boolean;
   ownerSeesHeld?: boolean;
+  features?: { generationDataRequiresLogin?: boolean } | null;
 }) => {
+  assertGenerationDataAccess({ user: viewer, features });
   const { visibleSignedOut } = await assertImageVisibleToViewer({
     id,
     userId: ownerViewerId(viewer?.id, ownerView),
@@ -5314,7 +5323,11 @@ export const getImageResources = async ({
     AND irh."modelVersionId" IS NOT NULL
   `;
 
-  return { resources, visibleSignedOut: !!visibleSignedOut };
+  return {
+    resources,
+    visibleSignedOut: !!visibleSignedOut,
+    variesBySignIn: generationDataGateActive(features),
+  };
 };
 
 /**
