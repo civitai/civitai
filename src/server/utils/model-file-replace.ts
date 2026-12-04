@@ -45,6 +45,9 @@ export function assertVersionAcceptsNewUpload(version: UploadTarget, fileType: s
  * may relabel as something else. A training status counts as trained too: the owner can rewrite
  * `uploadType`, but cannot clear a status a moderator set (Paused, Denied), which is what the
  * dataset delete lock relies on.
+ *
+ * Only a moderator relabels an uploaded model's training data: an owner's delete of training data is
+ * kept for moderators, and of any other type is not.
  */
 export function assertFileTypeChangeAllowed(
   file: {
@@ -52,7 +55,8 @@ export function assertFileTypeChangeAllowed(
     virusScanResult: ScanResultCode;
     modelVersion: { uploadType: ModelUploadType; trainingStatus: TrainingStatus | null };
   },
-  nextType: string | undefined
+  nextType: string | undefined,
+  isModerator: boolean
 ) {
   if (!nextType || nextType === file.type) return;
   if (nextType === 'Training Data')
@@ -65,9 +69,14 @@ export function assertFileTypeChangeAllowed(
       file.modelVersion.trainingStatus != null)
   )
     throw throwBadRequestError("A file can't be changed to or from training data.");
+  if (file.type === 'Training Data' && !isModerator)
+    throw throwBadRequestError(TRAINING_DATA_RELABEL_MESSAGE);
   if (file.type === 'Training Data' && file.virusScanResult !== ScanResultCode.Success)
     throw throwBadRequestError(TRAINING_DATA_SCAN_PENDING_MESSAGE);
 }
+
+export const TRAINING_DATA_RELABEL_MESSAGE =
+  "Training data can't be changed to another type. Delete it and upload the file again instead.";
 
 export const TRAINING_DATA_SCAN_PENDING_MESSAGE =
   "Training data can't be changed to another type until its security scan completes.";

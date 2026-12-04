@@ -273,7 +273,7 @@ export async function updateFile({
   if (changedNames.length)
     await throwOnBlockedUserContent(changedNames, { isModerator, surface: 'model-file' });
 
-  assertFileTypeChangeAllowed(modelFile, inputData.type);
+  assertFileTypeChangeAllowed(modelFile, inputData.type, !!isModerator);
   const change = { type: inputData.type, name: inputData.name, format: metadata?.format };
   assertFormatChangeAllowed(modelFile, change, !!isModerator);
   if (isModerator && formatMismatch(modelFile, change))

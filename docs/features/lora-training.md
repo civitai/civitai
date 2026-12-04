@@ -46,7 +46,8 @@ An owner's delete of a Training Data file is soft: it stamps `ModelFile.deletedA
 row and object. Owner and public reads leave it out; a moderator can still reach it from the
 version editor and the training-data resolve endpoint. The nightly
 `purge-replaced-files.ts` job removes the object and row 30 days later. A moderator's delete stays
-hard.
+hard. Uploading a new file over a Training Data file replaces it at once; the earlier file is not
+kept. Only a moderator can change a Training Data file to another type.
 
 ### 3. Training Parameters
 

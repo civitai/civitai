@@ -3864,7 +3864,7 @@ export const mergeVersions = async ({
         for (const mapping of fileTypeMappings) {
           const file = fileById.get(mapping.fileId);
           if (!file) throw throwBadRequestError('A file to update is not part of this merge.');
-          assertFileTypeChangeAllowed(file, mapping.type);
+          assertFileTypeChangeAllowed(file, mapping.type, false);
           const change = { type: mapping.type, format: mapping.metadata?.format };
           assertFormatChangeAllowed(file, change, false);
 
