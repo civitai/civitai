@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
   import { invalidateAll } from '$app/navigation';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import * as Card from '@civitai/ui/components/ui/card/index.js';
@@ -9,6 +8,7 @@
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
   import type { ConfigChange } from '$lib/server/knights/config-audit';
   import type { VoteLimitsSettings } from '$lib/server/knights/vote-limits-config.service';
+  import { editable } from './editable.svelte';
   import NumberInput from './NumberInput.svelte';
   import { postAction } from './post-action';
   import RecentChanges from './RecentChanges.svelte';
@@ -34,9 +34,10 @@
     lastChange: ConfigChange<Omit<VoteLimitsSettings, 'stored'>> | null;
   } = $props();
 
-  // Seeded once: the page re-keys this component when the stored settings change after a save.
-  const seed = untrack(() => settings);
-  let draft = $state(seed ? seedVoteLimits(seed) : null);
+  // Keyed on the stored JSON, so a reload that leaves these settings unchanged (a save above) keeps the draft.
+  const seedKey = $derived(JSON.stringify(settings));
+  const seed = $derived(JSON.parse(seedKey) as VoteLimitsSettings | null);
+  let draft = $derived(seed ? editable(seedVoteLimits(seed)) : null);
   let submitting = $state(false);
   let error = $state<string | null>(null);
 
@@ -60,6 +61,8 @@
       }
       toast.success('Saved');
       await invalidateAll();
+      // Also clears the draft when the stored JSON came back byte-identical, so the seed did not move.
+      if (seed) draft = editable(seedVoteLimits(seed));
     } catch {
       error = 'The vote limits could not be saved. Check your connection and try again.';
     } finally {
@@ -68,7 +71,7 @@
   }
 
   const discard = () => {
-    if (seed) draft = seedVoteLimits(seed);
+    if (seed) draft = editable(seedVoteLimits(seed));
     error = null;
   };
 </script>
@@ -110,22 +113,25 @@
     </Card.Description>
   </Card.Header>
   <Card.Content>
-    {#if !draft}
-      <ErrorAlert
-        message="The vote limits could not be read, so they cannot be edited now. Reload the page to try again."
-      />
-    {:else}
-      {#each LIMIT_KEYS as key, i (key)}
-        {#if i > 0}<Separator />{/if}
-        {@render limitRow(key)}
-      {/each}
-    {/if}
+    <!-- No edits while a save is in flight; `contents` keeps the layout. -->
+    <fieldset disabled={submitting} class="contents">
+      {#if !draft}
+        <ErrorAlert
+          message="The vote limits could not be read, so they cannot be edited now. Reload the page to try again."
+        />
+      {:else}
+        {#each LIMIT_KEYS as key, i (key)}
+          {#if i > 0}<Separator />{/if}
+          {@render limitRow(key)}
+        {/each}
+      {/if}
+    </fieldset>
   </Card.Content>
   <Card.Footer class="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center">
     <div class="min-w-0 flex-1">
       <RecentChanges {lastChange} summary={voteLimitsSummary} />
       {#if invalid}
-        <p class="text-xs text-red-400">
+        <p class="text-xs text-red-300">
           Fix {invalid === 1 ? 'the field' : `${invalid} fields`} marked above to save.
         </p>
       {/if}

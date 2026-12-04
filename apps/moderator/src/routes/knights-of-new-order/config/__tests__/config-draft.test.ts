@@ -3,10 +3,14 @@ import type { SourcesSettings } from '$lib/server/knights/sources-config.service
 import {
   changeCount,
   changedSettingLabels,
+  changedKillSwitchLabels,
   changeSummary,
   gameFormData,
   killSwitchChanged,
+  maxOpenCustom,
+  numberCustom,
   numberDefault,
+  saveError,
   numberPlaceholder,
   seedDraft,
   sourcesFormData,
@@ -240,6 +244,69 @@ describe('confirmations', () => {
     draft.sources.enabled = true;
     expect(startsFilling(off, draft)).toBe(true);
     expect(startsFilling(settings(), seedDraft(settings()))).toBe(false);
+  });
+});
+
+describe('custom badges follow the value in effect', () => {
+  it('a number row with a stored value stays Custom while its box is blank', () => {
+    const seed = settings({ game: { hiddenCheckRate: 0.1 } });
+    const draft = seedDraft(seed);
+    draft.numbers.hiddenCheckRate.text = '';
+    expect(numberCustom(seed, draft, 'hiddenCheckRate')).toBe(true);
+  });
+
+  it('a number row with nothing stored and a blank box is Default; a typed value is Custom', () => {
+    const seed = settings();
+    const draft = seedDraft(seed);
+    expect(numberCustom(seed, draft, 'hiddenCheckRate')).toBe(false);
+    draft.numbers.hiddenCheckRate.text = '7';
+    expect(numberCustom(seed, draft, 'hiddenCheckRate')).toBe(true);
+  });
+
+  it('a reset number row is Default even with a stored value', () => {
+    const seed = settings({ game: { hiddenCheckRate: 0.1 } });
+    const draft = seedDraft(seed);
+    draft.numbers.hiddenCheckRate = { text: '', reset: true };
+    expect(numberCustom(seed, draft, 'hiddenCheckRate')).toBe(false);
+  });
+
+  it('the max-open row stays Custom while a stored cap is in effect behind a blank box', () => {
+    const stored = settings({ maxOpen: 500 });
+    const draft = seedDraft(stored);
+    draft.sources.maxOpen = ' ';
+    expect(maxOpenCustom(stored, draft)).toBe(true);
+    const unset = settings();
+    expect(maxOpenCustom(unset, seedDraft(unset))).toBe(false);
+    const typed = seedDraft(unset);
+    typed.sources.maxOpen = '300';
+    expect(maxOpenCustom(unset, typed)).toBe(true);
+  });
+});
+
+describe('changedKillSwitchLabels', () => {
+  it('names only the kill switches that changed', () => {
+    const seed = settings();
+    const draft = seedDraft(seed);
+    expect(changedKillSwitchLabels(seed, draft)).toEqual([]);
+    draft.toggles.signalsDisabled = true;
+    expect(changedKillSwitchLabels(seed, draft)).toEqual(['Live updates']);
+    draft.toggles.shopDisabled = true;
+    draft.toggles.apprenticeSmites = false;
+    expect(changedKillSwitchLabels(seed, draft)).toEqual(['Shop', 'Live updates']);
+  });
+});
+
+describe('saveError', () => {
+  it('names what was saved before a later step failed', () => {
+    expect(saveError(['Queue intake'], 'game settings', 'Enter 0 to 100.')).toBe(
+      'Queue intake saved; game settings were not: Enter 0 to 100.'
+    );
+  });
+
+  it('is the reason alone when nothing was saved', () => {
+    expect(saveError([], 'Queue intake', 'Nothing was changed; try again.')).toBe(
+      'Nothing was changed; try again.'
+    );
   });
 });
 

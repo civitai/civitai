@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack, type Snippet } from 'svelte';
+  import type { Snippet } from 'svelte';
   import { invalidateAll } from '$app/navigation';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import * as Card from '@civitai/ui/components/ui/card/index.js';
@@ -11,16 +11,19 @@
   import type { SourcesSettings } from '$lib/server/knights/sources-config.service';
   import {
     changeCount,
+    changedKillSwitchLabels,
     changedSettingLabels,
     gameFormData,
-    killSwitchChanged,
     MAX_OPEN_DEFAULT,
     MAX_OPEN_LABEL,
     NUMBER_ROWS,
+    maxOpenCustom,
     maxOpenError,
+    numberCustom,
     numberDefault,
     numberPlaceholder,
     percentError,
+    saveError,
     seedDraft,
     sourcesFormData,
     startsFilling,
@@ -36,6 +39,7 @@
     type ToggleKey,
   } from './config-draft';
   import ConfirmSaveDialog from './ConfirmSaveDialog.svelte';
+  import { editable } from './editable.svelte';
   import NumberInput from './NumberInput.svelte';
   import { postAction } from './post-action';
   import SettingRow from './SettingRow.svelte';
@@ -52,18 +56,10 @@
     beforeDanger?: Snippet;
   } = $props();
 
-  // Re-seeded when the stored settings change after a save, rather than re-keyed: the cards passed in as snippets
-  // (the vote limits) keep their own unsaved edits.
-  let seed = $state(untrack(() => settings));
-  let draft = $state(seedDraft(untrack(() => settings)));
-  $effect(() => {
-    const next = settings;
-    untrack(() => {
-      if (JSON.stringify(next) === JSON.stringify(seed)) return;
-      seed = next;
-      draft = seedDraft(next);
-    });
-  });
+  // Keyed on the stored JSON, so a reload that leaves these settings unchanged (a vote-limits save) keeps the draft.
+  const seedKey = $derived(JSON.stringify(settings));
+  const seed = $derived(JSON.parse(seedKey) as SourcesSettings);
+  let draft = $derived(editable(seedDraft(seed)));
   let submitting = $state(false);
   let error = $state<string | null>(null);
   let confirmOpen = $state(false);
@@ -83,7 +79,8 @@
     ),
   } as Record<string, string | null>);
   const invalid = $derived(Object.values(errors).filter(Boolean).length);
-  const needsConfirm = $derived(killSwitchChanged(seed, draft) || startsFilling(seed, draft));
+  const killSwitchLabels = $derived(changedKillSwitchLabels(seed, draft));
+  const needsConfirm = $derived(killSwitchLabels.length > 0 || startsFilling(seed, draft));
 
   const SKILL_CHECKS: KnightsGameSettingKey[] = [
     'inquisitorQueue',
@@ -98,39 +95,52 @@
   async function save(confirmed: boolean) {
     submitting = true;
     error = null;
+    const saved: string[] = [];
+    const steps: [string, string, FormData | null][] = [
+      ['save', 'Queue intake and yes/no questions', sourcesFormData(seed, draft)],
+      ['game', 'game settings', gameFormData(seed, draft, confirmed)],
+    ];
     try {
-      const steps: [string, FormData | null][] = [
-        ['save', sourcesFormData(seed, draft)],
-        ['game', gameFormData(seed, draft, confirmed)],
-      ];
-      for (const [action, body] of steps) {
+      for (const [action, name, body] of steps) {
         if (!body) continue;
-        const result = await postAction(action, body);
-        if (result.type === 'failure') {
-          error = String(result.data?.error ?? 'The settings could not be saved. Try again.');
+        let reason: string | null = null;
+        try {
+          const result = await postAction(action, body);
+          if (result.type === 'failure')
+            reason = String(result.data?.error ?? 'The settings could not be saved. Try again.');
+          else if (result.type !== 'success')
+            reason = 'The settings could not be saved. Nothing was changed; try again.';
+        } catch {
+          reason = 'The settings could not be saved. Check your connection and try again.';
+        }
+        if (reason !== null) {
+          error = saveError(saved, name, reason);
+          if (saved.length > 0) {
+            // Show what was stored, and keep the game edits that were not.
+            const { numbers, toggles } = $state.snapshot(draft);
+            await invalidateAll();
+            draft = editable({ ...seedDraft(seed), numbers, toggles });
+          }
           return;
         }
-        if (result.type !== 'success') {
-          error = 'The settings could not be saved. Nothing was changed; try again.';
-          return;
-        }
+        saved.push(name);
       }
       toast.success('Saved');
       await invalidateAll();
+      // Also clears the draft when the stored JSON came back byte-identical, so the seed did not move.
+      draft = editable(seedDraft(seed));
     } catch {
-      error = 'The settings could not be saved. Check your connection and try again.';
+      error = 'The settings were saved, but the page could not reload them. Reload to see them.';
     } finally {
       submitting = false;
     }
   }
 
   const discard = () => {
-    draft = seedDraft(seed);
+    draft = editable(seedDraft(seed));
     error = null;
   };
 
-  const numberCustom = (key: NumberKey) =>
-    !draft.numbers[key].reset && draft.numbers[key].text.trim() !== '';
   const setNumber = (key: NumberKey, text: string) => (draft.numbers[key] = { text, reset: false });
   const resetNumber = (key: NumberKey) => (draft.numbers[key] = { text: '', reset: true });
   const isToggle = (key: KnightsGameSettingKey): key is ToggleKey =>
@@ -143,7 +153,7 @@
     id="cfg-{key}"
     label={KNIGHTS_GAME_SETTINGS[key].label}
     description={NUMBER_ROWS[key].description}
-    custom={numberCustom(key)}
+    custom={numberCustom(seed, draft, key)}
     defaultValue={numberDefault(key)}
     error={errors[key]}
     onreset={() => resetNumber(key)}
@@ -189,125 +199,132 @@
 {/snippet}
 
 <div class="flex flex-col gap-4">
-  <Card.Root id="queue-sources">
-    <Card.Header>
-      <Card.Title>Queue intake</Card.Title>
-    </Card.Header>
-    <Card.Content>
-      <SettingRow
-        id="cfg-enabled"
-        label="Sources on"
-        description="Send a share of newly scanned images, and every owner rating, to the Knights."
-      >
-        <Switch
+  <!-- No edits while a save is in flight; `contents` keeps the layout. The snippets save on their own. -->
+  <fieldset disabled={submitting} class="contents">
+    <Card.Root id="queue-sources">
+      <Card.Header>
+        <Card.Title>Queue intake</Card.Title>
+      </Card.Header>
+      <Card.Content>
+        <SettingRow
           id="cfg-enabled"
-          aria-labelledby="cfg-enabled-label"
-          bind:checked={draft.sources.enabled}
-        />
-      </SettingRow>
-      <Separator />
-      <SettingRow
-        id="cfg-sfw"
-        label="SFW rate"
-        description="Share of safe-looking scanned images that are queued."
-        error={errors.sfw}
-      >
-        <NumberInput
+          label="Sources on"
+          description="Send a share of newly scanned images, and every owner rating, to the Knights."
+        >
+          <Switch
+            id="cfg-enabled"
+            aria-labelledby="cfg-enabled-label"
+            bind:checked={draft.sources.enabled}
+          />
+        </SettingRow>
+        <Separator />
+        <SettingRow
           id="cfg-sfw"
-          unit="%"
-          placeholder=""
-          value={draft.sources.sfw}
-          invalid={Boolean(errors.sfw)}
-          oninput={(value) => (draft.sources.sfw = value)}
-        />
-      </SettingRow>
-      <Separator />
-      <SettingRow
-        id="cfg-nsfw"
-        label="NSFW rate"
-        description="Share of NSFW scanned images that are queued."
-        error={errors.nsfw}
-      >
-        <NumberInput
+          label="SFW rate"
+          description="Share of safe-looking scanned images that are queued."
+          error={errors.sfw}
+        >
+          <NumberInput
+            id="cfg-sfw"
+            unit="%"
+            placeholder=""
+            value={draft.sources.sfw}
+            invalid={Boolean(errors.sfw)}
+            oninput={(value) => (draft.sources.sfw = value)}
+          />
+        </SettingRow>
+        <Separator />
+        <SettingRow
           id="cfg-nsfw"
-          unit="%"
-          placeholder=""
-          value={draft.sources.nsfw}
-          invalid={Boolean(errors.nsfw)}
-          oninput={(value) => (draft.sources.nsfw = value)}
-        />
-      </SettingRow>
-      <Separator />
-      <SettingRow
-        id="cfg-max-open"
-        label={MAX_OPEN_LABEL}
-        description="Scan intake pauses while more Knight-stage rating items than this are open. Owner ratings always queue. Blank keeps the stored cap."
-        custom={draft.sources.maxOpen.trim() !== ''}
-        defaultValue="{MAX_OPEN_DEFAULT} items"
-        defaultHint="The built-in cap, used while none is saved."
-        error={errors.maxOpen}
-      >
-        <NumberInput
+          label="NSFW rate"
+          description="Share of NSFW scanned images that are queued."
+          error={errors.nsfw}
+        >
+          <NumberInput
+            id="cfg-nsfw"
+            unit="%"
+            placeholder=""
+            value={draft.sources.nsfw}
+            invalid={Boolean(errors.nsfw)}
+            oninput={(value) => (draft.sources.nsfw = value)}
+          />
+        </SettingRow>
+        <Separator />
+        <SettingRow
           id="cfg-max-open"
-          unit="items"
-          placeholder={MAX_OPEN_DEFAULT}
-          value={draft.sources.maxOpen}
-          invalid={Boolean(errors.maxOpen)}
-          oninput={(value) => (draft.sources.maxOpen = value)}
-        />
-      </SettingRow>
-    </Card.Content>
-  </Card.Root>
+          label={MAX_OPEN_LABEL}
+          description="Scan intake pauses while more Knight-stage rating items than this are open. Owner ratings always queue. Blank keeps the stored cap."
+          custom={maxOpenCustom(seed, draft)}
+          defaultValue="{MAX_OPEN_DEFAULT} items"
+          defaultHint="The built-in cap, used while none is saved."
+          error={errors.maxOpen}
+        >
+          <NumberInput
+            id="cfg-max-open"
+            unit="items"
+            placeholder={MAX_OPEN_DEFAULT}
+            value={draft.sources.maxOpen}
+            invalid={Boolean(errors.maxOpen)}
+            oninput={(value) => (draft.sources.maxOpen = value)}
+          />
+        </SettingRow>
+      </Card.Content>
+    </Card.Root>
 
-  <Card.Root id="yes-no">
-    <Card.Header>
-      <Card.Title>Yes/no questions</Card.Title>
-    </Card.Header>
-    <Card.Content>
-      <SettingRow
-        id="cfg-yesno"
-        label={YES_NO_LABEL}
-        description="Knights and above get bursts of yes/no questions between ratings. Off, none are served (Paladin tag review has its own switch)."
-        custom={draft.sources.yesNo !== undefined}
-        defaultValue={YES_NO_DEFAULT_LABEL}
-        onreset={() => (draft.sources.yesNo = undefined)}
-      >
-        <Switch
+    <Card.Root id="yes-no">
+      <Card.Header>
+        <Card.Title>Yes/no questions</Card.Title>
+      </Card.Header>
+      <Card.Content>
+        <SettingRow
           id="cfg-yesno"
-          aria-labelledby="cfg-yesno-label"
-          checked={yesNoShown(draft)}
-          onCheckedChange={(on) => (draft.sources.yesNo = yesNoDraft(seed, on))}
-        />
-      </SettingRow>
-      <Separator />
-      {@render rows(['yesNoPlayerDefault'])}
-    </Card.Content>
-  </Card.Root>
+          label={YES_NO_LABEL}
+          description="Knights and above get bursts of yes/no questions between ratings. Off, none are served (Paladin tag review has its own switch)."
+          custom={draft.sources.yesNo !== undefined}
+          defaultValue={YES_NO_DEFAULT_LABEL}
+          onreset={() => (draft.sources.yesNo = undefined)}
+        >
+          <Switch
+            id="cfg-yesno"
+            aria-labelledby="cfg-yesno-label"
+            checked={yesNoShown(draft)}
+            onCheckedChange={(on) => (draft.sources.yesNo = yesNoDraft(seed, on))}
+          />
+        </SettingRow>
+        <Separator />
+        {@render rows(['yesNoPlayerDefault'])}
+      </Card.Content>
+    </Card.Root>
+  </fieldset>
 
   {@render afterYesNo?.()}
 
-  <Card.Root id="skill-checks">
-    <Card.Header>
-      <Card.Title>Skill checks &amp; smites</Card.Title>
-    </Card.Header>
-    <Card.Content>
-      {@render rows(SKILL_CHECKS)}
-    </Card.Content>
-  </Card.Root>
+  <fieldset disabled={submitting} class="contents">
+    <Card.Root id="skill-checks">
+      <Card.Header>
+        <Card.Title>Skill checks &amp; smites</Card.Title>
+      </Card.Header>
+      <Card.Content>
+        {@render rows(SKILL_CHECKS)}
+      </Card.Content>
+    </Card.Root>
+  </fieldset>
 
   {@render beforeDanger?.()}
 
-  <Card.Root id="shop-and-conversion" class="ring-destructive/40">
-    <Card.Header>
-      <Card.Title class="text-destructive">Shop and conversion</Card.Title>
-      <Card.Description class="text-dark-2">
-        These switch player-facing spending off. Saving a change asks first.
-      </Card.Description>
-    </Card.Header>
-    <Card.Content>
-      {@render rows(DANGER)}
-    </Card.Content>
-  </Card.Root>
+  <fieldset disabled={submitting} class="contents">
+    <Card.Root id="shop-and-conversion" class="ring-destructive/40">
+      <Card.Header>
+        <Card.Title class="text-destructive">Shop and conversion</Card.Title>
+        <Card.Description class="text-dark-2">
+          These switch player-facing spending off. Saving a change asks first.
+        </Card.Description>
+      </Card.Header>
+      <Card.Content>
+        {@render rows(DANGER)}
+      </Card.Content>
+    </Card.Root>
+  </fieldset>
 
   {#if count > 0}
     <div
@@ -320,7 +337,7 @@
           {count} unsaved {count === 1 ? 'change' : 'changes'} to the settings above: {changedLabels.join(', ')}
         </p>
         {#if invalid}
-          <p class="text-xs text-red-400">Fix {invalid === 1 ? 'the field' : `${invalid} fields`} marked above to save.</p>
+          <p class="text-xs text-red-300">Fix {invalid === 1 ? 'the field' : `${invalid} fields`} marked above to save.</p>
         {/if}
         {#if error}<ErrorAlert message={error} />{/if}
       </div>
@@ -343,6 +360,6 @@
 </div>
 
 <ConfirmSaveDialog bind:open={confirmOpen} onconfirm={() => save(true)}>
-  {#if killSwitchChanged(seed, draft)}This changes whether players can shop or buy Buzz with gold.{/if}
+  {#if killSwitchLabels.length > 0}This changes {killSwitchLabels.join(', ')} for every player.{/if}
   {#if startsFilling(seed, draft)}Turning the sources on starts filling the queue.{/if}
 </ConfirmSaveDialog>

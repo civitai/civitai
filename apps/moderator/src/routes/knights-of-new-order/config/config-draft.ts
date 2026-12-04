@@ -160,6 +160,12 @@ function numberChange(
   return rate === null ? trimmed : String(rate);
 }
 
+/** Whether a number row's badge says Custom: a stored value stays in effect behind a blank box until it is reset. */
+export const numberCustom = (settings: SourcesSettings, draft: Draft, key: NumberKey) => {
+  const { text, reset } = draft.numbers[key];
+  return !reset && (settings.config.game?.[key] !== undefined || text.trim() !== '');
+};
+
 /** What the yes/no switch would post: on, off, `default` to remove the stored share, or null when unchanged. */
 const yesNoChange = (settings: SourcesSettings, draft: Draft): 'on' | 'off' | 'default' | null => {
   const change = toggleSubmission(yesNoStored(settings.config.yesNoShare), draft.sources.yesNo);
@@ -173,6 +179,10 @@ const maxOpenChange = (settings: SourcesSettings, draft: Draft): string | null =
   const saved = settings.config.maxOpen;
   return trimmed === '' || trimmed === (saved === undefined ? '' : String(saved)) ? null : trimmed;
 };
+
+/** Whether the cap row's badge says Custom: a blank box keeps the stored cap in effect. */
+export const maxOpenCustom = (settings: SourcesSettings, draft: Draft) =>
+  settings.config.maxOpen !== undefined || draft.sources.maxOpen.trim() !== '';
 
 function sourceChanges(settings: SourcesSettings, draft: Draft) {
   const seed = seedDraft(settings).sources;
@@ -254,10 +264,18 @@ export const percentError = (text: string, required: boolean): string | null => 
   return percentToRate(trimmed) === null ? 'Enter 0 to 100.' : null;
 };
 
-export const killSwitchChanged = (settings: SourcesSettings, draft: Draft) =>
-  KILL_SWITCHES.some(
+/** The labels of the kill switches this draft changes, for the confirmation. */
+export const changedKillSwitchLabels = (settings: SourcesSettings, draft: Draft): string[] =>
+  KILL_SWITCHES.filter(
     (key) => toggleSubmission(settings.config.game?.[key], draft.toggles[key]) !== null
-  );
+  ).map((key) => KNIGHTS_GAME_SETTINGS[key].label);
+
+export const killSwitchChanged = (settings: SourcesSettings, draft: Draft) =>
+  changedKillSwitchLabels(settings, draft).length > 0;
+
+/** A failed save's message: after an earlier step succeeded, it says what was saved and what was not. */
+export const saveError = (saved: string[], failed: string, reason: string): string =>
+  saved.length === 0 ? reason : `${saved.join(' and ')} saved; ${failed} were not: ${reason}`;
 
 export const startsFilling = (settings: SourcesSettings, draft: Draft) =>
   draft.sources.enabled && !(settings.stored && settings.config.enabled);

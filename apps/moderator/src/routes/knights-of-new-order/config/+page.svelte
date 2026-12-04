@@ -25,12 +25,10 @@
       <TagReviewSwitch on={data.settings.config.modTagReview === true} />
     {/snippet}
     {#snippet beforeDanger()}
-      {#key JSON.stringify(data.voteLimits.settings)}
-        <VoteLimitsSection
-          settings={data.voteLimits.settings}
-          lastChange={data.voteLimits.lastChange}
-        />
-      {/key}
+      <VoteLimitsSection
+        settings={data.voteLimits.settings}
+        lastChange={data.voteLimits.lastChange}
+      />
     {/snippet}
   </ConfigEditor>
 </div>

@@ -47,9 +47,10 @@
           <Tooltip.Root>
             <Tooltip.Trigger>
               {#snippet child({ props })}
-                <span {...props} class="inline-flex">
+                <!-- A button, so keyboard users can reach the tooltip; it does nothing on click. -->
+                <button {...props} type="button" class="inline-flex">
                   <Badge variant={custom ? 'secondary' : 'outline'}>{badge}</Badge>
-                </span>
+                </button>
               {/snippet}
             </Tooltip.Trigger>
             <Tooltip.Content class="max-w-xs">
@@ -60,7 +61,7 @@
       {/if}
     </div>
     <p class="text-xs text-dark-2">{description}</p>
-    {#if error}<p class="text-xs text-red-400" id="{id}-error">{error}</p>{/if}
+    {#if error}<p class="text-xs text-red-300" id="{id}-error">{error}</p>{/if}
   </div>
   <div class="flex items-center gap-1 sm:justify-end">
     {@render children()}
@@ -71,7 +72,15 @@
           <Tooltip.Root>
             <Tooltip.Trigger>
               {#snippet child({ props })}
-                <Button {...props} type="button" variant="ghost" size="sm" onclick={onreset} data-touch-target>
+                <Button
+                  {...props}
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Reset {label} to default"
+                  onclick={onreset}
+                  data-touch-target
+                >
                   Reset
                 </Button>
               {/snippet}

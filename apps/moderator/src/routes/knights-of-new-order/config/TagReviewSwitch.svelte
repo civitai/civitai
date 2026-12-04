@@ -7,7 +7,7 @@
 
   let { on }: { on: boolean } = $props();
 
-  // Held here after a save: reloading the page data would re-key the editor above and drop its unsaved draft.
+  // Held here after a save, which does not reload the page data.
   let checked = $state(untrack(() => on));
   let submitting = $state(false);
   let form: HTMLFormElement;
