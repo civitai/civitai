@@ -226,7 +226,7 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	// request-determined serve series (TestRequestFallbackReasonsAreSeeded); the key-state serve
 	// series (TestKeyStateFallbackReasonsAreSeeded); and the viewer-state serve series
 	// (TestViewerStateFallbackReasonsAreSeeded).
-	const want = 14*5 + 8*3 + 4*3 + 314 + 2 + 1
+	const want = 14*5 + 8*3 + 4*3 + 316 + 2 + 1
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
@@ -310,6 +310,7 @@ var wantRequestFallbackReasons = map[string][]string{
 		"input-status", "input-needsReview", "input-pending", "input-supportsGeneration",
 		"input-isFeatured", "input-availability", "input-publishedFrom", "input-publishedTo",
 		"input-poiOnly", "input-minorOnly", "input-page", "input-priceMin", "input-priceMax",
+		"input-downloadable",
 		// The price port's leftovers (FEED_GO_GETALL_SERVE_PRICE on): a value the schema refuses, and a
 		// string JS Number may read otherwise.
 		"input-price-invalid", "input-price-unread",
@@ -330,7 +331,7 @@ var wantRequestFallbackReasons = map[string][]string{
 		"v1-models-collectionTagId", "v1-models-availability", "v1-models-disablePoi",
 		"v1-models-disableMinor", "v1-models-isFeatured", "v1-models-poiOnly", "v1-models-minorOnly",
 		"v1-models-allowNoCredit", "v1-models-allowCommercialUse", "v1-models-allowDerivatives",
-		"v1-models-allowDifferentLicense", "v1-models-priceMin", "v1-models-priceMax", "v1-models-browsingLevel", "v1-models-excludedModelIds",
+		"v1-models-allowDifferentLicense", "v1-models-priceMin", "v1-models-priceMax", "v1-models-downloadable", "v1-models-browsingLevel", "v1-models-excludedModelIds",
 		"v1-models-excludedUserIds", "v1-models-excludedTagIds", "v1-models-excludedImageIds",
 	},
 	EndpointV1ModelsID: {
@@ -406,8 +407,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		}
 		total += len(want)
 	}
-	if total != 314 {
-		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 314", total)
+	if total != 316 {
+		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 316", total)
 	}
 
 	reg := prometheus.NewRegistry()
@@ -565,7 +566,7 @@ func TestKeyStateFallbackReasonsAreSeeded(t *testing.T) {
 // It mirrors the reason set an external consumer of feed_go_fallback_total subtracts as
 // request-determined (plus `bearer-token`, seeded here on the REST model routes): a change to either
 // list must be made to both, and to unservedRequestReasons below.
-var requestDeterminedRe = regexp.MustCompile(`^(?:input-.+|method|region-blocked|crawler-user-agent|crawler-unreadable|verified-bot|bearer-token|bearer-malformed|bearer-multiple-headers|bearer-query-token|model-cursor|model-sort-recently-added|model-collection-id|model-ids|collection-id|collection-tag-id|collection-random-cursor|collection-random-post-id|ids-not-int4|infinite-user-zero|prioritized-cursor|v1-images-(?:conditional|session-cookie)|search-(?:method-(?:method|path|body|conditional)|path|etag|content-type|body-size|input|input-invalid|input-duplicate|index|rate-limit-ip|profanity)|v1-models-(?:origin|session-cookie|conditional|etag|host|path|id|id-unread|ids|ids-number|ids-db-error|query|query-encoding|query-utf8|query-cursor|authed-only|sort|sort-recently-added-query|limit|page-limit|cursor|input-enum|input-enum-array|input-number|input-bool|input-duplicate|tagname|user|rating|favorites|hidden|checkpointType|needsReview|paidAccess|hidePaid|onSale|modelVersionIds|supportsGeneration|fromPlatform|followed|newCreators|collectionId|collectionItemStatus|fileFormats|pending|collectionTagId|availability|disablePoi|disableMinor|isFeatured|poiOnly|minorOnly|allowNoCredit|allowCommercialUse|allowDerivatives|allowDifferentLicense|priceMin|priceMax|browsingLevel|excludedModelIds|excludedUserIds|excludedTagIds|excludedImageIds)|v1-(?:host|path|query-encoding|input-duplicate|input-number|input-username|input-period|input-type|input-ids|input-bool|image-id|tags|base-models|user-zero|model-only|sort|with-tags|cursor|legacy-cursor|page-limit))$`)
+var requestDeterminedRe = regexp.MustCompile(`^(?:input-.+|method|region-blocked|crawler-user-agent|crawler-unreadable|verified-bot|bearer-token|bearer-malformed|bearer-multiple-headers|bearer-query-token|model-cursor|model-sort-recently-added|model-collection-id|model-ids|collection-id|collection-tag-id|collection-random-cursor|collection-random-post-id|ids-not-int4|infinite-user-zero|prioritized-cursor|v1-images-(?:conditional|session-cookie)|search-(?:method-(?:method|path|body|conditional)|path|etag|content-type|body-size|input|input-invalid|input-duplicate|index|rate-limit-ip|profanity)|v1-models-(?:origin|session-cookie|conditional|etag|host|path|id|id-unread|ids|ids-number|ids-db-error|query|query-encoding|query-utf8|query-cursor|authed-only|sort|sort-recently-added-query|limit|page-limit|cursor|input-enum|input-enum-array|input-number|input-bool|input-duplicate|tagname|user|rating|favorites|hidden|checkpointType|needsReview|paidAccess|hidePaid|onSale|modelVersionIds|supportsGeneration|fromPlatform|followed|newCreators|collectionId|collectionItemStatus|fileFormats|pending|collectionTagId|availability|disablePoi|disableMinor|isFeatured|poiOnly|minorOnly|allowNoCredit|allowCommercialUse|allowDerivatives|allowDifferentLicense|priceMin|priceMax|downloadable|browsingLevel|excludedModelIds|excludedUserIds|excludedTagIds|excludedImageIds)|v1-(?:host|path|query-encoding|input-duplicate|input-number|input-username|input-period|input-type|input-ids|input-bool|image-id|tags|base-models|user-zero|model-only|sort|with-tags|cursor|legacy-cursor|page-limit))$`)
 
 // unservedRequestReasons are the request-determined reasons no public route produces: `v1-path`
 // (feed.ServeV1's nextPage on a path other than the images route's, which a shadow sample can carry

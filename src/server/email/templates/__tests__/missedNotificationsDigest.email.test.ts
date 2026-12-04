@@ -25,7 +25,10 @@ const itemTexts = (out: string) =>
     ...out.matchAll(
       /<tr><td class="em-text(?: em-divider)?" style="padding: 12px 0;[^"]*">(?:<a [^>]*>)?(.*?)(?:<\/a>)?<\/td><\/tr>/g
     ),
-  ].map((m) => m[1]);
+  ].map((m) =>
+    // The shell writes non-ASCII as numeric entities (the ellipsis); read them back as characters.
+    m[1]!.replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
+  );
 
 // 50 six-character words: 300 characters, and the 139-character head ends one letter into w0024.
 const LONG =

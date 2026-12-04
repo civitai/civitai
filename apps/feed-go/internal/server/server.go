@@ -450,6 +450,10 @@ type Server struct {
 	// public route. Off, every request there is the `active-sales-off` fallback (proxied to the Node app)
 	// before anything is computed or a serve slot taken.
 	ServeActiveSales bool
+	// UserCreatorServeSSR is FEED_GO_USER_CREATOR_SERVE_SSR (default off): answer the SSR serve endpoint
+	// `/internal/serve/user.getCreator` (ssr_serve.go). Off, every request there is the
+	// `user-creator-ssr-off` hand-back before anything is read or a serve slot taken.
+	UserCreatorServeSSR bool
 	// CommentSection serves the public `commentv3.getSection` route with ServeCommentSection
 	// (commentv3.go); nil = every request there is the `comment-section-unconfigured` fallback.
 	CommentSection *commentv3.Deps

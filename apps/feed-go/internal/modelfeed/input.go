@@ -70,8 +70,9 @@ type Input struct {
 	Period        string // AllTime, Day, Week, Month, Year
 	PeriodMode    string // published, stats
 	BrowsingLevel *int   // raw, before the domain cap; nil = absent (the schema has no default)
-	// Tag is `tagname ?? tag`: one tag name. "" = none.
-	Tag string
+	// Tags is `tagname ?? tag` as modelFeedTagNames reads it: the names a model must all carry, without
+	// empty or repeated ones. nil = none.
+	Tags []string
 	// Username is the `username` input after its postgresSlugify transform ("" when it slugifies to
 	// nothing); User is the raw `user` input. The creator filter reads `username || user`.
 	Username string
@@ -257,10 +258,11 @@ var unsupportedKeys = []string{
 	// Meilisearch (`query`, ported behind Ports.Query), the viewer's engagements (`hidden`, behind
 	// Ports.Hidden) and follows, the new-creators board, id lists,
 	// moderator filters, drafts and pending images, the coverage filter, the featured list, a
-	// published-date range, an availability filter, page-based paging, a price range.
+	// published-date range, an availability filter, page-based paging, a price range, the
+	// downloadable filter.
 	"query", "hidden", "followed", "newCreators", "ids", "modelVersionIds", "status",
 	"needsReview", "pending", "supportsGeneration", "isFeatured", "availability", "publishedFrom",
-	"publishedTo", "poiOnly", "minorOnly", "page", "priceMin", "priceMax",
+	"publishedTo", "poiOnly", "minorOnly", "page", "priceMin", "priceMax", "downloadable",
 }
 
 // UnsupportedInputKeys are the keys ParseWith falls back on (with every port off) as `input-<key>` (a copy; `ids` among them).
@@ -398,14 +400,14 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	if err != nil {
 		return nil, err
 	}
-	tag, _, err := optString(m, "tag")
+	tags, err := tagNames(m["tag"])
 	if err != nil {
 		return nil, err
 	}
-	in.Tag = tag
 	if hasTagname {
-		in.Tag = tagname
+		tags = []string{tagname}
 	}
+	in.Tags = uniqueNonEmpty(tags)
 	username, _, err := optString(m, "username")
 	if err != nil {
 		return nil, err
@@ -872,6 +874,48 @@ func oneOrMany(v any, ok func(string) bool) ([]string, error) {
 		return out, nil
 	}
 	return nil, fallback.Safef("input-invalid", "%T", v)
+}
+
+// maxTags is MAX_MODEL_FEED_TAGS (src/shared/utils/model-feed-tags.ts): the schema's
+// `z.string().array().max(…)` on `tag`.
+const maxTags = 5
+
+// tagNames reads `tag`: `z.union([z.string(), z.string().array().max(maxTags)])`, untransformed.
+func tagNames(v any) ([]string, error) {
+	switch t := v.(type) {
+	case nil:
+		return nil, nil
+	case string:
+		return []string{t}, nil
+	case []any:
+		if len(t) > maxTags {
+			return nil, schemaRefused(fallback.NewfSafe("input-invalid", "tag", "tag: %d names", len(t)), "tag")
+		}
+		out := make([]string, 0, len(t))
+		for _, e := range t {
+			s, isStr := e.(string)
+			if !isStr {
+				return nil, schemaRefused(fallback.NewfSafe("input-invalid", "tag", "tag %v", e), "tag")
+			}
+			out = append(out, s)
+		}
+		return out, nil
+	}
+	return nil, schemaRefused(fallback.Safef("input-invalid", "tag %T", v), "tag")
+}
+
+// uniqueNonEmpty is modelFeedTagNames' `[...new Set(names.filter(Boolean))]`: first-seen order.
+func uniqueNonEmpty(names []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, n := range names {
+		if n == "" || seen[n] {
+			continue
+		}
+		seen[n] = true
+		out = append(out, n)
+	}
+	return out
 }
 
 // booleanString is booleanString() (src/utils/zod-helpers.ts): a boolean, a z.stringbool() string,
