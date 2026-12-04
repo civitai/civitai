@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { generateKeyPairSync, sign } from 'node:crypto';
 import type * as RecipeRunsRead from '~/server/services/blocks/recipe-runs.read';
+import type { KeySet } from '~/server/services/blocks/recipe-runs.origin-sig';
+import { entityPayload, SeqGuard } from '~/server/services/blocks/recipe-runs.origin-sig';
 
 const env = vi.hoisted(() => ({
   RECIPE_RUNS_INDEX_URL: 'http://index.test' as string | undefined,
@@ -20,11 +23,41 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 const RUN = 'urn:data.civitai.com:recipe-runs/runs/';
-const upsert = (urn: string, body: object) =>
-  `event: upsert\ndata: ${JSON.stringify({
-    entity: { urn, schemas: [], rev: 1, body, meta: {} },
-    cursor: 'c',
-  })}\n\n`;
+const ISS = 'data.civitai.com';
+const KID = 'k1';
+const pair = generateKeyPairSync('ed25519');
+const other = generateKeyPairSync('ed25519');
+const publicX = (pair.publicKey.export({ format: 'jwk' }) as { x: string }).x;
+/** The issuer's key set as the runner would fetch it: one Ed25519 key, `k1`. */
+const keys: KeySet = {
+  keyFor: async (iss, kid) =>
+    iss === ISS && kid === KID
+      ? { kty: 'OKP', crv: 'Ed25519', kid: KID, x: publicX, use: 'sig' }
+      : undefined,
+};
+const origin = () => ({ keys, seqs: new SeqGuard() });
+
+type Entity = { urn: string; schemas: unknown; rev: unknown; body: Record<string, unknown> };
+/** `meta.signing` as signing.md defines it, signed with the issuer's own key unless told otherwise. */
+function signing(
+  e: Entity,
+  seq = '0001',
+  opts: { key?: typeof pair.privateKey; iss?: string; kid?: string } = {}
+) {
+  const header = Buffer.from(
+    JSON.stringify({ alg: 'EdDSA', iss: opts.iss ?? ISS, kid: opts.kid ?? KID })
+  ).toString('base64url');
+  const payload = Buffer.from(entityPayload(e, seq)).toString('base64url');
+  const sig = sign(null, Buffer.from(`${header}.${payload}`), opts.key ?? pair.privateKey);
+  return { seq, jws: `${header}..${sig.toString('base64url')}` };
+}
+const frame = (entity: object) =>
+  `event: upsert\ndata: ${JSON.stringify({ entity, cursor: 'c' })}\n\n`;
+/** A signed upsert, as the relay serves an origin-signed record. */
+const upsert = (urn: string, body: Record<string, unknown>, seq = '0001') => {
+  const e = { urn, schemas: [], rev: 1, body };
+  return frame({ ...e, meta: { signing: signing(e, seq) } });
+};
 const sse = (text: string) =>
   new Response(text, { headers: { 'content-type': 'text/event-stream' } });
 
@@ -37,7 +70,9 @@ describe('parseSubscribeStream', () => {
       'event: live\ndata: {"cursor":"c"}\n\n';
     const parsed = read.parseSubscribeStream(text);
     expect(parsed.done).toBe('live');
-    expect([...parsed.records]).toEqual([[`${RUN}a`, { status: 'requested' }]]);
+    expect([...parsed.records].map(([u, e]) => [u, e.body])).toEqual([
+      [`${RUN}a`, { status: 'requested' }],
+    ]);
   });
 
   it('is not done until the frame after the last blank line is complete', () => {
@@ -52,7 +87,9 @@ describe('parseSubscribeStream', () => {
     expect(first.records.size).toBe(0);
     const second = read.parseSubscribeStream(first.rest + text.slice(cut), first.records);
     expect(second.done).toBe('live');
-    expect([...second.records]).toEqual([[`${RUN}a`, { status: 'requested' }]]);
+    expect([...second.records].map(([u, e]) => [u, e.body])).toEqual([
+      [`${RUN}a`, { status: 'requested' }],
+    ]);
   });
 
   it('reads end and error as done but not live', () => {
@@ -68,7 +105,7 @@ describe('recipeRunsReader().getRecords', () => {
       sse(upsert(`${RUN}a`, { status: 'requested' }) + 'event: live\ndata: {}\n\n')
     );
     const got = await read
-      .recipeRunsReader()!
+      .recipeRunsReader(origin())!
       .getRecords(read.RECIPE_RUNS_SCHEMAS.run, [`${RUN}a`]);
     expect(got.complete).toBe(true);
     expect(got.records.get(`${RUN}a`)).toEqual({ status: 'requested' });
@@ -85,7 +122,7 @@ describe('recipeRunsReader().getRecords', () => {
   ])('is incomplete for %s', async (_name, response) => {
     fetchMock.mockResolvedValueOnce(response());
     const got = await read
-      .recipeRunsReader()!
+      .recipeRunsReader(origin())!
       .getRecords(read.RECIPE_RUNS_SCHEMAS.run, [`${RUN}a`]);
     expect(got.complete).toBe(false);
   });
@@ -97,9 +134,114 @@ describe('recipeRunsReader().getRecords over several chunks', () => {
     fetchMock
       .mockResolvedValueOnce(new Response('gone', { status: 410 }))
       .mockResolvedValueOnce(sse(upsert(urns[50], {}) + 'event: live\ndata: {}\n\n'));
-    const got = await read.recipeRunsReader()!.getRecords(read.RECIPE_RUNS_SCHEMAS.run, urns);
+    const got = await read.recipeRunsReader(origin())!.getRecords(read.RECIPE_RUNS_SCHEMAS.run, urns);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(got.complete).toBe(false);
+  });
+});
+
+// The origin check (Moderation Lead ruling 12/04): a bad record is left out on its own and the read
+// stays complete; unreachable keys, or every record failing, make it incomplete.
+describe('recipeRunsReader().getRecords origin check', () => {
+  const A = `${RUN}a`;
+  const B = `${RUN}b`;
+  const live = 'event: live\ndata: {}\n\n';
+  const get = async (text: string, urns = [A, B], o = origin()) => {
+    fetchMock.mockResolvedValueOnce(sse(text));
+    return read.recipeRunsReader(o)!.getRecords(read.RECIPE_RUNS_SCHEMAS.run, urns);
+  };
+  const entity = (urn: string, body: Record<string, unknown>) => ({
+    urn,
+    schemas: [],
+    rev: 1,
+    body,
+  });
+
+  it('keeps validly signed records (the control every refusal below is measured against)', async () => {
+    const got = await get(upsert(A, { status: 'requested' }) + upsert(B, { status: 'x' }) + live);
+    expect(got.complete).toBe(true);
+    expect([...got.records.keys()]).toEqual([A, B]);
+  });
+
+  it.each([
+    ['unsigned', () => frame({ ...entity(A, { status: 'requested' }), meta: {} })],
+    [
+      'tampered after signing',
+      () => {
+        const e = entity(A, { status: 'requested' });
+        return frame({ ...e, body: { status: 'settled' }, meta: { signing: signing(e) } });
+      },
+    ],
+    [
+      'signed by another key under the same kid',
+      () => {
+        const e = entity(A, { status: 'requested' });
+        return frame({ ...e, meta: { signing: signing(e, '0001', { key: other.privateKey }) } });
+      },
+    ],
+    [
+      'signed by a foreign issuer',
+      () => {
+        const e = entity(A, { status: 'requested' });
+        return frame({ ...e, meta: { signing: signing(e, '0001', { iss: 'evil.example' }) } });
+      },
+    ],
+    [
+      'signed under a kid the issuer does not have',
+      () => {
+        const e = entity(A, { status: 'requested' });
+        return frame({ ...e, meta: { signing: signing(e, '0001', { kid: 'k2' }) } });
+      },
+    ],
+  ])('leaves out a record %s and keeps the rest, the read complete', async (_name, bad) => {
+    const got = await get(bad() + upsert(B, { status: 'requested' }) + live);
+    expect(got.records.has(A)).toBe(false);
+    expect(got.records.get(B)).toEqual({ status: 'requested' });
+    expect(got.complete).toBe(true);
+  });
+
+  it('lets a bad later upsert erase an earlier good body for the URN', async () => {
+    const e = entity(A, { status: 'settled' });
+    const tampered = frame({
+      ...e,
+      body: { status: 'requested' },
+      meta: { signing: signing(e, '0002') },
+    });
+    const got = await get(upsert(A, { status: 'requested' }) + tampered + upsert(B, {}) + live);
+    expect(got.records.has(A)).toBe(false);
+    expect(got.records.has(B)).toBe(true);
+  });
+
+  it('refuses a replayed lower seq once a higher one was accepted', async () => {
+    const o = origin();
+    const first = await get(upsert(A, { status: 'settled' }, '0002') + live, [A], o);
+    expect(first.records.has(A)).toBe(true);
+    const replay = await get(
+      upsert(A, { status: 'requested' }, '0001') + upsert(B, {}) + live,
+      [A, B],
+      o
+    );
+    expect(replay.records.has(A)).toBe(false);
+    expect(replay.records.has(B)).toBe(true);
+  });
+
+  it('is incomplete when every record the relay sent fails', async () => {
+    const got = await get(frame({ ...entity(A, {}), meta: {} }) + live, [A]);
+    expect(got.complete).toBe(false);
+  });
+
+  it('is incomplete when the issuer keys cannot be had', async () => {
+    const down: KeySet = {
+      keyFor: async () => {
+        throw new Error('jwks down');
+      },
+    };
+    const got = await get(upsert(A, {}) + upsert(B, {}) + live, [A, B], {
+      keys: down,
+      seqs: new SeqGuard(),
+    });
+    expect(got.complete).toBe(false);
+    expect(got.records.size).toBe(0);
   });
 });
 
