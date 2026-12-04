@@ -743,9 +743,16 @@ describe('sweepLabelStore', () => {
     await image(122);
     await image(123, { blockedFor: 'CSAM' });
     for (const id of [121, 122, 123]) await judged(id);
+    const pageQueries = () =>
+      dbMock.dbWrite.$queryRaw.mock.calls.filter(([sql]) =>
+        String((sql as unknown as string[]).join?.('') ?? sql).includes('WITH reported_images')
+      ).length;
+    const before = pageQueries();
 
     expect(await sweepLabelStore(1)).toBe(2);
     expect(await excludedIds()).toEqual([121, 123]);
+    // Three full pages of one, then the empty page that ends the loop.
+    expect(pageQueries() - before).toBe(4);
   });
 });
 
@@ -854,6 +861,35 @@ describe('the nightly run', () => {
         )
       ).rows
     ).toEqual([{ subjectId: '102', excludedReason: 'safety' }]);
+  });
+
+  it('a failing V3 leg fails the job, after every other leg has run', async () => {
+    await record({ appealId: 1, imageId: 101 });
+    await record({ appealId: 2, imageId: 102 });
+    await image(101, { userId: 7, nsfwLevel: 4 });
+    await image(102, { userId: 8, nsfwLevel: 4 });
+    await label(101, 'Blocked', 10);
+    await holder.db.query(`INSERT INTO "CsamReport" ("userId") VALUES (8)`);
+    // This database has no V3 store, so the leg fails at its first read: the database is unreachable.
+    const deps = {
+      ...v3Deps(),
+      db: pgliteKysely(() => {
+        throw new Error('V3 database unreachable');
+      }),
+    };
+
+    await expect(
+      runAppealDecisionRecords(
+        vi.fn(
+          async (ids: number[]) => new Map(ids.map((id) => [id, { label: 'spam', nsfw: null }]))
+        ),
+        deps
+      )
+    ).rejects.toThrow('V3 database unreachable');
+    expect(await rows()).toEqual([
+      { appealId: 1, removalLabel: 'spam', restoredLevel: 4, corrected: true },
+    ]);
+    expect((await appealLabels()).map((l) => l.url)).toEqual(['u-101']);
   });
 });
 

@@ -699,7 +699,7 @@ describe('v3_text_held', () => {
     expect(await subjectAllowed('training_entry', '9:blob-1')).toBe(false);
   });
 
-  it('restates the shared CSAM text-hold test', () => {
+  it("fails when held-url's CSAM text-hold test changes and the migration's two copies do not", () => {
     const migration = readFileSync(V3_SHADOW_MIGRATION, 'utf8');
     expect(migration.split(liveCsamTextHoldText('h')).length - 1).toBe(2);
   });
