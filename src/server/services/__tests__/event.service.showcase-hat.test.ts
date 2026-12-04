@@ -218,7 +218,8 @@ describe('getMyShowcaseHat', () => {
   });
 });
 
-// Only a Tree Farm ornament (a Sticker flagged `ornament`, ornamentCosmeticSql) can be the showcase pick.
+// Only a Tree Farm ornament (a Sticker flagged `ornament`, ornamentCosmeticSql) can be the showcase
+// pick (civitai/civitai#11529).
 describe('the ornament event', () => {
   it('saves a held ornament and reads it back', async () => {
     const res = await setShowcaseHat({ event: ORNAMENT_EVENT, cosmeticId: 10, user });

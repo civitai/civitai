@@ -15,8 +15,8 @@ export const SHOWCASE_EVENT = {
   endDate: BIRTHDAY_2026_ENDS_AT,
 } as const;
 
-// An event whose showcase pick is an ornament (a Sticker) shown beside a player's name on its own
-// pages, never on an avatar. The pick sits in the same User.settings key as a hat's, per event.
+// An event whose showcase pick is an ornament (a Sticker), never drawn on an avatar. The pick sits in
+// the same User.settings key as a hat's, per event.
 export const SHOWCASE_ORNAMENT_EVENT = TREE_FARM_2026_EVENT;
 
 export const isShowcaseLive = (now = new Date()) =>

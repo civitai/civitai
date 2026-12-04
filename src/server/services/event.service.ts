@@ -1098,7 +1098,8 @@ async function ownsShowcaseCosmetic(userId: number, event: string, cosmeticId: n
 }
 
 // The caller's showcase pick and the hat their avatar shows, from the primary: read right after they
-// pick. `pick` is null when they never picked, cleared it or turned the hat off.
+// pick. `pick` is null when they never picked, cleared it, turned it off, or (ornament event) no longer
+// hold it.
 export async function getMyShowcaseHat({
   event,
   user,
@@ -1137,8 +1138,9 @@ export async function getMyShowcaseHatArt({ event, user }: EventInput & { user: 
   return getShowcaseHatForUser(user.id);
 }
 
-// Picks (or, with null, clears) the hat the caller's avatar shows during the event, or turns it off.
-// Only a hat of this event they hold now; it is a pointer, so nothing is copied, moved or scored.
+// Picks (or, with null, clears) the hat the caller's avatar shows during the event, or turns it off;
+// in the ornament event the pick is an ornament, not drawn on the avatar. Only one of this event they
+// hold now; it is a pointer, so nothing is copied, moved or scored.
 export async function setShowcaseHat({
   event,
   cosmeticId,

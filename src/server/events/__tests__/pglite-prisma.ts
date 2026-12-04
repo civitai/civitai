@@ -14,7 +14,7 @@ export function pgliteRaw(db: PGlite, opts: { intParams?: boolean } = {}) {
     const sql = Array.isArray(strings)
       ? Prisma.sql(strings as TemplateStringsArray, ...values)
       : (strings as Prisma.Sql);
-    // `intParams`: integers go as int4, as Prisma sends them, where PGlite would infer a bare parameter.
+    // `intParams`: send integers as int4 as Prisma does; untyped, PGlite compares an int column to text.
     const paramTypes = opts.intParams
       ? sql.values.map((v) => (Number.isInteger(v) ? INT4_OID : 0))
       : undefined;
