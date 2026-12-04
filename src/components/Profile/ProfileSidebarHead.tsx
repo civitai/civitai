@@ -1,10 +1,11 @@
 import type { MantineSize } from '@mantine/core';
-import { Text } from '@mantine/core';
+import { Divider, Text } from '@mantine/core';
 import type { ComponentProps } from 'react';
 import {
   avatarHatOverhang,
   isShowcaseHatShowing,
 } from '~/components/Cosmetics/EventDecoration/AvatarHat';
+import { UserStats } from '~/components/Profile/UserStats';
 import { Username } from '~/components/User/Username';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import {
@@ -85,6 +86,40 @@ export function ProfileSidebarName({
       <Text c="dimmed" size="sm">
         Joined {formatDate(user.createdAt)}
       </Text>
+    </>
+  );
+}
+
+type SidebarStats = {
+  followerCountAllTime: number;
+  thumbsUpCountAllTime: number;
+  downloadCountAllTime: number;
+  generationCountAllTime: number;
+};
+
+/** The divider, the user's stats when any is non-zero, and the divider after them. */
+export function ProfileSidebarStats({
+  stats,
+  isCurrentUser,
+  spacing,
+}: {
+  stats: SidebarStats | null | undefined;
+  isCurrentUser: boolean;
+  spacing: MantineSize | number;
+}) {
+  const showStats = !!stats && Object.values(stats).some((stat) => stat !== 0);
+  return (
+    <>
+      <Divider my={spacing} />
+      {showStats && (
+        <UserStats
+          followers={stats.followerCountAllTime}
+          favorites={stats.thumbsUpCountAllTime}
+          downloads={stats.downloadCountAllTime}
+          generations={stats.generationCountAllTime}
+        />
+      )}
+      {(!isCurrentUser || showStats) && <Divider my={spacing} />}
     </>
   );
 }

@@ -7,7 +7,8 @@ import {
   profileCardInk,
   profilePageCardBackground,
   profileInkVars,
-  profileSidebarBackground,
+  profileSidebarInk,
+  profileSidebarSurface,
   mantineInkVars,
   themePanel,
 } from '~/components/Profile/profile-card-color';
@@ -49,8 +50,7 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
   // The bar is the same colour, nearly opaque, so it can need the other ink.
   const barInk = profileCardInk(cardColor, 93, scheme);
   const sidebarColor = data.pageTheme?.sidebar?.color ?? null;
-  // The sidebar's gradient starts at its colour and darkens, so read its ink at the top.
-  const sidebarInk = profileCardInk(sidebarColor, 100, scheme);
+  const sidebarInk = profileSidebarInk(sidebarColor, scheme);
   const reactionsOpacity = data.pageTheme?.reactions?.opacity;
   const reactions =
     reactionsOpacity != null ? profileCardBackground(themePanel[scheme], reactionsOpacity) : null;
@@ -67,8 +67,9 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
     cardInk && `:root{${inkVars(cardInk)}}${cards}{${mantineInk}}`,
     sidebarColor &&
       sidebarInk &&
-      `[data-profile-sidebar]{background:${profileSidebarBackground(
-        sidebarColor
+      `[data-profile-sidebar]{background:${profileSidebarSurface(
+        sidebarColor,
+        scheme
       )}!important;${inkVars(sidebarInk)}${mantineInk}}`,
     // Light-variant buttons (Tip) are a tint of their own colour, which washes out on a light surface.
     cardInk === 'dark' && `${lightButtons}{background-color:rgba(26,27,30,.85)}`,

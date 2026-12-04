@@ -16,6 +16,7 @@ import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
 import { constants } from '~/server/common/constants';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type { UserWithProfile } from '~/types/router';
+import { trpc } from '~/utils/trpc';
 import { box, LOADABLE_IMAGE_DATA_URI, renderAtViewport } from '../../../../test/geometry-setup';
 import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
 
@@ -154,6 +155,15 @@ describe('ProfileSidebarPreview', () => {
   });
 });
 
+/**
+ * Mounted after the previews, so by the time the network answers it, any query the previews fired
+ * on mount has been asked too.
+ */
+function SentinelQuery() {
+  trpc.userProfile.overview.useQuery({ username: 'sentinel' });
+  return null;
+}
+
 /** Two viewer previews over a network that counts what it is asked. */
 async function renderViewerPreviews(signedIn: boolean) {
   const asked: string[] = [];
@@ -162,6 +172,7 @@ async function renderViewerPreviews(signedIn: boolean) {
     if (path === 'userProfile.get') return user;
     if (path === 'userProfile.customization')
       return { background: null, pageTheme: { sidebar: { color: '#f8f0e3' } }, stored: null };
+    if (path === 'userProfile.overview') return {};
     return undefined;
   };
   const previews = (
@@ -173,6 +184,7 @@ async function renderViewerPreviews(signedIn: boolean) {
               <ViewerProfileSidebarPreview background={art} width={PREVIEW_WIDTH} />
               <ViewerProfileSidebarPreview background={art} width={PREVIEW_WIDTH} />
             </div>
+            <SentinelQuery />
           </BrowserSettingsProvider>
         </AccountProvider>
       </FeatureFlagsProvider>
@@ -225,6 +237,7 @@ describe('ViewerProfileSidebarPreview', () => {
     expect(
       preview.querySelector('[aria-hidden].pointer-events-none.overflow-hidden.absolute')
     ).toBeTruthy();
-    expect(asked).toEqual([]);
+    await vi.waitFor(() => expect(asked).toContain('userProfile.overview'));
+    expect(asked).toEqual(['userProfile.overview']);
   });
 });

@@ -9,6 +9,7 @@ import { SidebarBackgroundPreview } from '~/components/Profile/SidebarBackground
 import { CosmeticSample } from '~/components/Shop/CosmeticSample';
 import { withEquippedCosmetics } from '~/components/Profile/profile-sidebar-preview';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type {
   ContentDecorationCosmetic,
   SidebarBackgroundCosmetic,
@@ -52,6 +53,8 @@ export const CosmeticPreview = ({
     cosmetic.type === CosmeticType.CardDecoration;
 
   const currentUser = useCurrentUser();
+  // Only the redesigned sidebar draws a background, so without it there is no profile to show.
+  const profileRedesign = !!useOptionalFeatureFlags()?.profileRedesign;
   const { data: user } = trpc.userProfile.get.useQuery(
     { username: currentUser ? currentUser.username : '' },
     { enabled: !!currentUser?.username && isProfileRelated }
@@ -121,7 +124,7 @@ export const CosmeticPreview = ({
               Preview
             </Text>
           )}
-          {sidebarSizingGuide ? (
+          {sidebarSizingGuide || !profileRedesign ? (
             <SidebarBackgroundPreview data={sidebarData} />
           ) : (
             sidebarData.url && (

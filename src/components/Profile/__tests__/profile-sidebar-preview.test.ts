@@ -19,6 +19,7 @@ describe('previewSidebarCosmetics', () => {
     owned(4, 'SidebarBackground', 'a', true),
     owned(5, 'Badge', 'a', true),
     owned(6, 'Badge', 'a'),
+    owned(7, 'SidebarBackground', 'a'),
   ];
 
   test('the form picks replace what is equipped, and the rest stays', () => {
@@ -53,5 +54,14 @@ describe('previewSidebarColor', () => {
     expect(
       previewSidebarColor({ isMember: true, green: true, pageTheme, sfwPageTheme: sfwWithSidebar })
     ).toBe('#222222');
+  });
+
+  test('none for a non-member, whatever they saved', () => {
+    expect(
+      previewSidebarColor({ isMember: false, green: false, pageTheme, sfwPageTheme })
+    ).toBeNull();
+    expect(
+      previewSidebarColor({ isMember: false, green: true, pageTheme, sfwPageTheme: sfwWithSidebar })
+    ).toBeNull();
   });
 });

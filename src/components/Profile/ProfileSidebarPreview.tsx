@@ -1,18 +1,18 @@
-import { Divider, Stack, useComputedColorScheme } from '@mantine/core';
+import { Stack, useComputedColorScheme } from '@mantine/core';
 import { RankBadge } from '~/components/Leaderboard/RankBadge';
 import {
   mantineInkVars,
-  profileCardInk,
   profileInkVars,
+  profileSidebarInk,
   profileSidebarSurface,
 } from '~/components/Profile/profile-card-color';
 import {
   ProfileSidebarAvatar,
   ProfileSidebarName,
+  ProfileSidebarStats,
   sidebarAvatarPaddingTop,
 } from '~/components/Profile/ProfileSidebarHead';
 import { SidebarBackgroundLayer } from '~/components/Profile/SidebarBackgroundArt';
-import { UserStats } from '~/components/Profile/UserStats';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useShowEventCosmetics } from '~/providers/BrowserSettingsProvider';
@@ -47,9 +47,7 @@ export function ProfileSidebarPreview({
 }) {
   const scheme = useComputedColorScheme('dark');
   const showEventCosmetics = useShowEventCosmetics();
-  const ink = profileCardInk(sidebarColor, 100, scheme);
-  const stats = user?.stats;
-  const showStats = !!stats && Object.values(stats).some((stat) => stat !== 0);
+  const ink = profileSidebarInk(sidebarColor, scheme);
 
   return (
     <div
@@ -111,15 +109,8 @@ export function ProfileSidebarPreview({
             </Stack>
           </Stack>
         )}
-        <Divider my="md" />
-        {showStats && (
-          <UserStats
-            followers={stats.followerCountAllTime}
-            favorites={stats.thumbsUpCountAllTime}
-            downloads={stats.downloadCountAllTime}
-            generations={stats.generationCountAllTime}
-          />
-        )}
+        {/* The viewer's own sidebar, so stats and dividers follow the owner's view. */}
+        {user && <ProfileSidebarStats stats={user.stats} isCurrentUser spacing="md" />}
       </Stack>
     </div>
   );

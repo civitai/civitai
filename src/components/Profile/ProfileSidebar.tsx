@@ -4,7 +4,6 @@ import {
   Anchor,
   Box,
   Button,
-  Divider,
   Group,
   Stack,
   Text,
@@ -43,11 +42,11 @@ import { useProfileRedesignLayout } from '~/components/Profile/useProfileRedesig
 import {
   ProfileSidebarAvatar,
   ProfileSidebarName,
+  ProfileSidebarStats,
   sidebarAvatarPaddingTop,
 } from '~/components/Profile/ProfileSidebarHead';
 import { withEquippedCosmetics } from '~/components/Profile/profile-sidebar-preview';
 import { SidebarBackgroundLayer } from '~/components/Profile/SidebarBackgroundArt';
-import { UserStats } from '~/components/Profile/UserStats';
 import { ShareButton } from '~/components/ShareButton/ShareButton';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { constants } from '~/server/common/constants';
@@ -158,7 +157,6 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   }
 
   const { profile, stats } = user;
-  const shouldDisplayStats = stats && !!Object.values(stats).find((stat) => stat !== 0);
   const avatarUser = withEquippedCosmetics(user);
   const equippedCosmetics = avatarUser.cosmetics;
   const sidebarBackground = redesign
@@ -513,18 +511,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
         </>
       )}
 
-      <Divider my={sizeOpts.spacing} />
-
-      {shouldDisplayStats && (
-        <UserStats
-          followers={stats.followerCountAllTime}
-          favorites={stats.thumbsUpCountAllTime}
-          downloads={stats.downloadCountAllTime}
-          generations={stats.generationCountAllTime}
-        />
-      )}
-
-      {(!isCurrentUser || shouldDisplayStats) && <Divider my={sizeOpts.spacing} />}
+      <ProfileSidebarStats stats={stats} isCurrentUser={isCurrentUser} spacing={sizeOpts.spacing} />
 
       {badges.length > 0 && profile.privacySettings?.showBadges !== false && (
         <Stack gap={sizeOpts.spacing}>
