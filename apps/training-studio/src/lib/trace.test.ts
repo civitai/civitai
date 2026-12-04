@@ -132,6 +132,19 @@ describe('traceLossPoints', () => {
   });
 });
 
+describe('interpretTraceLine phases', () => {
+  // The worker's start-up sequence as it emits it; each step must move the live status on.
+  it.each([
+    'loading_base_model',
+    'loading_accuracy_recovery_adapter',
+    'creating_session',
+    'training',
+  ])('reports the %s phase', (phase) => {
+    const line = JSON.stringify({ t: 1, type: 'phase', epoch: 1, phase });
+    expect(interpretTraceLine(line)).toEqual({ kind: 'phase', phase, epoch: 1 });
+  });
+});
+
 describe('tracePath', () => {
   it('keys a trace by its path, not the presigned query', () => {
     expect(tracePath('https://o.civitai.com/v2/t/abc?sig=1&exp=2')).toBe(

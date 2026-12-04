@@ -144,6 +144,8 @@ export function parseTraceLine(line: string): ParsedTraceLine {
  *  "Generating Images:" log line (the worker emits that as text, not a phase event). */
 export type TrainingPhase =
   | 'loading_base_model'
+  | 'loading_accuracy_recovery_adapter'
+  | 'creating_session'
   | 'copying_previous_epoch'
   | 'training'
   | 'uploading'
@@ -151,6 +153,8 @@ export type TrainingPhase =
 
 export const PHASE_LABEL: Record<TrainingPhase, string> = {
   loading_base_model: 'Loading base model',
+  loading_accuracy_recovery_adapter: 'Loading accuracy recovery adapter',
+  creating_session: 'Starting training session',
   copying_previous_epoch: 'Preparing epoch',
   training: 'Training',
   uploading: 'Saving checkpoint',
@@ -159,6 +163,8 @@ export const PHASE_LABEL: Record<TrainingPhase, string> = {
 
 const WORKER_PHASES = new Set<string>([
   'loading_base_model',
+  'loading_accuracy_recovery_adapter',
+  'creating_session',
   'copying_previous_epoch',
   'training',
   'uploading',
