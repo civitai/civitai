@@ -732,7 +732,7 @@ async function currentTextScan(row: FpMirrorFactsRow) {
   try {
     await clearFpScans(kyselyWrite, [{ commentId, version, hash }]);
   } catch (error) {
-    // Left unrecorded, the read below holds the row as pending and the next push tries again.
+    // Best effort: the push must not fail on the clear; the next push retries.
     log('error', 'scan clear failed', { commentId, error: (error as Error).message });
   }
   return readFpTextScan(kyselyWrite, commentId, hash);
@@ -765,7 +765,7 @@ export async function clearFpScanAfterVerdict(commentId: number) {
 
 /**
  * Withdraws the clear of the comment's current text when a later verdict on it is not clean. Throws
- * on failure, so the verdict's apply is retried rather than leaving the text recorded as clear.
+ * on failure (except an unmigrated column), so the verdict's apply is retried.
  */
 export async function unclearFpScanAfterVerdict(commentId: number) {
   try {
