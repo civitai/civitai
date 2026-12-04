@@ -252,7 +252,8 @@ export async function ensureForgejoIdentity(userId: number): Promise<ForgejoIden
       const recreated = await createForgejoUser({ username: forgejoUsername, email });
       if (!recreated.created || (!useMinter && !recreated.password)) {
         throw new Error(
-          `Forgejo user ${forgejoUsername} could not be (re)created with a known password`
+          `Forgejo user ${forgejoUsername} could not be (re)created` +
+            (useMinter ? '' : ' with a known password')
         );
       }
       password = recreated.password;
