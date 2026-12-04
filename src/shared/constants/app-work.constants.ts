@@ -105,10 +105,24 @@ export function workResetLabel(version: string): string {
 }
 /** What the reset does first, said beside its button. */
 export function workResetNote(app: string): string {
-  return `Your workspace is downloaded first as ${app}.zip.`;
+  return `You confirm first, and your workspace downloads as ${app}.zip before anything is deleted.`;
 }
+/** The reset's confirmation: its whole cost, including what the download leaves out. */
+export function workResetConfirmTitle(version: string): string {
+  return `Replace your workspace with v${version}?`;
+}
+export function workResetConfirmMessage(app: string, version: string): string {
+  return `Your workspace downloads as ${app}.zip, then this copy is deleted and v${version} loads in its place. The download leaves out .env files, keys, logs and caches: anything only there is lost. This cannot be undone.`;
+}
+export const WORK_RESET_CONFIRM_LABEL = 'Download and replace';
+/** The app also sleeps as a copy this one was not woken from: the reset will not touch either. */
+export const WORK_RESET_HAS_SLEEPING_COPY =
+  'This app also has a sleeping copy, which may hold work this one doesn’t. Nothing was changed: wake or delete it from the app switcher first.';
+/** The sleeping apps could not be read before the reset: nothing was changed. */
+export const WORK_RESET_CHECK_FAILED =
+  'Your sleeping apps couldn’t be checked, so nothing was changed. Try again.';
 /** The reset stopped at its first step: nothing was deleted. */
 export const WORK_RESET_EXPORT_FAILED =
   'Your workspace couldn’t be downloaded first, so nothing was changed.';
 /** The reset stopped after the download, before the copy was replaced. */
-export const WORK_RESET_FAILED = 'The workspace couldn’t be replaced. Your download has a copy.';
+export const WORK_RESET_FAILED = 'The workspace couldn’t be replaced, so it was left as it is.';

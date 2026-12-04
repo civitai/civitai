@@ -12,6 +12,7 @@ import {
 } from '~/components/Apps/AppAssistant/sandboxClient';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
+import { rememberLineage } from '~/components/Apps/AppAssistant/sleepLineage';
 import { makeTrpcProxy } from '../../../../test/trpcProxyStub';
 
 /**
@@ -327,6 +328,7 @@ beforeEach(async () => {
   m.removeError = null;
   m.fingerprintFetch.mockReset();
   m.fingerprintFetch.mockResolvedValue(null);
+  localStorage.removeItem('app-hibernate:lineage:anon');
   m.deleteMine.mockReset();
   m.deleteMine.mockImplementation(async (input: unknown) => {
     const { app } = input as { app: string };
@@ -899,7 +901,7 @@ describe('"Work on this app" drift and reset (?work= at an existing copy)', () =
     await mountWork();
     await expect.element(drift()).toBeInTheDocument();
     expect(drift().element().textContent).toBe(
-      'Your workspace differs from v0.1.2 (live).Your workspace is downloaded first as tide-journal.zip.Load v0.1.2 instead'
+      'Your workspace differs from v0.1.2 (live).You confirm first, and your workspace downloads as tide-journal.zip before anything is deleted.Load v0.1.2 instead'
     );
     expect(m.fingerprintFetch).toHaveBeenCalledWith({ slug: WORK_SLUG });
     expect(m.removed).toEqual([]);
@@ -925,12 +927,19 @@ describe('"Work on this app" drift and reset (?work= at an existing copy)', () =
     expect(drift().elements()).toHaveLength(0);
   });
 
-  test('Load vX instead: download first, then delete, then load the version fresh', async () => {
+  const confirmButton = () => page.getByRole('button', { name: 'Download and replace' });
+
+  test('Load vX instead: confirm, download in the confirm click, then delete, then load fresh', async () => {
     exportFiles = { ...VERSION_FILES, 'src/extra.ts': 'export {};\n' };
     await mountWork();
     await expect.element(drift()).toBeInTheDocument();
     m.events = [];
     await userEvent.click(page.getByRole('button', { name: 'Load v0.1.2 instead' }));
+    await expect.element(confirmButton()).toBeInTheDocument();
+    expect(page.getByText('Replace your workspace with v0.1.2?').elements()).toHaveLength(1);
+    // Exported, but nothing downloaded or deleted until the confirm.
+    expect(m.events).toEqual(['export']);
+    await userEvent.click(confirmButton());
     await expect
       .poll(() => m.events)
       .toEqual([
@@ -946,25 +955,60 @@ describe('"Work on this app" drift and reset (?work= at an existing copy)', () =
       .toHaveTextContent('Loaded v0.1.2 (live). What do you want to change?');
   });
 
-  test('with app hibernate, the copy’s sleeping record goes too, so it cannot wake in its place', async () => {
+  test('cancelling the confirm downloads nothing and deletes nothing', async () => {
+    exportFiles = { ...VERSION_FILES, 'src/extra.ts': 'export {};\n' };
+    await mountWork();
+    await expect.element(drift()).toBeInTheDocument();
+    m.events = [];
+    await userEvent.click(page.getByRole('button', { name: 'Load v0.1.2 instead' }));
+    await userEvent.click(page.getByRole('button', { name: 'Keep my workspace' }));
+    await expect.element(confirmButton()).not.toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(m.events).toEqual(['export']);
+    expect(downloads).toEqual([]);
+    expect(m.removed).toEqual([]);
+    expect(m.workStarts).toEqual([]);
+  });
+
+  test('with app hibernate, the record THIS copy was woken from goes before the copy', async () => {
     exportFiles = { ...VERSION_FILES, 'src/extra.ts': 'export {};\n' };
     m.sleeping = [{ app: WORK_SLUG, sha256: 'a'.repeat(64) }];
+    m.sleepingListed = m.sleeping;
+    rememberLineage(null, 'sbx-work00000011', 'a'.repeat(64));
+    await mountWork(true);
+    await expect.element(drift()).toBeInTheDocument();
+    m.events = [];
+    await userEvent.click(page.getByRole('button', { name: 'Load v0.1.2 instead' }));
+    await userEvent.click(confirmButton());
+    await expect
+      .poll(() => m.events)
+      .toEqual([
+        'export',
+        'save:tide-journal.zip',
+        `forget:${WORK_SLUG}`,
+        'remove:sbx-work00000011',
+        'startWork',
+        `seed:${WORK_SLUG}`,
+      ]);
+    expect(m.deleteMine).toHaveBeenCalledWith({ app: WORK_SLUG, sha256: 'a'.repeat(64) });
+  });
+
+  test('🔴 a sleeping record this copy was NOT woken from stops the reset: nothing exported, nothing deleted', async () => {
+    exportFiles = { ...VERSION_FILES, 'src/extra.ts': 'export {};\n' };
+    m.sleeping = [{ app: WORK_SLUG, sha256: 'c'.repeat(64) }];
     m.sleepingListed = m.sleeping;
     await mountWork(true);
     await expect.element(drift()).toBeInTheDocument();
     m.events = [];
     await userEvent.click(page.getByRole('button', { name: 'Load v0.1.2 instead' }));
     await expect
-      .poll(() => m.events)
-      .toEqual([
-        'export',
-        'save:tide-journal.zip',
-        'remove:sbx-work00000011',
-        `forget:${WORK_SLUG}`,
-        'startWork',
-        `seed:${WORK_SLUG}`,
-      ]);
-    expect(m.deleteMine).toHaveBeenCalledWith({ app: WORK_SLUG, sha256: 'a'.repeat(64) });
+      .element(page.getByTestId('app-work-reset-error'))
+      .toHaveTextContent(
+        'This app also has a sleeping copy, which may hold work this one doesn’t. Nothing was changed: wake or delete it from the app switcher first.'
+      );
+    expect(m.events).toEqual([]);
+    expect(m.deleteMine).not.toHaveBeenCalled();
+    expect(m.removed).toEqual([]);
   });
 
   test('a download that fails stops the reset before anything is deleted', async () => {

@@ -23,8 +23,10 @@ import {
   workLoadedPrompt,
   workNoticeText,
   workPausedNote,
+  WORK_RESET_CHECK_FAILED,
   WORK_RESET_EXPORT_FAILED,
   WORK_RESET_FAILED,
+  WORK_RESET_HAS_SLEEPING_COPY,
   workDriftNotice,
   workResetLabel,
   workResetNote,
@@ -123,8 +125,24 @@ export interface AppWorkOptions {
   saveExport: (blob: Blob, app: string) => void;
   /** Deletes the app's sandbox, as the page's Delete does (without asking). */
   removeApp: (name: string) => Promise<unknown>;
-  /** Deletes the app's sleeping record, if it has one (app hibernate). */
-  forgetSleeping: (app: string) => Promise<unknown>;
+  /**
+   * The app's sleeping record, read now, against this copy (app hibernate): `none`; `woken-from`,
+   * the record this browser woke THIS copy from (its lineage), which the reset deletes with it;
+   * `other`, a record this copy did not come from (it may be the app's only real copy), which
+   * stops the reset; `null` when the records cannot be read, which stops it too.
+   */
+  sleepingRecordFor: (
+    sandbox: Sandbox
+  ) => Promise<
+    { kind: 'none' } | { kind: 'woken-from'; sha256: string } | { kind: 'other' } | null
+  >;
+  /** Deletes the app's sleeping record, only while it still holds the archive `sha256`. */
+  forgetSleeping: (app: string, sha256: string) => Promise<unknown>;
+  /**
+   * Asks the user to confirm the reset (its whole cost in words). `onConfirm` runs inside the
+   * confirm click, so the download it starts there has the user's gesture.
+   */
+  confirmReset: (args: { app: string; version: string; onConfirm: () => void }) => Promise<boolean>;
 }
 
 /** The drift check of an arrival at an existing copy: whether it still holds the target. */
@@ -151,7 +169,9 @@ export function useAppWork({
   exportApp,
   saveExport,
   removeApp,
+  sleepingRecordFor,
   forgetSleeping,
+  confirmReset,
 }: AppWorkOptions) {
   const router = useRouter();
   const workSlug = enabled ? workSlugFromQuery(router.query[WORK_QUERY_PARAM]) : null;
@@ -180,7 +200,9 @@ export function useAppWork({
     exportApp,
     saveExport,
     removeApp,
+    sleepingRecordFor,
     forgetSleeping,
+    confirmReset,
     startWork: startWork.mutateAsync,
     fingerprint: utils.appListings.getWorkFingerprint.fetch,
   });
@@ -194,7 +216,9 @@ export function useAppWork({
     exportApp,
     saveExport,
     removeApp,
+    sleepingRecordFor,
     forgetSleeping,
+    confirmReset,
     startWork: startWork.mutateAsync,
     fingerprint: utils.appListings.getWorkFingerprint.fetch,
   };
@@ -371,33 +395,49 @@ export function useAppWork({
   }, [checkFor, activeRunning]);
 
   /**
-   * "Load vX instead": 1) the workspace is exported and downloaded as `<app>.zip`, and the reset
-   * stops there if that fails; 2) the copy is deleted (a seeded create refuses an existing one);
-   * 3) its sleeping record too, so it cannot wake in place of the new copy; 4) the target is
-   * loaded from the seed, as a fresh copy (path c, from fresh reads). Only on the user's press.
+   * "Load vX instead", only on the user's press and only after they confirm what it costs:
+   *   1. the app's sleeping records are read: a record this copy was not woken from (it may be the
+   *      app's only real copy) stops the reset, as do records that cannot be read;
+   *   2. the workspace is exported (a failure stops here);
+   *   3. the user confirms, and the confirm click itself downloads the export as `<app>.zip`;
+   *   4. the record this copy was woken from, if any, is deleted (a failure stops here, the copy
+   *      untouched), then the copy (a seeded create refuses an existing one);
+   *   5. the version loads through the arrival's own decision, from fresh reads.
    */
   const reset = useCallback(
-    async (sandbox: Sandbox, ref: string) => {
+    async (sandbox: Sandbox, ref: string, version: string) => {
       const d = deps.current;
       const t = targetRef.current;
       if (!t) return;
       setResetError(null);
       setResetting(true);
       try {
+        const record = d.hibernate ? await d.sleepingRecordFor(sandbox) : { kind: 'none' as const };
+        if (!record) return setResetError(WORK_RESET_CHECK_FAILED);
+        if (record.kind === 'other') return setResetError(WORK_RESET_HAS_SLEEPING_COPY);
         let blob: Blob;
         try {
           blob = await d.exportApp(sandbox);
-          d.saveExport(blob, sandbox.app);
         } catch {
-          setResetError(WORK_RESET_EXPORT_FAILED);
-          return;
+          return setResetError(WORK_RESET_EXPORT_FAILED);
+        }
+        const confirmed = await d.confirmReset({
+          app: sandbox.app,
+          version,
+          onConfirm: () => d.saveExport(blob, sandbox.app),
+        });
+        if (!confirmed) return;
+        if (record.kind === 'woken-from') {
+          try {
+            await d.forgetSleeping(sandbox.app, record.sha256);
+          } catch {
+            return setResetError(WORK_RESET_FAILED);
+          }
         }
         try {
           await d.removeApp(sandbox.name);
-          await d.forgetSleeping(sandbox.app).catch(() => undefined);
         } catch {
-          setResetError(WORK_RESET_FAILED);
-          return;
+          return setResetError(WORK_RESET_FAILED);
         }
         setDrift(null);
         setArrival(null);
@@ -431,7 +471,7 @@ export function useAppWork({
       drift?.app === arrival.app &&
       drift.status === 'differs' &&
       active?.app === arrival.app
-        ? () => void reset(active, arrival.ref)
+        ? () => void reset(active, arrival.ref, arrival.version)
         : null,
     resetting,
     resetError,

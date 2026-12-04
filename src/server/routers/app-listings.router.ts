@@ -2586,6 +2586,7 @@ export const appListingsRouter = router({
    * `getWorkTarget` answers `null`.
    */
   getWorkFingerprint: protectedProcedure
+    .use(rateLimit(usageLimits('apps.work-fingerprints')))
     .input(workListingRefSchema)
     .query(async ({ ctx, input }) => {
       const { getWorkFingerprint } = await import(

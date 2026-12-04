@@ -103,6 +103,12 @@ import { FreeUpSlotCard } from '~/components/Apps/AppAssistant/FreeUpSlotCard';
 import { createBrowserListingMediaDeps } from '~/components/Apps/AppAssistant/listingMedia';
 import { useCFImageUpload } from '~/hooks/useCFImageUpload';
 import { lineageOf, rememberLineage } from '~/components/Apps/AppAssistant/sleepLineage';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
+import {
+  WORK_RESET_CONFIRM_LABEL,
+  workResetConfirmMessage,
+  workResetConfirmTitle,
+} from '~/shared/constants/app-work.constants';
 import {
   AppActionError,
   SleepingAppRow,
@@ -589,16 +595,47 @@ export function AppAssistantWorkspace({
     exportApp: (sandbox) => workExportRef.current(sandbox),
     saveExport: (blob, app) => saveBlob(blob, exportFileName(app)),
     removeApp: (name) => workRemoveRef.current(name),
-    // The app's sleeping record, so it cannot wake in place of the copy the reset loads.
-    forgetSleeping: async (app) => {
-      if (!hibernate) return;
-      // Read now: the copy the reset just deleted may have been woken from a record kept since.
-      const records = await trpcVanilla.appHibernation.listMine.query();
-      const record = records.find((s) => s.app === app);
-      if (!record) return;
-      await trpcVanilla.appHibernation.deleteMine.mutate({ app, sha256: record.sha256 });
+    // The app's sleeping record against the copy the reset would replace, read now. Only the
+    // record this browser woke THAT copy from goes with it (the lineage rule `forgetSleepingOf`
+    // follows); any other record may be the app's only real copy, and stops the reset.
+    sleepingRecordFor: async (copy) => {
+      let records: Array<{ app: string; sha256: string }>;
+      try {
+        records = await trpcVanilla.appHibernation.listMine.query();
+      } catch {
+        return null;
+      }
+      const record = records.find((s) => s.app === copy.app);
+      if (!record) return { kind: 'none' };
+      return lineageOf(userIdRef.current, copy.name) === record.sha256
+        ? { kind: 'woken-from', sha256: record.sha256 }
+        : { kind: 'other' };
+    },
+    forgetSleeping: async (app, sha256) => {
+      await trpcVanilla.appHibernation.deleteMine.mutate({ app, sha256 });
       void trpcUtils.current.appHibernation.listMine.invalidate();
     },
+    confirmReset: ({ app, version, onConfirm }) =>
+      new Promise<boolean>((resolve) => {
+        let settled = false;
+        const settle = (value: boolean) => {
+          if (settled) return;
+          settled = true;
+          resolve(value);
+        };
+        openConfirm({
+          title: workResetConfirmTitle(version),
+          message: <Text size="sm">{workResetConfirmMessage(app, version)}</Text>,
+          labels: { confirm: WORK_RESET_CONFIRM_LABEL, cancel: 'Keep my workspace' },
+          confirmProps: { color: 'red' },
+          onConfirm: () => {
+            onConfirm();
+            settle(true);
+          },
+          onCancel: () => settle(false),
+          onClose: () => settle(false),
+        });
+      }),
     enabled: workOnApp,
     sandboxes,
     hibernate,
