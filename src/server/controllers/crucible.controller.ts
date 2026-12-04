@@ -403,7 +403,7 @@ export const cancelCrucibleHandler = async ({
   const result = await cancelCrucible({
     ...input,
     userId: ctx.user.id,
-    isModerator: !!ctx.user.isModerator,
+    isModerator: actsAsModerator(ctx),
   });
   if (result.failedRefunds.length)
     logToAxiom({

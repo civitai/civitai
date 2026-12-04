@@ -4,9 +4,8 @@ import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 import { constants } from '~/server/common/constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
-const { setCrucibleStartingImagesHandler, updateCrucibleHandler } = await import(
-  '~/server/controllers/crucible.controller'
-);
+const { cancelCrucibleHandler, setCrucibleStartingImagesHandler, updateCrucibleHandler } =
+  await import('~/server/controllers/crucible.controller');
 
 // The system account's scoped key keeps isModerator on ctx.user (withModeratorRightsFor), but a
 // moderator's rights come only with a session or a full-scope key.
@@ -59,5 +58,24 @@ describe("crucible handlers on the system account's scoped key", () => {
     await expect(
       updateCrucibleHandler({ input: { id: 7, name: 'Renamed' }, ctx: ctx(scopedKey) } as never)
     ).rejects.toThrow('your own crucible');
+  });
+
+  it("refuses cancelling another creator's crucible; a session may", async () => {
+    // The claim is the owner check: scoped to the owner, it matches no row of someone else's.
+    dbMock.dbWrite.crucible.updateMany.mockImplementation((({
+      where,
+    }: {
+      where: { userId?: number };
+    }) => Promise.resolve({ count: where.userId === undefined ? 1 : 0 })) as never);
+    dbMock.dbWrite.crucible.findUnique.mockResolvedValue({
+      ...someoneElsesCrucible,
+      entries: [],
+      buzzTransactionId: null,
+      seedTransactionId: null,
+    });
+    const cancel = (credential: object) =>
+      cancelCrucibleHandler({ input: { id: 7 }, ctx: ctx(credential) } as never);
+    await expect(cancel(scopedKey)).rejects.toThrow('Only moderators can cancel');
+    await expect(cancel({})).resolves.toMatchObject({ failedRefunds: [] });
   });
 });
