@@ -3322,7 +3322,7 @@ export const createModelVersionPostFromTraining = async ({
   const now = new Date();
   // TODO(replica-toast): revert to dbRead once the data-packet logical subscriber replicates ModelFile.metadata TOAST correctly
   const files = await dbWrite.modelFile.findMany({
-    where: { modelVersionId },
+    where: { modelVersionId, deletedAt: null },
     select: { id: true, metadata: true },
   });
   const trainingFile = files.find((file) => {

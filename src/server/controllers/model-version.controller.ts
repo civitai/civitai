@@ -1628,6 +1628,7 @@ export async function publishPrivateModelVersionHandler({
         },
       },
       files: {
+        where: { deletedAt: null },
         select: {
           id: true,
           metadata: true,

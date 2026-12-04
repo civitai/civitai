@@ -14,6 +14,7 @@ import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { getMyTrainingModelsHandler } from '~/server/controllers/model.controller';
 import { getLinkedFileData } from '~/server/services/linked-file-data.service';
+import { createModelVersionPostFromTraining } from '~/server/services/model-version.service';
 import { assertNoFailedScanFiles } from '~/server/utils/failed-scan';
 import { buildDeletedFilesQuery, processDeletedFiles } from '~/server/jobs/purge-replaced-files';
 import {
@@ -174,6 +175,16 @@ describe('a deleted file is gone from owner and public reads', () => {
     await expect(assertNoFailedScanFiles({ id: 10 })).resolves.toBeUndefined();
     await h.pg.exec(`UPDATE "ModelFile" SET "virusScanResult" = 'Danger' WHERE id = 1`);
     await expect(assertNoFailedScanFiles({ id: 10 })).rejects.toThrow();
+  });
+
+  it('the post made from a training run, which never reaches its sample images', async () => {
+    await h.pg.exec(`DELETE FROM "ModelFile" WHERE id = 1`);
+    await h.pg.exec(
+      `UPDATE "ModelFile" SET metadata = '{"trainingResults": {"epochs": [{"sampleImages": ["https://untrusted.example.test/s.png"]}]}}' WHERE id = 2`
+    );
+    await createModelVersionPostFromTraining({ modelVersionId: 10, user: { id: OWNER } as never });
+    const names = loggingMock.logToAxiom.mock.calls.map(([e]) => (e as { name?: string }).name);
+    expect(names).not.toContain('training-sample-skipped');
   });
 
   it('the model page read', async () => {
