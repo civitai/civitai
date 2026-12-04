@@ -371,6 +371,7 @@ const loadModelVersion = async ({
     const generationResources = await getResourceData(recommendedResourceIds, {
       user: ctx?.user,
       browsingLevel,
+      site: modelFaceSite(getRequestBoardDomainColor(ctx.req)),
     }).then((data) =>
       data.map((item) => {
         return withPairedStrength(

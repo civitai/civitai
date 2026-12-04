@@ -423,6 +423,7 @@ export const getModelHandler = async ({
     const generationResources = await getResourceData(regularResourceIds, {
       user: ctx?.user,
       browsingLevel: getRequestBrowsingLevel(ctx),
+      site: modelFaceSite(getRequestBoardDomainColor(ctx.req)),
     });
 
     // Batch-fetch file data for linked components to enrich sizeKB/fileName at read time

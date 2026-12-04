@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import '~/__tests__/mocks/db.mock';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import '~/__tests__/mocks/redis.mock';
 import '~/__tests__/mocks/logging.mock';
 import type * as ResourceDataRedis from '~/server/redis/resource-data.redis';
@@ -176,5 +176,60 @@ describe('swapGenerationAliases', () => {
       user: {},
     });
     expect(swapped).toMatchObject({ id: 2, strength: 0.4 });
+  });
+});
+
+describe('getResourceData: the names the model page serves', () => {
+  const PG = 1;
+  const ALL = 1 | 2 | 4 | 8 | 16;
+  const face = {
+    id: 99,
+    name: 'Red title',
+    type: 'LORA',
+    nsfw: true,
+    nsfwLevel: 28,
+    sfwName: null,
+    sfwCoverImageId: null,
+    meta: null,
+  };
+  const row = () =>
+    dbRow({ name: 'Red version', model: { ...dbRow().model, name: 'Red title', nsfw: true } });
+
+  beforeEach(() => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([face] as never);
+    // Display order, newest first: this version is the second of three listed.
+    dbMock.dbRead.modelVersion.findMany.mockResolvedValue([
+      { id: VERSION_ID + 1, modelId: 99 },
+      { id: VERSION_ID, modelId: 99 },
+      { id: VERSION_ID - 1, modelId: 99 },
+    ] as never);
+    fetchMock.mockResolvedValue([row()]);
+  });
+
+  it('civitai.com names a mature model not listed there, and its version, neutrally', async () => {
+    const [resource] = await getResourceData([VERSION_ID], { browsingLevel: PG, site: 'com' });
+    expect(resource).toMatchObject({ name: 'V2', model: { name: 'LoRA on Civitai' } });
+  });
+
+  it('civitai.com shows a model whose .com face lists it there by its .com title', async () => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([
+      { ...face, nsfwLevel: 29, sfwName: 'Com title', sfwCoverImageId: 5 },
+    ] as never);
+    const [resource] = await getResourceData([VERSION_ID], { browsingLevel: PG, site: 'com' });
+    expect(resource).toMatchObject({ name: 'Red version', model: { name: 'Com title' } });
+  });
+
+  it('control: civitai.red with mature levels on keeps the stored names', async () => {
+    const [resource] = await getResourceData([VERSION_ID], { browsingLevel: ALL, site: 'red' });
+    expect(resource).toMatchObject({ name: 'Red version', model: { name: 'Red title' } });
+  });
+
+  it('a read with no host (the submit paths) keeps the stored names and drops the .com title', async () => {
+    fetchMock.mockResolvedValue([
+      dbRow({ name: 'Red version', model: { ...row().model, sfwName: 'Com title' } }),
+    ]);
+    const [resource] = await getResourceData([VERSION_ID], { user: {} });
+    expect(resource).toMatchObject({ name: 'Red version', model: { name: 'Red title' } });
+    expect(resource.model).not.toHaveProperty('sfwName');
   });
 });
