@@ -714,7 +714,6 @@ describe('getMysteryBoxesForEvent', () => {
     expect((await read())[0].art).toBeNull();
   });
 
-  // An event without teams (Tree Farm) has only a default; before it, its box drew the placeholder.
   it('draws the default art for a viewer with no team, or a team without its own', async () => {
     world.boxes[0].params = {
       event: EVENT,
