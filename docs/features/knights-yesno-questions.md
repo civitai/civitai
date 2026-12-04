@@ -95,8 +95,8 @@ graded, as with "Not sure").
   the migration holds the limit too). The reporter is never dealt that item again (`pickYesNo`), and the report counts as
   a question served for the run cadence, like a "Not sure". A report from a player whose vote would not count (held, so weighing
   0, or due a career reset) is stored with `counted` false and does not count toward the threshold.
-- `recordReport` takes the item row lock, as a vote does, and no player lock. When the item's counted, unresolved reports reach the Config
-  page's `yesNoReportThreshold` distinct players, the item becomes `Reported`: serving and voting read only `Open`, so nobody is dealt
+- `recordReport` takes the item row lock, as a vote does, and no player lock. When the item's counted, unresolved reports reach
+  `KNIGHTS_YESNO_REPORT_THRESHOLD` distinct players (default 5), the item becomes `Reported`: serving and voting read only `Open`, so nobody is dealt
   it, and the sweep, which reads only `Open`, never closes it. Below the threshold nothing changes for anyone else.
 - When most of those reports name the image, the image is pulled too: an open `KnightsImagePull` row (one per image) naming the
   item that caused it (`itemId`). The yes/no
@@ -146,7 +146,7 @@ votes, never player rows.
   off; any other value leaves the cadence as it is. The share comes from `yesNoShare` on `system:knights-v2-sources`, set by the
   "Yes/no share" box on the moderator app's Knights of New Order Config page (typed as a percentage and stored as 0-1, 0% turns
   questions off, Reset clears it; read by Knights at most every 30 s), else from `KNIGHTS_YESNO_SHARE`, else `KNIGHTS_YESNO_DEFAULT_SHARE` (`@civitai/shared/new-order`).
-  The stretch and the max age below work the same way ([game settings](knights-sources.md#game-settings)).
+  The stretch and the max age below are environment-only ([game settings](knights-sources.md#game-settings)).
 - Players can turn questions off on `/settings` ("Yes/no questions", labelled beta; `KnightsPlayer.yesNoQuestions`, migration
   `20271128120000_knights_player_question_settings`, by hand). The switch is read in `pickItem` (`playerPrefs`, on every pick, no
   cache), the one place a queue yes/no becomes due, so it covers the generated questions, the Paladin tag review source and

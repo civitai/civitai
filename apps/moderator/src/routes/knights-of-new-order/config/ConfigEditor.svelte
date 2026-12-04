@@ -1,10 +1,8 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { invalidateAll } from '$app/navigation';
-  import { IconChevronRight } from '@tabler/icons-svelte';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import * as Card from '@civitai/ui/components/ui/card/index.js';
-  import * as Collapsible from '@civitai/ui/components/ui/collapsible/index.js';
   import { Separator } from '@civitai/ui/components/ui/separator/index.js';
   import { Switch } from '@civitai/ui/components/ui/switch/index.js';
   import { toast } from '@civitai/ui/components/ui/sonner/index.js';
@@ -18,7 +16,6 @@
   import {
     changeCount,
     changedSettingLabels,
-    fieldError,
     gameFormData,
     killSwitchChanged,
     MAX_OPEN_DEFAULT,
@@ -62,49 +59,26 @@
     ...Object.fromEntries(
       (Object.keys(NUMBER_ROWS) as NumberKey[]).map((key) => [
         key,
-        draft.numbers[key].reset ? null : fieldError(key, draft.numbers[key].text),
+        draft.numbers[key].reset ? null : percentError(draft.numbers[key].text, false),
       ])
     ),
   } as Record<string, string | null>);
   const invalid = $derived(Object.values(errors).filter(Boolean).length);
   const needsConfirm = $derived(killSwitchChanged(seed, draft) || startsFilling(seed, draft));
 
-  type Group = { title?: string; collapsed?: boolean; keys: KnightsGameSettingKey[] };
-  const SECTIONS: { id: string; title: string; groups: Group[] }[] = [
+  const SECTIONS: { id: string; title: string; keys: KnightsGameSettingKey[] }[] = [
     {
       id: 'skill-checks',
       title: 'Skill checks',
-      groups: [
-        {
-          keys: [
-            'inquisitorQueue',
-            'hiddenCheckRate',
-            'skillCheckServeJudged',
-            'hiddenCheckProbationShare',
-          ],
-        },
-        { title: 'Grading', keys: ['hiddenCheckFailureWindowHours', 'hiddenCheckSevereDistance'] },
-        {
-          title: 'Advanced',
-          collapsed: true,
-          keys: [
-            'hiddenCheckSettleDelayMinutes',
-            'hiddenCheckRetireMinAnswers',
-            'hiddenCheckRetireFailureRate',
-            'skillCheckPoolCap',
-            'inquisitorMaxOpen',
-          ],
-        },
+      keys: [
+        'inquisitorQueue',
+        'hiddenCheckRate',
+        'skillCheckServeJudged',
+        'hiddenCheckProbationShare',
       ],
     },
-    {
-      id: 'yes-no',
-      title: 'Yes/no questions',
-      groups: [
-        { keys: ['yesNoPlayerDefault', 'yesNoStretch', 'yesNoMaxAgeDays', 'yesNoReportThreshold'] },
-      ],
-    },
-    { id: 'acolytes', title: 'Acolytes', groups: [{ keys: ['apprenticeSmites'] }] },
+    { id: 'yes-no', title: 'Yes/no questions', keys: ['yesNoPlayerDefault'] },
+    { id: 'acolytes', title: 'Acolytes', keys: ['apprenticeSmites'] },
   ];
   const DANGER: ToggleKey[] = ['shopDisabled', 'conversionDisabled', 'signalsDisabled'];
 
@@ -157,11 +131,10 @@
 </script>
 
 {#snippet numberRow(key: NumberKey)}
-  {@const row = NUMBER_ROWS[key]}
   <SettingRow
     id="cfg-{key}"
     label={KNIGHTS_GAME_SETTINGS[key].label}
-    description={row.description}
+    description={NUMBER_ROWS[key].description}
     custom={numberCustom(key)}
     env={KNIGHTS_GAME_SETTINGS[key].env}
     defaultValue={numberDefault(key)}
@@ -170,7 +143,7 @@
   >
     <NumberInput
       id="cfg-{key}"
-      unit={row.unit}
+      unit="%"
       placeholder={numberPlaceholder(key)}
       value={draft.numbers[key].text}
       invalid={Boolean(errors[key])}
@@ -311,32 +284,7 @@
         <Card.Title>{section.title}</Card.Title>
       </Card.Header>
       <Card.Content>
-        {#each section.groups as group, g (group.title ?? g)}
-          {#if group.collapsed}
-            <Collapsible.Root class="group/advanced mt-2 border-t border-dark-4 pt-2">
-              <Collapsible.Trigger
-                class="flex w-full cursor-pointer items-center gap-1 py-2 text-left text-sm font-medium text-dark-1 hover:text-dark-0"
-                data-touch-target
-              >
-                <IconChevronRight
-                  size={16}
-                  class="transition-transform group-data-[state=open]/advanced:rotate-90"
-                />
-                {group.title}
-              </Collapsible.Trigger>
-              <Collapsible.Content>
-                {@render rows(group.keys)}
-              </Collapsible.Content>
-            </Collapsible.Root>
-          {:else}
-            {#if group.title}
-              <h3 class="mt-2 border-t border-dark-4 pb-1 pt-4 text-sm font-medium text-dark-1">
-                {group.title}
-              </h3>
-            {/if}
-            {@render rows(group.keys)}
-          {/if}
-        {/each}
+        {@render rows(section.keys)}
       </Card.Content>
     </Card.Root>
   {/each}

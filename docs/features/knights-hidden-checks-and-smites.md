@@ -36,7 +36,7 @@ ordinary vote in every way a player can see.
 - Mod-confirmed checks (`skill-check/pool.ts`, pool `skillCheck`, source `inquisitor`): an image two moderators gave the same
   level in the [in-game inquisitor queue](knights-inquisitor.md) becomes a check at that level, served to Acolytes and Knights
   alike. An image already in another pool moves here with its counters reset; a core trial image never moves. The pool keeps
-  `skillCheckPoolCap` active checks (Config page, default 500) and retires the oldest when a new one comes in. An image under
+  `KNIGHTS_SKILL_CHECK_POOL_CAP` active checks (default 500) and retires the oldest when a new one comes in. An image under
   a review or hold never enters, checked again at every serve: the shared safety predicates, listed in
   `skill-check/eligible.ts`. A check that cannot be read keeps the image out (fail closed): the serve skips the pool rather than
   failing. An answered check's image is shown again (notices, the Acolyte recap, `/judgments`) only while it still passes
@@ -47,8 +47,8 @@ ordinary vote in every way a player can see.
   XXX, with any other answer as a group of its own) that still has a check the player can take is equally likely, whatever
   its size, so a mostly-PG pool does not mean mostly-PG checks. Inside the bucket it takes the first eligible check from a
   per-player point in the pool's id range. Whether a slot holds a check at all is the same rate roll as before
-  (a rate saved on the moderator Config page, else `KNIGHTS_HIDDEN_CHECK_RATE`; every `KNIGHTS_HIDDEN_CHECK_*` setting
-  works this way, see [game settings](knights-sources.md#game-settings)). The bucket order, start point and roll all come from one per-player digest (no random
+  (a rate saved on the moderator Config page, else `KNIGHTS_HIDDEN_CHECK_RATE`, see [game settings](knights-sources.md#game-settings);
+  the other `KNIGHTS_HIDDEN_CHECK_*` settings, except the probation share, are environment-only). The bucket order, start point and roll all come from one per-player digest (no random
   numbers), so the same player and slot always get the same offer. A second digest from the same seed picks whether
   probation or active checks are tried first ("Probation share" on the moderator Config page, else `KNIGHTS_HIDDEN_CHECK_PROBATION_SHARE`, default
   0: never probation), taking the other when the first has none for the player.

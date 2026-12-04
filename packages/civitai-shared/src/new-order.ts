@@ -96,8 +96,8 @@ const isFiniteNumber = (value: unknown): value is number =>
 
 /**
  * Each Knights game setting the moderator Config page can store: the env variable it overrides and the built-in
- * `default` Knights uses when neither is set. `valid` must match the Knights env readers (`hidden/config.ts`,
- * `yesno/config.ts`, `skill-check/config.ts`), so a stored value is never one the environment would refuse.
+ * `default` Knights uses when neither is set. `valid` must match the Knights env reader (`hidden/config.ts`), so a stored
+ * value is never one the environment would refuse.
  */
 export const KNIGHTS_GAME_SETTINGS = {
   hiddenCheckRate: {
@@ -108,46 +108,6 @@ export const KNIGHTS_GAME_SETTINGS = {
     range: 'from 0 to 1 (0 stops serving skill checks)',
     valid: (n: number) => n >= 0 && n <= 1,
   },
-  hiddenCheckFailureWindowHours: {
-    kind: 'number',
-    env: 'KNIGHTS_HIDDEN_CHECK_FAILURE_WINDOW_HOURS',
-    default: 24,
-    label: 'Failure window',
-    range: 'greater than 0',
-    valid: (n: number) => n > 0,
-  },
-  hiddenCheckSevereDistance: {
-    kind: 'number',
-    env: 'KNIGHTS_HIDDEN_CHECK_SEVERE_DISTANCE',
-    default: 2,
-    label: 'Severe miss distance',
-    range: 'a whole number greater than 0',
-    valid: (n: number) => Number.isInteger(n) && n > 0,
-  },
-  hiddenCheckSettleDelayMinutes: {
-    kind: 'number',
-    env: 'KNIGHTS_HIDDEN_CHECK_SETTLE_DELAY_MINUTES',
-    default: 30,
-    label: 'Settle delay',
-    range: '0 or more',
-    valid: (n: number) => n >= 0,
-  },
-  hiddenCheckRetireMinAnswers: {
-    kind: 'number',
-    env: 'KNIGHTS_HIDDEN_CHECK_RETIRE_MIN_ANSWERS',
-    default: 20,
-    label: 'Answers before retiring',
-    range: 'a whole number greater than 0',
-    valid: (n: number) => Number.isInteger(n) && n > 0,
-  },
-  hiddenCheckRetireFailureRate: {
-    kind: 'number',
-    env: 'KNIGHTS_HIDDEN_CHECK_RETIRE_FAILURE_RATE',
-    default: 0.5,
-    label: 'Retire failure rate',
-    range: 'greater than 0, up to 1',
-    valid: (n: number) => n > 0 && n <= 1,
-  },
   hiddenCheckProbationShare: {
     kind: 'number',
     env: 'KNIGHTS_HIDDEN_CHECK_PROBATION_SHARE',
@@ -156,35 +116,11 @@ export const KNIGHTS_GAME_SETTINGS = {
     range: 'from 0 to 1 (0 serves no probation checks)',
     valid: (n: number) => n >= 0 && n <= 1,
   },
-  yesNoStretch: {
-    kind: 'number',
-    env: 'KNIGHTS_YESNO_STRETCH',
-    default: 8,
-    label: 'Questions per topic in a row',
-    range: 'a whole number greater than 0',
-    valid: (n: number) => Number.isInteger(n) && n > 0,
-  },
-  yesNoMaxAgeDays: {
-    kind: 'number',
-    env: 'KNIGHTS_YESNO_MAX_AGE_DAYS',
-    default: 14,
-    label: 'Close unanswered after',
-    range: 'greater than 0',
-    valid: (n: number) => n > 0,
-  },
   yesNoPlayerDefault: {
     kind: 'toggle',
     env: 'KNIGHTS_YESNO_PLAYER_DEFAULT',
     default: false,
     label: 'Questions for players who have not chosen',
-  },
-  yesNoReportThreshold: {
-    kind: 'number',
-    env: 'KNIGHTS_YESNO_REPORT_THRESHOLD',
-    default: 5,
-    label: 'Reports to pull a question',
-    range: 'a whole number greater than 0',
-    valid: (n: number) => Number.isInteger(n) && n > 0,
   },
   apprenticeSmites: {
     kind: 'toggle',
@@ -205,14 +141,6 @@ export const KNIGHTS_GAME_SETTINGS = {
     default: false,
     label: 'Live updates',
   },
-  skillCheckPoolCap: {
-    kind: 'number',
-    env: 'KNIGHTS_SKILL_CHECK_POOL_CAP',
-    default: 500,
-    label: 'Mod-confirmed checks kept',
-    range: 'a whole number greater than 0',
-    valid: (n: number) => Number.isInteger(n) && n > 0,
-  },
   skillCheckServeJudged: {
     kind: 'toggle',
     env: 'KNIGHTS_SKILL_CHECK_SERVE_JUDGED',
@@ -224,14 +152,6 @@ export const KNIGHTS_GAME_SETTINGS = {
     env: 'KNIGHTS_INQUISITOR_QUEUE',
     default: false,
     label: 'In-game inquisitor queue',
-  },
-  inquisitorMaxOpen: {
-    kind: 'number',
-    env: 'KNIGHTS_INQUISITOR_MAX_OPEN',
-    default: 5000,
-    label: 'Mod review backlog: max open reviews',
-    range: 'a whole number greater than 0',
-    valid: (n: number) => Number.isInteger(n) && n > 0,
   },
 } as const;
 

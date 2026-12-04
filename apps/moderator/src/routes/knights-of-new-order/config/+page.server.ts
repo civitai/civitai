@@ -140,9 +140,7 @@ export const actions: Actions = {
     const parsed = parseVoteLimitsForm(await request.formData());
     if (!parsed.ok) return fail(400, { error: parsed.error });
     try {
-      const result = await saveVoteLimitsConfig(parsed.input, locals.user.id, {
-        smiteConfirmed: parsed.confirmed,
-      });
+      const result = await saveVoteLimitsConfig(parsed.input, locals.user.id);
       return result.ok
         ? { success: true, changed: result.changed }
         : fail(400, { error: result.error });

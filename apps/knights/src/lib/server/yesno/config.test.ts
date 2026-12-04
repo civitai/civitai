@@ -41,14 +41,14 @@ describe('yesNoSettings with stored settings', () => {
     expect(
       yesNoSettings(
         { KNIGHTS_YESNO_SHARE: '0.4', KNIGHTS_YESNO_STRETCH: '5', KNIGHTS_YESNO_MAX_AGE_DAYS: '3' },
-        { yesNoShare: 0, yesNoStretch: 2, yesNoMaxAgeDays: 21 }
+        { yesNoShare: 0, yesNoPlayerDefault: true }
       )
     ).toEqual({
       share: 0,
-      stretch: 2,
-      maxAgeDays: 21,
+      stretch: 5,
+      maxAgeDays: 3,
       tagReview: false,
-      playerDefault: false,
+      playerDefault: true,
       reportThreshold: 5,
     });
   });
@@ -57,14 +57,14 @@ describe('yesNoSettings with stored settings', () => {
     expect(
       yesNoSettings(
         { KNIGHTS_YESNO_SHARE: '0.4', KNIGHTS_YESNO_MAX_AGE_DAYS: '3' },
-        { yesNoStretch: 2 }
+        { yesNoPlayerDefault: true }
       )
     ).toEqual({
       share: 0.4,
-      stretch: 2,
+      stretch: 8,
       maxAgeDays: 3,
       tagReview: false,
-      playerDefault: false,
+      playerDefault: true,
       reportThreshold: 5,
     });
   });
@@ -87,7 +87,8 @@ describe('the default for players who never set the questions switch', () => {
 
   it('takes the stored value over the environment, off included', () => {
     expect(
-      yesNoSettings({ KNIGHTS_YESNO_PLAYER_DEFAULT: 'on' }, { yesNoPlayerDefault: false }).playerDefault
+      yesNoSettings({ KNIGHTS_YESNO_PLAYER_DEFAULT: 'on' }, { yesNoPlayerDefault: false })
+        .playerDefault
     ).toBe(false);
     expect(yesNoSettings({}, { yesNoPlayerDefault: true }).playerDefault).toBe(true);
   });
@@ -99,13 +100,9 @@ describe('the report threshold', () => {
     expect(yesNoSettings({}).reportThreshold).toBe(5);
   });
 
-  it('takes a whole number above 0 from the environment, and the stored value over it', () => {
+  it('takes a whole number above 0 from the environment', () => {
     expect(yesNoSettings({ KNIGHTS_YESNO_REPORT_THRESHOLD: '3' }).reportThreshold).toBe(3);
     for (const raw of ['0', '-1', '2.5', 'x', ''])
       expect(yesNoSettings({ KNIGHTS_YESNO_REPORT_THRESHOLD: raw }).reportThreshold).toBe(5);
-    expect(
-      yesNoSettings({ KNIGHTS_YESNO_REPORT_THRESHOLD: '3' }, { yesNoReportThreshold: 8 })
-        .reportThreshold
-    ).toBe(8);
   });
 });

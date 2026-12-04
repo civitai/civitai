@@ -4,7 +4,6 @@ import {
   changeCount,
   changedSettingLabels,
   changeSummary,
-  fieldError,
   gameFormData,
   killSwitchChanged,
   numberDefault,
@@ -55,16 +54,13 @@ describe('toggle labels', () => {
 });
 
 describe('number defaults', () => {
-  it('shows the code default as the box shows a value: percent rows as %, the others with their unit', () => {
+  it('shows the code default as the box shows a value, as a percentage', () => {
     expect(numberDefault('hiddenCheckRate')).toBe('5%');
     expect(numberDefault('hiddenCheckProbationShare')).toBe('0%');
-    expect(numberDefault('hiddenCheckFailureWindowHours')).toBe('24 hours');
-    expect(numberDefault('inquisitorMaxOpen')).toBe('5,000 reviews');
   });
 
   it('puts the default in the box placeholder, without the unit the box already shows', () => {
     expect(numberPlaceholder('hiddenCheckRate')).toBe('5');
-    expect(numberPlaceholder('hiddenCheckFailureWindowHours')).toBe('24');
   });
 });
 
@@ -80,7 +76,7 @@ describe('seedDraft and changeCount', () => {
       maxOpen: '',
     });
     expect(draft.numbers.hiddenCheckRate).toEqual({ text: '5', reset: false });
-    expect(draft.numbers.yesNoStretch).toEqual({ text: '', reset: false });
+    expect(draft.numbers.hiddenCheckProbationShare).toEqual({ text: '', reset: false });
     expect(draft.toggles.shopDisabled).toBe('on');
     expect(draft.toggles.apprenticeSmites).toBe('default');
     expect(changeCount(seed, draft)).toBe(0);
@@ -103,24 +99,28 @@ describe('seedDraft and changeCount', () => {
   });
 
   it('counts each changed row once, resets of stored values included', () => {
-    const seed = settings({ yesNoShare: 0.4, game: { yesNoStretch: 4, apprenticeSmites: true } });
+    const seed = settings({
+      yesNoShare: 0.4,
+      game: { hiddenCheckProbationShare: 0.1, apprenticeSmites: true },
+    });
     const draft = seedDraft(seed);
     draft.sources.sfw = '60';
     draft.sources.yesNo = { text: '', reset: true };
-    draft.numbers.yesNoStretch.reset = true;
-    draft.numbers.yesNoMaxAgeDays.text = '9';
+    draft.numbers.hiddenCheckProbationShare.reset = true;
+    draft.numbers.hiddenCheckRate.text = '9';
     draft.toggles.apprenticeSmites = 'off';
     draft.toggles.shopDisabled = 'off';
     expect(changeCount(seed, draft)).toBe(6);
   });
 
   it('does not count a reset of a value that is not stored, a blank box, or the same value retyped', () => {
-    const seed = settings({ game: { yesNoStretch: 4 } });
+    const seed = settings({ game: { hiddenCheckProbationShare: 0.1 } });
     const draft = seedDraft(seed);
-    draft.numbers.yesNoMaxAgeDays.reset = true;
-    draft.numbers.hiddenCheckRate.text = '  ';
-    draft.numbers.yesNoStretch.text = ' 4 ';
+    draft.numbers.hiddenCheckRate.reset = true;
+    draft.numbers.hiddenCheckProbationShare.text = ' 10 ';
     draft.sources.yesNo = { text: '', reset: true };
+    expect(changeCount(seed, draft)).toBe(0);
+    draft.numbers.hiddenCheckProbationShare.text = '  ';
     expect(changeCount(seed, draft)).toBe(0);
   });
 });
@@ -176,31 +176,19 @@ describe('form data', () => {
   });
 
   it('posts only changed game settings: percents as 0-1 rates, resets, toggles as stored booleans', () => {
-    const seed = settings({ game: { yesNoStretch: 4, apprenticeSmites: true } });
+    const seed = settings({ game: { hiddenCheckProbationShare: 0.1, apprenticeSmites: true } });
     const draft = seedDraft(seed);
     draft.numbers.hiddenCheckRate.text = '2.5';
-    draft.numbers.yesNoStretch.reset = true;
-    draft.numbers.yesNoMaxAgeDays.text = '9';
+    draft.numbers.hiddenCheckProbationShare.reset = true;
     draft.toggles.shopDisabled = 'off';
     draft.toggles.apprenticeSmites = 'default';
     expect(entries(gameFormData(seed, draft, true))).toEqual({
       hiddenCheckRate: '0.025',
-      'default.yesNoStretch': 'true',
-      yesNoMaxAgeDays: '9',
+      'default.hiddenCheckProbationShare': 'true',
       shopDisabled: 'false',
       'default.apprenticeSmites': 'true',
       confirmKillSwitches: 'true',
     });
-  });
-});
-
-describe('fieldError', () => {
-  it('checks percent boxes as 0 to 100 and other boxes against the setting range', () => {
-    expect(fieldError('hiddenCheckRate', '150')).toBe('Enter 0 to 100.');
-    expect(fieldError('hiddenCheckRate', '5')).toBeNull();
-    expect(fieldError('yesNoStretch', '2.5')).toBe('Enter a whole number greater than 0.');
-    expect(fieldError('yesNoStretch', 'abc')).toBe('Enter a number.');
-    expect(fieldError('yesNoStretch', '')).toBeNull();
   });
 });
 
@@ -264,10 +252,10 @@ describe('changeSummary', () => {
   it('names an unset number by its default value', () => {
     expect(
       changeSummary(
-        { enabled: true, sfwRate: 1, nsfwRate: 0.3, game: { hiddenCheckFailureWindowHours: 12 } },
+        { enabled: true, sfwRate: 1, nsfwRate: 0.3, game: { hiddenCheckProbationShare: 0.2 } },
         { enabled: true, sfwRate: 1, nsfwRate: 0.3, game: { hiddenCheckRate: 0.1 } }
       )
-    ).toBe('Skill check rate: Default (5%) to 10%; Failure window: 12 hours to Default (24 hours)');
+    ).toBe('Skill check rate: Default (5%) to 10%; Probation share: 20% to Default (0%)');
   });
 
   it('names a yes/no change by its share, and an unset share by its default', () => {

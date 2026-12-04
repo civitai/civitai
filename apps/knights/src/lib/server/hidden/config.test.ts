@@ -62,32 +62,19 @@ describe('hiddenCheckSettings with stored settings', () => {
   it('lets each stored value win over the environment, a rate of 0 included', () => {
     expect(
       hiddenCheckSettings(
-        { KNIGHTS_HIDDEN_CHECK_RATE: '0.2', KNIGHTS_HIDDEN_CHECK_SEVERE_DISTANCE: '3' },
-        {
-          hiddenCheckRate: 0,
-          hiddenCheckFailureWindowHours: 6,
-          hiddenCheckSevereDistance: 1,
-          hiddenCheckSettleDelayMinutes: 0,
-          hiddenCheckRetireMinAnswers: 50,
-          hiddenCheckRetireFailureRate: 0.8,
-          hiddenCheckProbationShare: 0.25,
-        }
+        { KNIGHTS_HIDDEN_CHECK_RATE: '0.2', KNIGHTS_HIDDEN_CHECK_PROBATION_SHARE: '0.5' },
+        { hiddenCheckRate: 0, hiddenCheckProbationShare: 0.25 }
       )
-    ).toEqual({
-      rate: 0,
-      failureWindowHours: 6,
-      severeDistance: 1,
-      settleDelayMinutes: 0,
-      retireMinAnswers: 50,
-      retireFailureRate: 0.8,
-      probationShare: 0.25,
-    });
+    ).toEqual({ ...DEFAULT_HIDDEN_CHECKS, rate: 0, probationShare: 0.25 });
   });
 
   it('keeps the environment, or the default, for every field nothing is stored for', () => {
     expect(
-      hiddenCheckSettings({ KNIGHTS_HIDDEN_CHECK_RATE: '0.2' }, { hiddenCheckRetireMinAnswers: 50 })
-    ).toEqual({ ...DEFAULT_HIDDEN_CHECKS, rate: 0.2, retireMinAnswers: 50 });
+      hiddenCheckSettings(
+        { KNIGHTS_HIDDEN_CHECK_RATE: '0.2', KNIGHTS_HIDDEN_CHECK_SEVERE_DISTANCE: '3' },
+        { hiddenCheckProbationShare: 0.1 }
+      )
+    ).toEqual({ ...DEFAULT_HIDDEN_CHECKS, rate: 0.2, severeDistance: 3, probationShare: 0.1 });
   });
 });
 
@@ -102,13 +89,8 @@ describe('hidden check probation share', () => {
 
 describe('DEFAULT_HIDDEN_CHECKS', () => {
   it('matches the defaults the moderator Config page shows', () => {
-    expect(DEFAULT_HIDDEN_CHECKS).toEqual({
+    expect(DEFAULT_HIDDEN_CHECKS).toMatchObject({
       rate: KNIGHTS_GAME_SETTINGS.hiddenCheckRate.default,
-      failureWindowHours: KNIGHTS_GAME_SETTINGS.hiddenCheckFailureWindowHours.default,
-      severeDistance: KNIGHTS_GAME_SETTINGS.hiddenCheckSevereDistance.default,
-      settleDelayMinutes: KNIGHTS_GAME_SETTINGS.hiddenCheckSettleDelayMinutes.default,
-      retireMinAnswers: KNIGHTS_GAME_SETTINGS.hiddenCheckRetireMinAnswers.default,
-      retireFailureRate: KNIGHTS_GAME_SETTINGS.hiddenCheckRetireFailureRate.default,
       probationShare: KNIGHTS_GAME_SETTINGS.hiddenCheckProbationShare.default,
     });
   });

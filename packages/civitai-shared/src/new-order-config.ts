@@ -89,17 +89,13 @@ const asObject = (value: unknown): Record<string, unknown> =>
  */
 export function mergeNewOrderConfig(
   existing: unknown,
-  patch: NewOrderConfigPatch,
-  { clearAbuseDetection = [] }: { clearAbuseDetection?: NewOrderAbuseDetectionKey[] } = {}
+  patch: NewOrderConfigPatch
 ): Record<string, unknown> & NewOrderVoteLimits {
   const stored = asObject(existing);
   const merged: Record<string, unknown> = { ...stored, ...patch };
   for (const key of ['abuseDetection', 'poolQuotas'] as const) {
-    if (patch[key] === undefined && !(key === 'abuseDetection' && clearAbuseDetection.length))
-      continue;
-    const next: Record<string, unknown> = { ...asObject(stored[key]), ...(patch[key] ?? {}) };
-    if (key === 'abuseDetection') for (const field of clearAbuseDetection) delete next[field];
-    merged[key] = next;
+    if (patch[key] === undefined) continue;
+    merged[key] = { ...asObject(stored[key]), ...patch[key] };
   }
   for (const key of ['perMinute', 'perHour', 'perDay'] as const)
     if (!isLimit(merged[key])) merged[key] = NEW_ORDER_VOTE_LIMIT_DEFAULTS[key];

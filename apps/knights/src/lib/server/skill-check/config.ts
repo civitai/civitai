@@ -18,8 +18,8 @@ export type SkillCheckSettings = {
 /** Used when neither the moderator Config page nor the environment sets a value. */
 export const DEFAULT_SKILL_CHECKS: SkillCheckSettings = {
   enabled: GAME.inquisitorQueue.default,
-  poolCap: GAME.skillCheckPoolCap.default,
-  maxOpen: GAME.inquisitorMaxOpen.default,
+  poolCap: 500,
+  maxOpen: 5000,
   serveJudged: GAME.skillCheckServeJudged.default,
 };
 
@@ -30,7 +30,10 @@ const wholeAbove0 = (raw: string | undefined, fallback: number) => {
   return Number.isInteger(n) && n > 0 ? n : fallback;
 };
 
-/** A value saved on the moderator Config page wins (`stored`); without one, the environment (see `.env.example`), then the default. */
+/**
+ * `enabled` and `serveJudged`: a value saved on the moderator Config page wins (`stored`); without one, the environment (see
+ * `.env.example`), then the default. `poolCap` and `maxOpen` have no page value: the environment, then the default.
+ */
 export function skillCheckSettings(
   env: Record<string, string | undefined>,
   stored: StoredSettings = {}
@@ -44,16 +47,12 @@ export function skillCheckSettings(
       (env.KNIGHTS_INQUISITOR_QUEUE?.trim()
         ? on(env.KNIGHTS_INQUISITOR_QUEUE)
         : DEFAULT_SKILL_CHECKS.enabled),
-    poolCap:
-      stored.skillCheckPoolCap ??
-      (Number.isInteger(cap) && cap > 0 ? cap : DEFAULT_SKILL_CHECKS.poolCap),
+    poolCap: Number.isInteger(cap) && cap > 0 ? cap : DEFAULT_SKILL_CHECKS.poolCap,
     serveJudged:
       stored.skillCheckServeJudged ??
       (env.KNIGHTS_SKILL_CHECK_SERVE_JUDGED?.trim()
         ? on(env.KNIGHTS_SKILL_CHECK_SERVE_JUDGED)
         : DEFAULT_SKILL_CHECKS.serveJudged),
-    maxOpen:
-      stored.inquisitorMaxOpen ??
-      wholeAbove0(env.KNIGHTS_INQUISITOR_MAX_OPEN, DEFAULT_SKILL_CHECKS.maxOpen),
+    maxOpen: wholeAbove0(env.KNIGHTS_INQUISITOR_MAX_OPEN, DEFAULT_SKILL_CHECKS.maxOpen),
   };
 }

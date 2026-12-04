@@ -165,8 +165,7 @@ describe('Knights of New Order game settings action', () => {
       await actions.game(
         formEvent({
           hiddenCheckRate: '0',
-          hiddenCheckSettleDelayMinutes: ' 12.5 ',
-          yesNoStretch: '3',
+          hiddenCheckProbationShare: ' 0.125 ',
           apprenticeSmites: 'false',
         })
       )
@@ -174,8 +173,7 @@ describe('Knights of New Order game settings action', () => {
     expect(saveGame).toHaveBeenCalledWith(
       {
         hiddenCheckRate: 0,
-        hiddenCheckSettleDelayMinutes: 12.5,
-        yesNoStretch: 3,
+        hiddenCheckProbationShare: 0.125,
         apprenticeSmites: false,
       },
       77,
@@ -187,12 +185,12 @@ describe('Knights of New Order game settings action', () => {
     saveGame.mockResolvedValueOnce({ ok: true, changed: true });
     await actions.game(
       formEvent({
-        yesNoMaxAgeDays: '9',
-        'default.yesNoMaxAgeDays': 'true',
+        hiddenCheckRate: '0.09',
+        'default.hiddenCheckRate': 'true',
         'default.shopDisabled': 'true',
       })
     );
-    expect(saveGame).toHaveBeenCalledWith({ yesNoMaxAgeDays: null, shopDisabled: null }, 77, {
+    expect(saveGame).toHaveBeenCalledWith({ hiddenCheckRate: null, shopDisabled: null }, 77, {
       killSwitchesConfirmed: false,
     });
   });
@@ -206,9 +204,9 @@ describe('Knights of New Order game settings action', () => {
   });
 
   it.each([
-    ['a word for a number', { yesNoStretch: 'four' }],
-    ['a blank number', { yesNoStretch: '' }],
-    ['an exponent', { hiddenCheckFailureWindowHours: '1e3' }],
+    ['a word for a number', { hiddenCheckRate: 'four' }],
+    ['a blank number', { hiddenCheckRate: '' }],
+    ['an exponent', { hiddenCheckProbationShare: '1e-1' }],
     ['a toggle that is not true or false', { shopDisabled: 'on' }],
     ['nothing to change', {}],
   ])('refuses %s without saving', async (_label, fields) => {
@@ -227,14 +225,16 @@ describe('Knights of New Order game settings action', () => {
   it('fails the action, not the page, when the store is unreachable', async () => {
     saveGame.mockRejectedValueOnce(new Error('redis down'));
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    expect(await actions.game(formEvent({ yesNoStretch: '3' }))).toMatchObject({ status: 500 });
+    expect(await actions.game(formEvent({ hiddenCheckRate: '0.1' }))).toMatchObject({
+      status: 500,
+    });
   });
 
   it('refuses without access before anything is written', async () => {
     requireAccess.mockImplementationOnce(() => {
       throw new Error('forbidden');
     });
-    await expect(actions.game(formEvent({ yesNoStretch: '3' }))).rejects.toThrow('forbidden');
+    await expect(actions.game(formEvent({ hiddenCheckRate: '0.1' }))).rejects.toThrow('forbidden');
     expect(saveGame).not.toHaveBeenCalled();
   });
 });
@@ -318,78 +318,46 @@ describe('the voteLimits action', () => {
 
   const limits = { perMinute: '40', perHour: '600', perDay: '3,000' };
 
-  it('sends numbers, null for a reset threshold, the switch and the confirmation to the service', async () => {
-    expect(
-      await actions.voteLimits(
-        formEvent({
-          ...limits,
-          minTotalRatings: ' 25 ',
-          'default.havingDominantPct': 'true',
-          smiteDominantPct: '90.5',
-          autoSmiteAbusers: 'true',
-          confirmSmite: 'true',
-        })
-      )
-    ).toEqual({ success: true, changed: true });
+  it('sends the limits as numbers to the service, as the acting moderator', async () => {
+    expect(await actions.voteLimits(formEvent(limits))).toEqual({ success: true, changed: true });
     expect(saveVoteLimits).toHaveBeenCalledWith(
-      {
-        limits: { perMinute: 40, perHour: 600, perDay: 3000 },
-        abuseDetection: { minTotalRatings: 25, havingDominantPct: null, smiteDominantPct: 90.5 },
-        autoSmiteAbusers: true,
-      },
-      77,
-      { smiteConfirmed: true }
-    );
-  });
-
-  it('leaves thresholds that were not posted out, and is unconfirmed without the field', async () => {
-    await actions.voteLimits(formEvent({ ...limits, autoSmiteAbusers: 'false' }));
-    expect(saveVoteLimits).toHaveBeenCalledWith(
-      {
-        limits: { perMinute: 40, perHour: 600, perDay: 3000 },
-        abuseDetection: {},
-        autoSmiteAbusers: false,
-      },
-      77,
-      { smiteConfirmed: false }
+      { limits: { perMinute: 40, perHour: 600, perDay: 3000 } },
+      77
     );
   });
 
   it.each([
-    ['a blank limit', { ...limits, perHour: '', autoSmiteAbusers: 'false' }],
-    ['a missing limit', { perMinute: '40', perDay: '3000', autoSmiteAbusers: 'false' }],
-    ['a fractional limit', { ...limits, perMinute: '1.5', autoSmiteAbusers: 'false' }],
-    ['a zero limit', { ...limits, perDay: '0', autoSmiteAbusers: 'false' }],
-    ['a blank threshold', { ...limits, minTotalRatings: '', autoSmiteAbusers: 'false' }],
-    ['a word for a threshold', { ...limits, smiteDominantPct: 'all', autoSmiteAbusers: 'false' }],
-    ['a missing switch', limits],
+    ['a blank limit', { ...limits, perHour: '' }],
+    ['a missing limit', { perMinute: '40', perDay: '3000' }],
+    ['a fractional limit', { ...limits, perMinute: '1.5' }],
+    ['a zero limit', { ...limits, perDay: '0' }],
   ])('refuses %s before the service is called', async (_label, fields) => {
     expect(await actions.voteLimits(formEvent(fields))).toMatchObject({ status: 400 });
     expect(saveVoteLimits).not.toHaveBeenCalled();
   });
 
   it('shows the service refusing as a 400', async () => {
-    saveVoteLimits.mockResolvedValueOnce({ ok: false, error: 'Confirm the change' });
-    expect(
-      await actions.voteLimits(formEvent({ ...limits, autoSmiteAbusers: 'true' }))
-    ).toMatchObject({ status: 400, data: { error: 'Confirm the change' } });
+    saveVoteLimits.mockResolvedValueOnce({
+      ok: false,
+      error: 'Votes per day must be a whole number',
+    });
+    expect(await actions.voteLimits(formEvent(limits))).toMatchObject({
+      status: 400,
+      data: { error: 'Votes per day must be a whole number' },
+    });
   });
 
   it('fails the action, not the page, when the store is unreachable', async () => {
     saveVoteLimits.mockRejectedValueOnce(new Error('redis down'));
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    expect(
-      await actions.voteLimits(formEvent({ ...limits, autoSmiteAbusers: 'false' }))
-    ).toMatchObject({ status: 500 });
+    expect(await actions.voteLimits(formEvent(limits))).toMatchObject({ status: 500 });
   });
 
   it('refuses a user without the Config grant before anything is written', async () => {
     requireAccess.mockImplementationOnce(() => {
       throw new Error('forbidden');
     });
-    await expect(
-      actions.voteLimits(formEvent({ ...limits, autoSmiteAbusers: 'true', confirmSmite: 'true' }))
-    ).rejects.toThrow('forbidden');
+    await expect(actions.voteLimits(formEvent(limits))).rejects.toThrow('forbidden');
     expect(requireAccess).toHaveBeenCalledWith({ id: 77 }, '/knights-of-new-order/config');
     expect(saveVoteLimits).not.toHaveBeenCalled();
   });

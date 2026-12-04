@@ -1,5 +1,4 @@
 import {
-  isValidKnightsGameSetting,
   KNIGHTS_GAME_SETTING_KEYS,
   KNIGHTS_GAME_SETTINGS,
   KNIGHTS_SOURCES_DEFAULT_MAX_OPEN,
@@ -26,82 +25,26 @@ export type NumberKey = {
 }[KnightsGameSettingKey];
 export type ToggleKey = Exclude<KnightsGameSettingKey, NumberKey>;
 
-/** `percent` rows show and take a percentage; the stored value is the 0-1 rate. */
-export const NUMBER_ROWS: Record<NumberKey, { unit: string; percent?: true; description: string }> =
-  {
-    hiddenCheckRate: {
-      unit: '%',
-      percent: true,
-      description: 'Share of feed slots that hold a skill check. 0% pauses them.',
-    },
-    hiddenCheckFailureWindowHours: {
-      unit: 'hours',
-      description: 'How far back failed checks count toward a warning or smite.',
-    },
-    hiddenCheckSevereDistance: {
-      unit: 'levels',
-      description: 'A miss this many levels off counts as severe.',
-    },
-    hiddenCheckSettleDelayMinutes: {
-      unit: 'minutes',
-      description: 'How long an unanswered check waits before it is graded.',
-    },
-    hiddenCheckRetireMinAnswers: {
-      unit: 'answers',
-      description: 'Answers a check needs before it can be retired.',
-    },
-    hiddenCheckRetireFailureRate: {
-      unit: '%',
-      percent: true,
-      description: 'A check failed by more than this share of its answers is retired.',
-    },
-    hiddenCheckProbationShare: {
-      unit: '%',
-      percent: true,
-      description:
-        'Share of skill checks drawn from probation: candidates built from unanimous player verdicts. They grade no one until enough other players confirm them. 0% turns probation off.',
-    },
-    yesNoStretch: {
-      unit: 'questions',
-      description: 'Questions on one topic in a row before the next topic starts.',
-    },
-    yesNoMaxAgeDays: {
-      unit: 'days',
-      description: 'A question nobody has answered for this long is closed.',
-    },
-    yesNoReportThreshold: {
-      unit: 'players',
-      description:
-        'Players who must report a question before it stops being served to anyone and waits for a moderator in Trials, Questions, Reported.',
-    },
-    inquisitorMaxOpen: {
-      unit: 'reviews',
-      description:
-        'Open reviews the in-game inquisitor queue keeps. Past it, the oldest ones no moderator has voted on expire, so the queue shows recent images.',
-    },
-    skillCheckPoolCap: {
-      unit: 'checks',
-      description:
-        'Skill checks two moderators confirmed in game that are kept. When full, the oldest is retired as a new one comes in; a lower cap retires down to it at the next confirmed check.',
-    },
-  };
+/** Every number row shows and takes a percentage; the stored value is the 0-1 rate. */
+export const NUMBER_ROWS: Record<NumberKey, { description: string }> = {
+  hiddenCheckRate: {
+    description: 'Share of feed slots that hold a skill check. 0% pauses them.',
+  },
+  hiddenCheckProbationShare: {
+    description:
+      'Share of skill checks drawn from probation: candidates built from unanimous player verdicts. They grade no one until enough other players confirm them. 0% turns probation off.',
+  },
+};
 
 export const defaultLabel = (value: string) => `Default (${value})`;
 
-const count = (value: number) => value.toLocaleString('en-US', { maximumFractionDigits: 20 });
+export const showNumber = (value: number) => `${rateToPercent(value)}%`;
 
-export const showNumber = (key: NumberKey, value: number) =>
-  NUMBER_ROWS[key].percent
-    ? `${rateToPercent(value)}%`
-    : `${count(value)} ${NUMBER_ROWS[key].unit}`;
-
-/** Knights' built-in default for a number setting, e.g. "5%" or "24 hours". */
-export const numberDefault = (key: NumberKey) =>
-  showNumber(key, KNIGHTS_GAME_SETTINGS[key].default);
+/** Knights' built-in default for a number setting, e.g. "5%". */
+export const numberDefault = (key: NumberKey) => showNumber(KNIGHTS_GAME_SETTINGS[key].default);
 
 /** The default as it would be typed in the box, whose addon already shows the unit. */
-export const numberPlaceholder = (key: NumberKey) =>
-  numberText(key, KNIGHTS_GAME_SETTINGS[key].default);
+export const numberPlaceholder = (key: NumberKey) => numberText(KNIGHTS_GAME_SETTINGS[key].default);
 
 export const YESNO_DEFAULT_PERCENT = rateToPercent(KNIGHTS_YESNO_DEFAULT_SHARE);
 export const MAX_OPEN_LABEL = 'Knights queue: max open items';
@@ -214,8 +157,7 @@ const TOGGLE_KEYS = KNIGHTS_GAME_SETTING_KEYS.filter(
   (key): key is ToggleKey => KNIGHTS_GAME_SETTINGS[key].kind === 'toggle'
 );
 
-const numberText = (key: NumberKey, value: number | undefined) =>
-  value === undefined ? '' : NUMBER_ROWS[key].percent ? rateToPercent(value) : String(value);
+const numberText = (value: number | undefined) => (value === undefined ? '' : rateToPercent(value));
 
 /** The editable copy of what is stored. An absent key has no rates chosen, so its boxes start empty. */
 export function seedDraft(settings: SourcesSettings): Draft {
@@ -233,7 +175,7 @@ export function seedDraft(settings: SourcesSettings): Draft {
       maxOpen: config.maxOpen === undefined ? '' : String(config.maxOpen),
     },
     numbers: Object.fromEntries(
-      NUMBER_KEYS.map((key) => [key, { text: numberText(key, game[key]), reset: false }])
+      NUMBER_KEYS.map((key) => [key, { text: numberText(game[key]), reset: false }])
     ) as Draft['numbers'],
     toggles: Object.fromEntries(
       TOGGLE_KEYS.map((key) => [key, toggleChoice(game[key])])
@@ -251,8 +193,7 @@ function numberChange(
   const { text, reset } = draft.numbers[key];
   if (reset) return saved === undefined ? null : 'clear';
   const trimmed = text.trim();
-  if (trimmed === '' || trimmed === numberText(key, saved)) return null;
-  if (!NUMBER_ROWS[key].percent) return trimmed;
+  if (trimmed === '' || trimmed === numberText(saved)) return null;
   const rate = percentToRate(trimmed);
   return rate === null ? trimmed : String(rate);
 }
@@ -340,18 +281,6 @@ export function gameFormData(
   return form;
 }
 
-const NUMBER = /^-?\d+(\.\d+)?$/;
-
-/** The inline message for a box, or null when it is blank or valid. */
-export function fieldError(key: NumberKey, text: string): string | null {
-  const trimmed = text.trim();
-  if (trimmed === '') return null;
-  if (NUMBER_ROWS[key].percent) return percentToRate(trimmed) === null ? 'Enter 0 to 100.' : null;
-  if (!NUMBER.test(trimmed)) return 'Enter a number.';
-  const spec = KNIGHTS_GAME_SETTINGS[key];
-  return isValidKnightsGameSetting(key, Number(trimmed)) ? null : `Enter ${spec.range}.`;
-}
-
 /** Blank keeps the stored cap; anything else must be a whole number (commas allowed). */
 export const maxOpenError = (text: string): string | null => {
   const trimmed = text.trim().replaceAll(',', '');
@@ -378,10 +307,9 @@ export const startsFilling = (settings: SourcesSettings, draft: Draft) =>
 const showGame = (key: KnightsGameSettingKey, value: number | boolean | undefined) => {
   if (KNIGHTS_GAME_SETTINGS[key].kind === 'toggle')
     return toggleLabel(key as ToggleKey, value as boolean | undefined);
-  const numberKey = key as NumberKey;
   return value === undefined
-    ? defaultLabel(numberDefault(numberKey))
-    : showNumber(numberKey, value as number);
+    ? defaultLabel(numberDefault(key as NumberKey))
+    : showNumber(value as number);
 };
 
 /** What a recorded change moved, in the page's own words. `before` is null for the first save. */

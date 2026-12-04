@@ -87,14 +87,8 @@ describe('readKnightsSourcesConfig game settings', () => {
   it('reads every stored game setting that is in range', () => {
     const game = {
       hiddenCheckRate: 0,
-      hiddenCheckFailureWindowHours: 12.5,
-      hiddenCheckSevereDistance: 3,
-      hiddenCheckSettleDelayMinutes: 0,
-      hiddenCheckRetireMinAnswers: 40,
-      hiddenCheckRetireFailureRate: 1,
       hiddenCheckProbationShare: 0.1,
-      yesNoStretch: 4,
-      yesNoMaxAgeDays: 7,
+      yesNoPlayerDefault: true,
       apprenticeSmites: false,
       shopDisabled: true,
       conversionDisabled: false,
@@ -110,28 +104,30 @@ describe('readKnightsSourcesConfig game settings', () => {
   it.each([
     ['hiddenCheckRate', 1.5],
     ['hiddenCheckRate', -0.1],
-    ['hiddenCheckFailureWindowHours', 0],
-    ['hiddenCheckSevereDistance', 1.5],
-    ['hiddenCheckSettleDelayMinutes', -1],
-    ['hiddenCheckRetireMinAnswers', 0],
-    ['hiddenCheckRetireFailureRate', 0],
+    ['hiddenCheckRate', '0.1'],
     ['hiddenCheckProbationShare', 1.5],
     ['hiddenCheckProbationShare', -0.1],
-    ['yesNoStretch', 2.5],
-    ['yesNoMaxAgeDays', 0],
-    ['yesNoMaxAgeDays', '7'],
+    ['yesNoPlayerDefault', 'on'],
     ['apprenticeSmites', 'off'],
     ['shopDisabled', 1],
     ['conversionDisabled', null],
   ])('leaves out %s = %j, so the Knights default applies', (key, value) => {
     // A valid neighbour shows that only the bad field is dropped.
-    const other = key === 'yesNoMaxAgeDays' ? 'yesNoStretch' : 'yesNoMaxAgeDays';
-    const raw = JSON.stringify({ enabled: true, game: { [other]: 3, [key]: value } });
-    expect(readKnightsSourcesConfig(raw).config.game).toEqual({ [other]: 3 });
+    const other =
+      key === 'hiddenCheckProbationShare' ? 'hiddenCheckRate' : 'hiddenCheckProbationShare';
+    const raw = JSON.stringify({ enabled: true, game: { [other]: 0.3, [key]: value } });
+    expect(readKnightsSourcesConfig(raw).config.game).toEqual({ [other]: 0.3 });
   });
 
   it('drops the retired harvest settings a page saved before they were removed', () => {
     const game = { harvest: false, harvestHiddenCheckShare: 0.5, hiddenCheckRate: 0.1 };
+    expect(readKnightsSourcesConfig(JSON.stringify({ enabled: true, game })).config.game).toEqual({
+      hiddenCheckRate: 0.1,
+    });
+  });
+
+  it('drops a setting that moved off the page, so Knights reads it from the environment', () => {
+    const game = { yesNoStretch: 4, hiddenCheckRate: 0.1 };
     expect(readKnightsSourcesConfig(JSON.stringify({ enabled: true, game })).config.game).toEqual({
       hiddenCheckRate: 0.1,
     });
@@ -158,10 +154,11 @@ describe('KNIGHTS_GAME_SETTINGS defaults', () => {
 describe('isValidKnightsGameSetting', () => {
   it('uses the same ranges as the Knights environment readers', () => {
     expect(isValidKnightsGameSetting('hiddenCheckRate', 0)).toBe(true);
-    expect(isValidKnightsGameSetting('hiddenCheckRetireFailureRate', 0)).toBe(false);
-    expect(isValidKnightsGameSetting('hiddenCheckSevereDistance', 2)).toBe(true);
-    expect(isValidKnightsGameSetting('hiddenCheckSevereDistance', 2.5)).toBe(false);
-    expect(isValidKnightsGameSetting('yesNoMaxAgeDays', Number.POSITIVE_INFINITY)).toBe(false);
+    expect(isValidKnightsGameSetting('hiddenCheckRate', 1.01)).toBe(false);
+    expect(isValidKnightsGameSetting('hiddenCheckProbationShare', 1)).toBe(true);
+    expect(isValidKnightsGameSetting('hiddenCheckProbationShare', Number.POSITIVE_INFINITY)).toBe(
+      false
+    );
     expect(isValidKnightsGameSetting('shopDisabled', true)).toBe(true);
     expect(isValidKnightsGameSetting('shopDisabled', 'true')).toBe(false);
   });

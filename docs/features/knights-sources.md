@@ -91,23 +91,25 @@ Switch-on checklist, in order:
 
 ## Game settings
 
-The game-tuning variables Knights read from its environment can also be saved under the optional `game` object of the same
-`system:knights-v2-sources` key (no new key; the main app ignores it). Fields, each overriding the variable named:
-`hiddenCheckRate` (`KNIGHTS_HIDDEN_CHECK_RATE`, 0-1, 0 stops serving skill checks), `hiddenCheckProbationShare`
-(`KNIGHTS_HIDDEN_CHECK_PROBATION_SHARE`, 0-1, default 0: 0 serves no probation checks), `hiddenCheckFailureWindowHours` (`>0`),
-`hiddenCheckSevereDistance` (whole number `>0`), `hiddenCheckSettleDelayMinutes` (`>=0`), `hiddenCheckRetireMinAnswers` (whole number
-`>0`), `hiddenCheckRetireFailureRate` (`>0` to 1), `yesNoStretch` (whole number `>0`), `yesNoMaxAgeDays` (`>0`), `yesNoReportThreshold`
-(`KNIGHTS_YESNO_REPORT_THRESHOLD`, whole number `>0`, default 5: distinct reporters that pull a yes/no question, [reports](knights-yesno-questions.md#reports)), and the booleans
-`yesNoPlayerDefault` (`KNIGHTS_YESNO_PLAYER_DEFAULT`, `on` turns it on; off without either: whether a player who never set the
-questions switch in Knights settings gets yes/no questions), `apprenticeSmites` (`KNIGHTS_APPRENTICE_SMITES`), `shopDisabled` (`KNIGHTS_SHOP_DISABLED`), `conversionDisabled`
-(`KNIGHTS_CONVERSION_DISABLED`) and `signalsDisabled` (`KNIGHTS_SIGNALS_DISABLED`, [live updates](knights-live-updates.md)).
-A stored field that is not on this list (such as the retired `harvest` and `harvestHiddenCheckShare`) is dropped on read and
-pruned by the next save that changes a setting. The [in-game inquisitor](knights-inquisitor.md) pool adds `skillCheckPoolCap`
-(`KNIGHTS_SKILL_CHECK_POOL_CAP`, whole number `>0`, default 500: mod-confirmed checks kept, oldest retired first) and the boolean
-`skillCheckServeJudged` (`KNIGHTS_SKILL_CHECK_SERVE_JUDGED`, default off: a player may be served a mod-confirmed check on an image
-they already judged or answered as an Acolyte). The switch for the whole feature is the boolean `inquisitorQueue` (`KNIGHTS_INQUISITOR_QUEUE`, default off). `inquisitorMaxOpen` (`KNIGHTS_INQUISITOR_MAX_OPEN`, whole number `>0`, default 5000) caps the open reviews. The list, its ranges (the same as the Knights environment readers) and the reader are
-`KNIGHTS_GAME_SETTINGS` (each entry carries its `default`, `label` and `range`) / `readKnightsSourcesConfig` in `@civitai/shared/new-order`; a stored field that is out of range is dropped
-on read, so that setting falls back to the environment.
+The core game settings can also be saved under the optional `game` object of the same `system:knights-v2-sources` key (no new
+key; the main app ignores it). Fields, each overriding the variable named: `hiddenCheckRate` (`KNIGHTS_HIDDEN_CHECK_RATE`, 0-1,
+0 stops serving skill checks), `hiddenCheckProbationShare` (`KNIGHTS_HIDDEN_CHECK_PROBATION_SHARE`, 0-1, default 0: 0 serves no
+probation checks), and the booleans `inquisitorQueue` (`KNIGHTS_INQUISITOR_QUEUE`, default off: the switch for the whole
+[in-game inquisitor](knights-inquisitor.md) feature), `skillCheckServeJudged` (`KNIGHTS_SKILL_CHECK_SERVE_JUDGED`, default off: a
+player may be served a mod-confirmed check on an image they already judged or answered as an Acolyte), `yesNoPlayerDefault`
+(`KNIGHTS_YESNO_PLAYER_DEFAULT`, `on` turns it on; off without either: whether a player who never set the questions switch in
+Knights settings gets yes/no questions), `apprenticeSmites` (`KNIGHTS_APPRENTICE_SMITES`), `shopDisabled` (`KNIGHTS_SHOP_DISABLED`),
+`conversionDisabled` (`KNIGHTS_CONVERSION_DISABLED`) and `signalsDisabled` (`KNIGHTS_SIGNALS_DISABLED`,
+[live updates](knights-live-updates.md)). The list, its ranges (the same as the Knights environment readers) and the reader are
+`KNIGHTS_GAME_SETTINGS` (each entry carries its `default`, `label` and `range`) / `readKnightsSourcesConfig` in
+`@civitai/shared/new-order`; a stored field that is out of range is dropped on read, so that setting falls back to the environment.
+
+A stored field that is not on this list is dropped on read and pruned by the next save that changes a setting. That covers the
+retired `harvest` and `harvestHiddenCheckShare`, and the tuning values that are environment-only (each read from its variable,
+else the default in its Knights reader): `KNIGHTS_HIDDEN_CHECK_FAILURE_WINDOW_HOURS`, `KNIGHTS_HIDDEN_CHECK_SEVERE_DISTANCE`,
+`KNIGHTS_HIDDEN_CHECK_SETTLE_DELAY_MINUTES`, `KNIGHTS_HIDDEN_CHECK_RETIRE_MIN_ANSWERS`, `KNIGHTS_HIDDEN_CHECK_RETIRE_FAILURE_RATE`
+(`hidden/config.ts`), `KNIGHTS_SKILL_CHECK_POOL_CAP`, `KNIGHTS_INQUISITOR_MAX_OPEN` (`skill-check/config.ts`), and
+`KNIGHTS_YESNO_STRETCH`, `KNIGHTS_YESNO_MAX_AGE_DAYS`, `KNIGHTS_YESNO_REPORT_THRESHOLD` (`yesno/config.ts`).
 
 Knights reads them, with `yesNoShare`, through one cached source (`apps/knights/src/lib/server/settings`), at most every 30 s:
 
@@ -121,11 +123,9 @@ The two kill switches follow the same rule, so a store outage never flips the sh
 
 The moderator Config page (`/knights-of-new-order/config`) is one column: the queue counts, then cards for Queue sources (switch,
 both rates, the open-item cap, the yes/no share), Skill checks, Yes/no questions, Acolytes, a "Shop and conversion" danger-zone card,
-and [Vote limits & abuse detection](knights-vote-limits.md#editing-on-the-moderator-config-page). The Skill checks card lists the
-in-game inquisitor queue, the skill check rate, checks on images already seen and the probation share, then a "Grading" group
-(`hiddenCheckFailureWindowHours`, `hiddenCheckSevereDistance`) and a collapsed "Advanced" group (`hiddenCheckSettleDelayMinutes`,
-`hiddenCheckRetireMinAnswers`, `hiddenCheckRetireFailureRate`, `skillCheckPoolCap`, and `inquisitorMaxOpen` as "Mod review backlog:
-max open reviews"). Each setting with a Knights default carries a "Default (…)" or "Custom" badge that names the built-in default
+and [Knights vote limits](knights-vote-limits.md#editing-on-the-moderator-config-page). The Skill checks card lists the in-game
+inquisitor queue, the skill check rate, checks on images already seen and the probation share; the Yes/no questions card holds
+`yesNoPlayerDefault` alone. Each setting with a Knights default carries a "Default (…)" or "Custom" badge that names the built-in default
 from `KNIGHTS_GAME_SETTINGS` (its tooltip says the variable can override it on the Knights server, which the page cannot see); number
 boxes show the same default as their placeholder, and recorded changes name an unset value the same way. A custom number has a
 "Reset" button that removes the saved value. Toggles are segmented with the default first, named after the option it matches, and

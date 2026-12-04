@@ -84,19 +84,6 @@ describe('mergeNewOrderConfig', () => {
     });
   });
 
-  it('removes the abuse thresholds it is told to clear, so the scan falls back to its default', () => {
-    expect(
-      mergeNewOrderConfig(
-        {
-          ...NEW_ORDER_VOTE_LIMIT_DEFAULTS,
-          abuseDetection: { minTotalRatings: 100, smiteDominantPct: 95 },
-        },
-        { abuseDetection: { smiteDominantPct: 97 } },
-        { clearAbuseDetection: ['minTotalRatings'] }
-      ).abuseDetection
-    ).toEqual({ smiteDominantPct: 97 });
-  });
-
   it('does not change the stored object it was given', () => {
     const stored = { perMinute: 40, abuseDetection: { minTotalRatings: 100 } };
     mergeNewOrderConfig(stored, { abuseDetection: { minTotalRatings: 50 } });
