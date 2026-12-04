@@ -30,6 +30,8 @@ const m = vi.hoisted(() => ({
   user: null as unknown,
   detail: null as unknown,
   starts: [] as unknown[],
+  workTarget: null as unknown,
+  workTargetInputs: [] as unknown[],
 }));
 
 vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => m.user }));
@@ -63,6 +65,13 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
           },
           isPending: false,
         }),
+      },
+      'appListings.getWorkTarget': {
+        useQuery: (input: unknown, opts?: { enabled?: boolean }) => {
+          if (!opts?.enabled) return { data: undefined };
+          m.workTargetInputs.push(input);
+          return { data: m.workTarget };
+        },
       },
       'appListings.getAppDetail': {
         useQuery: () => ({ data: m.detail, isLoading: false, error: null }),
@@ -127,6 +136,8 @@ beforeEach(async () => {
   m.user = SIGNED_IN;
   m.detail = detail();
   m.starts = [];
+  m.workTarget = null;
+  m.workTargetInputs = [];
   vi.mocked(Router.push).mockClear();
 });
 
@@ -219,4 +230,129 @@ describe('the running app’s ⋮ menu — Fork', () => {
     await openOverflow();
     expect(page.getByTestId('app-block-fork-menu-item').elements()).toHaveLength(0);
   });
+});
+
+// ---------------------------------------------------------------------------
+// "Work on this app" — the app's TEAM gets it in place of Fork (the server's `getWorkTarget`
+// answers them and nobody else), with App Assistant and the `app-blocks-work-on-app` flag.
+// ---------------------------------------------------------------------------
+
+const WORK_ACCESS = { ...ACCESS, appBlocksWorkOnApp: true };
+const TEAM_TARGET = {
+  listingId: LISTING_ID,
+  slug: 'pixel-garden',
+  appName: 'Pixel Garden',
+  publishRequestId: 'pubreq_ui_work_9004',
+  version: '1.4.0',
+  state: 'live',
+  notice: null,
+};
+
+describe('the store page — "Work on this app" for the team, Fork for everyone else', () => {
+  test('a team member gets "Work on this app" and no Fork', async () => {
+    m.features = WORK_ACCESS;
+    m.workTarget = TEAM_TARGET;
+    await renderStorePage(detail());
+    const work = page.getByTestId('apps-listing-work-on-app-button');
+    await expect.element(work).toBeInTheDocument();
+    expect(work.element().textContent).toBe('Work on this app');
+    expect(work.element().getAttribute('href')).toBe('/apps/build?work=pixel-garden');
+    expect(page.getByTestId('apps-listing-fork').elements()).toHaveLength(0);
+    expect(m.workTargetInputs).toContainEqual({ listingId: LISTING_ID });
+  });
+
+  test('a viewer the server gives no target keeps Fork', async () => {
+    m.features = WORK_ACCESS;
+    await renderStorePage(detail());
+    await expect.element(page.getByTestId('apps-listing-fork')).toBeInTheDocument();
+    expect(page.getByTestId('apps-listing-work-on-app-button').elements()).toHaveLength(0);
+  });
+
+  test('with the flag off nothing is asked, and Fork stays', async () => {
+    m.workTarget = TEAM_TARGET;
+    await renderStorePage(detail());
+    await expect.element(page.getByTestId('apps-listing-fork')).toBeInTheDocument();
+    expect(page.getByTestId('apps-listing-work-on-app-button').elements()).toHaveLength(0);
+    expect(m.workTargetInputs).toEqual([]);
+  });
+});
+
+describe('the listing ⋮ menu — "Work on this app"', () => {
+  async function openListingMenu() {
+    await renderStorePage(detail());
+    await page.getByTestId('apps-listing-actions-menu').click();
+  }
+
+  test('offered to a team member, read only once the menu opens', async () => {
+    m.features = { ...WORK_ACCESS, appBlocksFork: false };
+    m.workTarget = TEAM_TARGET;
+    await openListingMenu();
+    const item = page.getByTestId('apps-listing-work-on-app');
+    await expect.element(item).toBeInTheDocument();
+    expect(item.element().getAttribute('href')).toBe('/apps/build?work=pixel-garden');
+  });
+
+  test('not offered to a viewer the server gives no target', async () => {
+    m.features = { ...WORK_ACCESS, appBlocksFork: false };
+    await renderStorePage(detail());
+    const before = m.workTargetInputs.length;
+    await page.getByTestId('apps-listing-actions-menu').click();
+    // The open menu asked for itself, and still shows nothing.
+    await expect.poll(() => m.workTargetInputs.length).toBeGreaterThan(before);
+    expect(page.getByTestId('apps-listing-work-on-app').elements()).toHaveLength(0);
+  });
+});
+
+describe('the running app’s ⋮ menu — "Work on this app" and its surface table', () => {
+  test.each(['page-run', 'model-slot', 'private-run'])(
+    'offered to the team on %s, where Fork then steps aside',
+    async (surface) => {
+      m.features = WORK_ACCESS;
+      m.workTarget = TEAM_TARGET;
+      await renderChrome(surface);
+      await openOverflow();
+      const item = page.getByTestId('app-block-work-menu-item');
+      await expect.element(item).toBeInTheDocument();
+      expect(item.element().textContent).toBe('Work on this app');
+      expect(page.getByTestId('app-block-fork-menu-item').elements()).toHaveLength(0);
+    }
+  );
+
+  test.each(['dev-tunnel', 'review-preview'])(
+    'hidden on %s, and nothing asked',
+    async (surface) => {
+      m.features = WORK_ACCESS;
+      m.workTarget = TEAM_TARGET;
+      await renderChrome(surface);
+      await openOverflow();
+      expect(page.getByTestId('app-block-work-menu-item').elements()).toHaveLength(0);
+      expect(m.workTargetInputs).toEqual([]);
+    }
+  );
+
+  test('a viewer the server gives no target sees Fork, not "Work on this app"', async () => {
+    m.features = WORK_ACCESS;
+    await renderChrome('page-run');
+    await openOverflow();
+    await expect.element(page.getByTestId('app-block-fork-menu-item')).toBeInTheDocument();
+    expect(page.getByTestId('app-block-work-menu-item').elements()).toHaveLength(0);
+  });
+});
+test('offered on a private run of a delisted app, which the store read cannot see', async () => {
+  m.features = WORK_ACCESS;
+  m.workTarget = TEAM_TARGET;
+  m.detail = null;
+  await renderChrome('private-run');
+  await openOverflow();
+  await expect.element(page.getByTestId('app-block-work-menu-item')).toBeInTheDocument();
+  expect(m.workTargetInputs).toContainEqual({ slug: 'pixel-garden' });
+});
+
+test('every host that offers Fork also offers "Work on this app", so the team never loses both', async () => {
+  const { FORK_HOST_SURFACES } = await import('~/components/Apps/ForkAppAction');
+  const { WORK_HOST_SURFACES } = await import('~/components/Apps/workOnAppGate');
+  for (const [surface, fork] of Object.entries(FORK_HOST_SURFACES)) {
+    if (fork)
+      expect(WORK_HOST_SURFACES[surface as keyof typeof WORK_HOST_SURFACES], surface).toBe(true);
+  }
 });

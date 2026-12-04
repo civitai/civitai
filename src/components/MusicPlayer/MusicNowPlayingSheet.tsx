@@ -243,7 +243,8 @@ function SongActions({
   const { data: image } = trpc.image.get.useQuery({ id: track.id });
 
   if (part === 'comments') {
-    const count = image?.stats?.commentCountAllTime;
+    // Unknown counts read as zero: draw no count rather than "0 comments".
+    const count = image?.stats?.statsUnknown ? undefined : image?.stats?.commentCountAllTime;
     return (
       <RoutedDialogLink
         name="imageDetail"

@@ -52,6 +52,7 @@ describe('feedGoTransportCommentSection is dark until its own Flipt key turns it
         key === 'feed-go-transport-infinite' ||
         key === 'feed-go-transport-remix-cards' ||
         key === 'feed-go-transport-resource-select' ||
+        key === 'feed-go-transport-home-block' ||
         null
     );
     const tester = { id: 9432, isModerator: false, tier: 'free' } as SessionUser;

@@ -482,13 +482,6 @@ describe('the REST handlers, for an anonymous caller', () => {
     ]);
   });
 
-  it('GET /api/v1/models/{id}', async () => {
-    const body = await call('~/pages/api/v1/models/[id]', `/api/v1/models/${MODEL}`, {
-      id: String(MODEL),
-    });
-    expect(imageUrls(body)).toEqual(['u1', 'u4', 'u5']);
-  });
-
   it('GET /api/v1/blocks/models, on a token whose ceiling is every level', async () => {
     blockClaims.current = {
       iss: 'civitai',

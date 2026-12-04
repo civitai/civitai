@@ -99,7 +99,9 @@ export type FeedGoForwardRestRoute = keyof typeof FEED_GO_FORWARD_REST_ROUTES;
  * reads `?token=` as the credential AND the Go route resolves the header through `bearerToken`
  * (apps/feed-go/internal/auth/bearer.go): `v1-models-id`'s Node handler reads only the header, and its
  * Go `DetailCredential` reads no query, so converting there would turn a token Node ignores into a Go
- * fallback. Empty until a route's PR checks both.
+ * fallback (its deleted Node handler, too, read none: the Go route answers a `?token=` request as any
+ * caller's while FEED_GO_V1_BEARER_AUTH is on, which must stay on). Empty until a route's PR checks
+ * both.
  */
 export const FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES: ReadonlySet<FeedGoForwardRestRoute> =
   new Set();
@@ -296,7 +298,29 @@ export type ForwardRestRequest = ForwardedRequestLike & {
 export type ForwardRestResponse = {
   statusCode: number;
   setHeader(name: string, value: string | string[]): unknown;
+  /** Read for `keepResponseHeaders` only (a NextApiResponse has it). */
+  getHeader?(name: string): unknown;
   end(body?: Buffer | string): unknown;
+};
+
+/**
+ * Options of one REST forward, for a route that has already answered the request's credential itself
+ * (`/api/v1/models/[id]`'s block-scoped calls, whose token `withBlockScope` verified):
+ *
+ * - `anonymous`: the Go service is asked the public, credential-less form of the request: no
+ *   Authorization header, no `token` query pair (`withoutTokenPairs`), no Origin (the app has already
+ *   decided that call's CORS). Every other header and query pair is sent as received. No `?token=` is
+ *   converted (`FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES` is not read).
+ * - `keepResponseHeaders`: header names (lowercase) the app has already set on the response and that
+ *   the Go answer must not replace: where the response holds a value for one, the Go service's is
+ *   dropped. A name the response does not hold is written from the Go answer as usual.
+ *
+ * Absent (every other caller), the forward is the request as received and the Go answer's headers
+ * win, as before.
+ */
+export type ForwardRestOptions = {
+  anonymous?: boolean;
+  keepResponseHeaders?: readonly string[];
 };
 
 export const FORWARD_UNAVAILABLE_MESSAGE =
@@ -481,12 +505,14 @@ export function createFeedGoForwarder(deps: FeedGoForwarderDeps) {
    * A REST route's answer from the Go service written to `res`: its status, headers and body as they
    * are, or a 503 (never a 404 of this helper's own).
    */
-  async function serveRest(args: {
-    route: FeedGoForwardRestRoute;
-    req: ForwardRestRequest;
-    res: ForwardRestResponse;
-  }): Promise<void> {
-    const { route, req, res } = args;
+  async function serveRest(
+    args: {
+      route: FeedGoForwardRestRoute;
+      req: ForwardRestRequest;
+      res: ForwardRestResponse;
+    } & ForwardRestOptions
+  ): Promise<void> {
+    const { route, req, res, anonymous = false, keepResponseHeaders } = args;
     const method = (req.method ?? 'GET').toUpperCase();
     let body: Buffer | undefined;
     try {
@@ -504,7 +530,14 @@ export function createFeedGoForwarder(deps: FeedGoForwarderDeps) {
     const hashAt = target.indexOf('#');
     const queryEnd = hashAt === -1 ? target.length : hashAt;
     const queryAt = target.indexOf('?');
-    if (restQueryTokenRoutes.has(route) && queryAt !== -1 && queryAt < queryEnd) {
+    if (anonymous) {
+      delete headers.authorization;
+      delete headers.origin;
+      if (queryAt !== -1 && queryAt < queryEnd) {
+        const kept = withoutTokenPairs(target.slice(queryAt + 1, queryEnd));
+        target = target.slice(0, queryAt) + (kept ? `?${kept}` : '') + target.slice(queryEnd);
+      }
+    } else if (restQueryTokenRoutes.has(route) && queryAt !== -1 && queryAt < queryEnd) {
       const query = target.slice(queryAt + 1, queryEnd);
       const bearer = queryTokenBearer(
         headerValue(req.headers.authorization),
@@ -524,9 +557,11 @@ export function createFeedGoForwarder(deps: FeedGoForwarderDeps) {
     const reason = headerValue(sent.res.headers[FEED_GO_HANDBACK_REASON]);
     record(route, servedOutcome(sent.res.status, reason), reason);
     const drop = hopByHop(sent.res.headers);
+    const keep = new Set(keepResponseHeaders ?? []);
     for (const [name, value] of Object.entries(sent.res.headers)) {
       const n = name.toLowerCase();
       if (value === undefined || drop.has(n) || n === 'content-length') continue;
+      if (keep.has(n) && res.getHeader?.(n) !== undefined) continue;
       res.setHeader(n, value);
     }
     res.statusCode = sent.res.status;

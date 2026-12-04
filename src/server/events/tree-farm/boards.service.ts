@@ -3,7 +3,6 @@ import { chunk } from 'lodash-es';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { eventInGoodStandingSql } from '~/server/events/player-eligibility';
 import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
-import { isFliptPublic } from '~/server/flipt/tester-segment';
 import { leaderboardExcludedSql } from '~/server/jobs/leaderboard-board-query';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { cosmeticCache } from '~/server/redis/caches';
@@ -12,10 +11,11 @@ import { cosmeticQueryPasses, isCosmeticWindowOpen } from '~/server/services/cos
 import type { TreeFarmMilestoneReason } from '~/shared/constants/treefarm2026.constants';
 import { toUtcTimestamp } from '~/server/services/creator-milestone-exclusions';
 import { getEventUserMap } from '~/server/services/event.service';
-import { getFeatureFlagsAsync, getFeatureFliptKey } from '~/server/services/feature-flags.service';
+import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import { keptOffPlacementIds } from '~/server/services/sticker-placement.service';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { inlineSqlValues } from '~/server/utils/sql-inline';
+import { isTreeFarmLaunched } from './live';
 import { STICKER_PLACEMENT_RATING_MASK } from '~/shared/constants/cosmetic-flags.constants';
 import {
   TREE_FARM_2026_ENDS_AT,
@@ -384,10 +384,7 @@ export async function setTreeFarmMilestoneTarget({
 
 const treeFarmGates = {
   machineryOn: async () => !!(await getFeatureFlagsAsync({})).treeFarm2026Line,
-  launched: async () => {
-    const fliptKey = getFeatureFliptKey('treeFarm2026');
-    return !!fliptKey && (await isFliptPublic(fliptKey));
-  },
+  launched: isTreeFarmLaunched,
 };
 
 /** Opening rungs needs treeFarm2026 fully on: a no-user Flipt evaluation never matches the tester segment. */
