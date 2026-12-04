@@ -1,6 +1,7 @@
 import type { Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import {
+  V3_CLICKHOUSE_TABLE,
   deleteExpiredV3Batch,
   deleteV3SubjectBatch,
   erasedV3SubjectPage,
@@ -19,6 +20,22 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const ALLOW_PAGE = 500;
 
 export type V3Subject = { subjectType: string; subjectId: string };
+
+/**
+ * The ClickHouse delete of these subjects' V3 rows. Two parallel Array(String) params zipped in SQL, not one
+ * Array(Tuple): that needs the client's TupleParam, which fails `instanceof` when the shared client comes from
+ * another bundle's copy of the package.
+ */
+export function v3ClickHouseSubjectDelete(subjects: V3Subject[]) {
+  return {
+    query: `DELETE FROM ${V3_CLICKHOUSE_TABLE} WHERE (subjectType, subjectId) IN (
+      SELECT arrayJoin(arrayZip({subjectTypes:Array(String)}, {subjectIds:Array(String)})))`,
+    query_params: {
+      subjectTypes: subjects.map((s) => s.subjectType),
+      subjectIds: subjects.map((s) => s.subjectId),
+    },
+  };
+}
 
 export type V3SweepDeps = {
   db: Kysely<DB>;

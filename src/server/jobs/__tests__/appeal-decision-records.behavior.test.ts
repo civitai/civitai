@@ -748,11 +748,21 @@ describe('sweepLabelStore', () => {
         String((sql as unknown as string[]).join?.('') ?? sql).includes('WITH reported_images')
       ).length;
     const before = pageQueries();
+    const real = dbMock.dbWrite.$queryRaw.getMockImplementation()!;
+    // A page query that stops advancing its cursor fails here instead of looping forever.
+    dbMock.dbWrite.$queryRaw.mockImplementation(((...a: Parameters<typeof real>) => {
+      if (pageQueries() - before > 10) throw new Error('page query ran over 10 times');
+      return real(...a);
+    }) as never);
 
-    expect(await sweepLabelStore(1)).toBe(2);
-    expect(await excludedIds()).toEqual([121, 123]);
-    // Three full pages of one, then the empty page that ends the loop.
-    expect(pageQueries() - before).toBe(4);
+    try {
+      expect(await sweepLabelStore(1)).toBe(2);
+      expect(await excludedIds()).toEqual([121, 123]);
+      // Three full pages of one, then the empty page that ends the loop.
+      expect(pageQueries() - before).toBe(4);
+    } finally {
+      dbMock.dbWrite.$queryRaw.mockImplementation(real);
+    }
   });
 });
 

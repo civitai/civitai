@@ -6,6 +6,7 @@ import {
   liveCsamTextHoldText,
   MINOR_UNPUBLISH_REASONS,
 } from '@civitai/shared/held-url';
+import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL } from '@civitai/shared/held-media';
 import { submitV3Prediction } from '@civitai/db-queries/v3-shadow';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { bootLabelStore, V3_SHADOW_MIGRATION } from './label-store.fixture';
@@ -31,14 +32,21 @@ beforeAll(async () => {
     ALTER TABLE "ModelVersion" ADD COLUMN "trainingStatus" text;
     ALTER TABLE "Model" ADD COLUMN "tosViolation" boolean NOT NULL DEFAULT false;
     CREATE TABLE "ModelFile" ("id" integer PRIMARY KEY, "modelVersionId" integer NOT NULL);
-    CREATE TABLE "Article" ("id" integer PRIMARY KEY, "userId" integer NOT NULL);
-    CREATE TABLE "Bounty" ("id" integer PRIMARY KEY, "userId" integer);
-    CREATE TABLE "Challenge" ("id" integer PRIMARY KEY, "createdById" integer);
-    CREATE TABLE "Crucible" ("id" integer PRIMARY KEY, "userId" integer NOT NULL);
+    CREATE TABLE "Article" ("id" integer PRIMARY KEY, "userId" integer NOT NULL,
+      "tosViolation" boolean NOT NULL DEFAULT false, "ingestion" text NOT NULL DEFAULT 'Scanned');
+    CREATE TABLE "Bounty" ("id" integer PRIMARY KEY, "userId" integer, "poi" boolean NOT NULL DEFAULT false);
+    CREATE TABLE "Challenge" ("id" integer PRIMARY KEY, "createdById" integer,
+      "ingestion" text NOT NULL DEFAULT 'Scanned');
+    CREATE TABLE "Crucible" ("id" integer PRIMARY KEY, "userId" integer NOT NULL,
+      "ingestion" text NOT NULL DEFAULT 'Scanned');
     CREATE TABLE "Collection" ("id" integer PRIMARY KEY, "userId" integer NOT NULL);
-    CREATE TABLE "Storyline" ("id" integer PRIMARY KEY, "userId" integer NOT NULL);
-    CREATE TABLE "ComicProject" ("id" integer PRIMARY KEY, "userId" integer NOT NULL);
-    CREATE TABLE "Model3D" ("id" integer PRIMARY KEY, "userId" integer NOT NULL);
+    CREATE TABLE "Storyline" ("id" integer PRIMARY KEY, "userId" integer NOT NULL,
+      "minorByScan" boolean NOT NULL DEFAULT false, "tosViolation" boolean NOT NULL DEFAULT false);
+    CREATE TABLE "ComicProject" ("id" integer PRIMARY KEY, "userId" integer NOT NULL,
+      "tosViolation" boolean NOT NULL DEFAULT false);
+    CREATE TABLE "Model3D" ("id" integer PRIMARY KEY, "userId" integer NOT NULL,
+      "minor" boolean NOT NULL DEFAULT false, "poi" boolean NOT NULL DEFAULT false,
+      "tosViolation" boolean NOT NULL DEFAULT false);
   `);
 });
 
@@ -462,6 +470,7 @@ const NEVER_GRANTED = [
   'v3_allowed_owner(integer)',
   'v3_allowed(integer)',
   'v3_unpublished_minor(text, jsonb)',
+  'v3_owner_media_held(integer)',
   'v3_text_held(text, text)',
   'v3_subject_allowed(text, text)',
   'delete_v3_predictions(bigint[])',
@@ -591,6 +600,108 @@ describe('v3_text_held', () => {
     expect(await subjectAllowed('article_text', '5')).toBe(true);
     await hold('Article', 5, 'csam', 'Confirmed');
     expect(await subjectAllowed('article_text', '5')).toBe(false);
+  });
+
+  // comic_text and model3d_text have no entry: neither is a text-scan entity, so no hold exists for them.
+  it.each([
+    ['model_text', 'Model', `INSERT INTO "Model" ("id", "userId") VALUES (5, ${OWNER})`],
+    ['bounty_text', 'Bounty', `INSERT INTO "Bounty" VALUES (5, ${OWNER})`],
+    ['challenge_text', 'Challenge', `INSERT INTO "Challenge" VALUES (5, ${OWNER})`],
+    ['crucible_text', 'Crucible', `INSERT INTO "Crucible" VALUES (5, ${OWNER})`],
+    ['collection_text', 'Collection', `INSERT INTO "Collection" VALUES (5, ${OWNER})`],
+    ['storyline_text', 'Storyline', `INSERT INTO "Storyline" VALUES (5, ${OWNER})`],
+  ])('refuses a %s under its own %s CSAM text hold', async (subjectType, entity, setup) => {
+    await run(setup);
+    expect(await subjectAllowed(subjectType, '5')).toBe(true);
+    await hold(entity, 5);
+    expect(await subjectAllowed(subjectType, '5')).toBe(false);
+  });
+
+  it.each([
+    [
+      'article_text',
+      `UPDATE "Article" SET "tosViolation" = true`,
+      `INSERT INTO "Article" VALUES (5, ${OWNER})`,
+    ],
+    [
+      'article_text',
+      `UPDATE "Article" SET "ingestion" = 'Pending'`,
+      `INSERT INTO "Article" VALUES (5, ${OWNER})`,
+    ],
+    [
+      'bounty_text',
+      `UPDATE "Bounty" SET "poi" = true`,
+      `INSERT INTO "Bounty" VALUES (5, ${OWNER})`,
+    ],
+    [
+      'challenge_text',
+      `UPDATE "Challenge" SET "ingestion" = 'Blocked'`,
+      `INSERT INTO "Challenge" VALUES (5, ${OWNER})`,
+    ],
+    [
+      'crucible_text',
+      `UPDATE "Crucible" SET "ingestion" = 'Pending'`,
+      `INSERT INTO "Crucible" VALUES (5, ${OWNER})`,
+    ],
+    [
+      'storyline_text',
+      `UPDATE "Storyline" SET "minorByScan" = true`,
+      `INSERT INTO "Storyline" VALUES (5, ${OWNER})`,
+    ],
+    [
+      'storyline_text',
+      `UPDATE "Storyline" SET "tosViolation" = true`,
+      `INSERT INTO "Storyline" VALUES (5, ${OWNER})`,
+    ],
+    [
+      'comic_text',
+      `UPDATE "ComicProject" SET "tosViolation" = true`,
+      `INSERT INTO "ComicProject" VALUES (5, ${OWNER})`,
+    ],
+    [
+      'model3d_text',
+      `UPDATE "Model3D" SET "minor" = true`,
+      `INSERT INTO "Model3D" VALUES (5, ${OWNER})`,
+    ],
+    [
+      'model3d_text',
+      `UPDATE "Model3D" SET "poi" = true`,
+      `INSERT INTO "Model3D" VALUES (5, ${OWNER})`,
+    ],
+    [
+      'model3d_text',
+      `UPDATE "Model3D" SET "tosViolation" = true`,
+      `INSERT INTO "Model3D" VALUES (5, ${OWNER})`,
+    ],
+  ])('refuses a %s once %s', async (subjectType, flag, setup) => {
+    await run(setup);
+    expect(await subjectAllowed(subjectType, '5')).toBe(true);
+    await run(flag);
+    expect(await subjectAllowed(subjectType, '5')).toBe(false);
+  });
+
+  it('refuses the text of a model handed to the placeholder owner -1', async () => {
+    await run(`INSERT INTO "User" ("id") VALUES (-1);
+               INSERT INTO "Model" ("id", "userId") VALUES (5, ${OWNER}), (6, -1)`);
+    expect(await subjectAllowed('model_text', '5')).toBe(true);
+    expect(await subjectAllowed('model_text', '6')).toBe(false);
+  });
+
+  it.each([
+    ['under CSAM review', `UPDATE "Image" SET "needsReview" = 'csam' WHERE "id" = ${IMAGE}`],
+    ['blocked for CSAM', `UPDATE "Image" SET "blockedFor" = 'CSAM' WHERE "id" = ${IMAGE}`],
+    ['listed on a report', `INSERT INTO "CsamReport" ("images") VALUES ('[{"id": ${IMAGE}}]')`],
+  ])('refuses the text of an owner with an image %s', async (_, held) => {
+    await run(`INSERT INTO "Article" VALUES (5, ${OWNER})`);
+    expect(await subjectAllowed('article_text', '5')).toBe(true);
+    await run(held);
+    expect(await subjectAllowed('article_text', '5')).toBe(false);
+  });
+
+  it('reads report listings as CSAM_REPORT_LISTED_IMAGE_IDS_SQL', () => {
+    expect(readFileSync(V3_SHADOW_MIGRATION, 'utf8')).toContain(
+      `SELECT ri."userId" FROM (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL}) l`
+    );
   });
 
   it.each(MINOR_UNPUBLISH_REASONS)(

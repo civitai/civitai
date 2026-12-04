@@ -2,7 +2,8 @@
 --
 -- - label_store.v3_route(type, id): 'general' or 'restricted', the one router every V3 producer, the sweep and the
 --   moderator Lab call. Only 'general' is written; anything else, unknown or NULL included, is restricted. Its legs
---   are v3_allowed(image), v3_allowed_owner(user), v3_text_held(type, id) and v3_subject_allowed(type, id). Images
+--   are v3_allowed(image), v3_allowed_owner(user), v3_owner_media_held(user), v3_text_held(type, id) and
+--   v3_subject_allowed(type, id). Text routes general only once Scanned; unscanned text is restricted. Images
 --   are judged by the site's held-media rule through the views label_store.v3_image_held and v3_image_allowed, which
 --   no role but their owner may read: grant nothing on them.
 -- - label_store.subject_owner(type, id): the owner of every subject type V3 writes, so submit_prediction stores an
@@ -87,7 +88,8 @@ $$;
 
 -- The owner legs: a CSAM report naming the user (as its subject or as details.secondaryUserId), and a ban whose
 -- reason code is missing or one of BAN_REASONS_ALWAYS_REMOVING_MEDIA (packages/civitai-shared/src/held-url.ts;
--- label-store.v3.behavior.test.ts pins this list to it). An unknown or deleted user is not allowed.
+-- label-store.v3.behavior.test.ts pins this list to it). An unknown or deleted user is not allowed, nor the placeholder
+-- owner -1 a deleted account hands its models to (its subjects' ownerHash would escape erase_owner).
 CREATE OR REPLACE FUNCTION label_store.v3_allowed_owner(p_user_id INTEGER)
 RETURNS BOOLEAN
 LANGUAGE sql
@@ -96,7 +98,7 @@ SECURITY DEFINER
 SET search_path = label_store, pg_temp
 AS $$
   SELECT COALESCE((
-    SELECT u."deletedAt" IS NULL
+    SELECT u."deletedAt" IS NULL AND u."id" <> -1
       AND NOT (u."bannedAt" IS NOT NULL AND COALESCE(
         u."meta" #>> '{banDetails,reasonCode}' IN ('SexualMinor', 'SexualMinorGenerator', 'SexualMinorTraining'),
         true
@@ -368,13 +370,40 @@ AS $$
   )
 $$;
 
+-- An owner whose media the site holds: any image under CSAM review, blocked for CSAM, or listed on a CsamReport, the
+-- image legs of trainingDataOwnerRestrictedSql (src/server/services/training-data-restricted.service.ts). Judges every
+-- subject but an image, which the held-media rule judges itself. The listing is CSAM_REPORT_LISTED_IMAGE_IDS_SQL
+-- (held-media.ts); label-store.v3.behavior.test.ts pins it.
+CREATE OR REPLACE FUNCTION label_store.v3_owner_media_held(p_user_id INTEGER)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+  SELECT p_user_id IS NULL
+    OR EXISTS (SELECT 1 FROM "Image" ti WHERE ti."userId" = p_user_id AND ti."needsReview" = 'csam')
+    OR EXISTS (SELECT 1 FROM "Image" ti WHERE ti."userId" = p_user_id AND ti."blockedFor" = 'CSAM')
+    OR p_user_id IN (
+      SELECT ri."userId" FROM (SELECT listed.id FROM (
+    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
+    FROM "CsamReport" lr
+    CROSS JOIN LATERAL jsonb_array_elements(
+      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
+    ) le
+  ) listed
+  WHERE listed.id IS NOT NULL) l
+      JOIN "Image" ri ON ri.id = CASE WHEN l.id ~ '^[0-9]{1,9}$' THEN l.id::int END
+    )
+$$;
+
 -- A text or training subject held by its own state: a live CSAM text hold on the entity, or, for a model's text or a
 -- training entry, a live CSAM text hold on the model, a model marked minor, poi or tosViolation, a training run in
 -- review or denied (training entries), or a
 -- model or, for a training entry, its version (for a model's text, any of its versions) taken down as a minor
 -- (v3_unpublished_minor). A missing model, version
 -- or file is held. The hold test is liveCsamTextHoldText('h') from held-url.ts; label-store.v3.behavior.test.ts pins
--- it. Comic and Model3D text have no text-scan hold type: owner legs only.
+-- it. Comic and Model3D text have no text-scan hold type: their flags and owner legs only.
 CREATE OR REPLACE FUNCTION label_store.v3_text_held(p_subject_type TEXT, p_subject_id TEXT)
 RETURNS BOOLEAN
 LANGUAGE plpgsql
@@ -392,8 +421,33 @@ DECLARE
     WHEN 'collection_text' THEN 'Collection' WHEN 'storyline_text' THEN 'Storyline' END;
   v_model INTEGER;
   v_version_held BOOLEAN;
+  v_clean BOOLEAN;
 BEGIN
   IF v_id IS NULL THEN
+    RETURN true;
+  END IF;
+  -- The entity's own flags, as a model's below: a row marked minor, poi or tosViolation, text not yet Scanned
+  -- (unscanned text is restricted, as an unscanned image is), or no row at all. One statement per type, so each
+  -- is planned only when its type is judged.
+  IF p_subject_type = 'article_text' THEN
+    v_clean := EXISTS (SELECT 1 FROM public."Article" e
+      WHERE e."id" = v_id AND e."tosViolation" IS FALSE AND e."ingestion"::text = 'Scanned');
+  ELSIF p_subject_type = 'bounty_text' THEN
+    v_clean := EXISTS (SELECT 1 FROM public."Bounty" e WHERE e."id" = v_id AND e."poi" IS FALSE);
+  ELSIF p_subject_type = 'challenge_text' THEN
+    v_clean := EXISTS (SELECT 1 FROM public."Challenge" e WHERE e."id" = v_id AND e."ingestion"::text = 'Scanned');
+  ELSIF p_subject_type = 'crucible_text' THEN
+    v_clean := EXISTS (SELECT 1 FROM public."Crucible" e WHERE e."id" = v_id AND e."ingestion"::text = 'Scanned');
+  ELSIF p_subject_type = 'storyline_text' THEN
+    v_clean := EXISTS (SELECT 1 FROM public."Storyline" e
+      WHERE e."id" = v_id AND e."minorByScan" IS FALSE AND e."tosViolation" IS FALSE);
+  ELSIF p_subject_type = 'comic_text' THEN
+    v_clean := EXISTS (SELECT 1 FROM public."ComicProject" e WHERE e."id" = v_id AND e."tosViolation" IS FALSE);
+  ELSIF p_subject_type = 'model3d_text' THEN
+    v_clean := EXISTS (SELECT 1 FROM public."Model3D" e
+      WHERE e."id" = v_id AND e."minor" IS FALSE AND e."poi" IS FALSE AND e."tosViolation" IS FALSE);
+  END IF;
+  IF v_clean IS FALSE THEN
     RETURN true;
   END IF;
   IF p_subject_type = 'model_text' THEN
@@ -447,6 +501,7 @@ AS $$
   SELECT COALESCE(CASE
     WHEN p_subject_type = 'image' THEN label_store.v3_allowed(label_store.int_id(p_subject_id))
     ELSE label_store.v3_allowed_owner(label_store.subject_owner(p_subject_type, p_subject_id))
+      AND NOT label_store.v3_owner_media_held(label_store.subject_owner(p_subject_type, p_subject_id))
       AND NOT label_store.v3_text_held(p_subject_type, p_subject_id)
   END, false)
 $$;
@@ -680,6 +735,7 @@ REVOKE EXECUTE ON FUNCTION
   label_store.int_id(TEXT),
   label_store.subject_owner(TEXT, TEXT),
   label_store.v3_allowed_owner(INTEGER),
+  label_store.v3_owner_media_held(INTEGER),
   label_store.v3_allowed(INTEGER),
   label_store.v3_unpublished_minor(TEXT, JSONB),
   label_store.v3_text_held(TEXT, TEXT),
@@ -711,6 +767,7 @@ BEGIN
         'label_store.int_id(text)'::regprocedure, 'label_store.subject_owner(text, text)'::regprocedure,
         'label_store.v3_allowed_owner(integer)'::regprocedure, 'label_store.v3_allowed(integer)'::regprocedure,
         'label_store.v3_unpublished_minor(text, jsonb)'::regprocedure,
+        'label_store.v3_owner_media_held(integer)'::regprocedure,
         'label_store.v3_text_held(text, text)'::regprocedure, 'label_store.v3_subject_allowed(text, text)'::regprocedure,
         'label_store.delete_v3_predictions(bigint[])'::regprocedure,
         'label_store.delete_predictions(text, integer)'::regprocedure

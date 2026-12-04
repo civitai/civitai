@@ -2,7 +2,6 @@ import { createHash } from 'crypto';
 import {
   submitV3Prediction,
   V3_CLICKHOUSE_TABLE,
-  V3_SOURCE_REF_PATTERN,
   v3ProducerCanWrite,
   v3SourceRef,
   v3SubjectRoute,
@@ -204,8 +203,6 @@ export function defineV3Producer(def: V3ProducerDef, deps: V3ProducerDeps = defa
 
   const question = v3QuestionKey(def.surface, def.head);
   const sourceRef = v3SourceRef(def.head, def.sha, def.surface);
-  if (!V3_SOURCE_REF_PATTERN.test(sourceRef))
-    throw new Error(`V3 producer source ref "${sourceRef}" is not <head>@<sha>/<surface>`);
   const count = (stage: 'submit' | 'callback' | 'write', result: string) =>
     v3ShadowCounter.inc({ producer: def.name, stage, result });
   const config = createTtlMemo(

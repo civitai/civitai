@@ -16,9 +16,7 @@ import { csamInBlockedFor } from '~/server/common/image-visibility';
 import { immediateRemovalSql } from '~/server/utils/image-removal-mode';
 import { createJob } from './job';
 import { dbKV } from '~/server/db/db-helpers';
-import { V3_CLICKHOUSE_TABLE } from '@civitai/db-queries/v3-shadow';
-import { TupleParam } from '@clickhouse/client';
-import { sweepV3Shadow, type V3SweepDeps } from './v3-shadow-sweep';
+import { sweepV3Shadow, v3ClickHouseSubjectDelete, type V3SweepDeps } from './v3-shadow-sweep';
 
 /** Upkeep for "AppealDecisionRecord" (see the `appeal_decision_record` trigger migration). */
 
@@ -769,12 +767,7 @@ async function v3SweepDeps(): Promise<V3SweepDeps> {
     deleteClickHouse: async (subjects) => {
       // A skipped ClickHouse delete followed by the label_store delete would strand the rows: fail instead.
       if (!clickhouse) throw new Error('V3 shadow sweep: ClickHouse is not configured');
-      await clickhouse.command({
-        query: `DELETE FROM ${V3_CLICKHOUSE_TABLE} WHERE (subjectType, subjectId) IN {subjects:Array(Tuple(String, String))}`,
-        query_params: {
-          subjects: subjects.map((s) => new TupleParam([s.subjectType, s.subjectId])),
-        },
-      });
+      await clickhouse.command(v3ClickHouseSubjectDelete(subjects));
     },
     lastSuccess: async () => {
       const stored = await dbKV.get<number>(V3_SWEEP_JOB_KEY);

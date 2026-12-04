@@ -20,7 +20,8 @@ const DAY = 24 * 60 * 60 * 1000;
 beforeAll(async () => {
   db.pg = await PGlite.create();
   await bootLabelStore(db.pg);
-  await db.pg.exec(`CREATE TABLE "Article" ("id" integer PRIMARY KEY, "userId" integer NOT NULL);
+  await db.pg.exec(`CREATE TABLE "Article" ("id" integer PRIMARY KEY, "userId" integer NOT NULL,
+      "tosViolation" boolean NOT NULL DEFAULT false, "ingestion" text NOT NULL DEFAULT 'Scanned');
     ALTER TABLE "Model" ADD COLUMN "status" text NOT NULL DEFAULT 'Published';
     ALTER TABLE "ModelVersion" ADD COLUMN "status" text NOT NULL DEFAULT 'Published';
     ALTER TABLE "ModelVersion" ADD COLUMN "trainingStatus" text;
@@ -36,6 +37,8 @@ let successes: Date[];
 const deps = (last: Date | null = null, over: Partial<V3SweepDeps> = {}): V3SweepDeps => ({
   db: pgliteKysely(() => db.pg),
   deleteClickHouse: async (subjects) => {
+    // A loop that stops advancing its cursor fails here instead of growing this array forever.
+    if (clickhouseDeletes.length >= 20) throw new Error('deleteClickHouse called over 20 times');
     clickhouseDeletes.push(subjects);
   },
   lastSuccess: async () => last,
@@ -126,11 +129,12 @@ describe('sweepV3Shadow', () => {
     await run(`TRUNCATE label_store.subject CASCADE`);
     await submit(501, 'v3.s1.head', new Date(realNow - 181 * DAY));
     await submit(501, 'v3.s3.head', new Date(realNow - DAY));
+    await submit(501, 'v3.s4.head', new Date(realNow - 179 * DAY));
     const deleted = await db.pg.query<{ n: number }>(
       `SELECT label_store.delete_expired_v3_predictions(now() + interval '1 day') AS n`
     );
     expect(deleted.rows[0].n).toBe(1);
-    expect(await questionsOn(501)).toEqual(['v3.s3.head']);
+    expect(await questionsOn(501)).toEqual(['v3.s3.head', 'v3.s4.head']);
   });
 
   it('crosses pages, and deletes a refused subject only under its own type', async () => {
@@ -226,6 +230,29 @@ describe('sweepV3Shadow', () => {
     await expect(sweepV3Shadow(deps(last))).rejects.toThrow(/over 48h ago/);
     expect(clickhouseDeletes).toEqual([[{ subjectType: 'image', subjectId: '501' }]]);
     expect(successes).toEqual([NOW]);
+  });
+
+  it('deletes an image whose row is gone, as restricted', async () => {
+    await run(`INSERT INTO "Image" ("id", "userId", "url") VALUES (503, 12, 'u-503')`);
+    await submit(503, 'v3.s2.head');
+    await run(`DELETE FROM "Image" WHERE "id" = 503`);
+    expect(await sweepV3Shadow(deps())).toMatchObject({ restricted: 1 });
+    expect(clickhouseDeletes).toEqual([[{ subjectType: 'image', subjectId: '503' }]]);
+    expect(await questionsOn(503)).toEqual([]);
+  });
+
+  it('re-sends erasures from up to 2 days before the last success, and none older', async () => {
+    const at = (days: number) => new Date(NOW.getTime() - days * DAY).toISOString();
+    await run(`INSERT INTO label_store.erased_subject VALUES
+      ('image', '601', '${at(1.9)}'), ('image', '602', '${at(2.1)}')`);
+    expect(await sweepV3Shadow(deps(NOW))).toMatchObject({ erased: 1 });
+    expect(clickhouseDeletes).toEqual([[{ subjectType: 'image', subjectId: '601' }]]);
+  });
+
+  it('passes a last success 47h ago and fails one 49h ago', async () => {
+    const hoursAgo = (h: number) => new Date(NOW.getTime() - h * 3_600_000);
+    await expect(sweepV3Shadow(deps(hoursAgo(47)))).resolves.toMatchObject({ erased: 0 });
+    await expect(sweepV3Shadow(deps(hoursAgo(49)))).rejects.toThrow(/over 48h ago/);
   });
 
   it('passes a run whose last success was a day ago', async () => {
