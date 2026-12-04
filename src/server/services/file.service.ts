@@ -37,6 +37,11 @@ import {
 } from '~/server/services/hot-reads-6.reads';
 import type { DownloadFilesWhere } from '@civitai/db-queries/hot-reads-6';
 import { hasEntityAccess } from './common.service';
+import { getModelVersionAccessPermissions } from './model-version-access.service';
+import {
+  holdsDownloadGrant,
+  isVersionDownloadableFor,
+} from '~/shared/utils/model-version-download';
 import { trainingDataShareRestricted } from './training-data-restricted.service';
 import { trainingDataServableOnHost } from '~/shared/utils/training-data-visibility';
 import {
@@ -464,8 +469,17 @@ export const getFileForModelVersion = async ({
 
   if (!canDownload) return { status: 'not-found' };
 
-  if (modelVersion?.usageControl !== ModelUsageControl.Download && !isMod && !isOwner) {
-    return { status: 'downloads-disabled' };
+  let grantedDownload = false;
+  if (modelVersion.usageControl !== ModelUsageControl.Download && !isMod && !isOwner) {
+    const heldPermissions = userId
+      ? await getModelVersionAccessPermissions(userId, modelVersion.id)
+      : 0;
+    grantedDownload = isVersionDownloadableFor({
+      usageControl: modelVersion.usageControl,
+      isOwnerOrMod: false,
+      holdsDownload: holdsDownloadGrant(heldPermissions),
+    });
+    if (!grantedDownload) return { status: 'downloads-disabled' };
   }
 
   const requireAuth = modelVersion.requireAuth || !env.UNAUTHENTICATED_DOWNLOAD;
@@ -620,6 +634,7 @@ export const getFileForModelVersion = async ({
       inEarlyAccess,
       metadata: file.metadata as FileMetadata,
       isDownloadable,
+      grantedDownload,
       // The download endpoint excludes unpublished versions from the download metric — a draft is only
       // reachable by its owner and by internal services, so anything fetching one isn't a download.
       published: isVersionPublished(modelVersion),
@@ -706,6 +721,8 @@ type ModelVersionFileResult =
       inEarlyAccess: boolean;
       metadata: FileMetadata;
       isDownloadable?: boolean;
+      /** Served on a version that is not `Download` under the viewer's own download grant (a past buyer). */
+      grantedDownload?: boolean;
       published: boolean;
     };
 

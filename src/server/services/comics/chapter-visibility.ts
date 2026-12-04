@@ -17,6 +17,7 @@ import {
   ComicProjectStatus,
   ImageIngestionStatus,
 } from '~/shared/utils/prisma/enums';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 
 /** The panels the public reader serves, as a Prisma `panels` relation filter. */
 export const readerPanelsWhere = {
@@ -109,8 +110,13 @@ export function withholdRestrictedPanelImages<I extends PanelImage & { hash?: st
         panel.imageUrl = null;
         if (panel.image.hash != null) panel.image = { ...panel.image, hash: null };
       }
-      // withReviewForViewer makes needsReview optional; the cast restores I's shape.
-      panel.image = withReviewForViewer(panel.image, viewerId, actsAsModerator) as I;
+      // Last, so the decisions above read the raw row. withReviewForViewer makes needsReview
+      // optional; the cast restores I's shape.
+      panel.image = withReviewForViewer(
+        imageForViewer(panel.image, actsAsModerator),
+        viewerId,
+        actsAsModerator
+      ) as I;
     }
   }
 }
