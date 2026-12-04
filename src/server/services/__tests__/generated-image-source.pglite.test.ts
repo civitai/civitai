@@ -85,6 +85,7 @@ beforeEach(async () => {
   await pg.exec(MIGRATION);
 });
 
+// Badge visibility policy (own published or scheduled posts, Blocked excluded, 30 days): civitai/civitai#11579.
 describe('getPostedOutputBlobIds', () => {
   it("marks only outputs on the viewer's own published or scheduled posts", async () => {
     await postWithImage({ postId: 10, imageId: 100, blobId: 'published' });
