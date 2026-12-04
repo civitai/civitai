@@ -71,8 +71,8 @@ type DeletedRow = { id: number; url: string; dataPurged: boolean };
 
 /**
  * Deletes each row's object, then the row. The caller selects which rows are due. A skip drops the
- * row and leaves the object, as an owner's immediate delete did: every skip reason is permanent, so
- * a kept row would sit at the head of the capped queue for good. Only a thrown error retries.
+ * row and leaves the object; only a thrown error retries. Without quarantine every skip reason is a
+ * property of the url, so a kept row would sit at the head of the capped queue for good.
  */
 export async function processDeletedFiles(rows: DeletedRow[]) {
   let purged = 0;
