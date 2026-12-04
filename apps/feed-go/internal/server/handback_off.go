@@ -47,6 +47,7 @@ var trpcProcedures = map[string]string{
 	EndpointModelGetAll:    ProcedureModelGetAll,
 	EndpointInfinite:       ProcedureInfinite,
 	EndpointHomeBlock:      ProcedureHomeBlock,
+	EndpointRemixCards:     ProcedureRemixCards,
 	EndpointResourceSelect: ProcedureResourceSelect,
 }
 
@@ -145,6 +146,7 @@ var HandBackOffFallbackEnv = map[string]string{
 	EndpointV1Images:       "FEED_GO_V1_IMAGES_FALLBACK_URL",
 	EndpointSearch:         "FEED_GO_SEARCH_FALLBACK_URL",
 	EndpointHomeBlock:      "FEED_GO_FALLBACK_URL",
+	EndpointRemixCards:     "FEED_GO_FALLBACK_URL",
 	EndpointResourceSelect: "FEED_GO_FALLBACK_URL",
 }
 

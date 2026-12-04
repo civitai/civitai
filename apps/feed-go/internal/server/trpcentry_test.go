@@ -55,6 +55,7 @@ func TestPublicMuxCountsTRPCEntry(t *testing.T) {
 	get("/api/trpc/model.getAll", map[string]string{"X-Replaced-Path": "/api/trpc-go/model.getAll"})
 	get("/api/trpc/image.getInfinite", nil)
 	get("/api/trpc/image.getImagesAsPostsInfinite", map[string]string{"X-Replaced-Path": "/api/trpc-go/image.getImagesAsPostsInfinite", "Cookie": "civ-token=t"})
+	get("/api/trpc/placement.getRemixGalleryCardSummaries", map[string]string{"X-Replaced-Path": "/api/trpc-go/placement.getRemixGalleryCardSummaries", "Cookie": "__Secure-civ-token=t"})
 	get("/api/trpc/model.getResourceSelect", map[string]string{"X-Replaced-Path": "/api/trpc-go/model.getResourceSelect", "Cookie": "__Secure-civ-token=t"})
 	get("/api/trpc/model.getById", nil) // unrouted: never counted
 
@@ -67,6 +68,7 @@ func TestPublicMuxCountsTRPCEntry(t *testing.T) {
 		{EndpointModelGetAll, "node-path", "none", 0},
 		{EndpointInfinite, "node-path", "none", 1},
 		{EndpointAsPosts, "trpc-go", "cookie", 1},
+		{EndpointRemixCards, "trpc-go", "cookie", 1},
 		{EndpointResourceSelect, "trpc-go", "cookie", 1},
 	}
 	for _, w := range want {
@@ -81,7 +83,7 @@ func TestPublicMuxCountsTRPCEntry(t *testing.T) {
 		seen[w.endpoint+"/"+w.entry+"/"+w.session] = true
 	}
 	total := 0.0
-	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect} {
+	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards} {
 		for _, entry := range []string{"trpc-go", "node-path"} {
 			for _, sess := range []string{"cookie", "none"} {
 				v, ok := metricValue(t, reg, "feed_go_trpc_entry_total", map[string]string{"feed_endpoint": e, "entry": entry, "session": sess})
@@ -95,7 +97,7 @@ func TestPublicMuxCountsTRPCEntry(t *testing.T) {
 			}
 		}
 	}
-	if total != 6 {
-		t.Errorf("feed_go_trpc_entry_total sums to %v over every series, want 6 (the six routed requests)", total)
+	if total != 7 {
+		t.Errorf("feed_go_trpc_entry_total sums to %v over every series, want 7 (the seven routed requests)", total)
 	}
 }
