@@ -38,6 +38,8 @@ type InfiniteModelsProps = {
   showEmptyCta?: boolean;
   /** The models page: with `modelFeedSearch`, its `?query=` is answered by the semantic search. */
   searchable?: boolean;
+  /** Called when the feed's first page has settled, loaded or failed. */
+  onFirstPageLoaded?: () => void;
 };
 
 export function ModelsInfinite(props: InfiniteModelsProps) {
@@ -105,6 +107,7 @@ function ModelsFeed({
   showAds,
   showEmptyCta,
   feedSearch,
+  onFirstPageLoaded,
   ...props
 }: InfiniteModelsProps & { feedSearch?: FeedSearch }) {
   const filters = useInfiniteModelFilters(props);
@@ -122,6 +125,9 @@ function ModelsFeed({
   const modelIds = models.map((m) => m.id);
   const salesByModelId = useModelSaleBadges(modelIds);
   useEngagedModelsPrefetch(modelIds);
+  useEffect(() => {
+    if (feed.isFetched) onFirstPageLoaded?.();
+  }, [feed.isFetched, onFirstPageLoaded]);
 
   return (
     <ModelCardContextProvider

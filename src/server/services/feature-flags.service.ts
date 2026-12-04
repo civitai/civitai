@@ -577,6 +577,16 @@ const featureFlags = createFeatureFlags({
   // Search v3 for models: the header bar filters the models feed (?query=) through the search
   // service. Dark: Flipt is its only switch, and off is today's in-feed Meilisearch search.
   modelFeedSearch: { availability: [], fliptKey: 'search-v3-models' },
+  // The /models landing shelves above the feed. Dark: Flipt decides who gets them, and off is
+  // today's page. A user Flipt grants can switch them off in account settings.
+  modelsLanding: {
+    toggleable: true,
+    default: true,
+    displayName: 'Models page shelves',
+    description: 'Show the Hot, For you and Recently viewed rows above the models feed.',
+    availability: [],
+    fliptKey: 'models-landing',
+  },
   // The semantic 3D model search endpoint. Dark: Flipt is its only switch.
   semanticModel3DSearch: { availability: [], fliptKey: 'semantic-model3d-search' },
   // The semantic storyline search endpoint. Dark: Flipt is its only switch.
