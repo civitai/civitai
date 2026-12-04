@@ -277,6 +277,8 @@ export const EXCLUDED: Record<string, string> = {
   CsamQueueSetAside: 'safety record; never exported',
   CsamReportAudit: 'safety record; never exported',
   CsamFlagRelease: 'safety record; never exported',
+  SearchUploadAlert:
+    'safety record of refused search uploads (detection internals); never exported',
   PersonalDataExport: 'this export log itself',
   PurchasableReward:
     'catalog item; names the user only as its staff author (purchases are exported)',

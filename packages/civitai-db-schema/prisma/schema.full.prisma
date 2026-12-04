@@ -2927,6 +2927,19 @@ model IdempotencyKey {
   @@index([expiresAt])
 }
 
+/// A search-by-image upload with no source that the scan refused (minor, blocked or blob-blocked),
+/// kept for the moderator read whether or not its Discord alert was delivered. Ids, the reason
+/// and the time only, never the image. Moderators read the recent rows; `search-upload-alert-purge` deletes old ones.
+model SearchUploadAlert {
+  id         Int      @id @default(autoincrement())
+  userId     Int
+  reason     String
+  workflowId String
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([createdAt])
+}
+
 /// Free-text feedback captured from in-product prompts. `area` is a plain
 /// string, not an enum, so adding a feedback surface needs no migration.
 model Feedback {

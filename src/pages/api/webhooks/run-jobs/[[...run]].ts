@@ -125,6 +125,7 @@ import {
 } from '~/server/jobs/feature-pages-mirror';
 import { missedNotificationDigest } from '~/server/jobs/missed-notification-digest';
 import { idempotencyKeyPurge } from '~/server/jobs/idempotency-key-purge';
+import { searchUploadAlertPurge } from '~/server/jobs/search-upload-alert-purge';
 import { ingestImages, removeBlockedImages } from '~/server/jobs/image-ingestion';
 import { imagesCreatedEvents } from '~/server/jobs/images-created-events';
 import type { Job } from '~/server/jobs/job';
@@ -266,6 +267,7 @@ export const jobs: Job[] = [
   featurePagesReconcile,
   missedNotificationDigest,
   idempotencyKeyPurge,
+  searchUploadAlertPurge,
   removeReplacedImages,
   purgeFeedbackCaptures,
   imageStorageDeletes,

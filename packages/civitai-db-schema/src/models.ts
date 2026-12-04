@@ -2183,6 +2183,14 @@ export interface KeyValue {
   value: JsonValue;
 }
 
+export interface SearchUploadAlert {
+  id: number;
+  userId: number;
+  reason: string;
+  workflowId: string;
+  createdAt: Date;
+}
+
 export interface Feedback {
   id: number;
   area: string;
