@@ -444,7 +444,7 @@ export async function readFpMirrorVersion(db: Kysely<DB>, commentId: number) {
   return row?.version;
 }
 
-/** A clean comment still uncleared this many minutes after its text was written is an alert. */
+/** A clear landing this many minutes after the text was written counts as `late`, an error. */
 const FP_SCAN_CLEAR_ALERT_MINUTES = 30;
 
 /**
