@@ -95,6 +95,8 @@ func regionServer(t *testing.T, reg *prometheus.Registry, answer bool) (*Server,
 		computeRemixCardsFn:     compute,
 		ServeResourceSelect:     true,
 		computeResourceSelectFn: compute,
+		ServeCommentSection:     true,
+		computeCommentSectionFn: compute,
 	}
 	return s, computes, up
 }

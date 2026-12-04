@@ -51,6 +51,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
             getPendingForPost: { invalidate: vi.fn() },
           },
           image: { getImagesAsPostsInfinite: { invalidate: vi.fn() } },
+          orchestrator: { getPostedOutputs: { invalidate: vi.fn() } },
           placement: { getStorylineContinuePrice: { invalidate: mocks.invalidatePrice } },
         }),
       }

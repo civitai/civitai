@@ -3,7 +3,10 @@ import type { PostableGeneratedMedia } from '~/components/ImageGeneration/utils/
 import { buildSongDetails } from '~/shared/form-graph/generation/audio/song-metadata';
 import type { BlobData } from '~/shared/orchestrator/workflow-data';
 
-type PostableOutput = Pick<BlobData, 'url' | 'workflowId' | 'step' | 'mediaType' | 'params'> & {
+type PostableOutput = Pick<
+  BlobData,
+  'id' | 'url' | 'workflowId' | 'step' | 'mediaType' | 'params'
+> & {
   workflow: Pick<BlobData['workflow'], 'metadata'>;
 };
 
@@ -18,6 +21,7 @@ export function toPostableMedia(output: PostableOutput): PostableGeneratedMedia 
     url: output.url,
     meta: getStepMeta(output.step),
     generationWorkflowId: output.workflowId,
+    generatedOutput: { workflowId: output.workflowId, blobId: output.id },
   };
   if (output.mediaType === 'audio') {
     media.mediaType = 'audio';

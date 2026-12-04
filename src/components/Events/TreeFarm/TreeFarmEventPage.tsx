@@ -22,12 +22,14 @@ import {
   useTreeFarmMine,
   useTreeFarmMyMilestones,
 } from './tree-farm.data';
+import { useTreeFarmLive } from './tree-farm-live';
 import { TREE_FARM_EVENT } from './tree-farm.types';
 
 export function TreeFarmEventPage() {
   const currentUser = useCurrentUser();
   const signedIn = !!currentUser;
   const { data: line } = useTreeFarmLine();
+  useTreeFarmLive({ topic: line.liveTopic });
   const { data: goal } = useTreeFarmGoal();
   const { data: mine } = useTreeFarmMyMilestones();
   const { data: ornaments } = useTreeFarmMine();

@@ -5,11 +5,9 @@
  */
 
 import type {
-  AceStepAudioInput,
-  AceStepAudioStepTemplate,
-  ChatCompletionInput,
+  AceStepAudioInputWritable,
   ChatCompletionStepTemplate,
-  ImageGenStepTemplate,
+  ImageGenStepTemplateWritable,
 } from '@civitai/orchestration-client';
 import { removeEmpty } from '~/utils/object-helpers';
 import { DEFAULT_CHAT_COMPLETION_MODEL } from '~/server/services/orchestrator/chatCompletion';
@@ -57,7 +55,7 @@ export const createAceAudioInput = defineHandler<EcosystemData<'Ace'>, StepInput
   let coverRef: string | undefined;
   if (data.generateCover) {
     coverRef = `$${steps.length}`;
-    const coverStep: ImageGenStepTemplate & { metadata: { suppressOutput: true } } = {
+    const coverStep: ImageGenStepTemplateWritable & { metadata: { suppressOutput: true } } = {
       $type: 'imageGen',
       input: {
         engine: 'flux2',
@@ -66,7 +64,7 @@ export const createAceAudioInput = defineHandler<EcosystemData<'Ace'>, StepInput
         modelVersion: '4b',
         steps: 8,
         prompt: `Generate an album cover for a song with the following description (dont include text): ${coverDescription}`,
-      } as ImageGenStepTemplate['input'],
+      },
       metadata: { suppressOutput: true },
     };
     steps.push(coverStep);
@@ -88,7 +86,7 @@ export const createAceAudioInput = defineHandler<EcosystemData<'Ace'>, StepInput
         ],
         temperature: SIMPLE_CHAT_TEMPERATURE,
         responseFormat: SIMPLE_RESPONSE_FORMAT,
-      } as unknown as ChatCompletionInput,
+      },
       metadata: { suppressOutput: true },
     };
     steps.push(chatStep);
@@ -133,7 +131,7 @@ export const createAceAudioInput = defineHandler<EcosystemData<'Ace'>, StepInput
 
   steps.push({
     $type: 'aceStepAudio',
-    input: aceInput as AceStepAudioInput,
+    input: aceInput as AceStepAudioInputWritable,
     ...(uploadedCover &&
       !muxCover && {
         metadata: {
@@ -144,6 +142,6 @@ export const createAceAudioInput = defineHandler<EcosystemData<'Ace'>, StepInput
           },
         },
       }),
-  } as AceStepAudioStepTemplate as unknown as StepInput);
+  });
   return steps;
 });

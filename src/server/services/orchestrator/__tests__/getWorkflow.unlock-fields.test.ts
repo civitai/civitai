@@ -43,11 +43,17 @@ const response = {
       name: '$0',
       status: 'succeeded',
       priority: 'normal',
-      input: { engine: 'flux' },
+      input: { engine: 'gemini', model: '2.5-flash', operation: 'createImage', prompt: 'a' },
       output: {
         images: [
-          { id: 'a.jpeg', available: true, nsfwLevel: 'pg', url: 'https://x/a.jpeg' },
-          { id: 'b.jpeg', available: true, nsfwLevel: 'x', url: 'https://x/b.jpeg' },
+          {
+            type: 'image',
+            id: 'a.jpeg',
+            available: true,
+            nsfwLevel: 'pg',
+            url: 'https://x/a.jpeg',
+          },
+          { type: 'image', id: 'b.jpeg', available: true, nsfwLevel: 'x', url: 'https://x/b.jpeg' },
         ],
       },
     },

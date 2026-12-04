@@ -33,16 +33,16 @@ export function deleteIframeSrc(manifest: Record<string, unknown>): void {
   }
 }
 
-/** JSON with every object's keys sorted, so two equal values always serialise the same. */
-export function stableStringify(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+/** A manifest's JSON with every object's keys sorted (array order kept), for comparing. */
+export function stableManifestJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableManifestJson).join(',')}]`;
   if (value && typeof value === 'object') {
     const entries = Object.keys(value as Record<string, unknown>)
       .sort()
       .filter((key) => (value as Record<string, unknown>)[key] !== undefined)
       .map(
         (key) =>
-          `${JSON.stringify(key)}:${stableStringify((value as Record<string, unknown>)[key])}`
+          `${JSON.stringify(key)}:${stableManifestJson((value as Record<string, unknown>)[key])}`
       );
     return `{${entries.join(',')}}`;
   }
@@ -60,13 +60,26 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
 }
 
 /**
+ * A digest of every file given, path and bytes, leaving none of them out (unlike the
+ * fingerprint): two equal digests mean the given files had the same paths and contents.
+ */
+export async function allFilesDigest(
+  files: ReadonlyArray<{ path: string; content: Uint8Array }>
+): Promise<string> {
+  const lines: string[] = [];
+  for (const file of files) lines.push(`${file.path}\u0000${await sha256Hex(file.content)}`);
+  lines.sort();
+  return sha256Hex(new TextEncoder().encode(lines.join('\n')));
+}
+
+/**
  * The source fingerprint of an app's files (paths relative to the app's root). See the module
  * header for what it leaves out.
  */
 export async function sourceFingerprint(
   files: ReadonlyArray<{ path: string; content: Uint8Array }>
 ): Promise<string> {
-  const lines: string[] = [];
+  const counted: Array<{ path: string; content: Uint8Array }> = [];
   for (const file of files) {
     const path = file.path.replace(/^\/+/, '');
     if (!path || path.endsWith('/') || !countsTowardFingerprint(path)) continue;
@@ -86,14 +99,13 @@ export async function sourceFingerprint(
             !Object.keys(iframe).length
           )
             delete manifest.iframe;
-          content = new TextEncoder().encode(stableStringify(parsed));
+          content = new TextEncoder().encode(stableManifestJson(parsed));
         }
       } catch {
         // Not JSON: compared as bytes.
       }
     }
-    lines.push(`${path}\u0000${await sha256Hex(content)}`);
+    counted.push({ path, content });
   }
-  lines.sort();
-  return sha256Hex(new TextEncoder().encode(lines.join('\n')));
+  return allFilesDigest(counted);
 }

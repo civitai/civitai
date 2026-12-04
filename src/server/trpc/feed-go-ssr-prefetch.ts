@@ -7,6 +7,7 @@ import { envNumber } from '~/server/utils/shadow-sampler';
 import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
 import { BOT_CACHE_REQ_KEY } from '~/shared/constants/bot-cache.constants';
 import { ssrRolloutEntityId } from '~/server/utils/ssr-rollout-entity';
+import { withSsrPrefetchSpan } from '~/server/utils/ssr-prefetch-spans';
 import type { Session } from '~/types/session';
 
 /**
@@ -308,11 +309,19 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
       return value;
     };
 
-    return ssg.queryClient.prefetchInfiniteQuery({
-      ...options,
-      queryFn: parity ? sampled : served,
-      initialPageParam: null,
-    } as never);
+    // The helpers' own `prefetchInfinite` opens its `ssr.prefetch` span; this route bypasses it.
+    return withSsrPrefetchSpan(
+      'image.getInfinite',
+      'prefetchInfinite',
+      input,
+      () =>
+        ssg.queryClient.prefetchInfiniteQuery({
+          ...options,
+          queryFn: parity ? sampled : served,
+          initialPageParam: null,
+        } as never),
+      parity ? 'feed-go-parity' : 'feed-go'
+    );
   }
 
   return { prefetchImageInfinite, ask, inFlight: () => inFlight };

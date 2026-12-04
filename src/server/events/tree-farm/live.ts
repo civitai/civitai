@@ -62,5 +62,5 @@ export function hungPush(hang: {
 export const sendOrnamentHung = (hang: Parameters<typeof hungPush>[0]) =>
   send(SignalMessages.TreeFarmHung, hungPush(hang));
 
-/** The line's set of trees changed (a ship, a stage, a reset): viewers re-read it. */
+/** The line's set of trees changed: viewers re-read it. */
 export const sendLineChanged = () => send(SignalMessages.TreeFarmLine, { event: EVENT });

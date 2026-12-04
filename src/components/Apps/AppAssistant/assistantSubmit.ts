@@ -143,15 +143,17 @@ export { cliLeavesOut };
 /**
  * The app's files from its export, with paths relative to the app's root: the export holds them
  * under the app folder (`<app>/…`), which is taken off; an export with `block.manifest.json` at its
- * root is read as it is. Every file the export holds; callers drop what they leave out.
+ * root is read as it is. Files outside the app folder are skipped unless `{ everyPath: true }` is
+ * passed, which keeps every file at its path in the zip. Callers drop what they leave out.
  */
 export async function readExportedAppFiles(
   exported: Blob,
-  app: string
+  app: string,
+  { everyPath = false }: { everyPath?: boolean } = {}
 ): Promise<Array<{ path: string; content: Uint8Array }>> {
   const { default: JSZip } = await import('jszip');
   const source = await JSZip.loadAsync(await exported.arrayBuffer());
-  const prefix = source.files[MANIFEST_FILE] ? '' : `${app}/`;
+  const prefix = everyPath || source.files[MANIFEST_FILE] ? '' : `${app}/`;
   const files: Array<{ path: string; content: Uint8Array }> = [];
   for (const [path, entry] of Object.entries(source.files)) {
     if (entry.dir || !path.startsWith(prefix)) continue;
