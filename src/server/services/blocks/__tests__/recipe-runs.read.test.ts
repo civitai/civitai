@@ -458,6 +458,69 @@ describe('recipeRunsReader().getRecords with the JWKS fetcher', () => {
     expect((await getRecords(upsertKid(A, 'k1') + upsertKid(B, 'k1') + live)).complete).toBe(true);
   });
 
+  it('on a cold start, a fetch already in flight before a kid was asked for cannot refuse it', async () => {
+    const { getRecords, advance } = setUp();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let calls = 0;
+    jwks = () => {
+      calls += 1;
+      return Response.json({ keys: [jwk('k1')] });
+    };
+    // The first read's fetch is held open, so the second read's k2 joins a fetch started before it.
+    fetchMock.mockImplementation(async (url) => {
+      if (!String(url).includes('/.well-known/jwks.json')) return sse(stream);
+      if (calls === 0) await gate;
+      return jwks();
+    });
+    stream = upsertKid(A, 'k1') + upsertKid(B, 'k1') + live;
+    const first = getRecords(stream);
+    await vi.waitFor(() => expect(jwksCalls()).toBe(1));
+    stream = upsertKid(A, 'k2') + upsertKid(B, 'k1') + live;
+    const second = getRecords(stream);
+    release();
+    expect((await first).complete).toBe(true);
+    const joined = await second;
+    expect(joined.complete).toBe(false);
+    expect(joined.records.has(A)).toBe(false);
+
+    // A fetch started after k2 was asked for, and lacking it, refuses it: the read completes.
+    advance(6 * 60_000);
+    const after = await getRecords(upsertKid(A, 'k2') + upsertKid(B, 'k1') + live);
+    expect(after.complete).toBe(true);
+    expect(after.records.has(A)).toBe(false);
+  });
+
+  it('refreshes a set older than an hour, so a removed kid stops verifying', async () => {
+    const { getRecords, advance } = setUp();
+    jwks = up('k1', 'k9');
+    expect((await getRecords(upsertKid(A, 'k9') + upsertKid(B, 'k1') + live)).records.has(A)).toBe(
+      true
+    );
+    advance(61 * 60_000);
+    jwks = up('k1');
+    // This read still verifies against the old set and starts the refresh behind it.
+    await getRecords(upsertKid(A, 'k9') + upsertKid(B, 'k1') + live);
+    await vi.waitFor(() => expect(jwksCalls()).toBe(2));
+    const after = await getRecords(upsertKid(A, 'k9') + upsertKid(B, 'k1') + live);
+    expect(after.records.has(A)).toBe(false);
+    expect(after.records.has(B)).toBe(true);
+  });
+
+  it('keeps the old set when the hourly refresh fails', async () => {
+    const { getRecords, advance } = setUp();
+    jwks = up('k1');
+    await getRecords(upsertKid(A, 'k1') + upsertKid(B, 'k1') + live);
+    advance(61 * 60_000);
+    jwks = down;
+    await getRecords(upsertKid(A, 'k1') + upsertKid(B, 'k1') + live);
+    await vi.waitFor(() => expect(jwksCalls()).toBe(2));
+    const after = await getRecords(upsertKid(A, 'k1') + upsertKid(B, 'k1') + live);
+    expect(after.complete).toBe(true);
+    expect(after.records.size).toBe(2);
+    expect(jwksCalls()).toBe(2);
+  });
+
   it('accepts a rotated-in kid once the refetch has it', async () => {
     const { getRecords, advance } = setUp();
     jwks = up('k1');

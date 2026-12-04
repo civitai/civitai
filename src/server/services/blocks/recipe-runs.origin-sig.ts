@@ -57,7 +57,9 @@ export interface KeySet {
 const JWKS_TIMEOUT_MS = 3_000;
 /** At most one refetch per issuer in this window for a kid the cached set lacks (key rotation). */
 const UNKNOWN_KID_REFETCH_MS = 5 * 60_000;
-/** After a failed fetch with nothing cached, fail closed without asking again for this long. */
+/** A cached set older than this is refreshed in the background, so a removed kid stops verifying. */
+const KEY_SET_MAX_AGE_MS = 60 * 60_000;
+/** After a failed fetch, fail closed (nothing cached) or skip the refresh for this long. */
 const FAILED_FETCH_BACKOFF_MS = 60_000;
 
 const isSigningKey = (k: Jwk, kid: string) =>
@@ -83,6 +85,7 @@ export class JwksFetcher implements KeySet {
   private started = 0;
   private readonly firstAsked = new Map<string, number>();
   private readonly okFetch = new Map<string, number>();
+  private readonly okAt = new Map<string, number>();
 
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -100,6 +103,7 @@ export class JwksFetcher implements KeySet {
         const keys = json.keys as Jwk[];
         this.cache.set(iss, keys);
         this.lastFetch.set(iss, { at: this.now(), ok: true });
+        this.okAt.set(iss, this.now());
         this.okFetch.set(iss, Math.max(this.okFetch.get(iss) ?? 0, gen));
         return keys;
       } catch (error) {
@@ -116,35 +120,46 @@ export class JwksFetcher implements KeySet {
   async keyFor(iss: string, kid: string) {
     const cached = this.cache.get(iss);
     const hit = cached?.find((k) => isSigningKey(k, kid));
-    if (hit) return hit;
     const last = this.lastFetch.get(iss);
-    if (cached) {
-      // A kid the cached set lacks is unknown only once a set fetched since it was first asked for
-      // lacks it too. Until then (inside the refetch window, or the refetch failed) it may be a key
-      // rotated in since, so this throws and the read is incomplete rather than the record refused.
-      const askedKey = `${iss} ${kid}`;
-      let asked = this.firstAsked.get(askedKey);
-      if (asked === undefined) {
-        asked = this.started;
-        this.firstAsked.set(askedKey, asked);
-        if (this.firstAsked.size > 1_000) {
-          this.firstAsked.delete(this.firstAsked.keys().next().value as string);
-        }
+    if (hit) {
+      // A stale set is refreshed in the background; a failed refresh keeps it (fetchKeys only
+      // replaces the cache on success) and is not retried inside the backoff.
+      const age = this.now() - (this.okAt.get(iss) ?? this.now());
+      const backingOff = last && !last.ok && this.now() - last.at < FAILED_FETCH_BACKOFF_MS;
+      if (age >= KEY_SET_MAX_AGE_MS && !backingOff) void this.fetchKeys(iss).catch(() => undefined);
+      return hit;
+    }
+    // A kid the key set lacks is unknown only once a set fetched since it was first asked for lacks
+    // it too. Until then (inside the refetch window, a failed refetch, or a fetch already in flight
+    // before the ask) it may be a key rotated in since, so this throws and the read is incomplete
+    // rather than the record refused. The same rule holds with a cached set and on a cold start.
+    const askedKey = `${iss} ${kid}`;
+    let asked = this.firstAsked.get(askedKey);
+    if (asked === undefined) {
+      asked = this.started;
+      this.firstAsked.set(askedKey, asked);
+      if (this.firstAsked.size > 1_000) {
+        this.firstAsked.delete(this.firstAsked.keys().next().value as string);
       }
-      const confirmed = () => (this.okFetch.get(iss) ?? 0) > (asked as number);
+    }
+    const askedAt = asked;
+    const confirmed = () => (this.okFetch.get(iss) ?? 0) > askedAt;
+    const lookUp = async () => {
+      const found = (await this.fetchKeys(iss)).find((k) => isSigningKey(k, kid));
+      if (found || confirmed()) return found;
+      throw new Error('jwks fetch predates the unknown kid');
+    };
+    if (cached) {
       if (confirmed()) return undefined;
       if (last && this.now() - last.at < UNKNOWN_KID_REFETCH_MS) {
         throw new Error('jwks not refetched for an unknown kid yet');
       }
-      const fresh = await this.fetchKeys(iss);
-      const found = fresh.find((k) => isSigningKey(k, kid));
-      if (found || confirmed()) return found;
-      throw new Error('jwks refetch predates the unknown kid');
+      return lookUp();
     }
     if (last && !last.ok && this.now() - last.at < FAILED_FETCH_BACKOFF_MS) {
       throw new Error('jwks unavailable (backing off)');
     }
-    return (await this.fetchKeys(iss)).find((k) => isSigningKey(k, kid));
+    return lookUp();
   }
 }
 
