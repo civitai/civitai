@@ -13322,10 +13322,6 @@ describe("pass-through bridge (kind: 'step' with a bare $type)", () => {
     });
   });
 
-  // 🔴 THE REGISTRY ARM IS UNTOUCHED. The two share a discriminant, so a routing
-  // mistake sends a registered body down the wrong handler — where `getStep`
-  // would not be consulted, the param `.strict()` schema would not run, and the
-  // moderation posture would not dispatch.
   describe('🔴 `cost.quoted` — the quote beside the reservation', () => {
     // `total` is the reservation, `max(maxBuzz, quote)`; `quoted` is the quote on its
     // own, so an app can show the price when `maxBuzz` floors the reservation above
@@ -13401,6 +13397,10 @@ describe("pass-through bridge (kind: 'step' with a bare $type)", () => {
     });
   });
 
+  // 🔴 THE REGISTRY ARM IS UNTOUCHED. The two share a discriminant, so a routing
+  // mistake sends a registered body down the wrong handler — where `getStep`
+  // would not be consulted, the param `.strict()` schema would not run, and the
+  // moderation posture would not dispatch.
   describe('the REGISTRY arm still routes to the registry handler', () => {
     it('a registered step id still parses params through the entry schema', async () => {
       mockVerifyBlockToken.mockResolvedValue(ptClaims());
@@ -14027,7 +14027,6 @@ describe('blocks workflow — author-fee price disclosure', () => {
       // and is ledgered as a no-fee path. The number is the pre-change one; a
       // fee added here would read 30. (The first expectation asserted 5, the
       // quote's total, and went red: the arm never showed the quote at all.)
-      // The quote now rides beside it as `quoted`, and no fee is added to either.
       expect(result.snapshot.cost).toEqual({ total: 20, quoted: 5 });
 
       // 🔴 THE REAL NON-VACUITY CONTROL, AND IT REPLACED A FAKE ONE. This line
