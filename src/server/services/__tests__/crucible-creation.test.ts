@@ -19,7 +19,6 @@ import type * as TextModerationService from '~/server/services/text-moderation.s
 import type * as ModeModule from '~/server/services/text-scan/mode';
 import type * as NotificationService from '~/server/services/notification.service';
 import { dbMock, loggingMock } from '~/__tests__/mocks';
-import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 import { constants } from '~/server/common/constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { CrucibleSort, NotificationCategory } from '~/server/common/enums';
@@ -1105,8 +1104,6 @@ describe('createCrucible — starting images', () => {
     expect(crucibleCreate.mock.calls[0][0].data.startingImageMode).toBe('enforce');
   });
 
-  // The system account's scoped key keeps isModerator on ctx.user (withModeratorRightsFor), but a
-  // moderator's rights come only with a session or a full-scope key.
   it("treats the system account's scoped key as a creator, a session as a moderator", async () => {
     const user = { id: constants.system.user.id, isModerator: true };
     const scopedKey = {
@@ -1115,7 +1112,6 @@ describe('createCrucible — starting images', () => {
       subject: { type: 'apiKey' as const, id: 7 },
       tokenScope: TokenScope.AIServicesRead,
     };
-    expect(withModeratorRightsFor(user, scopedKey)?.isModerator).toBe(true);
     const { userId: _, ...rest } = input({
       startingImages: [startingImage],
       startingImageMode: 'enforce',

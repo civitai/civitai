@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks';
-import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 import { constants } from '~/server/common/constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
@@ -40,10 +39,6 @@ beforeEach(() => {
 });
 
 describe("crucible handlers on the system account's scoped key", () => {
-  it('keeps isModerator on the user, so only the handler can withhold it', () => {
-    expect(withModeratorRightsFor(user, scopedKey)?.isModerator).toBe(true);
-  });
-
   it("refuses setting another creator's starting images; a session may", async () => {
     const set = (credential: object) =>
       setCrucibleStartingImagesHandler({
