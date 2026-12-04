@@ -491,7 +491,9 @@ describe('backfill --no-embed', () => {
     const { config } = await import('@/config');
     const url = config.postgres.connectionString;
     let bootstrapped = false;
-    const run = (exists: boolean) =>
+    const vs = { ...config.vectorSync };
+    const own = process.env.VECTOR_VIDEO_EMBED_ENABLED;
+    const run = (exists: boolean, flags = ['--confirm', '--no-embed']) =>
       runBackfill(
         {
           ...videoDomain,
@@ -506,7 +508,7 @@ describe('backfill --no-embed', () => {
             throw new Error('past the guard');
           },
         } as unknown as Parameters<typeof runBackfill>[0],
-        parseBackfillArgs(['--to', '10', '--confirm', '--no-embed'])
+        parseBackfillArgs(['--to', '10', ...flags])
       );
     try {
       config.postgres.connectionString = 'postgres://test@127.0.0.1:1/none';
@@ -514,8 +516,22 @@ describe('backfill --no-embed', () => {
       expect(bootstrapped).toBe(false);
       // Control: an existing collection passes the guard.
       await expect(run(true)).rejects.toThrow('past the guard');
+      // Controls: the guard is for --no-embed writes only. A dry run reads past it to the pool.
+      await expect(run(false, ['--dry-run', '--no-embed'])).rejects.not.toThrow('does not exist');
+      // An embedding run may create a missing collection. The embedder is built, never called.
+      Object.assign(config.vectorSync, {
+        embedEnabled: true,
+        orchestratorEndpoint: 'http://orchestrator.test',
+        embedToken: 'test',
+        imageLocation: 'http://images.test',
+      });
+      process.env.VECTOR_VIDEO_EMBED_ENABLED = 'true';
+      await expect(run(false, ['--confirm'])).rejects.toThrow('past the guard');
     } finally {
       config.postgres.connectionString = url;
+      Object.assign(config.vectorSync, vs);
+      if (own === undefined) delete process.env.VECTOR_VIDEO_EMBED_ENABLED;
+      else process.env.VECTOR_VIDEO_EMBED_ENABLED = own;
     }
   });
 
