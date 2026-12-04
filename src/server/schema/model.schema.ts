@@ -16,6 +16,7 @@ import {
 import { modelVersionUpsertSchema } from '~/server/schema/model-version.schema';
 import { tagSchema } from '~/server/schema/tag.schema';
 import { publishedDateSchema } from '~/shared/utils/published-range';
+import { MAX_MODEL_FEED_TAGS } from '~/shared/utils/model-feed-tags';
 import { getSanitizedStringSchema } from '~/server/schema/utils.schema';
 import {
   AssociationType,
@@ -78,7 +79,8 @@ export const getAllModelsSchema = z.object({
   page: z.preprocess((val) => Number(val), z.number().min(1)).optional(),
   cursor: keysetCursorSchema.optional(),
   query: z.string().optional(),
-  tag: z.string().optional(),
+  /** One tag name, or several that a model must all carry. */
+  tag: z.union([z.string(), z.string().array().max(MAX_MODEL_FEED_TAGS)]).optional(),
   tagname: z.string().optional(),
   user: z.string().optional(),
   username: z
@@ -173,6 +175,8 @@ export const modelsEndpointSchema = getAllModelsSchema
   // Not part of the documented public contract.
   .omit({ publishedFrom: true, publishedTo: true })
   .extend({
+    // The public contract takes one tag.
+    tag: z.string().optional(),
     limit: z.preprocess((val) => Number(val), z.number().min(0).max(100)).default(100),
     nsfw: booleanString().optional(),
     primaryFileOnly: booleanString().optional(),

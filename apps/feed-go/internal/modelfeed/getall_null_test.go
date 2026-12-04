@@ -127,7 +127,7 @@ func TestNullParityHandsBackWhatItCannotDecide(t *testing.T) {
 // Off: a null reads as an absent key, as before (limit 100, no tag).
 func TestNullParityOffReadsNullAsAbsent(t *testing.T) {
 	in, err := parseWith(t, `{"json":{"limit":null,"tag":null,"sort":null}}`, Ports{})
-	if err != nil || in.Limit != 100 || in.Tag != "" || in.Sort != "Highest Rated" {
+	if err != nil || in.Limit != 100 || len(in.Tags) != 0 || in.Sort != "Highest Rated" {
 		t.Fatalf("off: %+v, %v", in, err)
 	}
 }

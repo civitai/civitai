@@ -150,6 +150,7 @@ import type {
   TransferModelOwnershipInput,
   UnpublishModelSchema,
 } from '~/server/schema/model.schema';
+import { modelFeedTagNames } from '~/shared/utils/model-feed-tags';
 import { isNotTag, isTag } from '~/server/schema/tag.schema';
 import {
   collectionsSearchIndex,
@@ -916,17 +917,21 @@ export const getModelsRaw = async ({
     isPrivate = true;
   }
 
-  if (tagname ?? tag) {
-    const tagId = await dbRead.tag.findUnique({
-      where: { name: tagname ?? tag },
+  const tagNames = modelFeedTagNames({ tag, tagname });
+  if (tagNames.length) {
+    const tags = await dbRead.tag.findMany({
+      where: { name: { in: tagNames } },
       select: { id: true },
     });
+    // One name no tag has adds no filter, as it always has; among several, no model carries it.
+    if (tagNames.length > 1 && tags.length < tagNames.length)
+      return { items: [], isPrivate: false };
 
-    if (tagId) {
+    for (const { id } of tags) {
       AND.push(
         Prisma.sql`EXISTS (
             SELECT 1 FROM "TagsOnModels" tom
-            WHERE tom."modelId" = m."id" AND tom."tagId" = ${tagId?.id}
+            WHERE tom."modelId" = m."id" AND tom."tagId" = ${id}
           )`
       );
     }

@@ -592,10 +592,10 @@ describe('the tag picker in the /models filters menu', () => {
   const filterCount = () =>
     document.querySelector('.mantine-Indicator-indicator')?.textContent ?? null;
   /** The feed's request follows the URL by a render; it must arrive and then stay. */
-  const expectFeedTag = async (tag: string) => {
-    await expect.poll(() => lastRequest().tag).toBe(tag);
+  const expectFeedTag = async (tag: string | string[]) => {
+    await expect.poll(() => lastRequest().tag).toEqual(tag);
     await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(lastRequest().tag).toBe(tag);
+    expect(lastRequest().tag).toEqual(tag);
   };
 
   test('a tag picked in the menu goes in the URL, counts as a filter and reaches the feed', async () => {
@@ -623,7 +623,32 @@ describe('the tag picker in the /models filters menu', () => {
     await expect.poll(() => router.query.tag).toBeUndefined();
   });
 
-  test('a category chip and then the picker leave one tag, the picked one', async () => {
+  test('two picked tags both go in the URL and reach the feed, each counted', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await pickTag('cat', 'cat ears');
+    await pickTag('cat', 'cats');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect.poll(() => router.query.tag).toEqual(['cat ears', 'cats']);
+    await expectFeedTag(['cat ears', 'cats']);
+    expect(filterCount()).toBe('2');
+  });
+
+  test('the tags a URL holds show in the picker, and a picked one adds to them', async () => {
+    router.query = { tag: ['cat ears', 'anime'] };
+    await mount();
+    await expectFeedTag(['cat ears', 'anime']);
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await pickTag('cats', 'cats');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect.poll(() => router.query.tag).toEqual(['cat ears', 'anime', 'cats']);
+  });
+
+  test('a category chip and then the picker leave both tags', async () => {
     await mount();
 
     await userEvent.click(page.getByRole('button', { name: 'anime', exact: true }));
@@ -632,8 +657,8 @@ describe('the tag picker in the /models filters menu', () => {
     await pickTag('cat', 'cats');
     await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
 
-    await expect.poll(() => router.query.tag).toBe('cats');
-    await expectFeedTag('cats');
+    await expect.poll(() => router.query.tag).toEqual(['anime', 'cats']);
+    await expectFeedTag(['anime', 'cats']);
   });
 
   test('the picker and then a category chip leave one tag, the chip', async () => {
