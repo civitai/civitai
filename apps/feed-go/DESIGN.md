@@ -3607,14 +3607,16 @@ the `input-newCreators` fallback, as before. On:
 
 - **Input.** `query: z.string().optional()`: a string is the query (`""` is no search); null or any
   other type is the schema's 400 (`input-invalid`). A query holding U+FFFD falls back (`input-query`):
-  the JSON decoder writes it for a lone surrogate Node would send as it came.
-- **Search.** `getModelsRaw`, for a truthy query and no non-empty `ids`, calls
+  the JSON decoder writes it for a lone surrogate Node would send as it came. A query with a creator
+  (`username || user`) and no `ids` key falls back too (`input-query`): Node matches it against
+  `m."name"` in SQL instead of searching the index.
+- **Search.** `getModelsRaw`, for a truthy query and no non-empty `ids` (with a creator, only when `ids` is present), calls
   `searchClient.index(MODELS_SEARCH_INDEX).search(query, { limit: take ?? 100, filter })` with one
   filter, `nsfwLevel IN [<the level's bits>]`, only for a truthy level; no offset, no sort. The same
   index and guarded client as GET /api/v1/models' text search (`v1models.MeiliClient`, SEARCH_HOST),
   with this route's own request (`modelfeed.searchRequest`). It runs on every page of the loop, after
   the blocked-tag check and before the tag and creator lookups; no hit is the empty page (no page
-  query, no 404 for an unknown creator). No search host is `input-query`; a call the guard refused,
+  query). No search host is `input-query`; a call the guard refused,
   `input-query`; any other failure, `model-query-search-failed` (Node makes its own call).
 - **SQL.** The hits as the first clause, `mm."modelId" = ANY($n::int4[])`. The page keeps the sort's
   ORDER BY, not the index's order.
