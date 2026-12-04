@@ -12,8 +12,9 @@ import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
 /**
- * Every read of what the viewer holds, after a cosmetic is granted (bought, won from a box, claimed).
- * An event that lists its own holdings adds its read here, not at each place a cosmetic is granted.
+ * The reads of what the viewer holds that every grant (bought, won from a box, claimed) refreshes.
+ * An event that lists its own holdings adds its read here. The ended birthday event's hat lists are
+ * left out on purpose; only a held hat box still refreshes them (useMysteryBoxOpen).
  */
 export const refreshHeldCosmetics = (utils: {
   user: { getCosmetics: { invalidate: () => Promise<void> } };

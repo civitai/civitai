@@ -471,7 +471,6 @@ function OpenStage({
   const shelfPrice = reward ? shelfPrices[reward.cosmeticId] : undefined;
   const actions = boxActions(view);
   const revealed = phase === 'revealed';
-  // The site's Buzz colour, as the box's buy buttons use.
   const [buzzType] = useAvailableBuzz();
   const buzz = useBuzzCurrencyConfig(buzzType);
 

@@ -116,7 +116,8 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
     addToUnopenedCount(-1);
     void utils.mysteryBox.getOpenings.invalidate();
     void refreshHeldCosmetics(utils);
-    // A box held from an ended hat event still opens, and its hat lists cache forever.
+    // Hat lists are not in refreshHeldCosmetics, but a held hat box still opens after its event,
+    // and the client never refetches those lists on its own (staleTime: Infinity).
     if (event && boxNoun(view, event) === 'hat') {
       void utils.event.getMyHats.invalidate({ event });
       void utils.hatTurf.getMyStickerHats.invalidate({ event });

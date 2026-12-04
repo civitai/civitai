@@ -22,6 +22,7 @@ const { spies } = vi.hoisted(() => ({
     setData: vi.fn(),
     invalidateBoxes: vi.fn(),
     invalidateHats: vi.fn(),
+    invalidateStickerHats: vi.fn(),
     invalidateOrnaments: vi.fn(),
     invalidateCosmetics: vi.fn(),
     setHeld: vi.fn(),
@@ -45,7 +46,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
           getOpenings: { invalidate: spies.invalidateOpenings },
         },
         event: { getMyHats: { invalidate: spies.invalidateHats } },
-        hatTurf: { getMyStickerHats: { invalidate: vi.fn() } },
+        hatTurf: { getMyStickerHats: { invalidate: spies.invalidateStickerHats } },
         treeFarm: { getMine: { invalidate: spies.invalidateOrnaments } },
         user: {
           checkNotifications: { setData: spies.setCounts },
@@ -459,6 +460,9 @@ describe('useMysteryBoxOpen from the Inventory', () => {
     expect(spies.setData).not.toHaveBeenCalled();
     expect(spies.invalidateBoxes).toHaveBeenCalledWith({ event: 'birthday2026' });
     expect(spies.invalidateOrnaments).toHaveBeenCalled();
+    // A held birthday box still opens after that event: its hat must show in the Hats tab.
+    expect(spies.invalidateHats).toHaveBeenCalledWith({ event: 'birthday2026' });
+    expect(spies.invalidateStickerHats).toHaveBeenCalledWith({ event: 'birthday2026' });
     expect(unopenedAfterUpdates(2)).toBe(1);
   });
 
@@ -470,6 +474,19 @@ describe('useMysteryBoxOpen from the Inventory', () => {
     });
 
     expect(unopenedAfterUpdates(0)).toBe(0);
+  });
+
+  // Justin, 2026-12-04: hat refreshes stay off events that have no hats.
+  it('refreshes ornaments, not hats, for a Tree Farm box', async () => {
+    spies.open.mockResolvedValue(opened('501'));
+
+    await act(async () => {
+      await hook.openHeld(heldView({ event: 'treefarm2026' }));
+    });
+
+    expect(spies.invalidateOrnaments).toHaveBeenCalled();
+    expect(spies.invalidateHats).not.toHaveBeenCalled();
+    expect(spies.invalidateStickerHats).not.toHaveBeenCalled();
   });
 
   it('touches no event read for a box with no event', async () => {

@@ -1,7 +1,6 @@
 import { IconCheck } from '@tabler/icons-react';
 import clsx from 'clsx';
 
-/** A white check on a filled circle in a tile's top-right corner: green for owned, blue for picked. */
 export function CornerCheck({ color, testId }: { color: 'green' | 'blue'; testId?: string }) {
   return (
     <span
