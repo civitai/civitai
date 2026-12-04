@@ -327,9 +327,24 @@ export function sanitizeOverrideName(value: string | null | undefined, storedNam
   return base ? `${base}${ext}` : null;
 }
 
+/** The variant suffix built only from known values: fp and quantType are otherwise free text. */
+function knownVariantSuffix(file: NameableFile) {
+  const metadata = (file.metadata ?? {}) as Record<string, unknown>;
+  const known = (value: unknown, set: readonly string[]) =>
+    typeof value === 'string' && set.includes(value) ? value : undefined;
+  return [
+    known(metadata.size, constants.modelFileSizes),
+    known(metadata.fp, constants.modelFileFp),
+    known(metadata.quantType, constants.modelFileQuantTypes),
+  ]
+    .filter((part): part is string => !!part && part !== 'None')
+    .map((part) => filenamize(part))
+    .join('_');
+}
+
 /**
  * A neutral model's file named by its type alone, unique among the files it sits beside: a name
- * another file on the version shares takes the file's variant suffix, or else its id.
+ * another file on the version shares takes the file's known variant suffix, or else its id.
  */
 function neutralVersionFileName({
   model,
@@ -338,20 +353,20 @@ function neutralVersionFileName({
 }: Parameters<typeof resolveModelFileName>[0]) {
   const typeName = getDisplayName(model.type);
   const named = (f: NameableFile) => neutralFileName(f.name, f.type, typeName);
-  const isFile = (f: NameableFile) => f === file || (file.id != null && f.id === file.id);
-  const others = (versionFiles ?? []).filter((f) => !isFile(f));
   const name = named(file);
-  const taken = (candidate: string, peers: NameableFile[], nameOf: (f: NameableFile) => string) =>
-    peers.some((f) => fileNameKey(nameOf(f)) === fileNameKey(candidate));
-  if (!taken(name, others, named)) return name;
+  const isFile = (f: NameableFile) => f === file || (file.id != null && f.id === file.id);
+  const clashing = (versionFiles ?? []).filter(
+    (f) => !isFile(f) && fileNameKey(named(f)) === fileNameKey(name)
+  );
+  if (!clashing.length) return name;
 
-  const clashing = others.filter((f) => fileNameKey(named(f)) === fileNameKey(name));
-  const withSuffix = (f: NameableFile) => {
-    const suffix = variantSuffix(f);
+  const suffixed = (f: NameableFile) => {
+    const suffix = knownVariantSuffix(f);
     return suffix ? insertBeforeExtension(named(f), suffix) : named(f);
   };
-  const suffixed = withSuffix(file);
-  if (suffixed !== name && !taken(suffixed, clashing, withSuffix)) return suffixed;
+  const own = suffixed(file);
+  if (own !== name && !clashing.some((f) => fileNameKey(suffixed(f)) === fileNameKey(own)))
+    return own;
   return file.id != null ? insertBeforeExtension(name, String(file.id)) : name;
 }
 

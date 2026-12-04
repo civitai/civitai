@@ -657,10 +657,16 @@ describe('servedModelFileName', () => {
     );
   });
 
-  it("gives each file on a neutral model's version its own name", () => {
+  it("gives each file on a neutral model's version its own name, free of the uploader's text", () => {
     const full = { id: 1, name: 'a.safetensors', type: 'Model', metadata: { size: 'full' } };
     const pruned = { id: 2, name: 'b.safetensors', type: 'Model', metadata: { size: 'pruned' } };
-    const plain = { id: 3, name: 'c.safetensors', type: 'Model', metadata: {} };
+    // An uploader-set quantType outside the known values names nothing.
+    const plain = {
+      id: 3,
+      name: 'c.safetensors',
+      type: 'Model',
+      metadata: { quantType: 'Red title', fp: 'Red title' },
+    };
     const config = { id: 4, name: 'c.yaml', type: 'Config', metadata: {} };
     const versionFiles = [full, pruned, plain, config];
     const names = versionFiles.map((file) =>
@@ -672,6 +678,7 @@ describe('servedModelFileName', () => {
       'LoRA_3.safetensors',
       'LoRA Config.yaml',
     ]);
+    for (const name of names) expect(name).not.toMatch(/red/i);
   });
 
   it("drops a neutral file's extension when the stored one is not plain", () => {
