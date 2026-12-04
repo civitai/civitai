@@ -7,9 +7,9 @@ import { purgeExpiredGeneratedImageSources } from '~/server/services/generated-i
 import { createJob } from './job';
 
 /**
- * Deletes expired `IdempotencyKey` rows and `GeneratedImageSource` rows past their 30 days. Runs
- * whatever the `idempotency-keys-pg` flag says, so rows written while it was on are cleared after it is
- * turned off. Before a table's hand-applied migration it does not exist: that purge deletes nothing and
+ * Deletes expired `IdempotencyKey` and `GeneratedImageSource` rows. Runs whatever the
+ * `idempotency-keys-pg` flag says, so keys written while it was on are cleared after it is turned
+ * off. Before a table's hand-applied migration it does not exist: that purge deletes nothing and
  * succeeds.
  */
 export const idempotencyKeyPurge = createJob('idempotency-key-purge', '37 4 * * *', async () => {
@@ -17,7 +17,6 @@ export const idempotencyKeyPurge = createJob('idempotency-key-purge', '37 4 * * 
     purgeOrSkipMissingTable('IdempotencyKey', purgeExpiredIdempotencyKeys),
     purgeOrSkipMissingTable('GeneratedImageSource', purgeExpiredGeneratedImageSources),
   ]);
-  // Each purge runs even when the other fails; the job still fails if either did.
   if (idempotencyKeys.status === 'rejected') throw idempotencyKeys.reason;
   if (generatedImageSources.status === 'rejected') throw generatedImageSources.reason;
   return {

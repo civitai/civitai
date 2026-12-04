@@ -10,7 +10,7 @@ function cutoff() {
 }
 
 /**
- * The given generator outputs that are on one of the user's published posts. An image a hold kept
+ * The given generator outputs that are on one of the user's published or scheduled posts. An image a hold kept
  * as Blocked after its owner deleted it is excluded: its post stays published and no cascade ran.
  */
 export async function getPostedOutputBlobIds(

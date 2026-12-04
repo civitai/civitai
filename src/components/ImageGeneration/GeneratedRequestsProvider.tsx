@@ -45,7 +45,7 @@ export function GeneratedRequestsProvider({ children }: { children: ReactNode })
   );
 }
 
-/** False outside the queue/feed (a picker, a lightbox opened elsewhere): no badge there. */
+/** False outside the provider, so surfaces that don't mount it show no badge. */
 export function useIsOutputPosted(blobId: string) {
   return useContext(GeneratedRequestsContext)?.postedOutputIds.has(blobId) ?? false;
 }

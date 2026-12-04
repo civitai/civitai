@@ -15,12 +15,11 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 const MIGRATION = readFileSync(
   path.resolve(
     __dirname,
-    '../../../../packages/civitai-db-schema/prisma/migrations/20280104120000_generated_image_source/migration.sql'
+    '../../../../packages/civitai-db-schema/prisma/migrations/20280104130000_generated_image_source/migration.sql'
   ),
   'utf8'
 );
 
-// The columns the read joins on; the real tables have many more.
 const BASE_TABLES = `
   CREATE TABLE "Post" (id INTEGER PRIMARY KEY, "userId" INTEGER NOT NULL, "publishedAt" TIMESTAMP(3));
   CREATE TABLE "Image" (
@@ -42,27 +41,26 @@ async function postWithImage({
   postId,
   imageId,
   userId = OWNER,
-  published = true,
+  publishedAt = new Date() as Date | null,
   ingestion = 'Scanned',
   blobId,
 }: {
   postId: number;
   imageId: number;
   userId?: number;
-  published?: boolean;
+  publishedAt?: Date | null;
   ingestion?: string;
   blobId: string;
 }) {
   await pg.query(
     `INSERT INTO "Post" (id, "userId", "publishedAt") VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-    [postId, userId, published ? new Date() : null]
+    [postId, userId, publishedAt]
   );
   await pg.query(`INSERT INTO "Image" (id, "postId", ingestion) VALUES ($1, $2, $3)`, [
     imageId,
     postId,
     ingestion,
   ]);
-  // What addPostImage writes for an image posted from a generator output.
   await pg.query(
     `INSERT INTO "GeneratedImageSource" ("imageId", "workflowId", "blobId") VALUES ($1, 'wf-1', $2)`,
     [imageId, blobId]
@@ -88,12 +86,22 @@ beforeEach(async () => {
 });
 
 describe('getPostedOutputBlobIds', () => {
-  it("marks only outputs on the viewer's own published posts", async () => {
+  // Scheduled posts count as posted (plan default for hq:azxydhca9qgr, pending product sign-off).
+  it("marks only outputs on the viewer's own published or scheduled posts", async () => {
     await postWithImage({ postId: 10, imageId: 100, blobId: 'published' });
-    await postWithImage({ postId: 11, imageId: 101, blobId: 'draft', published: false });
+    await postWithImage({ postId: 11, imageId: 101, blobId: 'draft', publishedAt: null });
+    await postWithImage({
+      postId: 13,
+      imageId: 103,
+      blobId: 'scheduled',
+      publishedAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+    });
     await postWithImage({ postId: 12, imageId: 102, blobId: 'theirs', userId: OTHER });
 
-    expect(await posted(['published', 'draft', 'theirs', 'never-posted'])).toEqual(['published']);
+    expect(await posted(['published', 'scheduled', 'draft', 'theirs', 'never-posted'])).toEqual([
+      'published',
+      'scheduled',
+    ]);
     expect(await posted(['theirs'], OTHER)).toEqual(['theirs']);
   });
 

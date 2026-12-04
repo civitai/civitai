@@ -1631,6 +1631,7 @@ export const updatePost = async ({
   });
 
   await preventReplicationLag('post', post.id);
+  if (publishedAtWritten) await preventReplicationLag('userPostedOutputs', post.userId);
   if (publishedAtWritten) await afterPostPublish({ postId: post.id, userId: post.userId });
   else await userPostCountCache.refresh(post.userId);
   // A scheduled date writes publishedAt too; the scheduled-publishing job releases those reviews.
@@ -2198,6 +2199,7 @@ export const addPostImage = async ({
   if (generatedOutput)
     await dbWrite.generatedImageSource
       .create({ data: { imageId: partialResult.id, ...generatedOutput } })
+      .then(() => preventReplicationLag('userPostedOutputs', user.id))
       .catch(handleLogError);
 
   const result = await dbWrite.image.findUnique({

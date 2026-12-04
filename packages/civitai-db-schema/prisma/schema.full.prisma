@@ -8821,9 +8821,8 @@ model TrackLyrics {
   updatedAt DateTime          @updatedAt
 }
 
-/// A song's (an audio Image's) cover and genre. No row means no cover and no genre.
 /// The generator output a posted image was made from, so the generator queue can mark outputs the user
-/// has posted. Rows older than 30 days are deleted daily: orchestrator workflows expire by then.
+/// has posted. Rows past `GENERATED_IMAGE_SOURCE_TTL_DAYS` are deleted daily: orchestrator workflows expire by then.
 model GeneratedImageSource {
   imageId    Int      @id
   image      Image    @relation(fields: [imageId], references: [id], onDelete: Cascade)
@@ -8835,6 +8834,7 @@ model GeneratedImageSource {
   @@index([createdAt])
 }
 
+/// A song's (an audio Image's) cover and genre. No row means no cover and no genre.
 model Track {
   imageId      Int     @id
   image        Image   @relation("TrackSong", fields: [imageId], references: [id], onDelete: Cascade)

@@ -129,10 +129,7 @@ export const createPostWithImagesSchema = z.object({
     .min(1, 'At least one image must be provided'),
 });
 
-/**
- * The generator output an upload came from, stored so the generator queue can mark it as posted.
- * Unverified: it only ever matches the uploader's own posts.
- */
+/** The generator output an upload came from. Unverified: a forged id only ever matches the uploader's own posts. */
 export type GeneratedOutputRef = z.infer<typeof generatedOutputSchema>;
 export const generatedOutputSchema = z.object({
   workflowId: z.string().max(64),
