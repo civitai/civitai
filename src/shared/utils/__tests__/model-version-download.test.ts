@@ -18,6 +18,7 @@ describe('holdsDownloadGrant', () => {
   });
 });
 
+// Policy: civitai/civitai#11653 (past download buyers keep download on Generation-only).
 describe('isVersionDownloadableFor', () => {
   const viewer = { isOwnerOrMod: false, holdsDownload: false };
 

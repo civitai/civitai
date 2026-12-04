@@ -10,7 +10,7 @@ export const holdsDownloadGrant = (heldPermissions: number) =>
 
 /**
  * Whether a viewer may download a version under its usage control. A buyer of download access keeps
- * it after the version turns generation-only, where nobody new can buy it.
+ * it after the version turns generation-only, where nobody new can buy it (civitai/civitai#11653).
  */
 export function isVersionDownloadableFor({
   usageControl,

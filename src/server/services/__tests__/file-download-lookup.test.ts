@@ -374,7 +374,7 @@ describe('getFileForModelVersion — orphan model relation + unresolvable URL', 
 
   // A version that turned Generation-only after people bought permanent download access. With no
   // PaidAccess gate, `hasEntityAccess` grants every bit to every viewer, so only the viewer's own
-  // EntityAccess row can tell a buyer apart.
+  // EntityAccess row can tell a buyer apart. Policy: civitai/civitai#11653.
   describe('a Generation-only version with past download buyers', () => {
     const grantRow = dbMock.dbWrite.entityAccess.findUnique;
     const signedIn = { id: 1234, isModerator: false };
@@ -402,7 +402,12 @@ describe('getFileForModelVersion — orphan model relation + unresolvable URL', 
 
       const result = await lookup(signedIn);
 
-      expect(result.status).toBe('success');
+      // The route counts the download (event, history, limiter) only with one of these set.
+      expect(result).toMatchObject({
+        status: 'success',
+        isDownloadable: false,
+        grantedDownload: true,
+      });
       expect(grantRow).toHaveBeenCalledWith(
         expect.objectContaining({
           where: {

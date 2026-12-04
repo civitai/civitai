@@ -303,16 +303,17 @@ export const getFileForModelVersion = async ({
 
   if (!canDownload) return { status: 'not-found' };
 
+  let grantedDownload = false;
   if (modelVersion.usageControl !== ModelUsageControl.Download && !isMod && !isOwner) {
     const heldPermissions = userId
       ? await getModelVersionAccessPermissions(userId, modelVersion.id)
       : 0;
-    const downloadable = isVersionDownloadableFor({
+    grantedDownload = isVersionDownloadableFor({
       usageControl: modelVersion.usageControl,
       isOwnerOrMod: false,
       holdsDownload: holdsDownloadGrant(heldPermissions),
     });
-    if (!downloadable) return { status: 'downloads-disabled' };
+    if (!grantedDownload) return { status: 'downloads-disabled' };
   }
 
   const requireAuth = modelVersion.requireAuth || !env.UNAUTHENTICATED_DOWNLOAD;
@@ -467,6 +468,7 @@ export const getFileForModelVersion = async ({
       inEarlyAccess,
       metadata: file.metadata as FileMetadata,
       isDownloadable,
+      grantedDownload,
       // The download endpoint excludes unpublished versions from the download metric — a draft is only
       // reachable by its owner and by internal services, so anything fetching one isn't a download.
       published: isVersionPublished(modelVersion),
@@ -553,6 +555,8 @@ type ModelVersionFileResult =
       inEarlyAccess: boolean;
       metadata: FileMetadata;
       isDownloadable?: boolean;
+      /** Served on a version that is not `Download` under the viewer's own download grant (a past buyer). */
+      grantedDownload?: boolean;
       published: boolean;
     };
 

@@ -299,6 +299,7 @@ describe('model.getDownloadCommand on a POI-flagged model', () => {
 });
 
 // With no paid gate, hasEntityAccess grants everyone, so the viewer's own grant row decides.
+// Policy: civitai/civitai#11653.
 describe('model.getDownloadCommand on a Generation-only version', () => {
   const grantRow = dbMock.dbWrite.entityAccess.findUnique;
   afterEach(() => grantRow.mockReset());
