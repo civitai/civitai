@@ -163,8 +163,9 @@ export function backfillEmbedder<E>(
  * The backfill command for one domain: --to <id> [--from <id>] [--limit N] [--page 500]
  * [--max-rate <writes/s>] [--dry-run] [--confirm] [--no-embed] [--stamp-catalog]. Each page logs
  * `next`, the --to that resumes after it. --limit N stops after the first page by which N eligible
- * rows were synced, for a first slice. --no-embed only cleans an existing collection. --stamp-catalog records catalogBuiltAt and catalogPointsAtBuild
- * on the collection when the walk reaches --from.
+ * rows were synced, for a first slice. A --no-embed write only cleans an existing collection.
+ * --stamp-catalog records catalogBuiltAt and catalogPointsAtBuild on the collection when the walk
+ * reaches --from.
  */
 export async function runBackfill<P extends DomainPayload>(
   domain: Domain<P>,
