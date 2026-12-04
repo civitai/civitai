@@ -456,6 +456,7 @@ describe('a model', () => {
         entityIds: [70],
         userId: 2,
         isModerator: false,
+        ignorePermanentPaidAccess: true,
       })
     );
   });
