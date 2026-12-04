@@ -660,10 +660,8 @@ export const orchestratorRouter = router({
       assertGenerationStatusAllows(status, { isModerator: ctx.user.isModerator, tier: userTier });
 
       // Rides alongside the graph input rather than inside it — it is not a graph node.
-      const { downloadPriority, acceptBoostRequired, ...graphInput } = (input ?? {}) as Record<
-        string,
-        unknown
-      >;
+      const { downloadPriority, acceptBoostRequired, civitaiTip, creatorTip, ...graphInput } =
+        (input ?? {}) as Record<string, unknown>;
 
       try {
         return await whatIfFromGraph({
@@ -677,6 +675,8 @@ export const orchestratorRouter = router({
           downloadPriority: downloadPriority === 'high' ? 'high' : undefined,
           acceptBoostRequired: generatorAcceptsBoostRequired(acceptBoostRequired, ctx),
           inputGate: { entry: 'whatIfFromGraph', isApiCaller: ctx.apiKeyId != null },
+          civitaiTip: typeof civitaiTip === 'number' ? civitaiTip : undefined,
+          creatorTip: typeof creatorTip === 'number' ? creatorTip : undefined,
         });
       } catch (e) {
         // ~94% of failures here are EXPECTED client-fault validation (BAD_REQUEST
