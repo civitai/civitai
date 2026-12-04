@@ -1,5 +1,5 @@
 import { uniqBy } from 'lodash-es';
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import { useQueryUserCosmetics } from '~/components/Cosmetics/cosmetics.util';
 import {
   stickerPricePerUseFromCosmeticData,
@@ -177,12 +177,23 @@ export function useStickerCosmetics(ids: number[]) {
     )
   );
 
+  // Artwork already resolved under an earlier key. A list that grows by one is a
+  // new key with no data until it lands, and every sticker drawn off this map
+  // returns null without its artwork: the whole tree blanked and replayed its
+  // reveal each time someone hung an ornament. Immutable artwork makes the old
+  // answer a correct one.
+  const seen = useRef(new Map<number, ResolvedSticker>());
   const sticker = useMemo(() => {
+    for (const query of queries)
+      for (const item of query.data ?? []) seen.current.set(item.id, item);
     const map = new Map<number, ResolvedSticker>();
-    for (const query of queries) for (const item of query.data ?? []) map.set(item.id, item);
+    for (const id of ids) {
+      const item = seen.current.get(id);
+      if (item) map.set(id, item);
+    }
     return map;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queries.map((q) => q.dataUpdatedAt).join(',')]);
+  }, [queries.map((q) => q.dataUpdatedAt).join(','), ids.join(',')]);
 
   return { sticker, isLoading: queries.some((q) => q.isLoading) };
 }

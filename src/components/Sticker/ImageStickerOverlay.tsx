@@ -34,6 +34,7 @@ export function ImageStickerOverlay({
   wearsHat = false,
   isVideo = false,
   alwaysShow = false,
+  revealOnce = false,
 }: {
   imageId: number;
   /** The image wears an event hat, which the owner's peek toggle must not sit under. */
@@ -42,6 +43,12 @@ export function ImageStickerOverlay({
   isVideo?: boolean;
   /** Draw the placements whatever the viewer's reveal toggle says: the stickers are the subject. */
   alwaysShow?: boolean;
+  /**
+   * Play the reveal the first time the image comes on screen, and never again
+   * while it stays mounted. For a page the viewer scrolls up and down, where a
+   * reveal on every return reads as the stickers fading out and back.
+   */
+  revealOnce?: boolean;
 }) {
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
@@ -77,7 +84,7 @@ export function ImageStickerOverlay({
   // coming back.
   const [armed, setArmed] = useState(false);
   useEffect(() => {
-    if (!surfaceEl) return;
+    if (!surfaceEl || (revealOnce && armed)) return;
 
     // No observer means no way to tell arrival from mounting, and the stickers
     // are held at zero opacity until armed — so the failure has to be "reveal
@@ -96,7 +103,7 @@ export function ImageStickerOverlay({
         // so stepping right and back again never remounts anything, and a
         // one-shot arm has nothing left to play.
         if (entry.intersectionRatio >= ARM_AT) setArmed(true);
-        else if (entry.intersectionRatio === 0) setArmed(false);
+        else if (entry.intersectionRatio === 0 && !revealOnce) setArmed(false);
       },
       // The gap between the two is deliberate. Arming at a sliver meant the
       // reveal ran while the slide was still sliding in — and a drag nudged a
@@ -107,7 +114,7 @@ export function ImageStickerOverlay({
     );
     observer.observe(surfaceEl);
     return () => observer.disconnect();
-  }, [surfaceEl]);
+  }, [surfaceEl, revealOnce, armed]);
 
   const imageIds = useMemo(() => [imageId], [imageId]);
   // Signed-in viewers always fetch, because a pending placement is something
