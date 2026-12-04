@@ -293,7 +293,7 @@ jobs:
           [ "$hydrate" -ge 49 ]
           [ "$feed" -ge 23 ]
           [ "$models" -ge 17 ]
-          [ "$comments" -ge 1 ]
+          [ "$comments" -ge 2 ]
 
       # Both binaries the image ships (apps/feed-go/Dockerfile), built as it builds them. The help
       # path's exit code is cmd/feed-eval's own unit test; this does not see the image's layout.

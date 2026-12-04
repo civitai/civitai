@@ -27,6 +27,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
+	"github.com/civitai/civitai/apps/feed-go/internal/commentv3"
 	"github.com/civitai/civitai/apps/feed-go/internal/config"
 	"github.com/civitai/civitai/apps/feed-go/internal/dbpool"
 	"github.com/civitai/civitai/apps/feed-go/internal/devalue"
@@ -428,6 +429,18 @@ type Server struct {
 	// `resource-select-off` fallback (proxied to the Node app) before anything is computed or a serve
 	// slot taken.
 	ServeResourceSelect bool
+	// CommentSection serves the public `commentv3.getSection` route with ServeCommentSection
+	// (commentv3.go); nil = every request there is the `comment-section-unconfigured` fallback.
+	CommentSection *commentv3.Deps
+	// ServeCommentSection is FEED_GO_SERVE_COMMENT_SECTION (default off): compute `commentv3.getSection`
+	// on the public route. Off, every request there is the `comment-section-off` fallback (proxied to the
+	// Node app) before anything is computed or a serve slot taken.
+	ServeCommentSection bool
+	// CommentProfanity is the masking filter of the comment section's `maskedContent`
+	// (profanity.Checker.Masking): the lists and the `profanity-managed-list` flag
+	// maskProfanityInHtml reads. nil = every comment-section request is the
+	// `comment-mask-unconfigured` fallback.
+	CommentProfanity *profanity.Checker
 	// PersonalHotLead reads the `personal-hot-lead` flag per viewer (personal_lead.go); nil = every
 	// request that flag could lead is the model-getall-personal-hot-lead-unknown fallback.
 	PersonalHotLead UserFlagReader
@@ -781,6 +794,8 @@ type Server struct {
 	computeHomeBlockFn func(context.Context, *http.Request) (*computed, error)
 	// computeRemixCardsFn replaces computeRemixCards (tests only).
 	computeRemixCardsFn func(context.Context, *http.Request) (*computed, error)
+	// computeCommentSectionFn replaces computeCommentSection (tests only).
+	computeCommentSectionFn func(context.Context, *http.Request) (*computed, error)
 	// computeResourceSelectFn replaces computeResourceSelect (tests only).
 	computeResourceSelectFn func(context.Context, *http.Request) (*computed, error)
 }

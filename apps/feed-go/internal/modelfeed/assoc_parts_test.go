@@ -226,6 +226,17 @@ func TestPackedHiddenPrefs(t *testing.T) {
 	if err != nil || !ok || !reflect.DeepEqual(ids, []int{4, 5, 4}) {
 		t.Fatalf("all cached: %v %v %v", ids, ok, err)
 	}
+	// Lists: the same read, the three lists apart, each to its own field.
+	r.SetHash(key, map[string]string{"hidden-users-5": packUsers(t, 4), "blocked-by-users-2": packUsers(t, 7, 8), "blocked-users-2": packUsers(t, 5, 4)})
+	hidden, blockedBy, blocked, ok, err := p.Lists(ctx, -1)
+	if err != nil || !ok || !reflect.DeepEqual(hidden, []int{4}) || !reflect.DeepEqual(blockedBy, []int{7, 8}) || !reflect.DeepEqual(blocked, []int{5, 4}) {
+		t.Fatalf("Lists: %v %v %v %v %v", hidden, blockedBy, blocked, ok, err)
+	}
+	r.SetHash(key, map[string]string{"hidden-users-5": packUsers(t, 4), "blocked-users-2": packUsers(t, 5, 4)})
+	if _, _, _, ok, err := p.Lists(ctx, -1); ok || err != nil {
+		t.Fatalf("Lists, a field absent: ok=%v err=%v, want a miss", ok, err)
+	}
+	r.SetHash(key, map[string]string{"hidden-users-5": packUsers(t, 4), "blocked-by-users-2": packUsers(t), "blocked-users-2": packUsers(t, 5, 4)})
 	for field, val := range map[string]string{"blocked-users-2": "", "blocked-by-users-2": "\xc1", "hidden-users-5": packUsers(t)[:0] + "\x01"} {
 		r.SetHash(key, map[string]string{"hidden-users-5": packUsers(t), "blocked-by-users-2": packUsers(t), "blocked-users-2": packUsers(t), field: val})
 		if _, ok, err := p.HiddenUserIDs(ctx, -1); ok || err != nil {

@@ -129,6 +129,12 @@ func (p *PackedHiddenPrefs) HiddenUserIDs(ctx context.Context, userID int) ([]in
 	return ids, true, nil
 }
 
+// Lists is HiddenUserIDs with the three lists apart. Placeholder: the split read follows in the next
+// commit.
+func (p *PackedHiddenPrefs) Lists(ctx context.Context, userID int) (hidden, blockedBy, blocked []int, ok bool, err error) {
+	return nil, nil, nil, false, nil
+}
+
 // decodeUserList decodes one field: a list of `{ id, username }` rows.
 func decodeUserList(b []byte) ([]int, bool) {
 	v, err := hydrate.Unpack(b)
