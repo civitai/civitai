@@ -211,8 +211,7 @@ const ornamentIdsSql = () => Prisma.sql`
 
 /**
  * Per player: how many of the `shown` ornaments they hold, from any source. UserCosmetic has no
- * cosmeticId index; the planner skip-scans the (userId, cosmeticId) primary key for the passed ids
- * (about 0.2s on the replica, 2026-12-04).
+ * cosmeticId index; the planner skip-scans the (userId, cosmeticId) primary key for the passed ids.
  */
 export const ownedRowsSql = (shown: number[]) => Prisma.sql`
   SELECT uc."userId", count(DISTINCT uc."cosmeticId")::int AS owned
