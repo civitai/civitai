@@ -20,6 +20,7 @@ import {
 import {
   APPEAL_KEPT_FOR_REVIEW_ACTIVITY,
   RULE_HOLD_REVIEW,
+  appealApprovalRestoredNothing,
   appealKeptForReviewIntro,
 } from '@civitai/shared/rule-hold-review';
 import dayjs from '~/shared/utils/dayjs';
@@ -2060,6 +2061,7 @@ export async function settleResolvedAppeals(
   const keptForReviewIds = new Set<number>();
   for (const appeal of appeals) {
     let reopened = false;
+    let appliedRuleBlock = false;
     switch (appeal.entityType) {
       case EntityType.Image: {
         let written = false;
@@ -2100,10 +2102,13 @@ export async function settleResolvedAppeals(
                 RETURNING "postId", "pHash"
               `;
           written = true;
-          if (!updated) {
-            reopened = approved;
-            break;
-          }
+          appliedRuleBlock = !!updated?.ruleBlocked;
+          if (approved)
+            reopened = appealApprovalRestoredNothing({
+              lifted: !!updated,
+              ruleBlocked: appliedRuleBlock,
+            });
+          if (!updated) break;
 
           const restored = approved && !updated.keptBlocked;
           if (approved && !restored) await restartBlockedImageDeleteClock([appeal.entityId]);
@@ -2137,7 +2142,7 @@ export async function settleResolvedAppeals(
             await rerateLiftedImages([appeal.entityId]);
             await dropBlockedImageDeleteQueue([appeal.entityId]);
           }
-          if (approved) {
+          if (approved && !reopened) {
             // Even while the owner is deleted: an account restore never revisits the blocklist.
             // An approved appeal means the block was wrong — drop the pHash from the
             // blocked-hash set so re-uploads of the same image aren't auto-blocked (parity
@@ -2163,7 +2168,7 @@ export async function settleResolvedAppeals(
           if (updated.postId) await bustCachesForPosts(updated.postId);
         } catch (e) {
           // An approval whose image write failed restored nothing, so it is reopened like a refused one.
-          if (approved && !written) reopened = true;
+          if (approved && !written) reopened = appealApprovalRestoredNothing({ lifted: false });
           console.error(`Failed to update image ${appeal.entityId} for appeal ${appeal.id}: ${e}`);
         }
         break;
@@ -2186,10 +2191,11 @@ export async function settleResolvedAppeals(
           (e: Error) => e.message
         );
       logToAxiom({
-        type: 'error',
+        type: appliedRuleBlock ? 'info' : 'error',
         name: 'appeal-approval-not-restored',
         appealId: appeal.id,
         imageId: appeal.entityId,
+        ...(appliedRuleBlock ? { ruleBlocked: true } : {}),
         ...(failure ? { revertFailed: failure } : {}),
       });
       continue;

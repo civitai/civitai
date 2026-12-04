@@ -60,8 +60,10 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { confirmedLyricsHoldSql, releaseSongCsamHold } from '@civitai/shared/song-csam-hold';
 import {
   APPEAL_KEPT_FOR_REVIEW_ACTIVITY,
+  RULE_BLOCK_APPEAL_REVIEW,
   RULE_BLOCK_STATE,
   RULE_HOLD_REVIEW,
+  appealApprovalRestoredNothing,
   liftedRuleKeysSql,
   reviewKeptWhenLiftedSql,
   ruleBlockAppliedSql,
@@ -185,11 +187,12 @@ const RULE_BLOCK_APPLIED = sql<boolean>`${sql.raw(ruleBlockAppliedSql('"Image"')
 const unlessRuleBlock = <T>(blocked: RawBuilder<T>, lifted: RawBuilder<T>) =>
   sql<T>`(CASE WHEN ${RULE_BLOCK_APPLIED} THEN ${blocked} ELSE ${lifted} END)`;
 /** `needsReview` under an applied rule Block: settled, as the scan's block leaves it, except that an
- *  appeal still pending stays (an accept out of another queue does not settle it). The lift settles a
- *  CSAM review only from the CSAM queue, whose accept clears it. */
+ *  appeal stays pending: one an accept out of another queue does not settle, and an approved one,
+ *  which goes back to Pending (`appealApprovalRestoredNothing`). The lift settles a CSAM review only
+ *  from the CSAM queue, whose accept clears it. */
 const ruleBlockNeedsReview = (settlesAppeal: boolean) =>
   settlesAppeal
-    ? sql<string | null>`${RULE_BLOCK_STATE.needsReview}::text`
+    ? sql<string | null>`${RULE_BLOCK_APPEAL_REVIEW}::text`
     : sql<string | null>`(CASE WHEN "needsReview" = 'appeal' OR EXISTS (SELECT 1 FROM "Appeal" a
         WHERE a."entityType" = 'Image' AND a."entityId" = "Image".id AND a.status = 'Pending')
       THEN 'appeal' ELSE ${RULE_BLOCK_STATE.needsReview}::text END)`;
@@ -623,7 +626,10 @@ async function acceptImageUnder(
   );
 
   // A row the lift put under its rule Block keeps its appeal pending: approving it would lift it again.
-  if (nr === 'appeal' && !updated.ruleBlocked) {
+  if (
+    nr === 'appeal' &&
+    !appealApprovalRestoredNothing({ lifted: true, ruleBlocked: updated.ruleBlocked })
+  ) {
     const appeal = await closePendingAppeal(imageId, {
       status: 'Approved',
       resolvedBy: userId,
@@ -1338,6 +1344,7 @@ export async function resolveImageAppeal({
 
   let restored = false;
   let written = false;
+  let ruleBlocked = false;
   let keptForReview = false;
   // An appeal verdict never reaches an image under the moderator-only review flag; that flag's own
   // queue decides it.
@@ -1368,8 +1375,9 @@ export async function resolveImageAppeal({
       ])
       .executeTakeFirst();
     written = !!row;
+    ruleBlocked = !!row?.ruleBlocked;
     // The owner hears of an applied rule Block as of one at scan.
-    if (row?.ruleBlocked)
+    if (ruleBlocked && row)
       await notifyImageRuleBlocked({
         imageId,
         ownerId: row.userId,
@@ -1400,8 +1408,9 @@ export async function resolveImageAppeal({
     syncSearchIndex({ entityType: 'image', entityId: imageId, action: 'delete' });
   }
 
-  // Wrote nothing: back to Pending, with no refund and no notice, even if the revert fails.
-  if (approved && !written) {
+  // Restored nothing: back to Pending, with no refund and no notice, even if the revert fails.
+  if (approved && appealApprovalRestoredNothing({ lifted: written, ruleBlocked })) {
+    if (written) await applyVisibilitySideEffects(imageId, img?.postId ?? null);
     await dbWrite
       .updateTable('Appeal')
       .set({ status: 'Pending', resolvedBy: null, resolvedAt: null })

@@ -23,6 +23,7 @@ import { LIFT_WHILE_OWNER_DELETED } from '@civitai/shared/account-deletion-grace
 import {
   liftedRuleKeysSql,
   reviewKeptWhenLiftedSql as reviewKeptWhenLiftedSharedSql,
+  RULE_BLOCK_APPEAL_REVIEW,
   RULE_BLOCK_STATE,
   ruleBlockAppliedSql,
 } from '@civitai/shared/rule-hold-review';
@@ -797,8 +798,8 @@ export const ruleBlockAppliedOnLiftSql = Prisma.raw(ruleBlockAppliedSql('"Image"
 /** A lift column: `blocked` where the lift applies the rule Block, else `lifted`. */
 const unlessRuleBlock = (blocked: Prisma.Sql, lifted: Prisma.Sql) =>
   Prisma.sql`(CASE WHEN ${ruleBlockAppliedOnLiftSql} THEN ${blocked} ELSE ${lifted} END)`;
-/** `needsReview` under a rule Block an approved appeal applies: settled, as the scan's block leaves it. */
-const RULE_BLOCK_NEEDS_REVIEW = Prisma.sql`${RULE_BLOCK_STATE.needsReview}::text`;
+/** `needsReview` under a rule Block an approved appeal applies: the appeal goes back to Pending. */
+const RULE_BLOCK_NEEDS_REVIEW = Prisma.sql`${RULE_BLOCK_APPEAL_REVIEW}::text`;
 
 /** `needsReview` for a lifted row: none while it stays blocked, else the review a lift keeps. */
 export const liftedNeedsReviewSql = unlessRuleBlock(

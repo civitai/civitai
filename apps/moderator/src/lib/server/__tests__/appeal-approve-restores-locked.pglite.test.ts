@@ -584,17 +584,30 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
       });
     });
 
-    it('an approved appeal on a live row applies the Block and tells the owner', async () => {
+    // The approval restored nothing, so the appeal is reopened as a failed one is: no refund, no notice.
+    it('an approved appeal on a live row applies the Block and reopens the appeal unrefunded', async () => {
       await withRule(BLOCK, 'appeal');
       await live();
-      await approve();
+      vi.mocked(refundAppealFee).mockClear();
+      vi.mocked(notifyAppealResolved).mockClear();
+      const { emailAppealResolution } = await import('../image-moderation-effects');
+      vi.mocked(emailAppealResolution).mockClear();
+      await expect(approve()).rejects.toBeInstanceOf(AppealRestoreRefusedError);
       expect(await blockState()).toEqual({
         ingestion: 'Blocked',
         blockedFor: 'moderated',
         nsfwLevel: 32,
-        needsReview: null,
+        needsReview: 'appeal',
         metadata: BLOCKED_BY_RULE,
       });
+      const appeal = await db.query<{ status: string; resolvedAt: Date | null }>(
+        `SELECT status, "resolvedAt" FROM "Appeal" WHERE "entityId" = $1`,
+        [IMAGE_ID]
+      );
+      expect(appeal.rows).toEqual([{ status: 'Pending', resolvedAt: null }]);
+      expect(refundAppealFee).not.toHaveBeenCalled();
+      expect(notifyAppealResolved).not.toHaveBeenCalled();
+      expect(emailAppealResolution).not.toHaveBeenCalled();
       expect(ruleNotices()).toEqual([IMAGE_ID]);
     });
 

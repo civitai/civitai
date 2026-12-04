@@ -1058,7 +1058,8 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
       expect(pending.rows).toHaveLength(1);
     });
 
-    it('an approved appeal on a live row applies the Block and tells the owner', async () => {
+    // The approval restored nothing, so the appeal is reopened as a failed one is: no refund, no notice.
+    it('an approved appeal on a live row applies the Block and reopens the appeal unrefunded', async () => {
       await live(APPEALED);
       await withRule(APPEALED, BLOCK, 'appeal');
       await approve();
@@ -1066,10 +1067,20 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
         ingestion: 'Blocked',
         blockedFor: 'moderated',
         nsfwLevel: 32,
-        needsReview: null,
+        needsReview: 'appeal',
         metadata: BLOCKED_BY_RULE,
       });
-      expect(ruleNotices()).toEqual([`image-block:${APPEALED}`]);
+      const appeal = await holder.db.query<{ status: string; resolvedAt: Date | null }>(
+        `SELECT status, "resolvedAt" FROM "Appeal" WHERE "entityId" = $1 AND "entityType" = 'Image'`,
+        [APPEALED]
+      );
+      expect(appeal.rows).toEqual([{ status: 'Pending', resolvedAt: null }]);
+      expect(refundMultiAccountTransaction).not.toHaveBeenCalled();
+      expect(refundTransaction).not.toHaveBeenCalled();
+      expect(sendEmail).not.toHaveBeenCalled();
+      expect(
+        createNotification.mock.calls.map(([input]) => (input as { key: string }).key)
+      ).toEqual([`image-block:${APPEALED}`]);
     });
 
     it("an unblock approving the rule's own review on a live row lifts it", async () => {

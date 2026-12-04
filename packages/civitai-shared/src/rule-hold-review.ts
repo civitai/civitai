@@ -46,6 +46,25 @@ export function ruleBlockNotice({
   } as const;
 }
 
+/** `needsReview` on an image whose approved appeal the lift put under its rule Block: the appeal goes
+ *  back to Pending (`appealApprovalRestoredNothing`), so the image stays in the appeal queue. */
+export const RULE_BLOCK_APPEAL_REVIEW = 'appeal' satisfies ImageReviewType;
+
+/**
+ * An image appeal's approval restored nothing, so the appeal goes back to Pending with no refund and
+ * no approval notice or email: the image write failed or matched no row (`lifted` false), or the
+ * lift applied the image's rule Block instead (`ruleBlocked`). Every approval path asks this.
+ */
+export function appealApprovalRestoredNothing({
+  lifted,
+  ruleBlocked,
+}: {
+  lifted: boolean;
+  ruleBlocked?: boolean | null;
+}): boolean {
+  return !lifted || ruleBlocked === true;
+}
+
 /** Written beside an appeal approval whose image the lift kept under {@link RULE_HOLD_REVIEW}. */
 export const APPEAL_KEPT_FOR_REVIEW_ACTIVITY = 'appealKeptForReview';
 
