@@ -1353,6 +1353,13 @@ describe('the AppFooter slide-out handover', () => {
     expect(footer, `${bug}: the floating cluster's margin changed; update 2.75rem`).toMatch(
       /relative mb-2\s/
     );
+    // The cluster's `group-[.no-scroll]:mb-3` would need 3rem; it only applies off the scrollable layout.
+    const pageOptions = host.match(/export default Page\(TrainingStudioEmbed, (\{[^]*?\})\);/)?.[1];
+    expect(pageOptions, `${bug}: can't find the page's Page() options`).toBeDefined();
+    expect(
+      pageOptions,
+      `${bug}: the page may leave the scrollable layout; the inset needs 3rem`
+    ).not.toMatch(/\bscrollable\b|\bgetLayout\b|\.\.\./);
     for (const file of [
       'SelectStep.svelte',
       'SelectStepElements.svelte',
