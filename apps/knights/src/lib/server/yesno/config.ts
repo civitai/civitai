@@ -19,6 +19,7 @@ export type YesNoSettings = {
   reportThreshold: number;
 };
 
+/** `share` and `playerDefault` apply while the moderator Config page stores none. */
 export const DEFAULT_YESNO: YesNoSettings = {
   share: KNIGHTS_YESNO_DEFAULT_SHARE,
   stretch: 8,
@@ -28,41 +29,12 @@ export const DEFAULT_YESNO: YesNoSettings = {
   reportThreshold: 5,
 };
 
-const read = (raw: string | undefined, fallback: number, valid: (n: number) => boolean) => {
-  const value = raw === undefined || raw.trim() === '' ? NaN : Number(raw);
-  return Number.isFinite(value) && valid(value) ? value : fallback;
-};
-
-/**
- * `share` and `playerDefault`: a value saved on the moderator Config page wins (`stored`); without one, the environment
- * (see `.env.example`), then the default. `stretch`, `maxAgeDays` and `reportThreshold` have no page value: the
- * environment, then the default. `share: 0` turns yes/no questions off.
- */
-export function yesNoSettings(
-  env: Record<string, string | undefined>,
-  stored: StoredSettings = {}
-): YesNoSettings {
+/** `share`, `playerDefault` and `tagReview` come from the moderator Config page (`stored`); the rest are fixed. */
+export function yesNoSettings(stored: StoredSettings = {}): YesNoSettings {
   return {
-    share:
-      stored.yesNoShare ??
-      read(env.KNIGHTS_YESNO_SHARE, DEFAULT_YESNO.share, (n) => n >= 0 && n <= 1),
-    stretch: read(
-      env.KNIGHTS_YESNO_STRETCH,
-      DEFAULT_YESNO.stretch,
-      (n) => Number.isInteger(n) && n > 0
-    ),
-    maxAgeDays: read(env.KNIGHTS_YESNO_MAX_AGE_DAYS, DEFAULT_YESNO.maxAgeDays, (n) => n > 0),
-    // No environment fallback: turning it on is the moderators' call, made and audited on the Config page.
+    ...DEFAULT_YESNO,
+    share: stored.yesNoShare ?? DEFAULT_YESNO.share,
     tagReview: stored.modTagReview === true,
-    playerDefault:
-      stored.yesNoPlayerDefault ??
-      (env.KNIGHTS_YESNO_PLAYER_DEFAULT?.trim()
-        ? env.KNIGHTS_YESNO_PLAYER_DEFAULT.trim().toLowerCase() === 'on'
-        : DEFAULT_YESNO.playerDefault),
-    reportThreshold: read(
-      env.KNIGHTS_YESNO_REPORT_THRESHOLD,
-      DEFAULT_YESNO.reportThreshold,
-      (n) => Number.isInteger(n) && n > 0
-    ),
+    playerDefault: stored.yesNoPlayerDefault ?? DEFAULT_YESNO.playerDefault,
   };
 }

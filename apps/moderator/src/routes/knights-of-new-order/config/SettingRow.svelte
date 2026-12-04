@@ -9,7 +9,6 @@
     label,
     description,
     custom,
-    env,
     defaultValue,
     defaultHint,
     error = null,
@@ -21,8 +20,6 @@
     description: string;
     /** Null for a row with no Knights default (it is always saved). */
     custom?: boolean | null;
-    /** The Knights environment variable that can override the default, named in the badge tooltip. */
-    env?: string;
     /** The built-in default as the control shows it, e.g. "5%", read on the badge. */
     defaultValue?: string;
     defaultHint?: string;
@@ -37,7 +34,7 @@
   const tip = $derived(
     custom
       ? 'Saved on this page.'
-      : (defaultHint ?? 'Built-in default.')
+      : (defaultHint ?? "Knights' built-in default, used while nothing is saved here.")
   );
 </script>
 
@@ -56,14 +53,7 @@
               {/snippet}
             </Tooltip.Trigger>
             <Tooltip.Content class="max-w-xs">
-              {#if !custom && env}
-                <p>
-                  Knights' built-in default. <code class="break-all">{env}</code> on the Knights server
-                  overrides it when set; this page can't see that.
-                </p>
-              {:else}
-                {tip}
-              {/if}
+              {tip}
             </Tooltip.Content>
           </Tooltip.Root>
         </Tooltip.Provider>

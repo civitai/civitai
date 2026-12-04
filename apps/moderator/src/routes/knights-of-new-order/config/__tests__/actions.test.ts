@@ -28,7 +28,7 @@ vi.mock('$lib/server/access', () => ({ requireAccess }));
 vi.mock('$lib/server/db', () => ({ dbRead: {}, dbWrite: {} }));
 
 import { actions, load } from '../+page.server';
-import { toggleChoice, toggleSubmission } from '../game-form';
+import { chooseToggle, toggleSubmission } from '../game-form';
 import { percentToRate, rateToPercent } from '../rates';
 
 const formEvent = (fields: Record<string, string>) => {
@@ -228,31 +228,29 @@ describe('Knights of New Order game settings action', () => {
   });
 });
 
-describe('toggle choices', () => {
-  it('starts on the Knights default when nothing is saved, and posts nothing while it stays there', () => {
-    expect(toggleChoice(undefined)).toBe('default');
-    expect(toggleSubmission(undefined, 'default')).toBeNull();
+describe('toggle drafts', () => {
+  it('posts nothing for an unset toggle left unset', () => {
+    expect(toggleSubmission(undefined, undefined)).toBeNull();
   });
 
-  it('starts on the saved value when one is saved', () => {
-    expect(toggleChoice(true)).toBe('on');
-    expect(toggleChoice(false)).toBe('off');
+  it('stores the flipped value when an unset toggle is switched away from the default', () => {
+    expect(chooseToggle(undefined, true, false)).toBe(true);
+    expect(toggleSubmission(undefined, chooseToggle(undefined, true, false))).toEqual({
+      set: true,
+    });
+    expect(toggleSubmission(undefined, chooseToggle(undefined, false, true))).toEqual({
+      set: false,
+    });
   });
 
-  it('saves an explicit off over a Knights default the environment may have on, in one step', () => {
-    expect(toggleSubmission(undefined, 'off')).toEqual({ set: false });
-    expect(toggleSubmission(undefined, 'on')).toEqual({ set: true });
-    expect(toggleSubmission(true, 'off')).toEqual({ set: false });
+  it('stays unset when an unset toggle is switched to the default value', () => {
+    expect(chooseToggle(undefined, false, false)).toBeUndefined();
   });
 
-  it('clears a saved value when the Knights default is chosen', () => {
-    expect(toggleSubmission(true, 'default')).toBe('clear');
-    expect(toggleSubmission(false, 'default')).toBe('clear');
-  });
-
-  it('posts nothing when the saved value is chosen again', () => {
-    expect(toggleSubmission(false, 'off')).toBeNull();
-    expect(toggleSubmission(true, 'on')).toBeNull();
+  it('clears a stored value on reset, and posts nothing when the stored value is chosen again', () => {
+    expect(toggleSubmission(true, undefined)).toBe('clear');
+    expect(toggleSubmission(false, chooseToggle(false, false, true))).toBeNull();
+    expect(toggleSubmission(true, chooseToggle(true, false, true))).toEqual({ set: false });
   });
 });
 

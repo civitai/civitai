@@ -6,10 +6,6 @@
   import { Separator } from '@civitai/ui/components/ui/separator/index.js';
   import { Switch } from '@civitai/ui/components/ui/switch/index.js';
   import { toast } from '@civitai/ui/components/ui/sonner/index.js';
-  import {
-    ToggleGroup,
-    ToggleGroupItem,
-  } from '@civitai/ui/components/ui/toggle-group/index.js';
   import { KNIGHTS_GAME_SETTINGS, type KnightsGameSettingKey } from '@civitai/shared/new-order';
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
   import type { SourcesSettings } from '$lib/server/knights/sources-config.service';
@@ -29,11 +25,17 @@
     sourcesFormData,
     startsFilling,
     TOGGLE_ROWS,
+    toggleDefault,
+    toggleDraft,
+    toggleShown,
+    YES_NO_DEFAULT_LABEL,
+    YES_NO_LABEL,
+    yesNoDraft,
+    yesNoShown,
     type NumberKey,
     type ToggleKey,
   } from './config-draft';
   import ConfirmSaveDialog from './ConfirmSaveDialog.svelte';
-  import type { ToggleChoice } from './game-form';
   import NumberInput from './NumberInput.svelte';
   import { postAction } from './post-action';
   import SettingRow from './SettingRow.svelte';
@@ -133,10 +135,7 @@
   const resetNumber = (key: NumberKey) => (draft.numbers[key] = { text: '', reset: true });
   const isToggle = (key: KnightsGameSettingKey): key is ToggleKey =>
     KNIGHTS_GAME_SETTINGS[key].kind === 'toggle';
-  const setToggle = (key: ToggleKey, value: string) => {
-    // A second click on the chosen item would empty a single group; keep the choice instead.
-    if (value) draft.toggles[key] = value as ToggleChoice;
-  };
+  const setToggle = (key: ToggleKey, on: boolean) => (draft.toggles[key] = toggleDraft(seed, key, on));
 </script>
 
 {#snippet numberRow(key: NumberKey)}
@@ -145,7 +144,6 @@
     label={KNIGHTS_GAME_SETTINGS[key].label}
     description={NUMBER_ROWS[key].description}
     custom={numberCustom(key)}
-    env={KNIGHTS_GAME_SETTINGS[key].env}
     defaultValue={numberDefault(key)}
     error={errors[key]}
     onreset={() => resetNumber(key)}
@@ -166,22 +164,16 @@
     id="cfg-{key}"
     label={KNIGHTS_GAME_SETTINGS[key].label}
     description={TOGGLE_ROWS[key].description}
-    custom={draft.toggles[key] !== 'default'}
-    env={KNIGHTS_GAME_SETTINGS[key].env}
-    defaultValue={TOGGLE_ROWS[key].builtIn}
+    custom={draft.toggles[key] !== undefined}
+    defaultValue={toggleDefault(key)}
+    onreset={() => (draft.toggles[key] = undefined)}
   >
-    <ToggleGroup
-      type="single"
-      size="sm"
-      variant="outline"
+    <Switch
+      id="cfg-{key}"
       aria-labelledby="cfg-{key}-label"
-      value={draft.toggles[key]}
-      onValueChange={(value) => setToggle(key, value)}
-    >
-      {#each TOGGLE_ROWS[key].options as option (option.value)}
-        <ToggleGroupItem value={option.value} class="min-w-16">{option.label}</ToggleGroupItem>
-      {/each}
-    </ToggleGroup>
+      checked={toggleShown(key, draft.toggles[key])}
+      onCheckedChange={(on) => setToggle(key, on)}
+    />
   </SettingRow>
 {/snippet}
 
@@ -274,26 +266,18 @@
     <Card.Content>
       <SettingRow
         id="cfg-yesno"
-        label="Yes/no questions"
+        label={YES_NO_LABEL}
         description="Knights and above get bursts of yes/no questions between ratings. Off, none are served (Paladin tag review has its own switch)."
-        custom={draft.sources.yesNo !== 'default'}
-        env="KNIGHTS_YESNO_SHARE"
-        defaultValue="On"
+        custom={draft.sources.yesNo !== undefined}
+        defaultValue={YES_NO_DEFAULT_LABEL}
+        onreset={() => (draft.sources.yesNo = undefined)}
       >
-        <ToggleGroup
-          type="single"
-          size="sm"
-          variant="outline"
+        <Switch
+          id="cfg-yesno"
           aria-labelledby="cfg-yesno-label"
-          value={draft.sources.yesNo}
-          onValueChange={(value) => {
-            if (value) draft.sources.yesNo = value as ToggleChoice;
-          }}
-        >
-          <ToggleGroupItem value="default" class="min-w-16">Default (On)</ToggleGroupItem>
-          <ToggleGroupItem value="on" class="min-w-16">On</ToggleGroupItem>
-          <ToggleGroupItem value="off" class="min-w-16">Off</ToggleGroupItem>
-        </ToggleGroup>
+          checked={yesNoShown(draft)}
+          onCheckedChange={(on) => (draft.sources.yesNo = yesNoDraft(seed, on))}
+        />
       </SettingRow>
       <Separator />
       {@render rows(['yesNoPlayerDefault'])}

@@ -1,8 +1,8 @@
 # Knights v2: hidden checks and smites
 
 Both live in the Knights app (`apps/knights`). Smites use the main app's `NewOrderSmite` table and `resetPlayer`, so the original
-game and the new one agree. Values are in `src/lib/server/hidden/config.ts` (set from the environment, see `.env.example`) and
-`src/lib/server/smites/config.ts`. Migration `20261210120000_knights_v2_tables` (applied by hand; the `KnightsVote` consequence columns and `KnightsPlayer.startAtSeen`), plus `20261211120000_knights_v2_smite_active_target_idx` for the active-smite index on `NewOrderSmite`.
+game and the new one agree. Values are in `src/lib/server/hidden/config.ts` (the rate and probation share are set on the moderator Config page; the
+rest are code constants) and `src/lib/server/smites/config.ts`. Migration `20261210120000_knights_v2_tables` (applied by hand; the `KnightsVote` consequence columns and `KnightsPlayer.startAtSeen`), plus `20261211120000_knights_v2_smite_active_target_idx` for the active-smite index on `NewOrderSmite`.
 
 ## Hidden checks (`src/lib/server/hidden`)
 
@@ -36,7 +36,7 @@ ordinary vote in every way a player can see.
 - Mod-confirmed checks (`skill-check/pool.ts`, pool `skillCheck`, source `inquisitor`): an image two moderators gave the same
   level in the [in-game inquisitor queue](knights-inquisitor.md) becomes a check at that level, served to Acolytes and Knights
   alike. An image already in another pool moves here with its counters reset; a core trial image never moves. The pool keeps
-  `KNIGHTS_SKILL_CHECK_POOL_CAP` active checks (default 500) and retires the oldest when a new one comes in. An image under
+  500 active checks (`DEFAULT_SKILL_CHECKS.poolCap`) and retires the oldest when a new one comes in. An image under
   a review or hold never enters, checked again at every serve: the shared safety predicates, listed in
   `skill-check/eligible.ts`. A check that cannot be read keeps the image out (fail closed): the serve skips the pool rather than
   failing. An answered check's image is shown again (notices, the Acolyte recap, `/judgments`) only while it still passes
@@ -47,10 +47,10 @@ ordinary vote in every way a player can see.
   XXX, with any other answer as a group of its own) that still has a check the player can take is equally likely, whatever
   its size, so a mostly-PG pool does not mean mostly-PG checks. Inside the bucket it takes the first eligible check from a
   per-player point in the pool's id range. Whether a slot holds a check at all is the same rate roll as before
-  (a rate saved on the moderator Config page, else `KNIGHTS_HIDDEN_CHECK_RATE`, see [game settings](knights-sources.md#game-settings);
-  the other `KNIGHTS_HIDDEN_CHECK_*` settings, except the probation share, are environment-only). The bucket order, start point and roll all come from one per-player digest (no random
+  (a rate saved on the moderator Config page, else the default, see [game settings](knights-sources.md#game-settings);
+  the other skill-check values, except the probation share, are code constants in `hidden/config.ts`). The bucket order, start point and roll all come from one per-player digest (no random
   numbers), so the same player and slot always get the same offer. A second digest from the same seed picks whether
-  probation or active checks are tried first ("Probation share" on the moderator Config page, else `KNIGHTS_HIDDEN_CHECK_PROBATION_SHARE`, default
+  probation or active checks are tried first ("Probation share" on the moderator Config page, default
   0: never probation), taking the other when the first has none for the player.
 - Every feed item, check or queue item, is addressed by a sealed token (`feed-token.ts`, key `FEED_TOKEN_SECRET`). The vote action
   opens the token and routes to `castVote` or `answerHiddenCheck`.
@@ -74,7 +74,7 @@ ordinary vote in every way a player can see.
   before. Tick and inline grading share this through `gradeHiddenVotes`.
 - Grading counts the answer on its reference image (`answers`, `failures`); a close answer counts as a miss there, so a
   borderline reference still retires. A harvested check failed by more than
-  `KNIGHTS_HIDDEN_CHECK_RETIRE_FAILURE_RATE` (default 0.5) of at least `KNIGHTS_HIDDEN_CHECK_RETIRE_MIN_ANSWERS` (default 20)
+  half (`retireFailureRate` 0.5) of at least 20 (`retireMinAnswers`)
   answers is retired in the same transaction: its known answer is more likely wrong or unclear than its players in bad faith.
   Agreement intake never takes a retired image again (`imageId` is unique).
   A mod-confirmed check skips that shared-counter rule, since Acolytes' exact-match misses land on the same counters; it

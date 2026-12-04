@@ -15,7 +15,7 @@ export type SkillCheckSettings = {
   serveJudged: boolean;
 };
 
-/** Used when neither the moderator Config page nor the environment sets a value. */
+/** `enabled` and `serveJudged` apply while the moderator Config page stores none; the caps are fixed. */
 export const DEFAULT_SKILL_CHECKS: SkillCheckSettings = {
   enabled: GAME.inquisitorQueue.default,
   poolCap: 500,
@@ -23,36 +23,11 @@ export const DEFAULT_SKILL_CHECKS: SkillCheckSettings = {
   serveJudged: GAME.skillCheckServeJudged.default,
 };
 
-const ON_VALUES = ['on', 'true', '1'];
-
-const wholeAbove0 = (raw: string | undefined, fallback: number) => {
-  const n = raw?.trim() ? Number(raw) : NaN;
-  return Number.isInteger(n) && n > 0 ? n : fallback;
-};
-
-/**
- * `enabled` and `serveJudged`: a value saved on the moderator Config page wins (`stored`); without one, the environment (see
- * `.env.example`), then the default. `poolCap` and `maxOpen` have no page value: the environment, then the default.
- */
-export function skillCheckSettings(
-  env: Record<string, string | undefined>,
-  stored: StoredSettings = {}
-): SkillCheckSettings {
-  const raw = env.KNIGHTS_SKILL_CHECK_POOL_CAP?.trim();
-  const cap = raw ? Number(raw) : NaN;
-  const on = (raw: string | undefined) => ON_VALUES.includes(raw?.trim().toLowerCase() ?? '');
+/** `enabled` and `serveJudged` come from the moderator Config page (`stored`), else the default. */
+export function skillCheckSettings(stored: StoredSettings = {}): SkillCheckSettings {
   return {
-    enabled:
-      stored.inquisitorQueue ??
-      (env.KNIGHTS_INQUISITOR_QUEUE?.trim()
-        ? on(env.KNIGHTS_INQUISITOR_QUEUE)
-        : DEFAULT_SKILL_CHECKS.enabled),
-    poolCap: Number.isInteger(cap) && cap > 0 ? cap : DEFAULT_SKILL_CHECKS.poolCap,
-    serveJudged:
-      stored.skillCheckServeJudged ??
-      (env.KNIGHTS_SKILL_CHECK_SERVE_JUDGED?.trim()
-        ? on(env.KNIGHTS_SKILL_CHECK_SERVE_JUDGED)
-        : DEFAULT_SKILL_CHECKS.serveJudged),
-    maxOpen: wholeAbove0(env.KNIGHTS_INQUISITOR_MAX_OPEN, DEFAULT_SKILL_CHECKS.maxOpen),
+    ...DEFAULT_SKILL_CHECKS,
+    enabled: stored.inquisitorQueue ?? DEFAULT_SKILL_CHECKS.enabled,
+    serveJudged: stored.skillCheckServeJudged ?? DEFAULT_SKILL_CHECKS.serveJudged,
   };
 }

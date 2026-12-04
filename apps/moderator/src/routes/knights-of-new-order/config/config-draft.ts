@@ -3,18 +3,13 @@ import {
   KNIGHTS_GAME_SETTINGS,
   KNIGHTS_SOURCES_DEFAULT_MAX_OPEN,
   KNIGHTS_SOURCES_MAX_OPEN_LIMIT,
+  KNIGHTS_YESNO_DEFAULT_SHARE,
   type KnightsGameSettingKey,
   type KnightsGameSettings,
   type KnightsSourcesConfig,
 } from '@civitai/shared/new-order';
 import type { SourcesSettings } from '$lib/server/knights/sources-config.service';
-import {
-  CONFIRM_FIELD,
-  defaultField,
-  toggleChoice,
-  toggleSubmission,
-  type ToggleChoice,
-} from './game-form';
+import { chooseToggle, CONFIRM_FIELD, defaultField, toggleSubmission } from './game-form';
 import { percentToRate, rateToPercent } from './rates';
 
 export type NumberKey = {
@@ -48,104 +43,78 @@ export const numberPlaceholder = (key: NumberKey) => numberText(KNIGHTS_GAME_SET
 export const MAX_OPEN_LABEL = 'Knights queue: max open items';
 export const MAX_OPEN_DEFAULT = KNIGHTS_SOURCES_DEFAULT_MAX_OPEN.toLocaleString('en-US');
 
-type ToggleOption = { value: ToggleChoice; label: string };
+export const onOff = (on: boolean) => (on ? 'On' : 'Off');
 
-/** The default option first, named after the option it matches, e.g. "Default (Off)". */
-function toggleRow(
-  key: ToggleKey,
-  description: string,
-  options: [ToggleOption, ToggleOption]
-): { description: string; builtIn: string; options: ToggleOption[] } {
-  const builtIn = KNIGHTS_GAME_SETTINGS[key].default ? 'on' : 'off';
-  const match = options.find((option) => option.value === builtIn)?.label ?? '';
-  return {
-    description,
-    builtIn: match,
-    options: [{ value: 'default', label: defaultLabel(match) }, ...options],
-  };
-}
-
-/** Positive labels. `on`/`off` are the stored boolean (true/false), whatever the label says. */
-export const TOGGLE_ROWS: Record<
-  ToggleKey,
-  {
-    description: string;
-    /** The label of the option Knights runs when nothing is stored, e.g. "Off". */
-    builtIn: string;
-    options: ToggleOption[];
-  }
-> = {
-  yesNoPlayerDefault: toggleRow(
-    'yesNoPlayerDefault',
-    "Whether players who never touched the questions switch in Knights settings get yes/no questions. A player's own choice always wins.",
-    [
-      { value: 'on', label: 'On' },
-      { value: 'off', label: 'Off' },
-    ]
-  ),
-  apprenticeSmites: toggleRow(
-    'apprenticeSmites',
-    'Too many wrong answers earn an Acolyte a smite.',
-    [
-      { value: 'on', label: 'On' },
-      { value: 'off', label: 'Off' },
-    ]
-  ),
-  shopDisabled: toggleRow(
-    'shopDisabled',
-    'Players can spend gold in the shop. Gold keeps accruing either way.',
-    [
-      { value: 'off', label: 'Open' },
-      { value: 'on', label: 'Closed' },
-    ]
-  ),
-  conversionDisabled: toggleRow('conversionDisabled', 'Players can buy Buzz packs with gold.', [
-    { value: 'off', label: 'On' },
-    { value: 'on', label: 'Off' },
-  ]),
-  inquisitorQueue: toggleRow(
-    'inquisitorQueue',
-    'Moderators review settled ratings in the game on /play, and two agreeing moderators add skill checks served to Acolytes and Knights. Off, no review opens and the mod-confirmed pool is not served.',
-    [
-      { value: 'off', label: 'Off' },
-      { value: 'on', label: 'On' },
-    ]
-  ),
-  skillCheckServeJudged: toggleRow(
-    'skillCheckServeJudged',
-    'On, a player can be served a mod-confirmed skill check on an image they already judged in the queue or answered as an Acolyte. Never the same check twice.',
-    [
-      { value: 'off', label: 'Off' },
-      { value: 'on', label: 'On' },
-    ]
-  ),
-  signalsDisabled: toggleRow(
-    'signalsDisabled',
-    'Judging pages drop settled items and update stats live. Off, they refresh after each judgment as before.',
-    [
-      { value: 'off', label: 'On' },
-      { value: 'on', label: 'Off' },
-    ]
-  ),
+export const TOGGLE_ROWS: Record<ToggleKey, { description: string }> = {
+  yesNoPlayerDefault: {
+    description:
+      "Whether players who never touched the questions switch in Knights settings get yes/no questions. A player's own choice always wins.",
+  },
+  apprenticeSmites: { description: 'Too many wrong answers earn an Acolyte a smite.' },
+  shopDisabled: {
+    description: 'Players can spend gold in the shop. Gold keeps accruing either way.',
+  },
+  conversionDisabled: { description: 'Players can buy Buzz packs with gold.' },
+  inquisitorQueue: {
+    description:
+      'Moderators review settled ratings in the game on /play, and two agreeing moderators add skill checks served to Acolytes and Knights. Off, no review opens and the mod-confirmed pool is not served.',
+  },
+  skillCheckServeJudged: {
+    description:
+      'On, a player can be served a mod-confirmed skill check on an image they already judged in the queue or answered as an Acolyte. Never the same check twice.',
+  },
+  signalsDisabled: {
+    description:
+      'Judging pages drop settled items and update stats live. Off, they refresh after each judgment as before.',
+  },
 };
 
+/** These store "disabled", so their switch shows the stored value inverted: on means the feature runs. */
 export const KILL_SWITCHES: ToggleKey[] = ['shopDisabled', 'conversionDisabled', 'signalsDisabled'];
 
+const shownFor = (key: ToggleKey, stored: boolean) =>
+  KILL_SWITCHES.includes(key) ? !stored : stored;
+
+/** Whether the switch is on for a stored value, or for Knights' default when none is stored. */
+export const toggleShown = (key: ToggleKey, stored: boolean | undefined): boolean =>
+  shownFor(key, stored ?? KNIGHTS_GAME_SETTINGS[key].default);
+
+/** Knights' default as the switch shows it, e.g. "Off". */
+export const toggleDefault = (key: ToggleKey) => onOff(toggleShown(key, undefined));
+
 export const toggleLabel = (key: ToggleKey, stored: boolean | undefined) =>
-  TOGGLE_ROWS[key].options.find((option) => option.value === toggleChoice(stored))?.label ?? '';
+  stored === undefined ? defaultLabel(toggleDefault(key)) : onOff(toggleShown(key, stored));
+
+/** The draft after the switch is set to `on`. */
+export const toggleDraft = (settings: SourcesSettings, key: ToggleKey, on: boolean) =>
+  chooseToggle(settings.config.game?.[key], shownFor(key, on), KNIGHTS_GAME_SETTINGS[key].default);
+
+export const YES_NO_LABEL = 'Yes/no questions';
+// Knights only checks the share against 0 (the rating/yes-no burst rhythm sets how often), so any share above 0 is on.
+const YES_NO_DEFAULT = KNIGHTS_YESNO_DEFAULT_SHARE > 0;
+export const YES_NO_DEFAULT_LABEL = onOff(YES_NO_DEFAULT);
+
+const yesNoStored = (share: number | undefined) => (share === undefined ? undefined : share > 0);
+
+export const yesNoShown = (draft: Draft) => draft.sources.yesNo ?? YES_NO_DEFAULT;
+
+/** The yes/no draft after its switch is set to `on`. */
+export const yesNoDraft = (settings: SourcesSettings, on: boolean) =>
+  chooseToggle(yesNoStored(settings.config.yesNoShare), on, YES_NO_DEFAULT);
 
 export type Draft = {
   sources: {
     enabled: boolean;
     sfw: string;
     nsfw: string;
-    /** On, off, or the Knights default: Knights only checks the stored share against 0. */
-    yesNo: ToggleChoice;
+    /** On, off, or undefined to store nothing (Knights' default). */
+    yesNo: boolean | undefined;
     /** The open-item cap; blank keeps what is stored. */
     maxOpen: string;
   };
   numbers: Record<NumberKey, { text: string; reset: boolean }>;
-  toggles: Record<ToggleKey, ToggleChoice>;
+  /** The stored value each toggle would save, undefined to store nothing. */
+  toggles: Record<ToggleKey, boolean | undefined>;
 };
 
 const NUMBER_KEYS = KNIGHTS_GAME_SETTING_KEYS.filter(
@@ -166,15 +135,13 @@ export function seedDraft(settings: SourcesSettings): Draft {
       enabled: config.enabled,
       sfw: stored ? rateToPercent(config.sfwRate) : '',
       nsfw: stored ? rateToPercent(config.nsfwRate) : '',
-      yesNo: yesNoChoice(config.yesNoShare),
+      yesNo: yesNoStored(config.yesNoShare),
       maxOpen: config.maxOpen === undefined ? '' : String(config.maxOpen),
     },
     numbers: Object.fromEntries(
       NUMBER_KEYS.map((key) => [key, { text: numberText(game[key]), reset: false }])
     ) as Draft['numbers'],
-    toggles: Object.fromEntries(
-      TOGGLE_KEYS.map((key) => [key, toggleChoice(game[key])])
-    ) as Draft['toggles'],
+    toggles: Object.fromEntries(TOGGLE_KEYS.map((key) => [key, game[key]])) as Draft['toggles'],
   };
 }
 
@@ -193,12 +160,12 @@ function numberChange(
   return rate === null ? trimmed : String(rate);
 }
 
-// Knights only checks the share against 0 (the rating/yes-no burst rhythm sets how often), so any stored share above 0 is on.
-const yesNoChoice = (share: number | undefined): ToggleChoice =>
-  share === undefined ? 'default' : share > 0 ? 'on' : 'off';
-
-const yesNoChange = (settings: SourcesSettings, draft: Draft): ToggleChoice | null =>
-  draft.sources.yesNo === yesNoChoice(settings.config.yesNoShare) ? null : draft.sources.yesNo;
+/** What the yes/no switch would post: on, off, `default` to remove the stored share, or null when unchanged. */
+const yesNoChange = (settings: SourcesSettings, draft: Draft): 'on' | 'off' | 'default' | null => {
+  const change = toggleSubmission(yesNoStored(settings.config.yesNoShare), draft.sources.yesNo);
+  if (change === null) return null;
+  return change === 'clear' ? 'default' : change.set ? 'on' : 'off';
+};
 
 /** What the cap box would post: the typed text, or null when blank or unchanged (a blank box keeps the stored cap). */
 const maxOpenChange = (settings: SourcesSettings, draft: Draft): string | null => {
@@ -219,7 +186,7 @@ function sourceChanges(settings: SourcesSettings, draft: Draft) {
   ];
 }
 
-const SOURCE_LABELS = ['Sources on', 'SFW rate', 'NSFW rate', MAX_OPEN_LABEL, 'Yes/no questions'];
+const SOURCE_LABELS = ['Sources on', 'SFW rate', 'NSFW rate', MAX_OPEN_LABEL, YES_NO_LABEL];
 
 export function changedSettingLabels(settings: SourcesSettings, draft: Draft): string[] {
   return [
@@ -319,12 +286,12 @@ export function changeSummary(
   moved('NSFW rate', before?.nsfwRate, after.nsfwRate, (v) => `${rateToPercent(v)}%`);
   if (before?.yesNoShare !== after.yesNoShare && (before || after.yesNoShare !== undefined)) {
     const show = (v: number | undefined) =>
-      v === undefined ? defaultLabel('On') : v > 0 ? 'On' : 'Off';
+      v === undefined ? defaultLabel(YES_NO_DEFAULT_LABEL) : onOff(v > 0);
     if (!before || show(before.yesNoShare) !== show(after.yesNoShare))
       parts.push(
         before
-          ? `Yes/no questions: ${show(before.yesNoShare)} to ${show(after.yesNoShare)}`
-          : `Yes/no questions: ${show(after.yesNoShare)}`
+          ? `${YES_NO_LABEL}: ${show(before.yesNoShare)} to ${show(after.yesNoShare)}`
+          : `${YES_NO_LABEL}: ${show(after.yesNoShare)}`
       );
   }
   if (before?.modTagReview !== after.modTagReview && (before || after.modTagReview !== undefined)) {

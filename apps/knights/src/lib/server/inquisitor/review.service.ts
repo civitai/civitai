@@ -446,7 +446,7 @@ export const expireCandidates = (db: Executor, excess: number) =>
     .skipLocked();
 
 /**
- * Keeps the open backlog at `maxOpen` (`KNIGHTS_INQUISITOR_MAX_OPEN`): the oldest open reviews no moderator voted on beyond it are
+ * Keeps the open backlog at `maxOpen`: the oldest open reviews no moderator voted on beyond it are
  * closed `expired`, at most `limit` per run. A review with a vote is never expired: the update repeats the check under
  * the candidates' row locks. Run by the tick. Returns how many.
  */
@@ -602,7 +602,7 @@ export type ReviewVoteResult =
 
 export type ReviewVoteDeps = {
   now: () => Date;
-  /** Mod-confirmed checks kept (`KNIGHTS_SKILL_CHECK_POOL_CAP`). */
+  /** Mod-confirmed checks kept. */
   poolCap: number;
   /**
    * Writes the agreed level as the closing moderator's ruling (`setImageLevelAsModerator` with their session). Throws an

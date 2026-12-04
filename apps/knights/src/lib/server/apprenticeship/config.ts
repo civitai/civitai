@@ -27,19 +27,7 @@ export type ApprenticeSettings = {
   smites: boolean;
 };
 
-/**
- * The switch saved on the moderator Config page wins (`stored`); without one, the environment (see `.env.example`):
- * `KNIGHTS_APPRENTICE_SMITES=off` stops the wrong-answer smite.
- */
-export function apprenticeSettings(
-  env: Record<string, string | undefined>,
-  stored: StoredSettings = {}
-): ApprenticeSettings {
-  return {
-    smites:
-      stored.apprenticeSmites ??
-      (env.KNIGHTS_APPRENTICE_SMITES?.trim()
-        ? env.KNIGHTS_APPRENTICE_SMITES.trim().toLowerCase() !== 'off'
-        : GAME.apprenticeSmites.default),
-  };
+/** The switch saved on the moderator Config page (`stored`), else the default (smites on). */
+export function apprenticeSettings(stored: StoredSettings = {}): ApprenticeSettings {
+  return { smites: stored.apprenticeSmites ?? GAME.apprenticeSmites.default };
 }

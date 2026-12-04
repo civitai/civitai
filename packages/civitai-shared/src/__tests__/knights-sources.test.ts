@@ -126,7 +126,7 @@ describe('readKnightsSourcesConfig game settings', () => {
     });
   });
 
-  it('drops a setting that moved off the page, so Knights reads it from the environment', () => {
+  it('drops a setting that moved off the page, so Knights uses its fixed value', () => {
     const game = { yesNoStretch: 4, hiddenCheckRate: 0.1 };
     expect(readKnightsSourcesConfig(JSON.stringify({ enabled: true, game })).config.game).toEqual({
       hiddenCheckRate: 0.1,
@@ -152,7 +152,7 @@ describe('KNIGHTS_GAME_SETTINGS defaults', () => {
 });
 
 describe('isValidKnightsGameSetting', () => {
-  it('uses the same ranges as the Knights environment readers', () => {
+  it('accepts only booleans for toggles and in-range finite numbers', () => {
     expect(isValidKnightsGameSetting('hiddenCheckRate', 0)).toBe(true);
     expect(isValidKnightsGameSetting('hiddenCheckRate', 1.01)).toBe(false);
     expect(isValidKnightsGameSetting('hiddenCheckProbationShare', 1)).toBe(true);

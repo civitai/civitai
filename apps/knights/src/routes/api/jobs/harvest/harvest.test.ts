@@ -23,15 +23,13 @@ describe('the harvest job', () => {
     delete process.env.KNIGHTS_HIDDEN_CHECK_PROBATION_SHARE;
   });
 
-  it('passes the probation share to the job, 0 when unset', async () => {
-    await run();
+  it('passes the probation share to the job, 0 when nothing is stored, ignoring the environment', async () => {
     process.env.KNIGHTS_HIDDEN_CHECK_PROBATION_SHARE = '0.25';
     await run();
-    expect(runHarvestJob.mock.calls.map((call) => call[1].probationShare)).toEqual([0, 0.25]);
+    expect(runHarvestJob.mock.calls.map((call) => call[1].probationShare)).toEqual([0]);
   });
 
-  it('reads the probation share saved on the Config page on every run, over the environment', async () => {
-    process.env.KNIGHTS_HIDDEN_CHECK_PROBATION_SHARE = '0.25';
+  it('reads the probation share saved on the Config page on every run', async () => {
     stored.current = { hiddenCheckProbationShare: 0.4 };
     await run();
     stored.current = { hiddenCheckProbationShare: 0 };

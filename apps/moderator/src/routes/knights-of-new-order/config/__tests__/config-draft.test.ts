@@ -11,8 +11,12 @@ import {
   seedDraft,
   sourcesFormData,
   startsFilling,
-  TOGGLE_ROWS,
+  toggleDefault,
+  toggleDraft,
   toggleLabel,
+  toggleShown,
+  yesNoDraft,
+  yesNoShown,
 } from '../config-draft';
 
 const settings = (
@@ -25,31 +29,26 @@ const settings = (
 
 const entries = (form: FormData | null) => (form ? Object.fromEntries(form.entries()) : null);
 
-describe('toggle labels', () => {
-  it('lists the Knights default first, then positive labels mapped to the stored boolean', () => {
-    expect(TOGGLE_ROWS.shopDisabled.options).toEqual([
-      { value: 'default', label: 'Default (Open)' },
-      { value: 'off', label: 'Open' },
-      { value: 'on', label: 'Closed' },
-    ]);
-    expect(TOGGLE_ROWS.conversionDisabled.options.map((o) => o.label)).toEqual([
-      'Default (On)',
-      'On',
-      'Off',
-    ]);
-    expect(TOGGLE_ROWS.conversionDisabled.options[1].value).toBe('off');
-    expect(TOGGLE_ROWS.apprenticeSmites.options.map((o) => [o.value, o.label])).toEqual([
-      ['default', 'Default (On)'],
-      ['on', 'On'],
-      ['off', 'Off'],
-    ]);
+describe('toggle switches', () => {
+  it('show the value in effect: the stored one, else the Knights default', () => {
+    expect(toggleShown('apprenticeSmites', undefined)).toBe(true);
+    expect(toggleShown('apprenticeSmites', false)).toBe(false);
+    expect(toggleShown('inquisitorQueue', undefined)).toBe(false);
   });
 
-  it('names a stored value by its positive label', () => {
-    expect(toggleLabel('shopDisabled', true)).toBe('Closed');
-    expect(toggleLabel('shopDisabled', false)).toBe('Open');
+  it('show a kill switch as the feature being on: a stored disable is off', () => {
+    expect(toggleShown('shopDisabled', undefined)).toBe(true);
+    expect(toggleShown('shopDisabled', true)).toBe(false);
+    expect(toggleShown('conversionDisabled', false)).toBe(true);
+    expect(toggleDefault('signalsDisabled')).toBe('On');
+  });
+
+  it('name the default on the badge and a stored value as on or off', () => {
+    expect(toggleDefault('inquisitorQueue')).toBe('Off');
     expect(toggleLabel('apprenticeSmites', undefined)).toBe('Default (On)');
     expect(toggleLabel('inquisitorQueue', undefined)).toBe('Default (Off)');
+    expect(toggleLabel('shopDisabled', true)).toBe('Off');
+    expect(toggleLabel('shopDisabled', false)).toBe('On');
   });
 });
 
@@ -72,13 +71,13 @@ describe('seedDraft and changeCount', () => {
       enabled: true,
       sfw: '50',
       nsfw: '25',
-      yesNo: 'on',
+      yesNo: true,
       maxOpen: '',
     });
     expect(draft.numbers.hiddenCheckRate).toEqual({ text: '5', reset: false });
     expect(draft.numbers.hiddenCheckProbationShare).toEqual({ text: '', reset: false });
-    expect(draft.toggles.shopDisabled).toBe('on');
-    expect(draft.toggles.apprenticeSmites).toBe('default');
+    expect(draft.toggles.shopDisabled).toBe(true);
+    expect(draft.toggles.apprenticeSmites).toBeUndefined();
     expect(changeCount(seed, draft)).toBe(0);
   });
 
@@ -93,11 +92,11 @@ describe('seedDraft and changeCount', () => {
     });
     const draft = seedDraft(seed);
     draft.sources.sfw = '60';
-    draft.sources.yesNo = 'default';
+    draft.sources.yesNo = undefined;
     draft.numbers.hiddenCheckProbationShare.reset = true;
     draft.numbers.hiddenCheckRate.text = '9';
-    draft.toggles.apprenticeSmites = 'off';
-    draft.toggles.shopDisabled = 'off';
+    draft.toggles.apprenticeSmites = false;
+    draft.toggles.shopDisabled = false;
     expect(changeCount(seed, draft)).toBe(6);
   });
 
@@ -106,7 +105,7 @@ describe('seedDraft and changeCount', () => {
     const draft = seedDraft(seed);
     draft.numbers.hiddenCheckRate.reset = true;
     draft.numbers.hiddenCheckProbationShare.text = ' 10 ';
-    draft.sources.yesNo = 'default';
+    draft.sources.yesNo = undefined;
     expect(changeCount(seed, draft)).toBe(0);
     draft.numbers.hiddenCheckProbationShare.text = '  ';
     expect(changeCount(seed, draft)).toBe(0);
@@ -132,16 +131,27 @@ describe('form data', () => {
     });
   });
 
-  it('seeds yes/no from the stored share (any share above 0 is on) and posts only a change', () => {
-    expect(seedDraft(settings({ yesNoShare: 0.4 })).sources.yesNo).toBe('on');
-    expect(seedDraft(settings({ yesNoShare: 0 })).sources.yesNo).toBe('off');
-    expect(seedDraft(settings()).sources.yesNo).toBe('default');
-    const seed = settings({ yesNoShare: 0.4 });
+  it('seeds yes/no from the stored share (any share above 0 is on), and shows the default (on) when unset', () => {
+    expect(yesNoShown(seedDraft(settings({ yesNoShare: 0.4 })))).toBe(true);
+    expect(yesNoShown(seedDraft(settings({ yesNoShare: 0 })))).toBe(false);
+    expect(yesNoShown(seedDraft(settings()))).toBe(true);
+    expect(seedDraft(settings()).sources.yesNo).toBeUndefined();
+  });
+
+  it('posts the flipped yes/no value when its unset switch is flipped, and nothing when flipped back', () => {
+    const seed = settings();
     const draft = seedDraft(seed);
     expect(sourcesFormData(seed, draft)).toBeNull();
-    draft.sources.yesNo = 'off';
+    draft.sources.yesNo = yesNoDraft(seed, false);
     expect(entries(sourcesFormData(seed, draft))).toMatchObject({ yesNo: 'off' });
-    draft.sources.yesNo = 'default';
+    draft.sources.yesNo = yesNoDraft(seed, true);
+    expect(sourcesFormData(seed, draft)).toBeNull();
+  });
+
+  it('posts default when a stored yes/no share is reset', () => {
+    const seed = settings({ yesNoShare: 0.4 });
+    const draft = seedDraft(seed);
+    draft.sources.yesNo = undefined;
     expect(entries(sourcesFormData(seed, draft))).toMatchObject({ yesNo: 'default' });
   });
 
@@ -166,14 +176,51 @@ describe('form data', () => {
     const draft = seedDraft(seed);
     draft.numbers.hiddenCheckRate.text = '2.5';
     draft.numbers.hiddenCheckProbationShare.reset = true;
-    draft.toggles.shopDisabled = 'off';
-    draft.toggles.apprenticeSmites = 'default';
+    draft.toggles.shopDisabled = toggleDraft(seed, 'shopDisabled', false);
+    draft.toggles.apprenticeSmites = undefined;
     expect(entries(gameFormData(seed, draft, true))).toEqual({
       hiddenCheckRate: '0.025',
       'default.hiddenCheckProbationShare': 'true',
-      shopDisabled: 'false',
+      shopDisabled: 'true',
       'default.apprenticeSmites': 'true',
       confirmKillSwitches: 'true',
+    });
+  });
+});
+
+describe('toggle switch form data', () => {
+  it('posts nothing for an unset switch left alone, or flipped and flipped back', () => {
+    const seed = settings();
+    const draft = seedDraft(seed);
+    expect(gameFormData(seed, draft, false)).toBeNull();
+    draft.toggles.inquisitorQueue = toggleDraft(seed, 'inquisitorQueue', true);
+    draft.toggles.inquisitorQueue = toggleDraft(seed, 'inquisitorQueue', false);
+    expect(gameFormData(seed, draft, false)).toBeNull();
+    expect(changeCount(seed, draft)).toBe(0);
+  });
+
+  it('stores the flipped value when an unset switch is flipped, in the stored polarity', () => {
+    const seed = settings();
+    const draft = seedDraft(seed);
+    draft.toggles.inquisitorQueue = toggleDraft(seed, 'inquisitorQueue', true);
+    draft.toggles.apprenticeSmites = toggleDraft(seed, 'apprenticeSmites', false);
+    draft.toggles.conversionDisabled = toggleDraft(seed, 'conversionDisabled', false);
+    expect(entries(gameFormData(seed, draft, true))).toEqual({
+      inquisitorQueue: 'true',
+      apprenticeSmites: 'false',
+      conversionDisabled: 'true',
+      confirmKillSwitches: 'true',
+    });
+  });
+
+  it('keeps a stored value stored when the switch moves to the default value, and Reset clears it', () => {
+    const seed = settings({ game: { apprenticeSmites: false } });
+    const draft = seedDraft(seed);
+    draft.toggles.apprenticeSmites = toggleDraft(seed, 'apprenticeSmites', true);
+    expect(entries(gameFormData(seed, draft, false))).toEqual({ apprenticeSmites: 'true' });
+    draft.toggles.apprenticeSmites = undefined;
+    expect(entries(gameFormData(seed, draft, false))).toEqual({
+      'default.apprenticeSmites': 'true',
     });
   });
 });
@@ -183,7 +230,7 @@ describe('confirmations', () => {
     const seed = settings({ game: { conversionDisabled: true } });
     const draft = seedDraft(seed);
     expect(killSwitchChanged(seed, draft)).toBe(false);
-    draft.toggles.conversionDisabled = 'default';
+    draft.toggles.conversionDisabled = undefined;
     expect(killSwitchChanged(seed, draft)).toBe(true);
   });
 
@@ -231,7 +278,7 @@ describe('changeSummary', () => {
         }
       )
     ).toBe(
-      'Queue sources: on to off; SFW rate: 100% to 50%; Skill check rate: 5% to 10%; Acolyte wrong-answer smites: Default (On) to Off; Shop: Open to Default (Open)'
+      'Queue sources: on to off; SFW rate: 100% to 50%; Skill check rate: 5% to 10%; Acolyte wrong-answer smites: Default (On) to Off; Shop: On to Default (On)'
     );
   });
 
@@ -279,7 +326,7 @@ describe('changedSettingLabels', () => {
     expect(changedSettingLabels(seed, draft)).toEqual([]);
     draft.sources.sfw = '40';
     draft.numbers.hiddenCheckProbationShare = { text: '12', reset: false };
-    draft.toggles.inquisitorQueue = 'on';
+    draft.toggles.inquisitorQueue = toggleDraft(seed, 'inquisitorQueue', true);
     expect(changedSettingLabels(seed, draft)).toEqual([
       'SFW rate',
       'Probation share',

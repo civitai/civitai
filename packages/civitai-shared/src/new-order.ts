@@ -83,7 +83,7 @@ export type KnightsSourcesConfig = {
   nsfwRate: number;
   /** Scan sampling pauses while more than this many Knight-stage rating items are open (yes/no questions do not count). Absent when not stored: read it with `knightsSourcesMaxOpen`. */
   maxOpen?: number;
-  /** Share of yes/no questions Knights serves, 0 to 1 (0 turns them off). Absent when not stored: Knights then uses its environment default. */
+  /** Share of yes/no questions Knights serves, 0 to 1 (0 turns them off). Absent when not stored: Knights then uses `KNIGHTS_YESNO_DEFAULT_SHARE`. */
   yesNoShare?: number;
   /** Knights game tuning saved on the moderator Config page. Absent when nothing is stored. */
   game?: KnightsGameSettings;
@@ -95,14 +95,12 @@ const isFiniteNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value);
 
 /**
- * Each Knights game setting the moderator Config page can store: the env variable it overrides and the built-in
- * `default` Knights uses when neither is set. `valid` must match the Knights env reader (`hidden/config.ts`), so a stored
- * value is never one the environment would refuse.
+ * Each Knights game setting the moderator Config page can store, with the built-in `default` Knights uses while none is
+ * stored. The `*Disabled` toggles are kill switches: true turns the feature off.
  */
 export const KNIGHTS_GAME_SETTINGS = {
   hiddenCheckRate: {
     kind: 'number',
-    env: 'KNIGHTS_HIDDEN_CHECK_RATE',
     default: 0.05,
     label: 'Skill check rate',
     range: 'from 0 to 1 (0 stops serving skill checks)',
@@ -110,7 +108,6 @@ export const KNIGHTS_GAME_SETTINGS = {
   },
   hiddenCheckProbationShare: {
     kind: 'number',
-    env: 'KNIGHTS_HIDDEN_CHECK_PROBATION_SHARE',
     default: 0,
     label: 'Probation share',
     range: 'from 0 to 1 (0 serves no probation checks)',
@@ -118,38 +115,32 @@ export const KNIGHTS_GAME_SETTINGS = {
   },
   yesNoPlayerDefault: {
     kind: 'toggle',
-    env: 'KNIGHTS_YESNO_PLAYER_DEFAULT',
     default: false,
     label: 'Questions for players who have not chosen',
   },
   apprenticeSmites: {
     kind: 'toggle',
-    env: 'KNIGHTS_APPRENTICE_SMITES',
     default: true,
     label: 'Acolyte wrong-answer smites',
   },
-  shopDisabled: { kind: 'toggle', env: 'KNIGHTS_SHOP_DISABLED', default: false, label: 'Shop' },
+  shopDisabled: { kind: 'toggle', default: false, label: 'Shop' },
   conversionDisabled: {
     kind: 'toggle',
-    env: 'KNIGHTS_CONVERSION_DISABLED',
     default: false,
     label: 'Gold to Buzz conversion',
   },
   signalsDisabled: {
     kind: 'toggle',
-    env: 'KNIGHTS_SIGNALS_DISABLED',
     default: false,
     label: 'Live updates',
   },
   skillCheckServeJudged: {
     kind: 'toggle',
-    env: 'KNIGHTS_SKILL_CHECK_SERVE_JUDGED',
     default: false,
     label: 'Checks on images already seen',
   },
   inquisitorQueue: {
     kind: 'toggle',
-    env: 'KNIGHTS_INQUISITOR_QUEUE',
     default: false,
     label: 'In-game inquisitor queue',
   },
@@ -187,7 +178,7 @@ function readGame(value: unknown): KnightsGameSettings | undefined {
   return Object.keys(game).length ? (game as KnightsGameSettings) : undefined;
 }
 
-/** The yes/no share used when neither the page nor `KNIGHTS_YESNO_SHARE` sets one. */
+/** The yes/no share Knights uses while the Config page stores none. */
 export const KNIGHTS_YESNO_DEFAULT_SHARE = 0.7;
 
 /** The rates used when the stored JSON omits one. Reading never turns a missing key on. */

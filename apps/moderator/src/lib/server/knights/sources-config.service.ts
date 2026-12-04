@@ -42,7 +42,7 @@ const isRate = (value: unknown): value is number =>
 
 /**
  * Nothing is coerced: a string "true" or a rate of 5 is a bug in the caller, not an intent to guess at. `yesNoShare: null`
- * asks to clear the stored share (`clearYesNoShare`), so Knights falls back to its environment default.
+ * asks to clear the stored share (`clearYesNoShare`), so Knights falls back to its built-in default.
  */
 const isMaxOpen = (value: unknown): value is number =>
   Number.isSafeInteger(value) &&
@@ -193,7 +193,7 @@ export async function saveModTagReview(on: boolean, moderatorId: number): Promis
   }));
 }
 
-/** A field set to a value stores it; `null` removes it, so Knights falls back to its environment; a field left out is untouched. */
+/** A field set to a value stores it; `null` removes it, so Knights falls back to its built-in default; a field left out is untouched. */
 export type GameSettingsChanges = {
   [K in KnightsGameSettingKey]?: KnightsGameSettings[K] | null;
 };

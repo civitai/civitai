@@ -1,7 +1,7 @@
 import { readKnightsSourcesConfig, type KnightsGameSettings } from '@civitai/shared/new-order';
 import { REDIS_TIMEOUT_MS, within } from '../redis-timeout';
 
-/** What moderators saved on the Config page. A field that is absent leaves its reader on the environment. */
+/** What moderators saved on the Config page. A field that is absent leaves its reader on the built-in default. */
 export type StoredSettings = KnightsGameSettings & {
   yesNoShare?: number;
   /** The moderator tag review source; absent is off. */
@@ -20,9 +20,9 @@ const NOTHING_STORED: StoredSettings = {};
 
 /**
  * The game settings saved in the moderator app, read at most once per `ttlMs` so serving an item never waits on it. A read
- * that fails or times out keeps what was known: nothing before the first good read, so every reader uses the environment.
- * The kill switches go through the same rule, so a store outage never flips the shop or conversion away from the last
- * known state.
+ * that fails or times out keeps what was known: nothing before the first good read, so every reader uses its built-in
+ * default (shop open, conversion and live updates on). The kill switches go through the same rule, so a store outage
+ * never flips the shop or conversion away from the last known state.
  */
 export function createStoredSettingsSource({
   read,
