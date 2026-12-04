@@ -351,7 +351,10 @@ describe('hiddenPreferences.getHidden (a procedure without input)', () => {
     await h.run(goSsg);
     const [url, init] = h.fetchMock.mock.calls[0];
     expect(url).toBe(HIDDEN_URL);
-    expect(JSON.parse(String(init?.body)).input).toBe('');
+    const body = JSON.parse(String(init?.body));
+    expect(body.input).toBe('');
+    // The page's own viewer rides with it (signed out here), never taken from the page request.
+    expect(body.headers['x-feed-go-ssr-viewer']).toBe('anon');
     expect(h.resolverCalls()).toBe(0);
     expect(h.outcomes).toEqual([['served', undefined, 'hiddenPreferences.getHidden']]);
 

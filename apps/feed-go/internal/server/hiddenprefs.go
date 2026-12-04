@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"strconv"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/hiddenprefs"
@@ -18,6 +19,17 @@ const EndpointHiddenPrefs = "hidden-prefs"
 
 // ReasonHiddenPrefsInput: an input or a batch: the procedure takes none, and a page sends none.
 const ReasonHiddenPrefsInput = "hidden-prefs-input"
+
+// ReasonHiddenPrefsViewer: the page's own viewer (SSRViewerHeader) is absent, or is not the viewer this
+// service resolved from the forwarded session. The answer is that viewer's own hidden and blocked
+// lists, so a disagreement (a session Node accepts and this service does not, or the reverse) must
+// never serve another viewer's lists: Node answers.
+const ReasonHiddenPrefsViewer = "hidden-prefs-viewer"
+
+// SSRViewerHeader carries the page's own viewer on an SSR serve request whose answer is the viewer's
+// (the app's FEED_GO_SSR_VIEWER_HEADER): the session's user id, or `anon`. The app writes it into the
+// request body's headers itself; it is never forwarded from the page request.
+const SSRViewerHeader = "x-feed-go-ssr-viewer"
 
 // errHiddenPrefsSSROff is the `hidden-prefs-ssr-off` hand-back: the SSR serve endpoint with
 // FEED_GO_HIDDEN_PREFS_SERVE_SSR off.
@@ -61,7 +73,8 @@ func (s *Server) ssrComputeHiddenPrefs(ctx context.Context, req ShadowRequest) (
 // calling here (prefetchHiddenPreferencesForSsr, `skipped_shape`), so this service reads no flag. The input is
 // none (the procedure takes no input; a page's prefetch sends none). A verified crawler is a signed-out
 // viewer like any other: the answer depends on the user id alone. Handed back by name:
-// ReasonHiddenPrefsInput, `hidden-prefs-banned`, `hidden-prefs-api-key` and hiddenprefs.Serve's. Never cacheable: no TTL.
+// ReasonHiddenPrefsInput, `hidden-prefs-banned`, `hidden-prefs-api-key`, ReasonHiddenPrefsViewer and
+// hiddenprefs.Serve's. Never cacheable: no TTL.
 func (s *Server) computeHiddenPrefs(ctx context.Context, r *http.Request) (*computed, error) {
 	if s.HiddenPrefs == nil || s.HiddenPrefs.Cache == nil || s.Resolver == nil {
 		return nil, fallback.New("hidden-prefs-unconfigured")
@@ -87,6 +100,13 @@ func (s *Server) computeHiddenPrefs(ctx context.Context, r *http.Request) (*comp
 		return nil, fallback.New("hidden-prefs-api-key")
 	default:
 		userID = user.ID
+	}
+	want := "anon"
+	if user != nil {
+		want = strconv.Itoa(user.ID)
+	}
+	if got := r.Header.Get(SSRViewerHeader); got != want {
+		return nil, fallback.Newf(ReasonHiddenPrefsViewer, "page %q, resolved %q", got, want)
 	}
 	v, err := hiddenprefs.Serve(ctx, s.HiddenPrefs, userID)
 	if err != nil {

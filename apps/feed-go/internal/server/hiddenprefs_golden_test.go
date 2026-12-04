@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -122,7 +123,15 @@ func (c hiddenPrefsCase) session() *auth.SessionUser {
 // an empty one) to the SSR serve endpoint on the internal mux, as user or signed out.
 func postHiddenPrefsSSR(t *testing.T, s *Server, user *auth.SessionUser, input string, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
-	body, err := json.Marshal(ShadowRequest{Input: input, Headers: headers})
+	// The page's own viewer, as the app sends it, unless the case sets it.
+	h := map[string]string{SSRViewerHeader: "anon"}
+	if user != nil {
+		h[SSRViewerHeader] = strconv.Itoa(user.ID)
+	}
+	for k, v := range headers {
+		h[k] = v
+	}
+	body, err := json.Marshal(ShadowRequest{Input: input, Headers: h})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,13 +230,22 @@ func TestHiddenPrefsSSRHandBacks(t *testing.T) {
 		}
 	}
 	cases := []struct {
-		name   string
-		input  string
-		user   *auth.SessionUser
-		mutate func(*Server, *testkit.Redis)
-		want   string
+		name      string
+		input     string
+		user      *auth.SessionUser
+		signedOut bool
+		headers   map[string]string
+		mutate    func(*Server, *testkit.Redis)
+		want      string
 	}{
 		{name: "an input", input: `{"json":{}}`, want: ReasonHiddenPrefsInput},
+		// The page and this service read the session differently: never another viewer's lists.
+		{name: "page signed in, resolved signed out", user: nil, headers: map[string]string{SSRViewerHeader: "101"},
+			signedOut: true, want: ReasonHiddenPrefsViewer},
+		{name: "page signed out, resolved signed in", headers: map[string]string{SSRViewerHeader: "anon"},
+			want: ReasonHiddenPrefsViewer},
+		{name: "another user", headers: map[string]string{SSRViewerHeader: "102"}, want: ReasonHiddenPrefsViewer},
+		{name: "no viewer header", headers: map[string]string{SSRViewerHeader: ""}, want: ReasonHiddenPrefsViewer},
 		{name: "banned", user: &auth.SessionUser{ID: 101, Banned: true}, want: "hidden-prefs-banned"},
 		{name: "api key", user: &auth.SessionUser{ID: 101, APIKey: true}, want: "hidden-prefs-api-key"},
 		{name: "no moderated tags", mutate: func(_ *Server, r *testkit.Redis) { r.DelKey(full.ModeratedTags.Key) },
@@ -271,10 +289,14 @@ func TestHiddenPrefsSSRHandBacks(t *testing.T) {
 				tc.mutate(s, rdb)
 			}
 			user := tc.user
-			if user == nil {
+			if user == nil && !tc.signedOut {
 				user = full.session()
 			}
-			w := postHiddenPrefsSSR(t, s, user, tc.input, map[string]string{"host": "civitai.example"})
+			h := map[string]string{"host": "civitai.example"}
+			for k, v := range tc.headers {
+				h[k] = v
+			}
+			w := postHiddenPrefsSSR(t, s, user, tc.input, h)
 			if w.Code != http.StatusNoContent || w.Header().Get(HandbackReasonHeader) != tc.want {
 				t.Fatalf("%d reason %q, want 204 %q", w.Code, w.Header().Get(HandbackReasonHeader), tc.want)
 			}

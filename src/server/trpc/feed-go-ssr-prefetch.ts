@@ -51,8 +51,11 @@ import type { Session } from '~/types/session';
  * A plain query's prefetch (`prefetchQuery`: `user.getCreator`, DESIGN.md §26.5, and
  * `hiddenPreferences.getHidden`, §27) takes the same
  * serving path to `/internal/serve/<procedure>`, each procedure behind a default-off Flipt flag of its
- * own (SSR_QUERY_PROCEDURES), with no parity sample and no bot-cache skip: feed-go serves only answers
- * that are the same for every viewer it serves.
+ * own (SSR_QUERY_PROCEDURES), with no parity sample and no bot-cache skip. A bot-cache candidate is
+ * signed out, and feed-go answers it exactly what Node's resolver would put into that render: the same
+ * answer for every non-moderator (`user.getCreator`), or the signed-out viewer's
+ * (`hiddenPreferences.getHidden`, which also sends the page's viewer so feed-go hands back when it reads
+ * the session differently: `assertViewer`).
  *
  * 🔴 The forwarded session cookie is a bearer credential: `FEED_GO_SHADOW_URL` must be feed-go's
  * in-cluster internal listener, never a public hostname.
@@ -81,6 +84,11 @@ export function ssrServeUrl(infiniteUrl: string, procedure: string): string {
 }
 /** feed-go's answer header naming who answered (`go`: served; `node`: handed back). */
 export const FEED_GO_SERVED_BY_HEADER = 'x-feed-go-served';
+/**
+ * The page's own viewer, sent beside the forwarded headers on a procedure whose answer is the viewer's
+ * (`assertViewer`): the session's user id, or `anon`. Never read from the page request.
+ */
+export const FEED_GO_SSR_VIEWER_HEADER = 'x-feed-go-ssr-viewer';
 /** feed-go's hand-back reason header. */
 export const FEED_GO_HANDBACK_REASON_HEADER = 'x-feed-go-handback-reason';
 
@@ -189,6 +197,11 @@ export type PrefetchQueryArgs<TInput> = {
    * shape feed-go does not model): Node's resolver, without asking, counted as `skipped_shape`.
    */
   skipShape?: boolean;
+  /**
+   * Send the page's viewer (FEED_GO_SSR_VIEWER_HEADER: the session's user id, or `anon`): for a
+   * procedure whose answer is the viewer's own, feed-go hands back when it reads the session otherwise.
+   */
+  assertViewer?: boolean;
   /** The page's helpers' query client, where `dehydrateSsgState` reads the query. */
   queryClient: { prefetchQuery(options: never): Promise<void> };
   helper: SsrQueryHelper;
@@ -400,12 +413,15 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
    * `queryOptions` for the same input and fetched by the same `queryClient.prefetchQuery`, so the key,
    * the cached value and the dehydrate step are the helper's; only its `queryFn` asks feed-go first.
    * Every way out that is not a served answer runs Node's resolver (see the module doc). No parity
-   * sample and no bot-cache skip: feed-go serves only answers that are the same for every viewer it
-   * serves. Resolves when the query has settled; never rejects for a feed-go failure.
+   * sample and no bot-cache skip (see the module doc). With `assertViewer`, the page's own viewer (its
+   * user id, or `anon`) is sent as FEED_GO_SSR_VIEWER_HEADER, so a procedure whose answer is the
+   * viewer's own is handed back when feed-go resolves the session differently. Resolves when the query
+   * has settled; never rejects for a feed-go failure.
    */
   async function prefetchQuery<TInput>({
     procedure,
     skipShape,
+    assertViewer,
     queryClient,
     helper,
     req,
@@ -459,12 +475,12 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
       inFlight++;
       let answer: FeedGoSsrAnswer;
       try {
-        answer = await ask(
-          JSON.stringify({ input: rawInput, headers: pickShadowHeaders(forwarded) }),
-          req,
-          url,
-          procedure
-        );
+        const headers = pickShadowHeaders(forwarded);
+        if (assertViewer) {
+          const id = session?.user?.id;
+          headers[FEED_GO_SSR_VIEWER_HEADER] = id != null ? String(id) : 'anon';
+        }
+        answer = await ask(JSON.stringify({ input: rawInput, headers }), req, url, procedure);
       } finally {
         inFlight--;
       }
@@ -562,6 +578,7 @@ export function prefetchHiddenPreferencesForSsr(args: {
   return getInstance().prefetchQuery({
     procedure: 'hiddenPreferences.getHidden',
     skipShape: !!args.features?.hiddenPrefsCompact,
+    assertViewer: true,
     queryClient: args.ssg.queryClient,
     helper: args.ssg.hiddenPreferences.getHidden,
     req: args.req,

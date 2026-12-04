@@ -7163,11 +7163,18 @@ flag: the compact shape (`hidden-prefs-compact` on) is never asked for, because 
 feature for the request (the same `features` object the procedure's context reads) and, when it is on,
 runs Node's resolver without calling here (`skipped_shape` on the app's prefetch counter).
 
+The answer is the viewer's own lists, so the viewer is decided twice and must agree: the app sends its
+page's viewer beside the forwarded headers (`x-feed-go-ssr-viewer`, written by the app, never forwarded
+from the page request), and a request whose session this service resolves to anyone else, signed out
+included, is handed back (`hidden-prefs-viewer`). A session Node accepts and this service does not
+therefore never receives the signed-out (`-1`) lists.
+
 | Reason | Why |
 |---|---|
 | `hidden-prefs-ssr-off`, `hidden-prefs-unconfigured` | the switch is off (nothing read); no cache wired |
 | `method`, `hidden-prefs-input` | not the synthetic GET; an input or a batch (the procedure takes none) |
 | `hidden-prefs-banned`, `hidden-prefs-api-key` | viewers not answered here |
+| `hidden-prefs-viewer` | the page's own viewer (`x-feed-go-ssr-viewer`: its session's user id, or `anon`) is absent or is not the viewer resolved here from the forwarded session |
 | `hidden-prefs-hash-failed` | the HGETALL failed (Node reads the database) |
 | `hidden-prefs-field-miss` | a field absent, empty, null or not unpacking (Node reads the database and writes it back) |
 | `hidden-prefs-moderated-miss` | the moderated list absent, unreadable or not unpacking (Node rebuilds it) |
