@@ -35,7 +35,7 @@ import {
  * below). 🔴 NEVER `blockUploadedAppId`: the app's own
  * bytes uploads carry it with no share and no dialog. On top of that, the per-viewer
  * clamp (mirroring canonical `getAllImages`' non-owner path) applies:
- *   - blocked-users / blocked-tags → EXCLUDED at the query level (omitted); the viewer's own rows skip the tag check,
+ *   - blocked-users / blocked-tags → EXCLUDED at the query level (omitted),
  *   - above-ceiling / flagged / hard-blocked / scan-refused → `hidden` (NO url),
  *   - not yet rated → `hidden` (NO url) for everyone EXCEPT the image's own
  *     author, who gets it `visible` + `ratingPending` (url, no rating claim),
@@ -176,7 +176,7 @@ export async function getBlockGatedImagesByIds(input: {
   if (orderedIds.length === 0) return { images: [] };
 
   // The viewer's blocked-users + blocked-tags sets (canonical hidden-prefs) —
-  // excluded at the query level as getAllImages does, own images exempt from tags.
+  // excluded at the query level as getAllImages does.
   const hidden = await getAllHiddenForUser({ userId: input.userId });
   const excludedUserIds = [
     ...hidden.hiddenUsers,

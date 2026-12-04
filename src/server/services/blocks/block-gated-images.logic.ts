@@ -167,8 +167,7 @@ export function isLevelWithinCeiling(nsfwLevel: number, ceiling: number): boolea
 
 /**
  * The viewer's hidden tags as a `WHERE` fragment on `i` (an `"Image"` alias). The viewer's own
- * images are exempt, as in getAllImages: hiding a tag hides other people's images, not your own
- * app's portrait of your character.
+ * images are exempt, as in getAllImages.
  */
 export function hiddenTagsExclusionSql(excludedTagIds: number[], viewerId: number): Prisma.Sql {
   if (!excludedTagIds.length) return Prisma.empty;
