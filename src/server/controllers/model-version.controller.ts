@@ -273,7 +273,11 @@ const loadModelVersion = async ({
           },
         },
         files: withFiles
-          ? { select: modelFileSelect, where: { replacedAt: null, deletedAt: null } }
+          ? {
+              select: modelFileSelect,
+              // Moderators still see a file its owner deleted, so they can remove it for good.
+              where: { replacedAt: null, deletedAt: ctx.user?.isModerator ? undefined : null },
+            }
           : false,
         posts: withFiles ? { select: { id: true, userId: true } } : false,
         requireAuth: true,

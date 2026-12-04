@@ -7,6 +7,8 @@ import { createJob } from '~/server/jobs/job';
 import { trainingDataOnOpenReportSql } from '~/server/services/training-data-restricted.service';
 
 const GRACE_DAYS = 30;
+/** Deleted files purged per run; the rest wait for the next night. */
+const DELETED_PURGE_LIMIT = 1000;
 
 const logJob = (data: MixedObject) =>
   logToAxiom({ name: 'purge-replaced-files', type: 'error', ...data }, 'webhooks');
@@ -109,6 +111,8 @@ export function buildDeletedFilesQuery(): Prisma.Sql {
     FROM "ModelFile" mf
     WHERE mf."deletedAt" < now() - make_interval(days => ${Prisma.raw(String(GRACE_DAYS))})
       AND NOT ${onOpenReport}
+    ORDER BY mf."deletedAt"
+    LIMIT ${Prisma.raw(String(DELETED_PURGE_LIMIT))}
   `;
 }
 

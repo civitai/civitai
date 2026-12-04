@@ -3824,7 +3824,11 @@ export const mergeVersions = async ({
         .map((r) => r.id);
       if (target && versionAcceptsNewTrainingData(target) && trainedSourceIds.length) {
         const dataset = await tx.modelFile.findFirst({
-          where: { modelVersionId: { in: trainedSourceIds }, type: 'Training Data' },
+          where: {
+            modelVersionId: { in: trainedSourceIds },
+            type: 'Training Data',
+            deletedAt: null,
+          },
           select: { modelVersionId: true },
         });
         const trainedSource = dataset && sourceRuns.find((r) => r.id === dataset.modelVersionId);
