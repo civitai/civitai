@@ -39,6 +39,9 @@ const (
 	ReasonOwnerBlocked = "comment-owner-blocked"
 	// ReasonModelNotVisible: no such model, or not one the viewer may see (Node: NOT_FOUND).
 	ReasonModelNotVisible = "comment-model-not-visible"
+	// ReasonOwnerView: the viewer owns the section's entity (the rollout hands owner views back at
+	// first).
+	ReasonOwnerView = "comment-owner-view"
 	// ReasonPrefsMiss: one of the viewer's hidden, blocked or blocked-by lists is not cached (Node then
 	// reads the database and fills it).
 	ReasonPrefsMiss = "comment-prefs-miss"
@@ -252,12 +255,18 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
+	// The owner's view of their own section (their held image, their draft or poi model) is handed back
+	// in this cut, as the chosen rollout put it: moderator and owner views stay Node's at first.
+	if ownerID == req.ViewerID {
+		return nil, fallback.New(ReasonOwnerView)
+	}
 	// assertImageVisibleToViewer's owner block check (amIBlockedByUser, the blocked-by cache): the
 	// viewer is never a moderator here.
 	if req.Input.Entity.Type == "image" && ownerID != req.ViewerID && slices.Contains(blockedBy, ownerID) {
 		return nil, fallback.New(ReasonOwnerBlocked)
 	}
-	// isViewerContentOwner reads the entity's owner only when the blocked-by list is not empty;
+	// isViewerContentOwner (always false here while owner views are handed back, kept so lifting that
+	// hand-back needs no second change) reads the entity's owner only when the blocked-by list is not empty;
 	// getThreadEntityOwnerId reads the same row's userId the visibility read returned.
 	viewer := Viewer{
 		UserID:          req.ViewerID,

@@ -57,6 +57,8 @@ on:
       - 'src/server/events/turf/turf-feed.ts'
       - 'src/server/events/turf/turf.service.ts'
       - 'src/shared/constants/birthday2026.constants.ts'
+      - 'src/shared/constants/showcase-hat.constants.ts'
+      - 'src/server/events/showcase-hat.ts'
       # What a non-moderator reads of an image's review hold and metadata, which internal/feed/
       # owner_visible.go mirrors (TestServerOwnedMetadataKeysMatchNode).
       - 'src/shared/utils/image-blocked.ts'
@@ -80,6 +82,8 @@ on:
       - 'src/server/events/turf/turf-feed.ts'
       - 'src/server/events/turf/turf.service.ts'
       - 'src/shared/constants/birthday2026.constants.ts'
+      - 'src/shared/constants/showcase-hat.constants.ts'
+      - 'src/server/events/showcase-hat.ts'
       # What a non-moderator reads of an image's review hold and metadata, which internal/feed/
       # owner_visible.go mirrors (TestServerOwnedMetadataKeysMatchNode).
       - 'src/shared/utils/image-blocked.ts'

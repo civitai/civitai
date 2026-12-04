@@ -86,6 +86,13 @@ var commentRouteHandBacks = map[string]string{
 	"model-missing":              commentv3.ReasonModelNotVisible,
 }
 
+// commentRouteOwnerViews are the cases Node serves and this route hands back: the viewer owns the
+// section's entity, and the rollout leaves owner views to Node at first.
+var commentRouteOwnerViews = map[string]bool{
+	"image-owner-newest-masking-on": true,
+	"model-owner-draft-cursor":      true,
+}
+
 func loadCommentRouteGolden(t *testing.T) commentRouteGolden {
 	t.Helper()
 	b, err := os.ReadFile(commentRouteGoldenFile)
@@ -107,13 +114,17 @@ func loadCommentRouteGolden(t *testing.T) commentRouteGolden {
 			}
 			continue
 		}
+		if commentRouteOwnerViews[c.Name] {
+			refused++
+			continue
+		}
 		served++
 		if c.Masking == "on-clean" {
 			masked++
 		}
 	}
-	if served < 7 || refused < 5 || masked < 2 {
-		t.Fatalf("%d served, %d refused, %d masked cases; want at least 7, 5 and 2", served, refused, masked)
+	if served < 7 || refused < 7 || masked < 2 {
+		t.Fatalf("%d served, %d handed back, %d masked cases; want at least 7, 7 and 2", served, refused, masked)
 	}
 	return g
 }
@@ -284,12 +295,15 @@ func TestCommentSectionGolden(t *testing.T) {
 	g := loadCommentRouteGolden(t)
 	for _, c := range g.Cases {
 		t.Run(c.Name, func(t *testing.T) {
-			if c.Error != "" {
+			if c.Error != "" || commentRouteOwnerViews[c.Name] {
 				reg := prometheus.NewRegistry()
 				s, _, up, _ := commentRouteServer(t, reg, g, c)
 				w := httptest.NewRecorder()
 				PublicMux(s).ServeHTTP(w, commentRouteRequest(c.Input, c.Viewer.ID, nil))
 				want := commentRouteHandBacks[c.Name]
+				if commentRouteOwnerViews[c.Name] {
+					want = commentv3.ReasonOwnerView
+				}
 				if up.calls != 1 {
 					t.Fatalf("proxied %d times, want 1 (reasons %v)", up.calls, commentFallbackReasons(t, reg))
 				}

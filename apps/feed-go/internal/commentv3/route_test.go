@@ -329,11 +329,17 @@ func TestServeHandBacks(t *testing.T) {
 			t.Errorf("%s: %v, want the %s hand-back", c.name, err, c.reason)
 		}
 	}
-	// The viewer's own image: a blocked-by entry naming themselves is no block, and the section reads.
-	v, err := Serve(context.Background(), &Deps{Replica: imageDB(1), Prefs: &fakePrefs{ok: true, blockedBy: []int{1}}, Authors: fakeAuthors{}},
+	// The viewer's own image is the owner's view: handed back, even with a blocked-by entry naming
+	// themselves (which is no block).
+	if _, err := Serve(context.Background(), &Deps{Replica: imageDB(1), Prefs: &fakePrefs{ok: true, blockedBy: []int{1}}, Authors: fakeAuthors{}},
+		Request{Input: image, ViewerID: 1, Now: now}); fallback.Reason(err) != ReasonOwnerView {
+		t.Errorf("the viewer's own image: %v, want the %s hand-back", err, ReasonOwnerView)
+	}
+	// Someone else's image with an empty section reads, with no counts.
+	v, err := Serve(context.Background(), &Deps{Replica: imageDB(50), Prefs: &fakePrefs{ok: true}, Authors: fakeAuthors{}},
 		Request{Input: image, ViewerID: 1, Now: now})
 	if err != nil {
-		t.Fatalf("the viewer's own image: %v", err)
+		t.Fatalf("an empty section: %v", err)
 	}
 	if got, _ := v.Get("counts"); got != (superjson.Undefined{}) {
 		t.Errorf("an image section's counts: %v, want undefined", got)

@@ -6683,7 +6683,8 @@ cursor, each comment's `maskedContent` undefined with masking off.
 ### 24.2 What is served, and what is handed back
 
 Served (`internal/commentv3` Serve, `computeCommentSection`): image and model sections for a signed-in
-session that is not a moderator, an API key's user or banned. The image visibility statement is Node's own
+session that is not a moderator, an API key's user or banned, on an entity the viewer does not own (the
+chosen rollout leaves moderator and owner views to Node at first). The image visibility statement is Node's own
 text (`visibility.go`, held to the golden); the model read is a plain `SELECT status, "userId", poi`
 (Prisma's `findUnique` in Node). The entity's owner is the visibility read's `userId`, the row Node's
 `getThreadEntityOwnerId` reads again. Authors come from the image pages' caches
@@ -6703,6 +6704,7 @@ A session's answer is never cacheable, so it carries no TTL.
 | `comment-music-flag-unknown` | the viewer's `music` flag unread (no Flipt, or a failed read): the image rule depends on it |
 | `comment-mask-*` | the masking filter's flag or lists unread, or a text it does not prove (§18's reasons, prefixed) |
 | `comment-image-not-visible`, `comment-owner-blocked`, `comment-model-not-visible` | every visibility failure (Node answers NOT_FOUND) |
+| `comment-owner-view` | the viewer owns the image or model (their held image, their draft or poi model): owner views are Node's in this cut |
 | `comment-prefs-miss`, `comment-prefs-unread` | the hidden-preferences hash lacks a list (Node fills it from the database) or failed |
 | `user-cosmetics-miss` | an author's user-cosmetics entry is not cached (its lookup reads the primary) |
 | `comment-showcase-window` | a showcase event may be live |
@@ -6720,8 +6722,8 @@ the image feeds use); the masking filter is the site-search check's (the same li
 ### 24.4 Parity evidence and known divergences
 
 `testdata/golden/comment-section-route/cases.json` (written by `gen-comment-section-route.mjs`) runs the
-REAL handler for twelve cases (image and model, music on and off, masking off and on, the viewer's own
-content, a cursor, every NOT_FOUND shape) over the comment-section seed, recording every statement, the
+REAL handler for fourteen cases (image and model, music on and off, masking off and on, the viewer's own
+content (handed back here), a cursor, every NOT_FOUND shape) over the comment-section seed, recording every statement, the
 Prisma reads, the cache entries (packed, as feed-go reads them) and the answer as superjson and devalue.
 `src/server/__tests__/feed-go-comment-section-route.test.ts` runs the handler again in the app's tests.
 `TestCommentSectionGolden` (internal/server) takes every case through the public route: devalue byte for

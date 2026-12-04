@@ -154,6 +154,9 @@ func TestServeGolden(t *testing.T) {
 		"model-poi-not-owner":        ReasonModelNotVisible,
 		"model-draft-not-owner":      ReasonModelNotVisible,
 		"model-missing":              ReasonModelNotVisible,
+		// Node serves these; the viewer owns the entity, which this cut hands back.
+		"image-owner-newest-masking-on": ReasonOwnerView,
+		"model-owner-draft-cursor":      ReasonOwnerView,
 	}
 	compared := 0
 	for _, c := range cases {
@@ -186,9 +189,9 @@ func TestServeGolden(t *testing.T) {
 			}
 			v, err := Serve(context.Background(), deps, Request{Input: in, ViewerID: c.Viewer.ID, Music: c.Music,
 				Now: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)})
-			if c.Error != "" {
-				if fallback.Reason(err) != handBacks[c.Name] {
-					t.Fatalf("Node answers %s: %v, want the %s hand-back", c.Error, err, handBacks[c.Name])
+			if want, ok := handBacks[c.Name]; ok {
+				if fallback.Reason(err) != want {
+					t.Fatalf("Node answers %q: %v, want the %s hand-back", c.Error, err, want)
 				}
 				return
 			}

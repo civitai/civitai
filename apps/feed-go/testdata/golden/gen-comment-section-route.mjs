@@ -374,6 +374,16 @@ const SPECS = [
     masking: 'on-clean',
   },
   {
+    // Not the viewer's image: users who blocked them stay excluded. Masking on, over clean text.
+    name: 'image-newest-masking-on',
+    input: { ...IMAGE, sort: 'Newest' },
+    viewer: { id: 1 },
+    music: true,
+    prefs: { hidden: [6], blockedBy: [4, 9], blocked: [] },
+    image: { visible: true, ownerId: 50 },
+    masking: 'on-clean',
+  },
+  {
     // `hidden` means nothing on an image section: hidden comments stay folded in; no counts.
     name: 'image-reactions-hidden-ignored',
     input: { ...IMAGE, sort: 'Most Reactions', hidden: true },
@@ -430,6 +440,16 @@ const SPECS = [
     music: true,
     prefs: { hidden: [], blockedBy: [2], blocked: [] },
     prisma: model('Draft', 1),
+    masking: 'on-clean',
+  },
+  {
+    // A published model past a cursor (no counts), masking on.
+    name: 'model-cursor-masking-on',
+    input: { ...MODEL, cursor: 'start' },
+    viewer: { id: 1 },
+    music: true,
+    prefs: { hidden: [], blockedBy: [2], blocked: [] },
+    prisma: model('Published', 50),
     masking: 'on-clean',
   },
   {
