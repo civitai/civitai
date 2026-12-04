@@ -339,7 +339,9 @@ export function servedModelFileName(
   served: ServedModelNames
 ) {
   if (served.neutral.has(modelId))
-    return neutralFileName(naming.file.name, naming.file.type, getDisplayName(naming.model.type));
+    return headerSafeName(
+      neutralFileName(naming.file.name, naming.file.type, getDisplayName(naming.model.type))
+    );
   const name = served.models.get(modelId);
   return resolveModelFileName(name ? { ...naming, model: { ...naming.model, name } } : naming);
 }

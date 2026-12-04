@@ -657,6 +657,11 @@ describe('servedModelFileName', () => {
     );
   });
 
+  it("drops a neutral file's extension when the stored one is not plain", () => {
+    const spoofed = { ...naming, file: { ...naming.file, name: 'x.safe"ten‮sors%0d' } };
+    expect(servedModelFileName(spoofed, served({ neutral: true }))).toBe('LoRA');
+  });
+
   it('control: a model served under its stored names keeps the stored file name', () => {
     expect(servedModelFileName(naming, served({}))).toBe(
       servedModelFileName({ ...naming, modelId: 1 }, served({ neutral: true }))

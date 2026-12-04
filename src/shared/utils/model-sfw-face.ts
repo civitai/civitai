@@ -300,7 +300,9 @@ export function neutralFileName(
 ) {
   const dot = fileName.lastIndexOf('.');
   const ext = dot > 0 ? fileName.slice(dot) : '';
-  return `${!fileType || fileType === 'Model' ? typeName : `${typeName} ${fileType}`}${ext}`;
+  // The stored name comes from a client, so an extension that is not plain is not kept.
+  const plainExt = /^\.[A-Za-z0-9]{1,16}$/.test(ext) ? ext : '';
+  return `${!fileType || fileType === 'Model' ? typeName : `${typeName} ${fileType}`}${plainExt}`;
 }
 
 const numberedVersionName = (at: number, count: number) => `V${count - at}`;
