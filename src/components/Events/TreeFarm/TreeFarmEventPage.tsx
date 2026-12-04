@@ -1,6 +1,5 @@
 import { Container } from '@mantine/core';
-import { dialogStore } from '~/components/Dialog/dialogStore';
-import EventVideoModal from '~/components/Events/ScoredEvent/EventVideoModal';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { HeroVideoButton } from '~/components/Events/ScoredEvent/HeroVideoButton';
 import { ShowEventHomeBlock } from '~/components/HomeBlocks/ShowEventHomeBlock';
 import { Meta } from '~/components/Meta/Meta';
@@ -79,9 +78,8 @@ export function TreeFarmEventPage() {
               <HeroVideoButton
                 video={TREE_FARM_HERO_VIDEO}
                 onClick={() =>
-                  dialogStore.trigger({
-                    component: EventVideoModal,
-                    props: { video: TREE_FARM_HERO_VIDEO },
+                  openDialog(() => import('~/components/Events/ScoredEvent/EventVideoModal'), {
+                    video: TREE_FARM_HERO_VIDEO,
                   })
                 }
               />
