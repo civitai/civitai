@@ -83,6 +83,8 @@ CREATE TABLE "ModelVersionShowcaseItem" (
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now(), removed BOOLEAN NOT NULL DEFAULT false
 );
 CREATE TABLE "ScannerContentSnapshot" ("contentHash" TEXT, scanner TEXT, content JSONB);
+CREATE TABLE "Track" ("imageId" INTEGER PRIMARY KEY, "coverImageId" INTEGER UNIQUE, genre TEXT);
+CREATE TABLE "ImageTagForReview" ("imageId" INTEGER, "tagId" INTEGER);
 `;
 
 let db: PGlite;
@@ -150,6 +152,18 @@ const queues: {
           '/images/downleveled',
           user
         )
+      ).items as Row[],
+  },
+  {
+    // The minor queue: an owner's flag or review request sends a withheld image here like any other.
+    name: '/images/minor',
+    seed: () =>
+      db.exec(`UPDATE "Image" SET ingestion = 'Scanned' WHERE id IN (${WITHHELD}, ${CONTROL})`),
+    load: async (user) =>
+      (
+        await run(import('../../../routes/images/[slug]/+page.server'), '/images/minor', user, {
+          slug: 'minor',
+        })
       ).items as Row[],
   },
   {

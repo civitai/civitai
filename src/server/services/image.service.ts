@@ -9501,17 +9501,49 @@ export const updateImagesFlag = async ({
   return written;
 };
 
-/** What every write of an image's minor or poi flag must be followed by, whichever path wrote it. */
+/**
+ * What every write of an image's minor or poi flag must be followed by, whichever path wrote it,
+ * moderator or owner. A minor flag on an R+ image hides it from public reads, so it also leaves the
+ * shared caches now, not when they expire. The flag is already written: each step runs whatever
+ * another does, and a failed one is logged, never thrown.
+ */
 export async function afterImagesFlagWritten({
   ids,
   flag,
 }: Pick<ToggleImageFlagInput, 'flag'> & { ids: number[] }) {
   if (!ids.length) return;
-  await imageMetadataCache.refresh(ids);
-  if (flag === 'minor') await queueDocumentsForImageMinorChanges({ minorImageIds: ids });
-  await imagesMetricsSearchIndex.queueUpdate(
-    ids.map((id) => ({ id, action: SearchIndexUpdateQueueAction.Update }))
-  );
+  const results = await Promise.allSettled([
+    imageMetadataCache.refresh(ids),
+    imagesMetricsSearchIndex.queueUpdate(
+      ids.map((id) => ({ id, action: SearchIndexUpdateQueueAction.Update }))
+    ),
+    ...(flag === 'minor'
+      ? [
+          queueDocumentsForImageMinorChanges({ minorImageIds: ids }),
+          bustCachesForImagePosts(ids),
+          refreshProfilePicturesForImages(ids),
+          evictHomeBlocksForImages({ imageIds: ids }),
+        ]
+      : []),
+  ]);
+  for (const result of results)
+    if (result.status === 'rejected')
+      logToAxiom({
+        type: 'error',
+        name: 'image-flag-after-write',
+        imageIds: ids,
+        payload: { flag },
+        error: safeError(result.reason),
+      });
+}
+
+async function bustCachesForImagePosts(imageIds: number[]) {
+  const rows = await dbWrite.$queryRaw<{ postId: number }[]>`
+    SELECT DISTINCT "postId" FROM "Image" WHERE id IN (${Prisma.join(
+      imageIds
+    )}) AND "postId" IS NOT NULL
+  `;
+  await bustCachesForPosts(rows.map((r) => r.postId));
 }
 
 /** Re-runs detection for an image and returns the version ids of the detected rows it removed. */

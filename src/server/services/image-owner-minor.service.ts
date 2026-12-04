@@ -6,18 +6,12 @@ import {
   OWNER_MINOR_FLAG_ACTIVITY,
   OWNER_MINOR_REVIEW_ACTIVITY,
 } from '@civitai/shared/minor-review-activity';
-import { notWithheldTargetSql } from '@civitai/shared/retracted-media-tier';
 import { NsfwLevel } from '~/server/common/enums';
 import { hasBlockMarkerSql } from '~/server/common/image-visibility';
 import { dbWrite } from '~/server/db/client';
-import { logToAxiom, safeError } from '~/server/logging/client';
-import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
 import { afterImagesFlagWritten } from '~/server/services/image.service';
-import { bustCachesForPosts } from '~/server/services/post.service';
-import { refreshProfilePicturesForImagesLazy } from '~/server/services/refresh-profile-pictures-lazy';
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 import { getUsageLimitDef } from '~/shared/constants/usage-limits';
-import { isDefined } from '~/utils/type-guards';
 
 // An image's owner may flag it as showing a minor, and may ask a moderator to review the flag.
 // The owner can only tighten: nothing here clears `minor`.
@@ -46,9 +40,7 @@ const notRuledRecentlySql = Prisma.sql`NOT EXISTS (
 
 /** The owner's ModActivity rows that sent an image to the minor queue in the last day, by request
  *  or by a flag that queued, stay under the review-request cap: one budget for both doors. A repeat
- *  request on the same image counts again.
- *  shortcut: two concurrent calls can each read the last free slot, so the cap can overshoot by the
- *  number of racing calls; the per-procedure rate limits bound that. */
+ *  request on the same image counts again. Read under the owner's lock (applyOwnerMinor). */
 const ownerQueueBudgetLeftSql = (userId: number) => Prisma.sql`(
     SELECT count(*) FROM "ModActivity" q
     WHERE q."userId" = ${userId} AND q.details->>'by' = ${OWNER_ACTOR} AND q.details->>'queued' = 'true'
@@ -56,17 +48,18 @@ const ownerQueueBudgetLeftSql = (userId: number) => Prisma.sql`(
       AND q."createdAt" > now() - interval '1 day'
   ) < ${getUsageLimitDef('images.minor-review-requests').base}`;
 
-/** A review request also needs a flagged image that is in no review queue, is not on a child-safety
- *  path, and had no moderator ruling on the flag within the cooldown. Every failed condition gives
- *  the owner the same answer, so the refusal never says which one held. */
+/** A review request also needs a flagged image that is in no review queue and had no moderator
+ *  ruling on the flag within the cooldown. Every failed condition gives the owner the same answer,
+ *  so the refusal never says which one held. */
 const requestableSql = (userId: number) => Prisma.sql`
   "Image".minor AND "Image"."needsReview" IS NULL
-  AND ${Prisma.raw(notWithheldTargetSql({ csamReview: false }))}
   AND ${notRuledRecentlySql}
   AND ${ownerQueueBudgetLeftSql(userId)}`;
 
 /**
- * The one decision for both owner actions: which rows the write may touch and what it sets.
+ * The one decision for both owner actions: which rows the write may touch, whether it sends the
+ * image to the queue (`queues`, read on the row before the write), and what it sets (`set`, which
+ * reads `queues` as `before.queues`).
  * A flag sets `minor` and, on an image rated above PG-13 that no queue holds, also sends it to the
  * minor review queue (the minor rule outranks the rating; a moderator rules on the pair). It never
  * replaces a `needsReview` another queue set, and within the cooldown after a moderator ruled on the
@@ -77,34 +70,38 @@ export function ownerMinorWrite(action: OwnerMinorAction, userId: number) {
   if (action === 'flag')
     return {
       where: Prisma.sql`NOT "Image".minor`,
+      queues: Prisma.sql`"Image"."needsReview" IS NULL AND "Image"."nsfwLevel" > ${NsfwLevel.PG13}
+        AND ${notRuledRecentlySql} AND ${ownerQueueBudgetLeftSql(userId)}`,
       set: Prisma.sql`minor = TRUE, "needsReview" = CASE
-        WHEN "needsReview" IS NULL AND "nsfwLevel" > ${NsfwLevel.PG13}
-          AND ${notRuledRecentlySql}
-          AND ${ownerQueueBudgetLeftSql(userId)}
-        THEN ${MINOR_REVIEW_QUEUE}
-        ELSE "needsReview" END`,
+        WHEN before.queues AND "needsReview" IS NULL THEN ${MINOR_REVIEW_QUEUE} ELSE "needsReview" END`,
       activity: OWNER_MINOR_FLAG_ACTIVITY,
     };
   return {
     where: requestableSql(userId),
+    queues: Prisma.sql`TRUE`,
     set: Prisma.sql`"needsReview" = ${MINOR_REVIEW_QUEUE}`,
     activity: OWNER_MINOR_REVIEW_ACTIVITY,
   };
 }
 
-type Written = { id: number; postId: number | null; queued: boolean };
+/** Advisory lock class for an owner's minor-queue budget: concurrent writes by one owner take
+ *  turns, so each reads the budget the last one left. */
+const OWNER_MINOR_BUDGET_LOCK_CLASS = 0x4f4d0001;
+
+type Written = { id: number; queued: boolean };
 
 async function applyOwnerMinor(action: OwnerMinorAction, imageId: number, userId: number) {
   const write = ownerMinorWrite(action, userId);
-  // One statement so the ModActivity row cannot be missing.
-  const [row] = await dbWrite.$queryRaw<Written[]>`
+  const [row] = await dbWrite.$transaction(async (tx) => {
+    // The budget read below runs after this, in its own statement, so it sees the last write's row.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(${OWNER_MINOR_BUDGET_LOCK_CLASS}::int, ${userId}::int)`;
+    // One statement so the ModActivity row cannot be missing.
+    return tx.$queryRaw<Written[]>`
     WITH written AS (
       UPDATE "Image" SET ${write.set}, "updatedAt" = now()
-      -- The row as it was: an image some other door already queued is not queued by the owner.
-      FROM (SELECT "needsReview" AS "wasNeedsReview" FROM "Image" WHERE id = ${imageId}) before
+      FROM (SELECT ${write.queues} AS queues FROM "Image" WHERE id = ${imageId}) before
       WHERE ${ownerImageSql(imageId, userId)} AND ${write.where}
-      RETURNING id, "postId",
-        before."wasNeedsReview" IS NULL AND "needsReview" = ${MINOR_REVIEW_QUEUE} AS queued
+      RETURNING id, before.queues AND "needsReview" = ${MINOR_REVIEW_QUEUE} AS queued
     ), logged AS (
       INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details)
       SELECT ${userId}, 'image', ${write.activity}, id,
@@ -112,36 +109,13 @@ async function applyOwnerMinor(action: OwnerMinorAction, imageId: number, userId
       FROM written
       ON CONFLICT DO NOTHING
     )
-    SELECT id, "postId", COALESCE(queued, FALSE) AS queued FROM written
+    SELECT id, COALESCE(queued, FALSE) AS queued FROM written
   `;
+  });
   if (!row) return null;
 
-  await afterOwnerMinorWrite([row]);
+  await afterImagesFlagWritten({ ids: [row.id], flag: 'minor' });
   return row;
-}
-
-/**
- * Every owner write restricts the image, queued or not (a minor flag on an R+ image hides it from
- * public reads), so it leaves the shared caches now, not when they expire. The flag is already
- * written: a failed effect is logged and never undoes it.
- */
-async function afterOwnerMinorWrite(rows: Written[]) {
-  const ids = rows.map((r) => r.id);
-  const postIds = [...new Set(rows.map((r) => r.postId).filter(isDefined))];
-  const results = await Promise.allSettled([
-    afterImagesFlagWritten({ ids, flag: 'minor' }),
-    postIds.length ? bustCachesForPosts(postIds) : undefined,
-    refreshProfilePicturesForImagesLazy(ids),
-    evictHomeBlocksForImages({ imageIds: ids }),
-  ]);
-  for (const result of results)
-    if (result.status === 'rejected')
-      logToAxiom({
-        type: 'error',
-        name: 'owner-minor-cache-bust',
-        imageIds: ids,
-        error: safeError(result.reason),
-      });
 }
 
 /** Flags the caller's own image as showing a minor. Already flagged is a no-op. */

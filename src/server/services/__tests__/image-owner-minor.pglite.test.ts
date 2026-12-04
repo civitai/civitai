@@ -258,17 +258,6 @@ describe('owner requests a review of the minor flag', () => {
     expect((await image()).needsReview).toBe(null);
   });
 
-  it('refuses an image on a child-safety path, and offers no button for it', async () => {
-    await holder.db.exec(withholdImageSql(IMAGE));
-    expect(await getOwnerMinorReviewState({ imageId: IMAGE, userId: OWNER })).toEqual({
-      canRequest: false,
-    });
-    expect(await code(requestImageMinorReview({ imageId: IMAGE, userId: OWNER }))).toBe(
-      'BAD_REQUEST'
-    );
-    expect((await image()).needsReview).toBe(null);
-  });
-
   it('waits 7 days after a moderator kept the flag', async () => {
     const kept = (daysAgo: number) =>
       holder.db.exec(`DELETE FROM "ModActivity";
@@ -285,8 +274,7 @@ describe('owner requests a review of the minor flag', () => {
   });
 });
 
-// Policy: a moderator's clear also blocks a re-request for 7 days, and every refusal reads the same,
-// so an owner cannot tell a withheld image from one in its cooldown.
+// Policy: a moderator's clear also blocks a re-request for 7 days.
 describe('owner review request after a moderator ruling', () => {
   it('refuses flag-then-request within 7 days of a moderator clearing the flag', async () => {
     await seed({ nsfwLevel: 8 });
@@ -301,26 +289,56 @@ describe('owner review request after a moderator ruling', () => {
     );
     expect(await image()).toEqual({ minor: true, needsReview: null });
   });
+});
 
-  it('answers a withheld image exactly as it answers one in its cooldown', async () => {
-    const answer = async () => ({
-      state: await getOwnerMinorReviewState({ imageId: IMAGE, userId: OWNER }),
-      refusal: await requestImageMinorReview({ imageId: IMAGE, userId: OWNER }).catch(
-        (e: TRPCError) => ({ code: e.code, message: e.message })
-      ),
-    });
+// Policy: the owner side treats an image withheld from moderators exactly like any other: the same
+// writes (it is queued too; the queue withholds its media from a moderator without the grant), so
+// every read the owner has (needsReview, canRequest, the response, the budget) is the same.
+describe('a withheld image, as its owner sees it', () => {
+  /** Everything the owner can read about the image and their budget, after `act`. */
+  const seen = async (act: () => Promise<unknown>) => {
+    const before = await getOwnerMinorReviewState({ imageId: IMAGE, userId: OWNER });
+    const response = await act();
+    const after = await getOwnerMinorReviewState({ imageId: IMAGE, userId: OWNER });
+    await holder.db.exec(`UPDATE "ModActivity" SET "createdAt" = now() - interval '8 days'`);
+    const afterCooldown = await getOwnerMinorReviewState({ imageId: IMAGE, userId: OWNER });
+    return { before, response, after, afterCooldown, image: await image(), log: await log() };
+  };
+  const both = async (cols: Record<string, number | boolean>, act: () => Promise<unknown>) => {
+    await seed(cols);
+    const clean = await seen(act);
+    await seed(cols);
+    await holder.db.exec(withholdImageSql(IMAGE));
+    return { clean, withheld: await seen(act) };
+  };
+
+  it('a review request: identical, and both queue', async () => {
+    const { clean, withheld } = await both({ minor: true }, () =>
+      requestImageMinorReview({ imageId: IMAGE, userId: OWNER })
+    );
+    expect(clean.image).toEqual({ minor: true, needsReview: 'minor' });
+    expect(withheld).toEqual(clean);
+  });
+
+  it('a flag on an R image: identical, and both queue', async () => {
+    const { clean, withheld } = await both({ nsfwLevel: 8 }, () =>
+      ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER })
+    );
+    expect(clean.response).toEqual({ flagged: true, queued: true });
+    expect(clean.image).toEqual({ minor: true, needsReview: 'minor' });
+    expect(withheld).toEqual(clean);
+  });
+
+  it("counts toward the owner's daily cap like a clean image", async () => {
     await seed({ minor: true });
     await holder.db.exec(withholdImageSql(IMAGE));
-    const withheld = await answer();
-
-    await seed({ minor: true });
-    await holder.db.exec(`INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId")
-      VALUES (5, 'image', 'minorQueueAccept', ${IMAGE})`);
-    const coolingDown = await answer();
-
-    expect(withheld.state).toEqual({ canRequest: false });
-    expect(withheld.refusal).toEqual({ code: 'BAD_REQUEST', message: expect.any(String) });
-    expect(withheld).toEqual(coolingDown);
+    await ownerLogged(queuedRows('requestMinorReview', 4));
+    await expect(requestImageMinorReview({ imageId: IMAGE, userId: OWNER })).resolves.toEqual({
+      requested: true,
+    });
+    await holder.db.exec(`INSERT INTO "Image" (id, url, "userId", minor, "nsfwLevel")
+      VALUES (2, 'https://example.com/b.jpeg', ${OWNER}, TRUE, 1)`);
+    expect(await code(requestImageMinorReview({ imageId: 2, userId: OWNER }))).toBe('BAD_REQUEST');
   });
 });
 
@@ -510,34 +528,109 @@ describe("a moderator's minor toggle in the main app", () => {
   });
 });
 
-// Policy: a minor flag on an R+ image restricts it whether or not it is queued, so every owner write
-// busts the shared caches. Moving the busts back inside the queued branch must fail here.
-describe('the cache busts after an owner write', () => {
+// Policy: a minor flag on an R+ image restricts it whether or not it is queued, so every minor write,
+// the owner's or a moderator's, leaves the shared caches at once through one helper
+// (afterImagesFlagWritten). Each step runs whatever another does.
+describe('the steps after a minor write', () => {
+  type Call = unknown[];
+  const sqlOf = ([q]: Call) =>
+    Array.isArray(q) ? q.join('?') : (q as Prisma.Sql | undefined)?.sql ?? '';
+  const calls = (mock: { mock: { calls: Call[] } }, re: RegExp) =>
+    mock.mock.calls.filter((c) => re.test(sqlOf(c))).length;
   /** The home-block eviction's lookup of the collections holding the image: it ran. */
-  const homeBlockLookups = () =>
-    dbMock.dbRead.$queryRaw.mock.calls.filter(([q]) =>
-      /"Collection"/.test((q as Prisma.Sql | undefined)?.sql ?? '')
-    ).length;
+  const homeBlockLookups = () => calls(dbMock.dbRead.$queryRaw, /"Collection"/);
+  /** bustCachesForPosts' read of the image's post, which leads to the model-gallery and showcase busts. */
+  const postBusts = () => calls(dbMock.dbWrite.$queryRaw, /FROM "Post" p/);
+  const ran = () => ({
+    metadata: metadataRefresh.mock.calls.length,
+    post: postBusts(),
+    homeBlocks: homeBlockLookups() > 0,
+  });
+  const ALL = { metadata: 1, post: 1, homeBlocks: true };
 
-  it('runs on a flag that does not queue (cooldown) as on one that does', async () => {
+  beforeEach(() => {
+    metadataRefresh.mockClear();
     dbMock.dbRead.$queryRaw.mockClear();
-    await seed({ nsfwLevel: 8 });
+    dbMock.dbWrite.$queryRaw.mockClear();
+  });
+
+  it('runs every step on an owner flag that queues', async () => {
+    await seed({ nsfwLevel: 8, postId: 7 });
+    await expect(ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER })).resolves.toEqual({
+      flagged: true,
+      queued: true,
+    });
+    expect(ran()).toEqual(ALL);
+  });
+
+  it('runs every step on an owner flag that does not queue (cooldown)', async () => {
+    await seed({ nsfwLevel: 8, postId: 7 });
     await holder.db.exec(`INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId")
       VALUES (5, 'image', 'clearMinor', ${IMAGE})`);
     await expect(ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER })).resolves.toEqual({
       flagged: true,
       queued: false,
     });
-    expect(homeBlockLookups()).toBeGreaterThan(0);
+    expect(ran()).toEqual(ALL);
   });
 
-  it('keeps the flag, and answers, when a bust fails', async () => {
+  it('runs every step on an owner review request', async () => {
+    await seed({ minor: true, postId: 7 });
+    await requestImageMinorReview({ imageId: IMAGE, userId: OWNER });
+    expect(ran()).toEqual(ALL);
+  });
+
+  it('runs none on an owner flag that changed nothing', async () => {
+    await seed({ nsfwLevel: 8, minor: true, postId: 7 });
+    await expect(ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER })).resolves.toEqual({
+      flagged: false,
+      queued: false,
+    });
+    expect(ran()).toEqual({ metadata: 0, post: 0, homeBlocks: false });
+  });
+
+  it("runs every step on a moderator's minor toggle, as on the owner's", async () => {
+    await seed({ nsfwLevel: 8, postId: 7 });
+    dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: false } as never);
+    await toggleImageFlag({ id: IMAGE, flag: 'minor', csamReview: false, moderatorId: 5 });
+    expect((await image()).minor).toBe(true);
+    expect(ran()).toEqual(ALL);
+  });
+
+  it('keeps the flag, answers, and runs the other steps when one fails', async () => {
     metadataRefresh.mockRejectedValueOnce(new Error('redis down'));
-    await seed({ nsfwLevel: 8 });
+    await seed({ nsfwLevel: 8, postId: 7 });
     await expect(ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER })).resolves.toEqual({
       flagged: true,
       queued: true,
     });
     expect(await image()).toEqual({ minor: true, needsReview: 'minor' });
+    expect(ran()).toEqual(ALL);
+  });
+});
+
+// Policy: an owner's writes take turns on a per-owner lock, so two at once cannot both read the last
+// free slot of the queue budget. PGlite runs one statement at a time, so a race cannot be staged
+// here; this pins that the lock is taken, in its own statement, before the write reads the budget.
+// The db mock hands `dbWrite` itself to a transaction callback, so it cannot also show that the
+// lock and the write share one transaction: that rests on applyOwnerMinor's `tx`.
+describe("an owner's writes take turns on the budget", () => {
+  it('takes the owner lock before the write', async () => {
+    dbMock.dbWrite.$executeRaw.mockClear();
+    dbMock.dbWrite.$queryRaw.mockClear();
+    await seed({ nsfwLevel: 8 });
+    await ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER });
+    const lockAt = dbMock.dbWrite.$executeRaw.mock.calls.findIndex(
+      ([q, ...values]) =>
+        Array.isArray(q) && q.join('?').includes('pg_advisory_xact_lock') && values.includes(OWNER)
+    );
+    const writeAt = dbMock.dbWrite.$queryRaw.mock.calls.findIndex(([q]) =>
+      Array.isArray(q) ? q.join('?').includes('WITH written') : false
+    );
+    expect(lockAt).toBeGreaterThanOrEqual(0);
+    expect(writeAt).toBeGreaterThanOrEqual(0);
+    expect(dbMock.dbWrite.$executeRaw.mock.invocationCallOrder[lockAt]).toBeLessThan(
+      dbMock.dbWrite.$queryRaw.mock.invocationCallOrder[writeAt]
+    );
   });
 });
