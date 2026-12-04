@@ -2,7 +2,11 @@ import { Prisma } from '@prisma/client';
 import { CacheTTL } from '~/server/common/constants';
 import { dbRead } from '~/server/db/client';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
-import { getEcosystemStats, type EcosystemSeoStats } from '~/server/services/ecosystem-seo-stats';
+import {
+  getEcosystemStats,
+  LORA_TYPES,
+  type EcosystemSeoStats,
+} from '~/server/services/ecosystem-seo-stats';
 import { imagesForModelVersionsCache } from '~/server/services/image.service';
 import { baseModelRecords, ecosystemByKey } from '~/shared/constants/basemodel.constants';
 import {
@@ -18,7 +22,6 @@ const TTL = CacheTTL.day; // 24h — see docs/features/ecosystem-seo-pages.md
 const CACHE_VERSION = 'v5';
 /** PG-only. Model.nsfw flag alone isn't enough; nsfwLevel catches SFW-flagged models with R+ imagery. */
 const SFW_MAX_NSFW_LEVEL = 1;
-const LORA_TYPES = ['LORA', 'LoCon', 'DoRA'];
 
 export type { EcosystemSeoStats };
 

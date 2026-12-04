@@ -1,5 +1,7 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
 
+export const LORA_TYPES = ['LORA', 'LoCon', 'DoRA'];
+
 export type EcosystemSeoStats = {
   modelCount: number;
   loraCount: number;
@@ -25,7 +27,9 @@ export async function getEcosystemStats(
     SELECT
       count(DISTINCT ev.model_id) FILTER (WHERE NOT ev.nsfw)::bigint AS model_count,
       count(DISTINCT ev.model_id)
-        FILTER (WHERE NOT ev.nsfw AND ev.type IN ('LORA','LoCon','DoRA'))::bigint AS lora_count,
+        FILTER (WHERE NOT ev.nsfw AND ev.type IN (${Prisma.join(
+          LORA_TYPES
+        )}))::bigint AS lora_count,
       COALESCE(sum(vm."generationCount") FILTER (WHERE ev.type = 'Checkpoint'), 0)::bigint
         AS generation_count
     FROM eco_versions ev
@@ -34,8 +38,8 @@ export async function getEcosystemStats(
   const row = rows[0];
   // Every generation runs on exactly one checkpoint, so summing the ecosystem's checkpoint
   // versions counts each once. Model-level metrics would pull in other ecosystems' versions, and
-  // LoRA versions would count the same generation again. NSFW checkpoints still count: it is a
-  // usage total, no content is shown.
+  // LoRA versions would count the same generation again. NSFW checkpoints and unpublished versions
+  // of published models still count: the generations happened, and no content is shown.
   let generationCount = Number(row?.generation_count ?? 0);
   // Engine/API ecosystems (Kling, Grok, Seedance, …) accrue no generation metric: generations run
   // through the hosted engine, not a community checkpoint. Fall back to media made on-site with
