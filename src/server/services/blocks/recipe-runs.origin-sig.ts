@@ -12,7 +12,12 @@ import { outboundFetch } from '~/server/utils/fetch-timeout';
  * `{ alg: "EdDSA", iss, kid }`, over the canonical JSON of `{ urn, schemas, rev, body, seq }`. The key is
  * the `kid` in `https://{iss}/.well-known/jwks.json`. A record passes only when `iss` is the one issuer
  * the runner trusts, the key is in that issuer's set, the signature holds over the record as served,
- * and its `seq` is not lower than one already accepted for the URN.
+ * and its `seq` is neither lower than one already accepted for the URN, nor equal to it with a
+ * different rev.
+ *
+ * The key fetcher is hand-rolled rather than jose's `createRemoteJWKSet`, which cannot tell the two
+ * misses apart: a kid still missing from a set fetched after it was first asked for is refused, and a
+ * kid the set to hand may predate (a key rotated in, not yet refetched) is pending.
  */
 
 export const RECIPE_RUNS_ISSUER = 'data.civitai.com';
@@ -23,6 +28,7 @@ export type OriginCode =
   | 'bad_alg'
   | 'untrusted_issuer'
   | 'keys_unavailable'
+  | 'kid_pending'
   | 'unknown_kid'
   | 'bad_signature'
   | 'stale_seq';
@@ -45,11 +51,21 @@ interface Jwk {
   use?: string;
 }
 
+/**
+ * Thrown by `KeySet.keyFor` when the issuer's set is to hand but cannot yet say whether it has the kid
+ * (a key rotated in since it was fetched): that record is pending, and the rest of the read stands.
+ */
+export class KidPendingError extends Error {
+  override name = 'KidPendingError';
+}
+/** By name, not `instanceof`, so a key set built from another copy of this module still counts. */
+const isKidPending = (error: unknown) => error instanceof Error && error.name === 'KidPendingError';
+
 export interface KeySet {
   /**
    * The issuer's Ed25519 signing key named `kid`, or undefined when a set fetched since the kid was
-   * first asked for lacks it. Throws when that cannot be said: the set can't be had, or the only set
-   * to hand predates the kid (a key rotated in since), so the read is incomplete, not a refusal.
+   * first asked for lacks it. Throws `KidPendingError` when the set to hand may predate the kid, and
+   * any other error when no set can be had (the read is then incomplete).
    */
   keyFor(iss: string, kid: string): Promise<Jwk | undefined>;
 }
@@ -70,8 +86,10 @@ const isSigningKey = (k: Jwk, kid: string) =>
   (k.use === undefined || k.use === 'sig');
 
 /**
- * Each issuer's key set, cached for the process. Fetches are single-flight per issuer, refetched at
- * most once per `UNKNOWN_KID_REFETCH_MS` for an unknown kid, and time out after `JWKS_TIMEOUT_MS`.
+ * Each issuer's key set, cached for the process. Fetches are single-flight per issuer and time out
+ * after `JWKS_TIMEOUT_MS`. The refetch budget is per issuer, not per kid: at most one refetch per
+ * `UNKNOWN_KID_REFETCH_MS` for unknown kids, and at most one unconfirmed kid per issuer at a time
+ * (`waiting`), so a relay writer minting fresh kids can neither force fetches nor fill `firstAsked`.
  */
 export class JwksFetcher implements KeySet {
   private readonly cache = new Map<string, Jwk[]>();
@@ -86,6 +104,8 @@ export class JwksFetcher implements KeySet {
   private readonly firstAsked = new Map<string, number>();
   private readonly okFetch = new Map<string, number>();
   private readonly okAt = new Map<string, number>();
+  /** Per issuer, the one kid waiting on a fetch to confirm it, until one does or a refetch is due. */
+  private readonly waiting = new Map<string, string>();
 
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -117,57 +137,68 @@ export class JwksFetcher implements KeySet {
     return run;
   }
 
+  /** Starts a background refresh of a set older than `KEY_SET_MAX_AGE_MS`, unless backing off. */
+  private refreshIfStale(iss: string) {
+    const last = this.lastFetch.get(iss);
+    const age = this.now() - (this.okAt.get(iss) ?? this.now());
+    const backingOff = last && !last.ok && this.now() - last.at < FAILED_FETCH_BACKOFF_MS;
+    if (age >= KEY_SET_MAX_AGE_MS && !backingOff) void this.fetchKeys(iss).catch(() => undefined);
+  }
+
+  /** Whether a set fetched since `iss kid` was first asked for has come back. */
+  private confirmed(iss: string, kid: string) {
+    const asked = this.firstAsked.get(`${iss} ${kid}`);
+    return asked !== undefined && (this.okFetch.get(iss) ?? 0) > asked;
+  }
+
   async keyFor(iss: string, kid: string) {
     const cached = this.cache.get(iss);
     const hit = cached?.find((k) => isSigningKey(k, kid));
     const last = this.lastFetch.get(iss);
     if (hit) {
-      // A stale set is refreshed in the background; a failed refresh keeps it (fetchKeys only
-      // replaces the cache on success) and is not retried inside the backoff.
-      const age = this.now() - (this.okAt.get(iss) ?? this.now());
-      const backingOff = last && !last.ok && this.now() - last.at < FAILED_FETCH_BACKOFF_MS;
-      if (age >= KEY_SET_MAX_AGE_MS && !backingOff) void this.fetchKeys(iss).catch(() => undefined);
+      // A failed refresh keeps the stale set (fetchKeys only replaces the cache on success).
+      this.refreshIfStale(iss);
       return hit;
     }
     // A kid the key set lacks is unknown only once a set fetched since it was first asked for lacks
     // it too. Until then (inside the refetch window, a failed refetch, or a fetch already in flight
-    // before the ask) it may be a key rotated in since, so this throws and the read is incomplete
-    // rather than the record refused. The same rule holds with a cached set and on a cold start.
+    // before the ask) it may be a key rotated in since, so it is pending rather than refused.
+    const refetchDue = !cached || !last || this.now() - last.at >= UNKNOWN_KID_REFETCH_MS;
     const askedKey = `${iss} ${kid}`;
-    let asked = this.firstAsked.get(askedKey);
-    if (asked === undefined) {
-      asked = this.started;
-      this.firstAsked.set(askedKey, asked);
+    if (!this.firstAsked.has(askedKey)) {
+      // One unconfirmed kid per issuer: another waits until a fetch confirms that one, or a refetch
+      // is due anyway. A real rotated-in kid is still accepted from any later set that has it.
+      const held = this.waiting.get(iss);
+      if (cached && held && held !== kid && !this.confirmed(iss, held) && !refetchDue) {
+        throw new KidPendingError('another kid is waiting on the refetch');
+      }
+      this.firstAsked.set(askedKey, this.started);
+      this.waiting.set(iss, kid);
       if (this.firstAsked.size > 1_000) {
         this.firstAsked.delete(this.firstAsked.keys().next().value as string);
       }
     }
-    const askedAt = asked;
-    const confirmed = () => (this.okFetch.get(iss) ?? 0) > askedAt;
-    const lookUp = async () => {
-      const found = (await this.fetchKeys(iss)).find((k) => isSigningKey(k, kid));
-      if (found || confirmed()) return found;
-      throw new Error('jwks fetch predates the unknown kid');
-    };
-    if (cached) {
-      if (confirmed()) {
-        // Confirmed unknown against a set that may itself be stale: the hourly refresh still runs,
-        // so a kid a lagging JWKS left out is accepted once a later set has it (the hit above).
-        const age = this.now() - (this.okAt.get(iss) ?? this.now());
-        const backingOff = last && !last.ok && this.now() - last.at < FAILED_FETCH_BACKOFF_MS;
-        if (age >= KEY_SET_MAX_AGE_MS && !backingOff)
-          void this.fetchKeys(iss).catch(() => undefined);
-        return undefined;
-      }
-      if (last && this.now() - last.at < UNKNOWN_KID_REFETCH_MS) {
-        throw new Error('jwks not refetched for an unknown kid yet');
-      }
-      return lookUp();
+    if (cached && this.confirmed(iss, kid)) {
+      // Confirmed unknown against a set that may itself be stale: the hourly refresh still runs,
+      // so a kid a lagging JWKS left out is accepted once a later set has it (the hit above).
+      this.refreshIfStale(iss);
+      return undefined;
     }
-    if (last && !last.ok && this.now() - last.at < FAILED_FETCH_BACKOFF_MS) {
+    if (!refetchDue) throw new KidPendingError('jwks not refetched for an unknown kid yet');
+    if (!cached && last && !last.ok && this.now() - last.at < FAILED_FETCH_BACKOFF_MS) {
       throw new Error('jwks unavailable (backing off)');
     }
-    return lookUp();
+    let keys: Jwk[];
+    try {
+      keys = await this.fetchKeys(iss);
+    } catch (error) {
+      // With a set to hand, a failed refetch only leaves this kid undecided.
+      if (this.cache.has(iss)) throw new KidPendingError('jwks refetch failed');
+      throw error;
+    }
+    const found = keys.find((k) => isSigningKey(k, kid));
+    if (found || this.confirmed(iss, kid)) return found;
+    throw new KidPendingError('jwks fetch predates the unknown kid');
   }
 }
 
@@ -177,8 +208,8 @@ export const SEQ_PATTERN = /^\d{1,40}$/;
 /**
  * Per URN, the highest `seq` accepted; a lower one is refused, and an equal one only for the same
  * `rev` (two versions never share a seq). Seqs compare as integers, not strings, so `9` < `10` whatever
- * their width. It lives in process memory only, so a restart forgets it: it must be persisted before
- * the runner's flag goes on.
+ * their width. It lives in process memory only, so a restart forgets it: persisting it is a go-live
+ * gate before the runner's flag turns on (the recipe runner design's go-live gates).
  */
 export class SeqGuard {
   private readonly top = new Map<string, { seq: bigint; rev: string }>();
@@ -233,8 +264,8 @@ export async function verifyOrigin(
   let jwk: Jwk | undefined;
   try {
     jwk = await keys.keyFor(header.iss, header.kid);
-  } catch {
-    return fail('keys_unavailable');
+  } catch (error) {
+    return fail(isKidPending(error) ? 'kid_pending' : 'keys_unavailable');
   }
   if (!jwk?.x) return fail('unknown_kid');
   let ok = false;

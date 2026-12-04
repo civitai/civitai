@@ -300,7 +300,8 @@ async function submitRun(
   // Only the recipe the pipe pins. A run requested under another one (the pipe was re-pinned) will
   // never be submitted, so it is closed rather than left to hold its place at the head of the queue.
   if (recipe?.urn !== pipe.recipe.urn || recipe?.digest !== pipe.recipe.digest) {
-    // The tick's pipe read may predate a re-pin: close only against a fresh, complete read.
+    // The tick's pipe read may predate a re-pin: close only against a fresh, complete read that has
+    // the pipe (one pending its key is not in `records`), else leave it for the next tick.
     const read = await deps.reader.getRecords(RECIPE_RUNS_SCHEMAS.pipe, [pipe.urn]);
     const now = read.complete
       ? readPipe(pipe.slug, pipe.authorizationId, read.records.get(pipe.urn))
@@ -403,9 +404,7 @@ async function link(deps: RecipeRunnerLoopDeps, runId: string, runUrn: string) {
 /**
  * Per served pipe, reads its `submitting`, `unknown` and `submitted` runs (newest `RECONCILE_SCAN`
  * of each): links each to its ledger attempt, mirrors a final attempt onto the run, and recovers a
- * run stuck in `submitting`. It mirrors here too, not only in the reconciler: the reconciler mirrors
- * once, and finds nothing to mirror when it settles an attempt before its link, or loses the mirror
- * to a failed call.
+ * run stuck in `submitting`. The reconciler mirrors only once, so this retries any mirror it missed.
  */
 async function reconcileInFlight(
   deps: RecipeRunnerLoopDeps,
@@ -541,28 +540,34 @@ export async function readAttemptLink(
   return rows[0] ?? null;
 }
 
-async function liveStillShadow(runUrn: string): Promise<boolean> {
+/** `unread` when the run or its pipe could not be read this time: ask again next tick. */
+export type ShadowCheck = 'shadow' | 'not_shadow' | 'unread';
+
+async function liveStillShadow(runUrn: string): Promise<ShadowCheck> {
   const reader = recipeRunsReader();
-  return !!reader && stillShadow(runUrn, reader, pipeAuthorizationsFromEnv());
+  return reader ? stillShadow(runUrn, reader, pipeAuthorizationsFromEnv()) : 'unread';
 }
 
 /**
- * Whether the run's pipe is still listed, enabled and in shadow. A run or pipe the read did not
- * return is a no.
+ * Whether the run's pipe is still listed, enabled and in shadow. `not_shadow` only on what was read:
+ * the pipe is not in the authorization map, or its record says live or disabled. A run or pipe the
+ * read did not return (incomplete, pending its key, or left out) is `unread`, never a no.
  */
 export async function stillShadow(
   runUrn: string,
   reader: RecipeRunsReader,
   pipeAuthorizations: Record<string, string>
-): Promise<boolean> {
-  const run = await reader.getRecords(RECIPE_RUNS_SCHEMAS.run, [runUrn]);
-  const pipeUrn = String(run.records.get(runUrn)?.pipe ?? '');
+): Promise<ShadowCheck> {
+  const run = (await reader.getRecords(RECIPE_RUNS_SCHEMAS.run, [runUrn])).records.get(runUrn);
+  if (!run) return 'unread';
+  const pipeUrn = String(run.pipe ?? '');
   const slug = pipeUrn.startsWith(PIPE_PREFIX) ? pipeUrn.slice(PIPE_PREFIX.length) : '';
   const authorizationId = pipeAuthorizations[slug];
-  if (!authorizationId) return false;
+  if (!authorizationId) return 'not_shadow';
   const read = await reader.getRecords(RECIPE_RUNS_SCHEMAS.pipe, [pipeUrn]);
   const pipe = readPipe(slug, authorizationId, read.records.get(pipeUrn));
-  return !!pipe && pipe.enabled && pipe.mode === 'shadow';
+  if (!pipe) return 'unread';
+  return pipe.enabled && pipe.mode === 'shadow' ? 'shadow' : 'not_shadow';
 }
 
 const pipeAuthorizationsSchema = z.record(
@@ -601,7 +606,10 @@ const verdictOutput = (workflow: Workflow) =>
 /**
  * Called by the reconciler once an attempt is final: mirrors its state, cost and duration to the
  * recipe-run it serves, then posts the verdict a settled run's output states. An attempt with no
- * recipe-run (made before the loop, or linked by a tick that died) is skipped. Never throws.
+ * recipe-run (made before the loop, or linked by a tick that died) is skipped. A settled attempt whose
+ * pipe cannot be read writes nothing, so the run stays in flight and the loop's next tick retries it:
+ * once the run is mirrored final it leaves that scan, and a verdict not posted then is lost. Never
+ * throws.
  */
 export async function mirrorFinalAttempt(
   attemptId: string,
@@ -611,7 +619,7 @@ export async function mirrorFinalAttempt(
     readAttempt?: typeof readAttemptLink;
     call?: typeof callRecipeRuns;
     on?: () => Promise<boolean>;
-    stillShadow?: (runUrn: string) => Promise<boolean>;
+    stillShadow?: (runUrn: string) => Promise<ShadowCheck>;
   } = {}
 ) {
   const call = deps.call ?? callRecipeRuns;
@@ -622,6 +630,12 @@ export async function mirrorFinalAttempt(
     const runUrn = attempt?.urn;
     if (!runUrn) {
       log('info', 'final attempt not mirrored: no recipe-run', { attemptId });
+      return;
+    }
+    // The pipe may have gone live or been disabled since the run was submitted.
+    const shadow = state === 'settled' ? await (deps.stillShadow ?? liveStillShadow)(runUrn) : null;
+    if (shadow === 'unread') {
+      log('warning', 'final attempt left for the next tick: pipe not read', { run: runUrn });
       return;
     }
     const started = workflow.startedAt ? Date.parse(workflow.startedAt) : NaN;
@@ -647,8 +661,7 @@ export async function mirrorFinalAttempt(
       return;
     }
     if (state !== 'settled') return;
-    // The pipe may have gone live or been disabled since the run was submitted.
-    if (!(await (deps.stillShadow ?? liveStillShadow)(runUrn))) {
+    if (shadow !== 'shadow') {
       log('warning', 'verdict not posted: pipe no longer served in shadow', { run: runUrn });
       return;
     }
@@ -805,7 +818,7 @@ export async function readWorkflowOrNull(workflowId: string): Promise<Workflow |
 
 const WORKFLOW_UNREAD: unique symbol = Symbol('workflow unread');
 
-/** One loop tick (`recipe-runner-loop`, every 2 minutes): a second NOT_FOUND must be this far on. */
+/** A second NOT_FOUND must be at least this far on: one `recipe-runner-loop` tick after the first. */
 export const GONE_CONFIRM_MS = 2 * 60_000;
 /** Short, so a marker a failed clear left behind cannot confirm a NOT_FOUND long after. */
 const GONE_MARKER_TTL_S = 30 * 60;
@@ -840,7 +853,7 @@ export async function clearWorkflowGone(attemptId: string): Promise<void> {
     const { redis, REDIS_KEYS } = await import('~/server/redis/client');
     await redis.del(`${REDIS_KEYS.BLOCKS.RECIPE_RUNNER_WORKFLOW_GONE}:${attemptId}` as const);
   } catch (error) {
-    // A marker left behind confirms a NOT_FOUND within its 30-minute TTL; logged so it shows.
+    // A marker left behind can confirm a later NOT_FOUND until its TTL lapses.
     logToAxiom({
       name: 'recipe-runner-loop',
       type: 'warning',
@@ -902,9 +915,16 @@ export async function mirrorFinalFromLedger(
         payload: { attemptId, workflowId, state },
       });
     }
-    // Not awaited: clearWorkflowGone catches its own errors.
     if (read !== null && read !== WORKFLOW_UNREAD && state === 'settled') {
-      void (deps.clearGone ?? clearWorkflowGone)(attemptId);
+      void (deps.clearGone ?? clearWorkflowGone)(attemptId).catch((error) =>
+        logToAxiom({
+          name: 'recipe-runner-loop',
+          type: 'warning',
+          message: 'workflow-gone marker not cleared',
+          payload: { attemptId },
+          error: safeError(error),
+        })
+      );
     }
     workflow = read === WORKFLOW_UNREAD ? null : read;
   }
