@@ -333,6 +333,7 @@ async function resolveStorageContext(
 }> {
   const resolved = await resolveBlockToken(blockToken, {
     admitRunner: false,
+    admitDelegate: true,
     // Per-instance revocation FIRST. A token's signature and expiry say nothing about the
     // install, so without this an uninstall or a mod toggling the instance off leaves every
     // already-minted token reading and writing until natural expiry. A publisher ban writes
@@ -380,6 +381,9 @@ async function resolveStorageContext(
         countStorageOutcome(op, 'not_found');
         break;
       case 'not_approved':
+        countStorageOutcome(op, 'unauthorized');
+        break;
+      case 'delegate_refused':
         countStorageOutcome(op, 'unauthorized');
         break;
       case 'consent_unavailable':

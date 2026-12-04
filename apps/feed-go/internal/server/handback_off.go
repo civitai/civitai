@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/trpc"
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
 )
@@ -43,9 +44,15 @@ var handBackOffBody = []byte(`{"error":` + strconv.Quote(HandBackOffMessage) + `
 // trpcProcedures are the tRPC procedure of each tRPC endpoint (the error envelope's path); an endpoint
 // absent here is a REST one.
 var trpcProcedures = map[string]string{
-	EndpointAsPosts:     Procedure,
-	EndpointModelGetAll: ProcedureModelGetAll,
-	EndpointInfinite:    ProcedureInfinite,
+	EndpointAsPosts:         Procedure,
+	EndpointModelGetAll:     ProcedureModelGetAll,
+	EndpointInfinite:        ProcedureInfinite,
+	EndpointHomeBlock:       ProcedureHomeBlock,
+	EndpointRemixCards:      ProcedureRemixCards,
+	EndpointResourceSelect:  ProcedureResourceSelect,
+	EndpointCommentSection:  ProcedureCommentSection,
+	EndpointRemixVisibility: ProcedureRemixVisibility,
+	EndpointUserCreator:     ProcedureUserCreator,
 }
 
 // handBackOff reports whether a request on endpoint that this service does not answer is answered with
@@ -89,6 +96,73 @@ func nodeKeptPath(endpoint string, u *url.URL) bool {
 		p = strings.TrimSuffix(p, "/")
 	}
 	return slices.Contains(kept, p)
+}
+
+// nodeOwnedReason reports whether a fallback on endpoint is one the Node app still decides itself
+// although its route is in FEED_GO_HANDBACK_OFF, so it is handed back rather than answered with the
+// 503: on `/api/v1/models/[id]`, a fallback this service ended in only because of the request's
+// credential (nodeOwnedReasons). The app keeps that decision (withBlockScope verifies a block token,
+// its approval and scope, and reads a hub token) and then forwards the anonymous request, which
+// carries no credential and so never ends in one of these. NoHandbackHeader still wins: the app's own
+// forward carries it with no credential, so a request carrying both is a client's, and gets the 503
+// as before. No loop, and the header grants nothing new.
+//
+// The route decides the Origin before the credential (v1ModelsServeOnly runs before v1DetailCredential),
+// so a credentialed request whose Origin this service cannot decide ends in an Origin reason instead
+// (nodeOwnedCredentialedReasons): handed back too, but only when the request carries a credential as
+// the app's route reads one (an Authorization header of any value, or a non-empty `token` value:
+// requestCarriesQueryToken, auth.AnyQueryToken). The app then forwards it without its credential and
+// its Origin, so the Go service decides it. Without a credential the same reasons are still the 503.
+func nodeOwnedReason(r *http.Request, endpoint, reason string) bool {
+	if r.Header.Get(NoHandbackHeader) != "" {
+		return false
+	}
+	if slices.Contains(nodeOwnedReasons[endpoint], reason) {
+		return true
+	}
+	return slices.Contains(nodeOwnedCredentialedReasons[endpoint], reason) && carriesAppCredential(r)
+}
+
+// carriesAppCredential is the `[id]` route's credential test (src/pages/api/v1/models/[id].ts):
+// `req.headers.authorization !== undefined || requestCarriesQueryToken(req)`.
+func carriesAppCredential(r *http.Request) bool {
+	if len(r.Header.Values("Authorization")) > 0 {
+		return true
+	}
+	return r.URL != nil && auth.AnyQueryToken(r.URL.RawQuery)
+}
+
+// nodeOwnedReasons are, per public route, the fallback reasons nodeOwnedReason hands back: only
+// `/api/v1/models/[id]`, and only its credential reasons (auth.Resolver.DetailCredential and the
+// principal read it makes).
+var nodeOwnedReasons = map[string][]string{
+	EndpointV1ModelsID: {
+		"v1-models-block-token",
+		"bearer-token",
+		"bearer-multiple-headers",
+		"bearer-malformed",
+		"bearer-unconfigured",
+		"bearer-key-cache-miss",
+		"bearer-key-unknown",
+		"bearer-key-miss-failed",
+		"bearer-key-revoked",
+		"bearer-key-expiry",
+		"bearer-key-uncacheable",
+		"bearer-key-cache-shape",
+		"bearer-last-used",
+		"bearer-last-used-busy",
+	},
+}
+
+// nodeOwnedCredentialedReasons are, per public route, the fallback reasons nodeOwnedReason hands back
+// only on a request carrying a credential: on `/api/v1/models/[id]`, the Origin reasons
+// (v1ModelsServeOnly, v1models.BlockOrigin), decided before the credential.
+var nodeOwnedCredentialedReasons = map[string][]string{
+	EndpointV1ModelsID: {
+		"v1-models-origin-session",
+		"v1-models-origin-unparsed",
+		"v1-models-origin-list",
+	},
 }
 
 // nodeKeptPaths are the routes nodeKeptPath keeps, by the public route's endpoint label.
@@ -135,13 +209,19 @@ func writeHandBackOff(w http.ResponseWriter, r *http.Request, endpoint, reason s
 // hand-back-off route still needs it set, and it is still dialled for the routes the Node app keeps under
 // the route's prefix (nodeKeptPath), so it must point at the live Node app.
 var HandBackOffFallbackEnv = map[string]string{
-	EndpointAsPosts:     "FEED_GO_FALLBACK_URL",
-	EndpointModelGetAll: "FEED_GO_FALLBACK_URL",
-	EndpointInfinite:    "FEED_GO_FALLBACK_URL",
-	EndpointV1Models:    "FEED_GO_V1_FALLBACK_URL",
-	EndpointV1ModelsID:  "FEED_GO_V1_FALLBACK_URL",
-	EndpointV1Images:    "FEED_GO_V1_IMAGES_FALLBACK_URL",
-	EndpointSearch:      "FEED_GO_SEARCH_FALLBACK_URL",
+	EndpointAsPosts:         "FEED_GO_FALLBACK_URL",
+	EndpointModelGetAll:     "FEED_GO_FALLBACK_URL",
+	EndpointInfinite:        "FEED_GO_FALLBACK_URL",
+	EndpointV1Models:        "FEED_GO_V1_FALLBACK_URL",
+	EndpointV1ModelsID:      "FEED_GO_V1_FALLBACK_URL",
+	EndpointV1Images:        "FEED_GO_V1_IMAGES_FALLBACK_URL",
+	EndpointSearch:          "FEED_GO_SEARCH_FALLBACK_URL",
+	EndpointHomeBlock:       "FEED_GO_FALLBACK_URL",
+	EndpointRemixCards:      "FEED_GO_FALLBACK_URL",
+	EndpointResourceSelect:  "FEED_GO_FALLBACK_URL",
+	EndpointCommentSection:  "FEED_GO_FALLBACK_URL",
+	EndpointRemixVisibility: "FEED_GO_FALLBACK_URL",
+	EndpointUserCreator:     "FEED_GO_FALLBACK_URL",
 }
 
 // CheckHandBackOff refuses a FEED_GO_HANDBACK_OFF naming anything but a public route's endpoint label

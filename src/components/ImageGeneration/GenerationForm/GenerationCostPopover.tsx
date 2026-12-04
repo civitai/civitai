@@ -267,15 +267,8 @@ export function GenerationCostPopoverDetail({
   const licensingFees = Object.values(workflowCost.fees ?? {}).reduce((sum, fee) => sum + fee, 0);
   const hasAdditionalFees = fixedFees.length > 0 || licensingFees > 0;
 
-  // A hidden creator tip is not charged, so it must not reach the total either.
-  const creatorTipAmount = readOnly
-    ? workflowCost.tips?.creators ?? 0
-    : hideCreatorTip
-    ? 0
-    : Math.ceil((baseCost * creatorTip) / 100);
-  const civitaiTipAmount = readOnly
-    ? workflowCost.tips?.civitai ?? 0
-    : Math.ceil((baseCost * civitaiTip) / 100);
+  const creatorTipAmount = workflowCost.tips?.creators ?? 0;
+  const civitaiTipAmount = workflowCost.tips?.civitai ?? 0;
 
   // readOnly is a receipt — hide any tip that ended up 0. The editable form always
   // shows the tip rows (unless explicitly hidden) so 0 renders and can be adjusted.
@@ -283,11 +276,7 @@ export function GenerationCostPopoverDetail({
   const showCivitaiTip = readOnly ? civitaiTipAmount > 0 : !hideCivitaiTip;
   const hasTips = showCreatorTip || showCivitaiTip;
 
-  // whatIf `total` excludes tips (added client-side); a completed workflow's
-  // `total` already includes them.
-  const grandTotal = readOnly
-    ? workflowCost.total ?? 0
-    : (workflowCost.total ?? 0) + creatorTipAmount + civitaiTipAmount;
+  const grandTotal = workflowCost.total ?? 0;
 
   return (
     <div className={classes.table}>

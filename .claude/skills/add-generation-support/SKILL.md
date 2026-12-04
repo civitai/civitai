@@ -176,14 +176,14 @@ the surface key — placed with its family grouping.
 `src/server/services/orchestrator/form-graph/<name>.handler.ts`:
 
 ```ts
-import type { <StepTemplateType> } from '@civitai/orchestration-client';          // ImageGenStepTemplate | VideoGenStepTemplate
-import type { <EcosystemSpecificInputType> } from '@civitai/orchestration-client';
+import type { <StepTemplateType>Writable } from '@civitai/orchestration-client';  // ImageGenStepTemplateWritable | VideoGenStepTemplateWritable
+import type { <EcosystemSpecificInputType>Writable } from '@civitai/orchestration-client';
 import { removeEmpty } from '~/utils/object-helpers';
 import { <name>VersionIds } from '~/shared/form-graph/generation/<modality>/<name>.graph';
 import { defineHandler } from '../handlers/handler-factory';
 import { resourcesToLoras, type SurfaceData } from './types';
 
-export const create<Name>Input = defineHandler<SurfaceData<'<Name>'>, [<StepTemplateType>]>(
+export const create<Name>Input = defineHandler<SurfaceData<'<Name>'>, [<StepTemplateType>Writable]>(
   (data, ctx) => {
     if (!data.aspectRatio) throw new Error('Aspect ratio is required');
 
@@ -194,7 +194,7 @@ export const create<Name>Input = defineHandler<SurfaceData<'<Name>'>, [<StepTemp
           engine: '<engine>',
           prompt: data.prompt,
           seed: data.seed,
-        }) as <EcosystemSpecificInputType>,
+        } satisfies <EcosystemSpecificInputType>Writable),
       },
     ];
   }
@@ -203,7 +203,9 @@ export const create<Name>Input = defineHandler<SurfaceData<'<Name>'>, [<StepTemp
 
 Key points:
 - Use `removeEmpty` to strip undefined values
-- Cast the input to the ecosystem-specific type so TypeScript validates field names and enum values
+- Type the input with `satisfies` the ecosystem-specific `…Writable` type, never a cast, so TypeScript
+  checks field names and enum values. A top-level input field fed by an earlier step takes a
+  `StepReference` (`{ $ref, path }`); nested fields (e.g. a control net's `image`) do not
 - For resources, use `ctx.airs.getOrThrow(resource.id)` to get the AIR string, or `resourcesToLoras`
   for the common LoRA shape
 
@@ -237,7 +239,7 @@ pnpm exec vitest run --project 'unit*' src/server/services/orchestrator/__tests_
 
 If there are errors, iterate until clean. Common failures:
 
-- **Ecosystem-specific type not found in @civitai/orchestration-client**: fall back to generic `ImageGenStepTemplate`/`VideoGenStepTemplate` with `as <Type>` casts.
+- **Ecosystem-specific type not found in @civitai/orchestration-client**: the orchestrator has not published it yet. Wait for a client release that has it rather than casting to a generic type.
 - **Discriminator value not in union**: verify the key in the modality's `hub.graph.ts` `branch` arm matches the case in `form-graph/index.ts` exactly (case-sensitive).
 - **Graph context missing a key**: the hub's shared fields (`prompt`, `enhancedCompatibility`) expect certain keys — don't redefine them in your ecosystem subgraph.
 

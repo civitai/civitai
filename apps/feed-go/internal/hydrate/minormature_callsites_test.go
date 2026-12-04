@@ -57,10 +57,18 @@ var minorRuleSites = map[string]minorRuleSite{
 		"getCoverImages' locate step (post, version, model of a cover id), and the community-cover guard (ids only, to decide a fallback; it serves no image); the cover itself is read from the showcase cache"},
 	"internal/hydrate/meta.go": {1, 0, 0,
 		"the meta of images a filtered read already chose"},
+	"internal/commentv3/sql.go": {2, 0, 0,
+		"fallbackUserImageColumn (profile-picture-fallback.sql.ts): whether a comment author's User.image names their own held upload, ids only; it serves no image row, and Node's column does not apply the rule"},
+	"internal/commentv3/visibility.go": {2, 0, 0,
+		"commentv3.getSection's image visibility: assertImageVisibleToViewer's statement, Node's own text, which already holds minorMatureImageVisibleSql({ userId }) as SQL (`COALESCE(i.\"minor\", FALSE)` …); the second read is a service-deal copy check by id. TestImageVisibleStmtIsNodes holds the text to Node's"},
 	"internal/hydrate/users.go": {1, 0, 0,
 		"profile pictures: Node's profile-picture reads do not apply the rule"},
 	"internal/hydrate/images.go": {2, 0, 0,
 		"video thumbnails of videos a filtered read already chose"},
+	"internal/remixgallery/visibility_sql.go": {2, 0, 0,
+		"placement.getRemixGalleryVisibility's host row (readHostImage: the host's own rating and flags, no entry served) and galleryHasEntries (a boolean over the cards' entry predicate); Node applies no rule to either"},
+	"internal/remixgallery/sql.go": {9, 0, 0,
+		"placement.getRemixGalleryCardSummaries' reads (getRemixEntrySummaries, getSparkStorylineSummaries and their host fragments): Node's remix-gallery reads do not apply the rule; they drop minor and acceptableMinor entries outright and hold a minor host's entries to PG-13"},
 }
 
 // The relationship between the module's image reads and the minor content rule, as a ledger: every

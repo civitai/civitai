@@ -44,6 +44,7 @@ import {
   queueRestrictedReviewBacklog,
   restrictedReviewCandidates,
   revertRestrictedReviewLifts,
+  runRestrictedReviewDrip,
 } from '~/server/services/knights/restricted-review';
 import { offerImagesToKnights } from '~/server/services/knights/sampling';
 import {
@@ -515,6 +516,69 @@ describe('queueRestrictedReviewBacklog', () => {
       { imageId: 10, status: 'Closed' },
       { imageId: 10, status: 'Open', priority: 0 },
     ]);
+  });
+});
+
+describe('runRestrictedReviewDrip', () => {
+  const drip = (fields: Record<string, unknown>) =>
+    runRestrictedReviewDrip(db, { config: config(fields), now: new Date() });
+
+  it('tops the open restricted-review items up to the drip, newest first', async () => {
+    await post(1);
+    await restricted([10, 11, 12, 13, 14]);
+
+    expect(await drip({ restrictedReviewDrip: 3 })).toMatchObject({ open: 0, enqueued: 3 });
+    expect(await queued()).toEqual(
+      [12, 13, 14].map((imageId) => ({
+        imageId,
+        source: KNIGHTS_SOURCE_RESTRICTED_REVIEW,
+        priority: 0,
+        status: 'Open',
+        reason: null,
+      }))
+    );
+  });
+
+  it('counts the items still open against the drip, so a slow hour does not pile up', async () => {
+    await post(1);
+    await restricted([10, 11, 12, 13, 14]);
+    await item(14);
+    await item(13);
+
+    expect(await drip({ restrictedReviewDrip: 3 })).toMatchObject({ open: 2, enqueued: 1 });
+    expect(await queuedIds()).toEqual([12, 13, 14]);
+  });
+
+  it('queues nothing while the open items already meet the drip', async () => {
+    await post(1);
+    await restricted([10, 11, 12]);
+    await item(12);
+    await item(11);
+
+    expect(await drip({ restrictedReviewDrip: 2 })).toMatchObject({ open: 2, enqueued: 0 });
+    expect(await queuedIds()).toEqual([11, 12]);
+  });
+
+  it.each([
+    ['the sources switch is off', { enabled: false, restrictedReviewDrip: 3 }, 'off'],
+    ['no drip is set', {}, 'no-drip'],
+    ['the drip is 0', { restrictedReviewDrip: 0 }, 'no-drip'],
+  ])('queues nothing when %s', async (_label, fields, skipped) => {
+    await post(1);
+    await restricted([10, 11]);
+
+    expect(await drip(fields)).toEqual({ skipped });
+    expect(await queuedIds()).toEqual([]);
+  });
+
+  it('queues nothing when the switch could not be read', async () => {
+    await post(1);
+    await restricted([10, 11]);
+
+    expect(await runRestrictedReviewDrip(db, { config: null, now: new Date() })).toEqual({
+      skipped: 'unreadable',
+    });
+    expect(await queuedIds()).toEqual([]);
   });
 });
 

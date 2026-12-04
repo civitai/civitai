@@ -1,10 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import type { Workflow } from '@civitai/orchestration-client';
 import type { RecipeRunsCall, RecipeRunsResult } from '~/server/services/blocks/recipe-runs.client';
 import type { RecipeRunsReader } from '~/server/services/blocks/recipe-runs.read';
 import {
   mirrorFinalAttempt,
   mirrorFinalFromLedger,
+  GONE_CONFIRM_MS,
+  noteWorkflowGone,
+  clearWorkflowGone,
   pipeAuthorizationsFromEnv,
   runKeyFor,
   runRecipeRunnerLoop,
@@ -12,6 +17,7 @@ import {
   stillShadow,
   verdictFromOutput,
   type RecipeRunnerLoopDeps,
+  type ShadowCheck,
   type SubmitResult,
 } from '~/server/services/blocks/recipe-runner-loop.service';
 import { runnerRequestSchema } from '~/server/services/blocks/runner-mint-handler';
@@ -69,8 +75,8 @@ function fakeReader(store: Store, opts: FakeOpts = {}): RecipeRunsReader {
     async getRecords(schema, urns) {
       const records = new Map(urns.filter((u) => store[u]).map((u) => [u, store[u]]));
       if (schema.includes('recipe-run@') && opts.incompleteRunBodies)
-        return { records: new Map(), complete: false };
-      return { records, complete: records.size === urns.length };
+        return { records: new Map(), complete: false, pending: new Set<string>() };
+      return { records, complete: records.size === urns.length, pending: new Set<string>() };
     },
   };
 }
@@ -139,6 +145,25 @@ describe('runRecipeRunnerLoop: requesting runs', () => {
         },
       },
     ]);
+  });
+
+  it('requests nothing while a run body is pending its key, since it may be the run of any report', async () => {
+    const store: Store = {
+      [`${P}spam`]: pipe(),
+      [`${R}r1`]: report(),
+      [`${RUN}x`]: run('spam', 'r1', 'settled'),
+    };
+    const base = fakeReader(store);
+    const reader: RecipeRunsReader = {
+      ...base,
+      getRecords: async (schema, urns) =>
+        schema.includes('recipe-run@')
+          ? { records: new Map(), complete: true, pending: new Set(urns) }
+          : base.getRecords(schema, urns),
+    };
+    const { d, calls } = deps(store, { reader });
+    await runRecipeRunnerLoop(d);
+    expect(calls.filter((c) => c.fn === 'run-request')).toEqual([]);
   });
 
   it('reaches a matching report behind more than a tick of reports of another reason', async () => {
@@ -316,8 +341,11 @@ describe('runRecipeRunnerLoop: picking up', () => {
 
   it.each([
     // Incomplete even though it carries the (unchanged) pipe: only `complete` may be trusted.
-    ['incomplete', { records: new Map([[`${P}spam`, pipe()]]), complete: false }],
-    ['missing the pipe', { records: new Map(), complete: true }],
+    [
+      'incomplete',
+      { records: new Map([[`${P}spam`, pipe()]]), complete: false, pending: new Set<string>() },
+    ],
+    ['missing the pipe', { records: new Map(), complete: true, pending: new Set<string>() }],
   ])('closes no run when the fresh pipe read is %s', async (_name, fresh) => {
     const store: Store = {
       [`${P}spam`]: pipe(),
@@ -351,7 +379,11 @@ describe('runRecipeRunnerLoop: picking up', () => {
       // The tick's first pipe read is from before the re-pin; any later read sees it.
       getRecords: async (schema, urns) =>
         schema.includes('recipe-pipe@') && pipeReads++ > 0
-          ? { records: new Map([[`${P}spam`, pipe({ recipe: pinned })]]), complete: true }
+          ? {
+              records: new Map([[`${P}spam`, pipe({ recipe: pinned })]]),
+              complete: true,
+              pending: new Set<string>(),
+            }
           : base.getRecords(schema, urns),
     };
     const { d, calls } = deps(store, { reader });
@@ -705,7 +737,11 @@ describe('mirrorFinalAttempt', () => {
     } as unknown as Workflow);
   const setup = (
     attempt: { urn: string | null; charged: number | null } | null,
-    opts: { on?: boolean; shadow?: boolean; reply?: (c: RecipeRunsCall) => RecipeRunsResult } = {}
+    opts: {
+      on?: boolean;
+      shadow?: ShadowCheck | (() => ShadowCheck);
+      reply?: (c: RecipeRunsCall) => RecipeRunsResult;
+    } = {}
   ) => {
     const calls: RecipeRunsCall[] = [];
     const deps = {
@@ -715,7 +751,8 @@ describe('mirrorFinalAttempt', () => {
         return opts.reply ? opts.reply(c) : written;
       },
       on: async () => opts.on ?? true,
-      stillShadow: async () => opts.shadow ?? true,
+      stillShadow: async (): Promise<ShadowCheck> =>
+        typeof opts.shadow === 'function' ? opts.shadow() : opts.shadow ?? 'shadow',
     };
     return { calls, deps };
   };
@@ -746,7 +783,11 @@ describe('mirrorFinalAttempt', () => {
 
   it.each([
     ['the output is not a verdict', workflow({ text: 'spam' }), {}],
-    ['the pipe is no longer served in shadow', workflow(verdict), { shadow: false }],
+    [
+      'the pipe is no longer served in shadow',
+      workflow(verdict),
+      { shadow: 'not_shadow' as const },
+    ],
     [
       'the platform holds another final state',
       workflow(verdict),
@@ -757,6 +798,26 @@ describe('mirrorFinalAttempt', () => {
     await mirrorFinalAttempt('att', 'settled', wf, deps);
     expect(calls.map((c) => c.fn)).toEqual(['run-update']);
   });
+
+  it('writes nothing for a settled attempt whose pipe cannot be read, and a later pass posts its verdict', async () => {
+    let shadow: ShadowCheck = 'unread';
+    const { calls, deps } = setup({ urn, charged: 12 }, { shadow: () => shadow });
+    await mirrorFinalAttempt('att', 'settled', workflow(verdict), deps);
+    // Mirrored final, the run would leave the in-flight scan and its verdict would be lost.
+    expect(calls).toEqual([]);
+    shadow = 'shadow';
+    await mirrorFinalAttempt('att', 'settled', workflow(verdict), deps);
+    expect(calls.map((c) => c.fn)).toEqual(['run-update', 'verdict-post']);
+  });
+
+  it.each(['failed', 'refunded'] as const)(
+    'mirrors a %s attempt without reading the pipe: it has no verdict',
+    async (state) => {
+      const { calls, deps } = setup({ urn, charged: 3 }, { shadow: 'unread' });
+      await mirrorFinalAttempt('att', state, workflow(verdict), deps);
+      expect(calls.map((c) => c.fn)).toEqual(['run-update']);
+    }
+  );
 
   it.each([
     ['the flag is off', { urn, charged: 1 }, { on: false }],
@@ -794,12 +855,102 @@ describe('mirrorFinalAttempt', () => {
     expect(calls.map((c) => c.fn)).toEqual(['run-update', 'verdict-post']);
   });
 
-  it('mirrors a settled attempt whose workflow is gone, without output, instead of retrying it forever', async () => {
+  // A two-tick NOT_FOUND: the first only marks when it was seen; a later tick, a tick interval on,
+  // that still reads NOT_FOUND mirrors it as gone.
+  const goneMarker = () => {
+    const seen = new Map<string, number>();
+    return async (id: string, now: number) => {
+      if (!seen.has(id)) seen.set(id, now);
+      return seen.get(id)!;
+    };
+  };
+
+  it('mirrors a settled attempt whose workflow is gone only after a second NOT_FOUND a tick later', async () => {
     const { calls, deps } = setup({ urn, charged: 12 });
     const fetchWorkflow = vi.fn(async (): Promise<Workflow | null> => null);
-    await mirrorFinalFromLedger('att', 'settled', 'wf-1', { fetchWorkflow, mirror: deps });
+    const noteGone = goneMarker();
+    let now = 1_000_000;
+    const pass = () =>
+      mirrorFinalFromLedger('att', 'settled', 'wf-1', {
+        fetchWorkflow,
+        mirror: deps,
+        noteGone,
+        now: () => now,
+      });
+    await pass();
+    expect(calls).toEqual([]);
+    now += GONE_CONFIRM_MS - 1;
+    await pass();
+    expect(calls).toEqual([]);
+    now += 1;
+    await pass();
     expect(calls.map((c) => c.fn)).toEqual(['run-update']);
     expect(calls[0].input).toMatchObject({ run: urn, status: 'settled', workflowId: 'wf-1' });
+  });
+
+  it('posts the verdict when the workflow is back on the tick after a NOT_FOUND', async () => {
+    const { calls, deps } = setup({ urn, charged: 12 });
+    const fetchWorkflow = vi
+      .fn<(id: string) => Promise<Workflow | null>>()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(workflow(verdict));
+    const opts = { fetchWorkflow, mirror: deps, noteGone: goneMarker(), now: () => 0 };
+    await mirrorFinalFromLedger('att', 'settled', 'wf-1', opts);
+    expect(calls).toEqual([]);
+    await mirrorFinalFromLedger('att', 'settled', 'wf-1', opts);
+    expect(calls.map((c) => c.fn)).toEqual(['run-update', 'verdict-post']);
+  });
+
+  it('starts the NOT_FOUND wait over once the workflow has been read again', async () => {
+    const { calls, deps } = setup({ urn, charged: 12 });
+    const seen = new Map<string, number>();
+    const noteGone = async (id: string, at: number) => {
+      if (!seen.has(id)) seen.set(id, at);
+      return seen.get(id)!;
+    };
+    const clearGone = async (id: string) => void seen.delete(id);
+    const fetchWorkflow = vi
+      .fn<(id: string) => Promise<Workflow | null>>()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(workflow(verdict))
+      .mockResolvedValueOnce(null);
+    let now = 0;
+    const opts = { fetchWorkflow, mirror: deps, noteGone, clearGone, now: () => now };
+    await mirrorFinalFromLedger('att', 'settled', 'wf-1', opts);
+    now += 1;
+    await mirrorFinalFromLedger('att', 'settled', 'wf-1', opts);
+    const afterFound = calls.length;
+    // A miss a tick after the first one, but the first was answered by a read in between.
+    now += GONE_CONFIRM_MS;
+    await mirrorFinalFromLedger('att', 'settled', 'wf-1', opts);
+    expect(calls.length).toBe(afterFound);
+  });
+
+  it('survives a marker clear that rejects, and still posts the verdict', async () => {
+    const { calls, deps } = setup({ urn, charged: 12 });
+    const clearGone = vi.fn(async () => {
+      throw new Error('redis down');
+    });
+    await mirrorFinalFromLedger('att', 'settled', 'wf-1', {
+      fetchWorkflow: async () => workflow(verdict),
+      mirror: deps,
+      clearGone,
+    });
+    // An unhandled rejection from the clear would fail this run.
+    await new Promise((r) => setTimeout(r, 0));
+    expect(clearGone).toHaveBeenCalledWith('att');
+    expect(calls.map((c) => c.fn)).toEqual(['run-update', 'verdict-post']);
+  });
+
+  it('mirrors nothing on a NOT_FOUND when the marker cannot be read', async () => {
+    const { calls, deps } = setup({ urn, charged: 12 });
+    await mirrorFinalFromLedger('att', 'settled', 'wf-1', {
+      fetchWorkflow: async () => null,
+      mirror: deps,
+      noteGone: async () => null,
+      now: () => 10 * GONE_CONFIRM_MS,
+    });
+    expect(calls).toEqual([]);
   });
 
   it.each(['failed', 'refunded'] as const)(
@@ -833,22 +984,48 @@ describe('stillShadow', () => {
   const auths = { spam: 'auth_1' };
 
   it.each([
-    ['in shadow', {}, auths, true],
-    ['live', { mode: 'live' }, auths, false],
-    ['disabled', { enabled: false }, auths, false],
-    ['unlisted', {}, { scam: 'auth_2' }, false],
+    ['in shadow', {}, auths, 'shadow'],
+    ['live', { mode: 'live' }, auths, 'not_shadow'],
+    ['disabled', { enabled: false }, auths, 'not_shadow'],
+    ['unlisted', {}, { scam: 'auth_2' }, 'not_shadow'],
   ] as const)('is %s', async (_name, over, authorizations, expected) => {
     const store: Store = { [`${P}spam`]: pipe(over), [runUrn]: run('spam', 'r0', 'settled') };
     expect(await stillShadow(runUrn, fakeReader(store), authorizations)).toBe(expected);
   });
 
-  it('is a no when the read does not return the pipe', async () => {
+  it('is unread, never a no, when the read does not return the pipe', async () => {
     const store: Store = { [runUrn]: run('spam', 'r0', 'settled') };
-    expect(await stillShadow(runUrn, fakeReader(store), auths)).toBe(false);
+    expect(await stillShadow(runUrn, fakeReader(store), auths)).toBe('unread');
   });
 
-  it('is a no when the read does not return the run', async () => {
+  it('is unread, never a no, when the read does not return the run', async () => {
     const store: Store = { [`${P}spam`]: pipe() };
-    expect(await stillShadow(runUrn, fakeReader(store), auths)).toBe(false);
+    expect(await stillShadow(runUrn, fakeReader(store), auths)).toBe('unread');
+  });
+});
+
+describe('noteWorkflowGone', () => {
+  it('keeps the first NOT_FOUND time, answers null when Redis is down, and starts over once cleared', async () => {
+    installFakeCacheRedis();
+    expect(await noteWorkflowGone('a1', 100)).toBe(100);
+    expect(await noteWorkflowGone('a1', 500)).toBe(100);
+    redisMock.redis.set.mockRejectedValueOnce(new Error('redis down'));
+    expect(await noteWorkflowGone('a1', 900)).toBeNull();
+    await clearWorkflowGone('a1');
+    expect(await noteWorkflowGone('a1', 1_000)).toBe(1_000);
+  });
+
+  it('lets a marker lapse after 30 minutes, so a stale one cannot confirm a later NOT_FOUND', async () => {
+    vi.useFakeTimers();
+    try {
+      installFakeCacheRedis();
+      expect(await noteWorkflowGone('a2', 100)).toBe(100);
+      vi.advanceTimersByTime(29 * 60_000);
+      expect(await noteWorkflowGone('a2', 200)).toBe(100);
+      vi.advanceTimersByTime(2 * 60_000);
+      expect(await noteWorkflowGone('a2', 300)).toBe(300);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

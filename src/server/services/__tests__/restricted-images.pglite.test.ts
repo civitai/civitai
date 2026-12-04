@@ -21,9 +21,12 @@ vi.mock('~/server/redis/caches', async (importOriginal) => ({
   imageResourcesCache: { refresh: vi.fn(async () => undefined) },
 }));
 
-const { createImageResources, refreshImageResources } = await import(
-  '~/server/services/image.service'
-);
+const {
+  createImageResources,
+  detectImageResources,
+  reconcileDetectedImageResources,
+  refreshImageResources,
+} = await import('~/server/services/image.service');
 const { flagImagesOnRestrictedVersions } = await import(
   '~/server/services/restricted-images.service'
 );
@@ -165,6 +168,7 @@ describe('createImageResources', () => {
 describe('refreshImageResources', () => {
   const STALE_VERSION = 3;
   const USER_ADDED_VERSION = 4;
+  const UNVIEWABLE_VERSION = 5;
   const resourceRows = async () =>
     (
       await db.query<{ modelVersionId: number; detected: boolean }>(
@@ -185,6 +189,25 @@ describe('refreshImageResources', () => {
   it('drops detected rows detection no longer finds and keeps user-added ones', async () => {
     await refreshImageResources(1);
 
+    expect(await resourceRows()).toEqual([
+      { modelVersionId: OPEN_VERSION, detected: true },
+      { modelVersionId: USER_ADDED_VERSION, detected: false },
+    ]);
+  });
+
+  it("drops a meta-asserted version the image's owner cannot view, as detectImageResources reports", async () => {
+    // No hash: the version id came straight from meta.civitaiResources. The mocked image has no
+    // owner, so no asserted version is viewable.
+    await db.exec(`
+      INSERT INTO "ImageResourceNew" VALUES (1, ${UNVIEWABLE_VERSION}, NULL, true);
+      INSERT INTO detected_resources VALUES (1, ${UNVIEWABLE_VERSION}, 'lora', NULL, NULL, true);
+    `);
+
+    const kept = (await detectImageResources({ imageId: 1 })).map((r) => r.modelversionid);
+    const removed = await reconcileDetectedImageResources(1);
+
+    expect(kept).toEqual([OPEN_VERSION]);
+    expect(removed.sort()).toEqual([STALE_VERSION, UNVIEWABLE_VERSION]);
     expect(await resourceRows()).toEqual([
       { modelVersionId: OPEN_VERSION, detected: true },
       { modelVersionId: USER_ADDED_VERSION, detected: false },

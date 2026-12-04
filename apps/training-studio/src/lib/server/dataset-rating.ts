@@ -16,6 +16,7 @@ import {
 } from '$lib/dataset-rating';
 import { extOfAir, mediaOfExt } from '$lib/media';
 import type { OrchestratorClient } from '$lib/orchestrator-core';
+import type { MatureCount } from '$lib/train-core';
 
 /** Variant flag: off, or no variant this code knows, means datasets are counted from the upload rating. */
 export const DATASET_RATING_FLAG = 'trainingStudioDatasetRatingV2';
@@ -386,18 +387,25 @@ function startJob(userId: number, request: WarmRequest, rerun: boolean): void {
       );
       // Images the job didn't reach go back to today's allowance, for the next look.
       await returnDaily(key, granted - summary.calls);
-      // alreadySent and rerun are not Axiom fields on this dataset, so they ride in payload.
-      const { alreadySent, ...counts } = summary;
       void logToAxiom({
         name: 'training-studio-dataset-rating',
         type: 'info',
         message: 'dataset rating job',
         userId,
-        ...counts,
         images: blobKeys.length,
         skipped: blobKeys.length - images.length,
-        overDailyCap: unsent.length - granted,
-        payload: { alreadySent: alreadySent + images.length - unsent.length, rerun },
+        calls: summary.calls,
+        ms: summary.ms,
+        // Not Axiom fields on this dataset, so they ride in payload.
+        payload: {
+          alreadySent: summary.alreadySent + images.length - unsent.length,
+          rerun,
+          rated: summary.rated,
+          fallbacks: summary.fallbacks,
+          rateLimited: summary.rateLimited,
+          deadlineHit: summary.deadlineHit,
+          overDailyCap: unsent.length - granted,
+        },
       });
     })
     .catch((err) => {
@@ -413,4 +421,24 @@ function startJob(userId: number, request: WarmRequest, rerun: boolean): void {
       activeJobs.delete(userId);
       if (entry.next) startJob(userId, entry.next, true);
     });
+}
+
+/** The submit's count under the v2 rating: counts only. */
+export function logSubmitMatureCount(userId: number, count: MatureCount): void {
+  void logToAxiom({
+    name: 'training-studio-dataset-rating',
+    type: 'info',
+    message: 'submit mature count',
+    userId,
+    images: count.images,
+    failed: count.failed,
+    // Not Axiom fields on this dataset, so they ride in payload.
+    payload: {
+      mature: count.mature,
+      rated: count.rated,
+      unrated: count.unratedKeys.length,
+      v2NotMatureUploadMature: count.v2NotMatureUploadMature,
+      v2MatureUploadNotMature: count.v2MatureUploadNotMature,
+    },
+  });
 }

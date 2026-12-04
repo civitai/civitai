@@ -1097,7 +1097,7 @@ describe('the reported and review queues, without the grant', () => {
   const CLEAN = 990000082;
   beforeEach(() =>
     db.exec(`ALTER TABLE "User" ADD COLUMN IF NOT EXISTS image TEXT;
-      CREATE TABLE IF NOT EXISTS "ModerationRule" (id INTEGER PRIMARY KEY, action TEXT, definition JSONB);
+      CREATE TABLE IF NOT EXISTS "ModerationRule" (id INTEGER PRIMARY KEY, action TEXT, "enabled" BOOLEAN NOT NULL DEFAULT true, definition JSONB);
       CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" ("ruleId" INTEGER, action TEXT);
       CREATE TABLE IF NOT EXISTS "ImageTagForReview" ("imageId" INTEGER, "tagId" INTEGER);
       CREATE TYPE "EntityType" AS ENUM ('Image', 'Post');

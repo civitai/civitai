@@ -506,7 +506,7 @@ export const data: Tables = {
         },
       },
       matureRestricted: ['generation', 'models', 'images'],
-      hidden: true,
+      hidden: false,
       disabled: false,
     },
     {
@@ -1952,7 +1952,7 @@ export const data: Tables = {
       licenceId: 44,
       surfaceId: 80,
       settings: {},
-      hidden: true,
+      hidden: false,
       disabled: false,
     },
     // ---- Sonilo ----
@@ -3474,7 +3474,13 @@ export const data: Tables = {
       },
     },
     // ---- Mochi ----
-
+    {
+      baseModelId: BM.Mochi,
+      support: 'auction',
+      enabled: true,
+      modelTypes: ['Checkpoint', 'LORA'],
+      settings: null,
+    },
     // ---- Nano Banana ----
     {
       baseModelId: BM.NanoBanana,
@@ -3482,7 +3488,7 @@ export const data: Tables = {
       enabled: true,
       modelTypes: ['Checkpoint'],
       settings: {
-        defaultVersionId: 2154472,
+        defaultVersionId: 2436219,
         modelLocked: true,
         apiOnly: true,
         experimental: false,
@@ -3941,15 +3947,10 @@ export const data: Tables = {
     // ---- Reve ----
     {
       baseModelId: BM.Reve,
-      support: 'generation',
+      support: 'auction',
       enabled: true,
-      modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 3133202,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      modelTypes: ['Checkpoint', 'LORA'],
+      settings: null,
     },
     // ---- Muse Image ----
     {

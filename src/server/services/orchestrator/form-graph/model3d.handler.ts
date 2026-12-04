@@ -12,7 +12,7 @@ import type {
   MeshyTextTo3dFalPolyGenInput,
   MeshyV7ImageTo3dFalPolyGenInput,
   MeshyV7MultiImageTo3dFalPolyGenInput,
-  PolyGenStepTemplate,
+  PolyGenStepTemplateWritable,
   Trellis2ImageTo3dComfyPolyGenInput,
   TripoFalPolyGenInput,
   TripoH31ImageTo3dFalPolyGenInput,
@@ -50,11 +50,10 @@ import { buildModel3DPreviewStep } from '../handlers/model3d-preview';
 import type { StepInput } from '../handlers';
 import type { SurfaceData } from './types';
 
-// The shared `StepInput` union lists neither `PolyGenStepTemplate` nor the
-// (client-untyped) `model3DPreview` step, but the orchestrator queue accepts
-// both natively.
-const withPreview = (step: PolyGenStepTemplate, baseStepIndex: number): StepInput[] =>
-  [step, buildModel3DPreviewStep(baseStepIndex)] as unknown as StepInput[];
+const withPreview = (step: PolyGenStepTemplateWritable, baseStepIndex: number): StepInput[] => [
+  step,
+  buildModel3DPreviewStep(baseStepIndex),
+];
 
 export const createPolyGenInput = defineHandler<SurfaceData<'PolyGen'>, StepInput[]>(
   (data, ctx) => {
@@ -98,7 +97,7 @@ export const createPolyGenInput = defineHandler<SurfaceData<'PolyGen'>, StepInpu
 export const createTripoInput = defineHandler<SurfaceData<'Tripo'>, StepInput[]>((data, ctx) => {
   const input = data.version === 'h3.1' ? toTripoH31Input(data) : toTripoV25Input(data);
   // Quad topology is FBX-only: there is no GLB for the preview renderer to load.
-  if (input.quad) return [{ $type: 'polyGen', input }] as unknown as StepInput[];
+  if (input.quad) return [{ $type: 'polyGen', input }];
   return withPreview({ $type: 'polyGen', input }, ctx.baseStepIndex);
 });
 

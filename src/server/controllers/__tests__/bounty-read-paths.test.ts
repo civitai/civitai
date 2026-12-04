@@ -1797,3 +1797,46 @@ describe("bounty image reads give a scoped key no owner's view", () => {
     }
   );
 });
+
+// `generationDataRequiresLogin`: while it is on, a signed-out viewer gets the bounty's images
+// without `meta` (prompt, settings), so the carousel shows no prompt popover. Off, or signed in,
+// unchanged.
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
+describe('bounty images and generationDataRequiresLogin', () => {
+  const META = { prompt: 'a lighthouse at dusk', seed: 42 };
+  const publicBounty = {
+    id: 9,
+    name: 'B',
+    availability: 'Public',
+    poi: false,
+    user: { id: 5 },
+    details: null,
+    tags: [],
+    meta: {},
+  };
+  const metaOf = async (user: object | undefined, flagOn: boolean) => {
+    dbMock.dbRead.bounty.findUnique.mockResolvedValue(publicBounty);
+    mockAssert.mockResolvedValue(undefined);
+    mockBountyImages.mockResolvedValue([
+      { id: 10, entityId: 0, nsfwLevel: NsfwLevel.PG, tags: [], meta: { ...META } },
+    ]);
+    const ctx = {
+      user,
+      features: { canViewNsfw: true, ...(flagOn ? { generationDataRequiresLogin: true } : {}) },
+      req: { headers: { host: 'example.test' } },
+    };
+    const { images } = await getBountyHandler({ input: { id: 9 }, ctx: ctx as never });
+    return images.map((image) => image.meta);
+  };
+
+  it('ON, signed out: no meta', async () => {
+    expect(await metaOf(undefined, true)).toEqual([null]);
+  });
+
+  it.each([
+    ['OFF, signed out', undefined, false],
+    ['ON, signed in', { id: 6 }, true],
+  ] as const)('%s: unchanged', async (_l, user, flagOn) => {
+    expect(await metaOf(user, flagOn)).toEqual([META]);
+  });
+});

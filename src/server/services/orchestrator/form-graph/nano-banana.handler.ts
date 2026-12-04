@@ -2,7 +2,6 @@
 
 import type {
   Gemini25FlashCreateImageGenInput,
-  Gemini25FlashEditImageGenInput,
   ImageGenStepTemplate,
   NanoBanana2ImageGenInput,
   NanoBanana2LiteImageGenInput,
@@ -20,30 +19,18 @@ export const createNanoBananaInput = defineHandler<
   const quantity = data.quantity ?? 1;
 
   if (data.nanoBananaMode === 'standard') {
-    const hasImages = !!data.images?.length;
+    if (data.images?.length) throw new Error('Nano Banana Standard cannot edit images');
     return [
       {
         $type: 'imageGen',
-        input: removeEmpty(
-          hasImages
-            ? {
-                engine: 'gemini',
-                model: '2.5-flash',
-                operation: 'editImage',
-                prompt: data.prompt,
-                quantity,
-                images: data.images?.map((x) => x.url) ?? [],
-                seed: data.seed,
-              }
-            : {
-                engine: 'gemini',
-                model: '2.5-flash',
-                operation: 'createImage',
-                prompt: data.prompt,
-                quantity,
-                seed: data.seed,
-              }
-        ) as Gemini25FlashCreateImageGenInput | Gemini25FlashEditImageGenInput,
+        input: removeEmpty({
+          engine: 'gemini',
+          model: '2.5-flash',
+          operation: 'createImage',
+          prompt: data.prompt,
+          quantity,
+          seed: data.seed,
+        }) as Gemini25FlashCreateImageGenInput,
       },
     ];
   }

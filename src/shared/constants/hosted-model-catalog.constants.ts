@@ -85,14 +85,6 @@ export const HOSTED_MODEL_CATALOG: readonly HostedModelCatalogEntry[] = [
     capabilities: ['image_editing', 'reference_images'],
   },
   {
-    ecosystemId: ECO.Reve,
-    name: 'Reve 2.1',
-    maker: 'Reve',
-    modelId: 2781889,
-    goodAt: 'Region-structured layout control, native 4K output, and dense scenes with fine text.',
-    capabilities: ['design_layout', 'high_resolution', 'legible_text'],
-  },
-  {
     ecosystemId: ECO.Ideogram,
     name: 'Ideogram 4.6',
     maker: 'Ideogram',

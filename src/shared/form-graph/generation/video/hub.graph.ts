@@ -8,7 +8,6 @@ import { ltx } from './ltx.graph';
 import { seedance } from './seedance.graph';
 import { wan } from './wan.graph';
 import { grokVideo } from './grok.graph';
-import { mochi } from './mochi.graph';
 import { hunyuan } from './hunyuan.graph';
 import { flux3Video } from './flux3-video.graph';
 import { minimax } from './minimax.graph';
@@ -70,7 +69,6 @@ export const videoHub = defineGraph<RootCtx>()
       [['LTXV'], ltx],
       [['Seedance'], seedance],
       [['Grok'], grokVideo],
-      [['Mochi'], mochi],
       [['HyV1'], hunyuan],
       [['Flux3Video'], flux3Video],
       [['MiniMaxH3'], minimax],

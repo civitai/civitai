@@ -1,0 +1,191 @@
+{
+  "name": "clone-feed-green",
+  "description": "A user's clone of the system Feed block (feed-green): its metadata is the source's, read from the system-metadata cache; its entry is the source's (keyed by sourceId); the answer carries the clone's id, userId and sourceId.",
+  "now": "2026-12-03T12:00:00.000Z",
+  "request": {
+    "host": "green.example.test",
+    "input": "{\"json\":{\"id\":201}}"
+  },
+  "db": {
+    "homeBlock": {
+      "id": 201,
+      "metadata": "{}",
+      "type": "Feed",
+      "userId": 1001,
+      "sourceId": 101
+    }
+  },
+  "redis": {
+    "key": "packed:home-blocks:Feed:101:green",
+    "packed": "3gAGomlkZahtZXRhZGF0Yd4AAaV0aXRsZa5BbiBvbGRlciB0aXRsZaR0eXBlpEZlZWSmdXNlcklk/6hzb3VyY2VJZMCpZmVlZEl0ZW1z3gACpmVudGl0eaZpbWFnZXOlaXRlbXOS3gALomlkzR9Bo3VybNkkMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxpHR5cGWlaW1hZ2WpbnNmd0xldmVsAaljcmVhdGVkQXTX/x1TUwBrDUkgq3B1Ymxpc2hlZEF01v9rDUpMpG1ldGHUAACnaGFzTWV0YcOlc3RhdHPeAAOwbGlrZUNvdW50QWxsVGltZQyxaGVhcnRDb3VudEFsbFRpbWUDs2NvbW1lbnRDb3VudEFsbFRpbWUApHVzZXLeAAaiaWTNA+modXNlcm5hbWWlYWxwaGGpZGVsZXRlZEF0wKVpbWFnZcCucHJvZmlsZVBpY3R1cmXUAACpY29zbWV0aWNzkd4AAqRkYXRh3gABpmxpZ2h0cwOoY29zbWV0aWPeAAKiaWQFpHR5cGWlQmFkZ2WmdGFnSWRzkwsMDd4AC6JpZM0fQqN1cmzZJDAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMqR0eXBlpXZpZGVvqW5zZndMZXZlbAKpY3JlYXRlZEF01//uLh8Aawy8f6twdWJsaXNoZWRBdMCkbWV0YcCnaGFzTWV0YcKlc3RhdHPeAAOwbGlrZUNvdW50QWxsVGltZQCxaGVhcnRDb3VudEFsbFRpbWUAs2NvbW1lbnRDb3VudEFsbFRpbWUBpHVzZXLeAAaiaWTNA+qodXNlcm5hbWWkYmV0YalkZWxldGVkQXTApWltYWdlwK5wcm9maWxlUGljdHVyZdQAAKljb3NtZXRpY3OQpnRhZ0lkc5A=",
+    "value": {
+      "id": 101,
+      "metadata": {
+        "title": "An older title"
+      },
+      "type": "Feed",
+      "userId": -1,
+      "sourceId": null,
+      "feedItems": {
+        "entity": "images",
+        "items": [
+          {
+            "id": 8001,
+            "url": "00000000-0000-4000-8000-000000000001",
+            "type": "image",
+            "nsfwLevel": 1,
+            "createdAt": {
+              "$date": "2026-11-30T10:00:00.123Z"
+            },
+            "publishedAt": {
+              "$date": "2026-11-30T10:05:00.000Z"
+            },
+            "meta": {
+              "$undefined": true
+            },
+            "hasMeta": true,
+            "stats": {
+              "likeCountAllTime": 12,
+              "heartCountAllTime": 3,
+              "commentCountAllTime": 0
+            },
+            "user": {
+              "id": 1001,
+              "username": "alpha",
+              "deletedAt": null,
+              "image": null,
+              "profilePicture": {
+                "$undefined": true
+              },
+              "cosmetics": [
+                {
+                  "data": {
+                    "lights": 3
+                  },
+                  "cosmetic": {
+                    "id": 5,
+                    "type": "Badge"
+                  }
+                }
+              ]
+            },
+            "tagIds": [
+              11,
+              12,
+              13
+            ]
+          },
+          {
+            "id": 8002,
+            "url": "00000000-0000-4000-8000-000000000002",
+            "type": "video",
+            "nsfwLevel": 2,
+            "createdAt": {
+              "$date": "2026-11-29T23:59:59.999Z"
+            },
+            "publishedAt": null,
+            "meta": null,
+            "hasMeta": false,
+            "stats": {
+              "likeCountAllTime": 0,
+              "heartCountAllTime": 0,
+              "commentCountAllTime": 1
+            },
+            "user": {
+              "id": 1002,
+              "username": "beta",
+              "deletedAt": null,
+              "image": null,
+              "profilePicture": {
+                "$undefined": true
+              },
+              "cosmetics": []
+            },
+            "tagIds": []
+          }
+        ]
+      }
+    }
+  },
+  "systemRedis": {
+    "key": "packed:caches:home-blocks-system",
+    "packed": "3gACpGRhdGHeAAajMTAx3gAFpGZlZWTeAAWkcm93cwKkc29ydK5Nb3N0IFJlYWN0aW9uc6VsaW1pdBymZW50aXR5pmltYWdlc6ZwZXJpb2SkV2Vla6RsaW5rpy9pbWFnZXOldGl0bGWvVHJlbmRpbmcgaW1hZ2VzqGxpbmtUZXh0qkJyb3dzZSBhbGyrZGVzY3JpcHRpb267V2hhdCBwZW9wbGUgbGlrZWQgdGhpcyB3ZWVrozEwMt4AA6V0aXRsZaxMZWFkZXJib2FyZHOod2l0aEljb27DrGxlYWRlcmJvYXJkc5LeAAKiaWSnb3ZlcmFsbKVpbmRleADeAAOiaWSsbmV3LWNyZWF0b3JzpWluZGV4Aahtb3JlSHJlZrMvbW9kZWxzP3NvcnQ9TmV3ZXN0ozEwM94AA6RsaW5rpy9tb2RlbHOldGl0bGWvRmVhdHVyZWQgbW9kZWxzqGxpbmtUZXh0q01vcmUgbW9kZWxzozEwNN4AAqV0aXRsZbRGZWF0dXJlZCBjb2xsZWN0aW9uc7NmZWF0dXJlZENvbGxlY3Rpb25z3gADq3JlbmRlckNvdW50Aq1jb2xsZWN0aW9uSWRzkgsMrW5hbWVTbmFwc2hvdHPeAAKiMTCjVGVuoWKkQmVlc6MxMDXeAAOkbGlua68vY29sbGVjdGlvbnMvNDKldGl0bGWvRmVhdHVyZWQgaW1hZ2VzqmNvbGxlY3Rpb27eAAOiaWQqpHJvd3MCpWxpbWl0CKMxMDbeAAOkZmVlZN4AAaZlbnRpdHmmaW1hZ2VzpXRpdGxlrE1lbWJlcnMgb25seatmZWF0dXJlRmxhZ6hzb21lRmxhZ6hjYWNoZWRBdMtCeiO8WroAAA==",
+    "value": {
+      "data": {
+        "101": {
+          "feed": {
+            "rows": 2,
+            "sort": "Most Reactions",
+            "limit": 28,
+            "entity": "images",
+            "period": "Week"
+          },
+          "link": "/images",
+          "title": "Trending images",
+          "linkText": "Browse all",
+          "description": "What people liked this week"
+        },
+        "102": {
+          "title": "Leaderboards",
+          "withIcon": true,
+          "leaderboards": [
+            {
+              "id": "overall",
+              "index": 0
+            },
+            {
+              "id": "new-creators",
+              "index": 1,
+              "moreHref": "/models?sort=Newest"
+            }
+          ]
+        },
+        "103": {
+          "link": "/models",
+          "title": "Featured models",
+          "linkText": "More models"
+        },
+        "104": {
+          "title": "Featured collections",
+          "featuredCollections": {
+            "renderCount": 2,
+            "collectionIds": [
+              11,
+              12
+            ],
+            "nameSnapshots": {
+              "10": "Ten",
+              "b": "Bees"
+            }
+          }
+        },
+        "105": {
+          "link": "/collections/42",
+          "title": "Featured images",
+          "collection": {
+            "id": 42,
+            "rows": 2,
+            "limit": 8
+          }
+        },
+        "106": {
+          "feed": {
+            "entity": "images"
+          },
+          "title": "Members only",
+          "featureFlag": "someFlag"
+        }
+      },
+      "cachedAt": 1796299140000
+    }
+  },
+  "expect": {
+    "status": 200,
+    "headers": {
+      "cache-control": "public, max-age=60, s-maxage=60, stale-while-revalidate=30",
+      "content-type": "application/json",
+      "vary": "trpc-accept, accept"
+    },
+    "body": "{\"result\":{\"data\":{\"json\":{\"id\":201,\"metadata\":{\"feed\":{\"rows\":2,\"sort\":\"Most Reactions\",\"limit\":28,\"entity\":\"images\",\"period\":\"Week\"},\"link\":\"/images\",\"title\":\"Trending images\",\"linkText\":\"Browse all\",\"description\":\"What people liked this week\"},\"type\":\"Feed\",\"userId\":1001,\"sourceId\":101,\"feedItems\":{\"entity\":\"images\",\"items\":[{\"id\":8001,\"url\":\"00000000-0000-4000-8000-000000000001\",\"type\":\"image\",\"nsfwLevel\":1,\"createdAt\":\"2026-11-30T10:00:00.123Z\",\"publishedAt\":\"2026-11-30T10:05:00.000Z\",\"meta\":null,\"hasMeta\":true,\"stats\":{\"likeCountAllTime\":12,\"heartCountAllTime\":3,\"commentCountAllTime\":0},\"user\":{\"id\":1001,\"username\":\"alpha\",\"deletedAt\":null,\"image\":null,\"profilePicture\":null,\"cosmetics\":[{\"data\":{\"lights\":3},\"cosmetic\":{\"id\":5,\"type\":\"Badge\"}}]},\"tagIds\":[11,12,13]},{\"id\":8002,\"url\":\"00000000-0000-4000-8000-000000000002\",\"type\":\"video\",\"nsfwLevel\":2,\"createdAt\":\"2026-11-29T23:59:59.999Z\",\"publishedAt\":null,\"meta\":null,\"hasMeta\":false,\"stats\":{\"likeCountAllTime\":0,\"heartCountAllTime\":0,\"commentCountAllTime\":1},\"user\":{\"id\":1002,\"username\":\"beta\",\"deletedAt\":null,\"image\":null,\"profilePicture\":null,\"cosmetics\":[]},\"tagIds\":[]}]}},\"meta\":{\"values\":{\"feedItems.items.0.createdAt\":[\"Date\"],\"feedItems.items.0.publishedAt\":[\"Date\"],\"feedItems.items.0.meta\":[\"undefined\"],\"feedItems.items.0.user.profilePicture\":[\"undefined\"],\"feedItems.items.1.createdAt\":[\"Date\"],\"feedItems.items.1.user.profilePicture\":[\"undefined\"]},\"v\":1}}}}"
+  }
+}

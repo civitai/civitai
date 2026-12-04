@@ -45,7 +45,7 @@ var enumNullKeys = map[string]bool{
 func TestNullParityAnswersTheAppsZodError(t *testing.T) {
 	answered, handedBack, accepted := 0, 0, 0
 	for _, c := range loadNullGolden(t).Cases {
-		m, err := trpc.DecodeEnvelope([]byte(c.Input))
+		m, err := trpc.DecodeEnvelope([]byte(c.Input), trpc.DecodeOptions{})
 		if err != nil {
 			t.Fatalf("%s: decode: %v", c.Name, err)
 		}

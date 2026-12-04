@@ -29,6 +29,13 @@ const { imagesMetricsSearchIndex } = await import('~/server/search-index');
 const OWNER_ID = 10;
 const IMAGE_ID = 5;
 const VERSION_ID = 77;
+const REMOVAL = {
+  imageId: IMAGE_ID,
+  modelVersionId: VERSION_ID,
+  userId: 1,
+  isModerator: true,
+  via: 'image.removeResource',
+} as const;
 
 const bustedTags = () =>
   redisMock.redis.del.mock.calls
@@ -51,7 +58,7 @@ describe('removeImageResource', () => {
   });
 
   it("busts the image owner's and the version's image caches", async () => {
-    await removeImageResource({ imageId: IMAGE_ID, modelVersionId: VERSION_ID });
+    await removeImageResource(REMOVAL);
 
     const tags = bustedTags();
     expect(tags).toContain(`tag:images-user:${OWNER_ID}`);
@@ -59,7 +66,7 @@ describe('removeImageResource', () => {
   });
 
   it('queues the image for a search-index update', async () => {
-    await removeImageResource({ imageId: IMAGE_ID, modelVersionId: VERSION_ID });
+    await removeImageResource(REMOVAL);
 
     expect(queueUpdate).toHaveBeenCalledTimes(1);
     expect(queueUpdate.mock.calls[0][0]).toEqual([expect.objectContaining({ id: IMAGE_ID })]);
@@ -68,9 +75,7 @@ describe('removeImageResource', () => {
   it('throws NotFound and deletes nothing when the image is missing', async () => {
     dbMock.dbRead.image.findFirst.mockResolvedValue(null as never);
 
-    await expect(
-      removeImageResource({ imageId: IMAGE_ID, modelVersionId: VERSION_ID })
-    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(removeImageResource(REMOVAL)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(dbMock.dbWrite.imageResourceNew.delete).not.toHaveBeenCalled();
   });
 });

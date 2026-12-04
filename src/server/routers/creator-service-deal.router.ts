@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import {
   guardedProcedure,
   isFlagProtected,
@@ -100,7 +101,7 @@ export const creatorServiceDealRouter = router({
   ),
   // Each edit is a fresh paid scan and a recount.
   editReview: gated
-    .use(rateLimit({ limit: 10, period: 3600, errorMessage: 'Too many edits. Try again later.' }))
+    .use(rateLimit(usageLimits('service-deals.review-edits')))
     .input(editServiceDealReviewSchema)
     .mutation(({ input, ctx }) =>
       editServiceDealReview({
@@ -124,7 +125,7 @@ export const creatorServiceDealRouter = router({
       listReviewAttachableFinals({ dealId: input.id, userId: ctx.user.id })
     ),
   attachReviewImage: gated
-    .use(rateLimit({ limit: 20, period: 3600, errorMessage: 'Too many images. Try again later.' }))
+    .use(rateLimit(usageLimits('service-deals.review-images')))
     .input(attachServiceDealReviewImageSchema)
     .mutation(({ input, ctx }) =>
       attachFinalToReview({

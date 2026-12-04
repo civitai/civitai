@@ -10,9 +10,9 @@ import type {
   QwenApiEditImageGenInput,
 } from '@civitai/orchestration-client';
 import type {
-  ImageGenStepTemplate,
+  ImageGenStepTemplateWritable,
   ComfyQwen21CreateImageGenInput,
-  ComfyQwen21EditImageGenInput,
+  ComfyQwen21EditImageGenInputWritable,
   ComfyQwen20bCreateImageGenInput,
   ComfyQwen20bEditImageGenInput,
 } from '@civitai/orchestration-client';
@@ -46,7 +46,7 @@ const QWEN3_MODEL: QwenApiCreateImageGenInput['model'] = '3.0-pro';
 
 export const createQwenInput = defineHandler<
   SurfaceData<'Qwen' | 'Qwen2' | 'Qwen21' | 'Qwen3'>,
-  [ImageGenStepTemplate]
+  [ImageGenStepTemplateWritable]
 >((data, ctx) => {
   const isTxt2Img = (data.workflow ?? '').startsWith('txt');
   const quantity = data.quantity ?? 1;
@@ -87,7 +87,7 @@ export const createQwenInput = defineHandler<
       operation: 'editImage',
       resolution: data.resolution === '2K' ? 2048 : 1024,
       images: data.images?.map((image) => image.url) ?? [],
-    } satisfies Omit<ComfyQwen21EditImageGenInput, 'width' | 'height'>;
+    } satisfies ComfyQwen21EditImageGenInputWritable;
     return [{ $type: 'imageGen', input: removeEmpty(input) }];
   }
 

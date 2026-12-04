@@ -366,17 +366,23 @@ describe('toggleImageFlag', () => {
   it('refuses clearing minor on a withheld image', async () => {
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: true } as never);
     await holder.db.exec(`UPDATE "Image" SET minor = true WHERE id = ${WITHHELD}`);
-    await forbidden(toggleImageFlag({ id: WITHHELD, flag: 'minor', csamReview: false }));
+    await forbidden(
+      toggleImageFlag({ id: WITHHELD, flag: 'minor', csamReview: false, moderatorId: 1 })
+    );
     expect((await row(WITHHELD)).minor).toBe(true);
   });
 
   it('sets it on a withheld image, and clears it with the grant', async () => {
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: false } as never);
-    expect(await toggleImageFlag({ id: WITHHELD, flag: 'minor', csamReview: false })).toBe(true);
+    expect(
+      await toggleImageFlag({ id: WITHHELD, flag: 'minor', csamReview: false, moderatorId: 1 })
+    ).toBe(true);
     expect((await row(WITHHELD)).minor).toBe(true);
     await holder.db.exec(`UPDATE "Image" SET minor = true WHERE id = ${WITHHELD}`);
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: true } as never);
-    await settle(toggleImageFlag({ id: WITHHELD, flag: 'minor', csamReview: true }));
+    await settle(
+      toggleImageFlag({ id: WITHHELD, flag: 'minor', csamReview: true, moderatorId: 1 })
+    );
     expect((await row(WITHHELD)).minor).toBe(false);
   });
 });

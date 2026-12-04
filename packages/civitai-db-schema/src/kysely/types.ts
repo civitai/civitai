@@ -3404,6 +3404,13 @@ export type FeaturedModelVersion = {
   validTo: Timestamp;
   position: number;
 };
+export type FeaturePageAuthorErasure = {
+  userId: number;
+  erasedAt: Generated<Timestamp>;
+  signedAt: Timestamp;
+  kid: string;
+  priorStates: Generated<unknown>;
+};
 export type FeaturePageCommentMirror = {
   commentId: number;
   userId: number;
@@ -3434,6 +3441,7 @@ export type FeaturePageCommentMirror = {
   liftGrantedAt: Timestamp | null;
   liftGrantedBy: number | null;
   liftGrantedVersion: number | null;
+  scanClearVersion: number | null;
   nextPushAt: Timestamp | null;
   leaseUntil: Timestamp | null;
   createdAt: Generated<Timestamp>;
@@ -3538,6 +3546,12 @@ export type GameFrameGameReport = {
 export type GameFrameReportReceipt = {
   gfReportId: string;
   reportId: number;
+  createdAt: Generated<Timestamp>;
+};
+export type GeneratedImageSource = {
+  imageId: number;
+  workflowId: string;
+  blobId: string;
   createdAt: Generated<Timestamp>;
 };
 export type GenerationBaseModel = {
@@ -5637,6 +5651,12 @@ export type RatingReview = {
   resolvedTextHash: string | null;
   createdAt: Generated<Timestamp>;
 };
+export type RecipeRunSeq = {
+  urn: string;
+  seq: string;
+  rev: string;
+  updatedAt: Generated<Timestamp>;
+};
 export type RecommendedResource = {
   id: Generated<number>;
   resourceId: number;
@@ -7502,6 +7522,7 @@ export type DB = {
   EventTurfSticker: EventTurfSticker;
   EventTurfStock: EventTurfStock;
   FeaturedModelVersion: FeaturedModelVersion;
+  FeaturePageAuthorErasure: FeaturePageAuthorErasure;
   FeaturePageCommentMirror: FeaturePageCommentMirror;
   FeaturePageTopic: FeaturePageTopic;
   Feedback: Feedback;
@@ -7510,6 +7531,7 @@ export type DB = {
   GameFrameGame: GameFrameGame;
   GameFrameGameReport: GameFrameGameReport;
   GameFrameReportReceipt: GameFrameReportReceipt;
+  GeneratedImageSource: GeneratedImageSource;
   GenerationBaseModel: GenerationBaseModel;
   GenerationCoverage: GenerationCoverage;
   GenerationPreset: GenerationPreset;
@@ -7655,6 +7677,7 @@ export type DB = {
   QuestionRank: QuestionRank;
   QuestionReaction: QuestionReaction;
   RatingReview: RatingReview;
+  RecipeRunSeq: RecipeRunSeq;
   RecommendedResource: RecommendedResource;
   RedeemableCode: RedeemableCode;
   ReferralAttribution: ReferralAttribution;

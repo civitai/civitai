@@ -1,4 +1,4 @@
-import type { YuE2StepTemplate } from '@civitai/orchestration-client';
+import type { YuE2StepTemplateWritable } from '@civitai/orchestration-client';
 import { maxRandomSeed } from '~/server/common/constants';
 import { yue2Steps } from '~/shared/constants/yue2.constants';
 import { createMusicConceptStep } from '../music-concept';
@@ -14,18 +14,14 @@ export const createYuE2Input = defineHandler<SurfaceData<'YuE2'>, StepInput[]>((
   };
 
   if ('prompt' in data) {
-    const music: YuE2StepTemplate = {
+    const music: YuE2StepTemplateWritable = {
       $type: 'yuE2',
       input: {
         loras: {},
         ...shared,
-        // The orchestrator resolves template references before validating YuE2Input;
-        // the generated client only describes the resolved string fields.
-        style: { $ref: '$0', path: 'output.parsed.caption' } as unknown as string,
+        style: { $ref: '$0', path: 'output.parsed.caption' },
         // Not left to the draft: an instrumental must never reach YuE2 with sung lyrics.
-        lyrics: data.instrumental
-          ? ''
-          : ({ $ref: '$0', path: 'output.parsed.lyrics' } as unknown as string),
+        lyrics: data.instrumental ? '' : { $ref: '$0', path: 'output.parsed.lyrics' },
         steps: yue2Steps.default,
         mode: 'full',
       },

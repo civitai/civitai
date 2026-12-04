@@ -22,6 +22,10 @@ import {
   handleRunnerMint,
   isRunnerMintRequest,
 } from '~/server/services/blocks/runner-mint-handler';
+import {
+  handleDelegateMint,
+  isDelegateMintRequest,
+} from '~/server/services/blocks/delegate-mint-handler';
 import { refuseWhileImpersonating } from '~/server/auth/refuse-while-impersonating';
 import { getTrustedClientIp } from '~/server/utils/client-ip';
 import { BlockRegistry } from '~/server/services/block-registry.service';
@@ -294,6 +298,10 @@ function getSameOriginAllowed(): Set<string> {
   return set;
 }
 
+const isBearerOnlyMint = (req: NextApiRequest) =>
+  /^Bearer\s/i.test(req.headers.authorization ?? '') &&
+  (isRunnerMintRequest(req.body) || isDelegateMintRequest(req.body));
+
 /**
  * H1 fix: exact host equality. The shared addCorsHeaders uses startsWith,
  * which would accept `https://civitai.com.attacker.tld` for the allowlist
@@ -327,7 +335,10 @@ function setSameOriginCors(req: NextApiRequest, res: NextApiResponse): 'handled'
   // tool (curl, server-to-server) or a same-page non-CORS request — both
   // cases legitimately POSTing the token endpoint should be rare and we
   // accept the breakage in exchange for closing the DoS path.
-  if (req.method === 'POST' && !isAllowedOrigin) {
+  // A runner's or delegate agent's mint is exempt: it is a server-side caller with no Origin. Safe
+  // only while its handler never falls back to the cookie session (even on a bad bearer) and this
+  // route refuses the cross-site preflight a browser needs to attach an Authorization header.
+  if (req.method === 'POST' && !isAllowedOrigin && !isBearerOnlyMint(req)) {
     res.status(403).json({ error: 'cross-origin POST rejected' });
     return 'handled';
   }
@@ -1218,6 +1229,8 @@ const blockTokensHandler = withAxiom(async function handler(
   // A recipe runner's mint takes its own path, before the per-IP limit: one runner address
   // serves many users, and it authenticates with its OAuth token, never a session.
   if (isRunnerMintRequest(req.body)) return handleRunnerMint(req, res);
+  // A delegate agent's mint likewise: its OAuth token names the client, the client's binding the app.
+  if (isDelegateMintRequest(req.body)) return handleDelegateMint(req, res);
 
   const parsed = requestSchema.safeParse(req.body ?? {});
   if (!parsed.success) {

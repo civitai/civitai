@@ -1317,9 +1317,6 @@ export const ecosystemSupport: EcosystemSupport[] = [
   // MAI - checkpoint only (Microsoft MAI Image, locked, no LoRA support)
   { ecosystemId: ECO.MAI, supportType: 'generation', modelTypes: checkpointOnly },
 
-  // Reve - checkpoint only (Reve 2.1, locked, FAL engine, no LoRA support)
-  { ecosystemId: ECO.Reve, supportType: 'generation', modelTypes: checkpointOnly },
-
   // Muse Image - checkpoint only (Meta Muse Image, locked, FAL engine, no LoRA support)
   { ecosystemId: ECO.MuseImage, supportType: 'generation', modelTypes: checkpointOnly },
 
@@ -1328,9 +1325,6 @@ export const ecosystemSupport: EcosystemSupport[] = [
 
   // Lens - checkpoint and LORA (Civitai-internal, normal + turbo variants)
   { ecosystemId: ECO.Lens, supportType: 'generation', modelTypes: checkpointAndLora },
-
-  // Mochi - checkpoint only
-  // { ecosystemId: ECO.Mochi, supportType: 'generation', modelTypes: checkpointOnly },
 
   // Vidu - checkpoint only
   { ecosystemId: ECO.Vidu, supportType: 'generation', modelTypes: checkpointOnly },
@@ -1735,13 +1729,6 @@ export const ecosystemSettings: EcosystemSettings[] = [
     },
   },
   {
-    ecosystemId: ECO.Mochi,
-    defaults: {
-      model: { id: 1034189 },
-      modelLocked: true,
-    },
-  },
-  {
     ecosystemId: ECO.LTXV,
     defaults: {
       model: { id: 1499827 },
@@ -1792,7 +1779,7 @@ export const ecosystemSettings: EcosystemSettings[] = [
   {
     ecosystemId: ECO.NanoBanana,
     defaults: {
-      model: { id: 2154472 },
+      model: { id: 2436219 },
       modelLocked: true,
     },
   },
@@ -1978,13 +1965,6 @@ export const ecosystemSettings: EcosystemSettings[] = [
     ecosystemId: ECO.Lens,
     defaults: {
       model: { id: 2982236 },
-      modelLocked: true,
-    },
-  },
-  {
-    ecosystemId: ECO.Reve,
-    defaults: {
-      model: { id: 3133202 },
       modelLocked: true,
     },
   },
@@ -3290,8 +3270,6 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: "Bria AI's Fibo 2.0 text-to-image and image editing model",
     type: 'image',
     ecosystemId: ECO.Fibo2,
-    // Remove at launch.
-    hidden: true,
     licenseId: 56,
     matureRestricted: ['generation', 'models', 'images'],
   },
@@ -4236,7 +4214,6 @@ export const baseModelRecords: BaseModelRecord[] = [
     type: 'audio',
     ecosystemId: ECO.YuE2,
     licenseId: 44,
-    hidden: true,
   },
 
   {
@@ -4806,7 +4783,7 @@ export function getEcosystemTurboSettings(ecosystemId: number): TurboSettings | 
  * Moderators see all base models; regular users see only non-hidden ones.
  */
 export function getActiveBaseModels(isModerator?: boolean): BaseModelRecord[] {
-  return isModerator ? baseModelRecords : baseModelRecords.filter((m) => !m.hidden);
+  return baseModelRecords.filter((m) => canUseBaseModel(m.name, isModerator));
 }
 
 /**
@@ -4819,9 +4796,13 @@ export function getGenerationBaseModelRecords(): BaseModelRecord[] {
   });
 }
 
-/** Only moderators may put a version on a hidden base model; see `getActiveBaseModels`. */
 export function isHiddenBaseModel(baseModel: string): boolean {
   return !!baseModelByName.get(baseModel)?.hidden;
+}
+
+/** Only moderators may put a version on a hidden base model; see `getActiveBaseModels`. */
+export function canUseBaseModel(baseModel: string, isModerator: boolean | undefined): boolean {
+  return !!isModerator || !isHiddenBaseModel(baseModel);
 }
 
 /** The levels a mature restriction covers. */

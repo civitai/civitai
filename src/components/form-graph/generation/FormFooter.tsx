@@ -90,7 +90,7 @@ import { useTrackEvent } from '~/components/TrackView/track.utils';
 import { showWarningNotification } from '~/utils/notifications';
 import { abbreviateNumber, numberWithCommas } from '~/utils/number-helpers';
 
-import { hasTipEligibleSelection } from './creator-tip';
+import { generationTipRates, hasTipEligibleSelection } from './creator-tip';
 import { FOOTER_RESET } from './footer-reset';
 import { CostPicker } from './CostPicker';
 import { QuantityPicker, TitleRowReset } from './MobileFooterParts';
@@ -105,31 +105,10 @@ import {
 import { switchToMatureSourceAlternative, useFlux3MatureSource } from './useFlux3MatureSource';
 import { useGenerationLicense } from './useGenerationLicense';
 
-// =============================================================================
-// Cost (including tips)
-// =============================================================================
-
-function useTotalGenerationCost(store: GenerationStore) {
-  const features = useFeatureFlags();
-  const { creatorTip, civitaiTip } = useTipStore();
-  const { data } = useWhatIfContext();
-  const { resources: resourceData } = useResourceDataContext();
-
-  const snapshot = store.getSnapshot().state as SelectedResources;
-  const hasCreatorTip = hasTipEligibleSelection(snapshot, resourceData);
-
-  const creatorTipRate = features.creatorComp && hasCreatorTip ? creatorTip : 0;
-  const civitaiTipRate = features.creatorComp ? civitaiTip : 0;
-  const base = data?.cost?.base ?? 0;
-  const totalTip = Math.ceil(base * creatorTipRate) + Math.ceil(base * civitaiTipRate);
-
-  return (data?.cost?.total ?? 0) + totalTip;
-}
-
 export function ConnectedCostPicker({ store }: { store: GenerationStore }) {
   const features = useFeatureFlags();
   const { data, isLoading, isError, refetch, canEstimateCost, gateBlocked } = useWhatIfContext();
-  const cost = useTotalGenerationCost(store);
+  const cost = data?.cost?.total ?? 0;
   const { resources: resourceData } = useResourceDataContext();
   const hasCreatorTip = hasTipEligibleSelection(
     store.getSnapshot().state as SelectedResources,
@@ -241,7 +220,7 @@ function PriorityAlertSpace({
     data: { accounts },
     isLoading: isBuzzLoading,
   } = useQueryBuzz(availableTypes);
-  const totalCost = useTotalGenerationCost(store);
+  const totalCost = whatIfData?.cost?.total ?? 0;
   const selectedIds = useSelectedResourceIds(store);
   const featureFlags = useFeatureFlags();
   const matureSource = useFlux3MatureSource(store);
@@ -488,8 +467,9 @@ export function SubmitButton({
     gateBlocked,
     download,
     boostRequired,
+    data: whatIfData,
   } = useWhatIfContext();
-  const totalCost = useTotalGenerationCost(store);
+  const totalCost = whatIfData?.cost?.total ?? 0;
 
   const {
     data: { accounts },
@@ -1091,11 +1071,13 @@ export function FormFooter({
       remixProvenanceStore.getPromptToken(remixOfId),
     ].filter(isDefined);
 
-    const creatorTipRate = features.creatorComp && hasCreatorTip ? creatorTip : 0;
-    const civitaiTipRate = features.creatorComp ? civitaiTip : 0;
-    const base = whatIfData?.cost?.base ?? 0;
-    const totalTip = Math.ceil(base * creatorTipRate) + Math.ceil(base * civitaiTipRate);
-    const totalCost = (whatIfData?.cost?.total ?? 0) + totalTip;
+    const tips = generationTipRates({
+      creatorComp: !!features.creatorComp,
+      hasCreatorTip,
+      creatorTip,
+      civitaiTip,
+    });
+    const totalCost = whatIfData?.cost?.total ?? 0;
 
     const hasPaidAccess = resourceData.some((x) => x.paidAccess);
 
@@ -1116,8 +1098,8 @@ export function FormFooter({
           disablePoi: browsingSettingsAddons.settings.disablePoi,
         },
         remixOfId,
-        creatorTip: hasCreatorTip ? creatorTip : 0,
-        civitaiTip,
+        creatorTip: tips.creatorTip,
+        civitaiTip: tips.civitaiTip,
         tags: [WORKFLOW_TAGS.SOURCE.NEW],
         buzzType: selectedBuzzType,
         ...(sourceMetadata ? { sourceMetadata } : {}),

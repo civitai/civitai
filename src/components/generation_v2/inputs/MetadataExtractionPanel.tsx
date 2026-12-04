@@ -43,6 +43,8 @@ import { useMetadataExtractionStore } from '~/store/metadata-extraction.store';
 import { ExifParser, VideoMetadataParser } from '~/utils/metadata';
 import { detectVideoContainer } from '~/utils/metadata/video-metadata';
 import { trpc } from '~/utils/trpc';
+import { GenerationDataSignIn } from '~/components/Image/DetailV2/GenerationDataSignIn';
+import { useGenerationDataSignInRequired } from '~/hooks/useGenerationDataSignInRequired';
 import { isAndroidDevice } from '~/utils/device-helpers';
 import { EdgeVideo } from '~/components/EdgeMedia/EdgeVideo';
 import { generationGraphStore, generationGraphPanel } from '~/store/generation-graph.store';
@@ -115,6 +117,7 @@ async function identifyLocalMedia(blob: Blob) {
 
 export function MetadataExtractionPanel() {
   const theme = useMantineTheme();
+  const generationDataSignIn = useGenerationDataSignInRequired();
   const [localMedia, setLocalMedia] = useState<{ file: File; isVideo: boolean }>();
   const [isFetchingUrl, setIsFetchingUrl] = useState(false);
   const [dropError, setDropError] = useState<string>();
@@ -252,6 +255,7 @@ export function MetadataExtractionPanel() {
   }, [file, isLocalVideo]);
 
   // --- Server-side path: fetch generation data by media ID (on-site drops) ---
+  const mediaSignInRequired = !!droppedMedia && generationDataSignIn;
   const { data: serverData, isFetching: isFetchingServerData } =
     trpc.generation.getGenerationData.useQuery(
       {
@@ -259,7 +263,7 @@ export function MetadataExtractionPanel() {
         id: droppedMedia?.id as number,
         withPreview: true,
       },
-      { enabled: !!droppedMedia, staleTime: 5 * 60 * 1000 }
+      { enabled: !!droppedMedia && !mediaSignInRequired, staleTime: 5 * 60 * 1000 }
     );
 
   // Sync server generation data into the store
@@ -417,19 +421,29 @@ export function MetadataExtractionPanel() {
         </div>
       )}
 
-      {/* No metadata found */}
-      {(file || droppedMedia) && !store.isExtracting && !isResolving && !hasMetadata && (
+      {mediaSignInRequired && (
         <Card withBorder p="md">
-          <div className="flex items-center gap-2">
-            <ThemeIcon variant="light" color="gray" size="lg">
-              <IconFileSearch size={18} />
-            </ThemeIcon>
-            <Text c="dimmed" size="sm">
-              No generation metadata found in this image or video.
-            </Text>
-          </div>
+          <GenerationDataSignIn />
         </Card>
       )}
+
+      {/* No metadata found */}
+      {(file || droppedMedia) &&
+        !mediaSignInRequired &&
+        !store.isExtracting &&
+        !isResolving &&
+        !hasMetadata && (
+          <Card withBorder p="md">
+            <div className="flex items-center gap-2">
+              <ThemeIcon variant="light" color="gray" size="lg">
+                <IconFileSearch size={18} />
+              </ThemeIcon>
+              <Text c="dimmed" size="sm">
+                No generation metadata found in this image or video.
+              </Text>
+            </div>
+          </Card>
+        )}
 
       {/* Metadata display */}
       {hasMetadata && (

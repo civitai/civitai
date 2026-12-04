@@ -6,6 +6,7 @@ import { PLATFORM_REVENUE_SOURCES_SQL } from '@civitai/buzz';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import { isGenerationEligible } from '@civitai/shared/generation-eligibility';
 import { minorContentBrowsingLevelsFlag } from '@civitai/shared/minor-content-gate';
+import { ownerSelfFlagHeldSql } from '@civitai/shared/minor-review-activity';
 import { moderatorWithheldSql } from '@civitai/shared/retracted-media-tier';
 import { queueModelCollectionsReindex } from '~/server/services/collection-index-sync';
 import { queueModelArticlesReindex } from '~/server/services/article-cover-reindex';
@@ -177,7 +178,7 @@ import { holdRestrictedVerdict } from '~/server/services/text-scan/actions/hold-
 import { deleteBidsForModel, getLastAuctionReset } from '~/server/services/auction.service';
 import {
   enforceBlockedBrowsingTagsForModels,
-  getShowcaseImageFilter,
+  getShowcaseImageFilterByImageLevel,
 } from '~/server/services/blocked-browsing-tags.service';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { newTagNames } from '~/server/services/new-tag-names';
@@ -244,7 +245,6 @@ import { legacyProfanityAutoNsfwApplies } from '~/server/services/text-scan/rout
 import { scanEntitiesInBackground, scanModelAndRules } from '~/server/services/text-scan/submit';
 import {
   bustMvCache,
-  bustPublicModelResponseCache,
   createModelVersionPostFromTraining,
   publishModelVersionsWithEarlyAccess,
   purgePublicModelShowcaseEdgeCache,
@@ -649,8 +649,9 @@ export const getModelsRaw = async ({
    */
   coverage?: CoverageAudience;
   /**
-   * Keep taken-down models listed; only the v1 by-id route sets it. A sibling of `input` so it can
-   * never arrive from parsed query params.
+   * Keep taken-down models listed. No Node caller sets it now: the v1 by-id route it existed for is
+   * served by the Go feed service (feed-go's `ServeDetail` sets `IncludeWithheld`). A sibling of
+   * `input` so it can never arrive from parsed query params.
    */
   includeWithheld?: boolean;
 }) => {
@@ -1604,21 +1605,12 @@ export const getModelsRaw = async ({
 
           // Visibility filters first, so the badge's base-model list reflects only
           // versions the viewer can actually see (no Private/license-restricted leaks).
-          if (!sessionUser?.isModerator || !status?.length) {
-            modelVersions = modelVersions.filter((mv) => mv.status === ModelStatus.Published);
-          }
-
-          modelVersions = modelVersions.filter(
-            (mv) =>
-              !(
-                (mv.nsfwLevel & nsfwBrowsingLevelsFlag) !== 0 &&
-                isMatureRestricted(mv.baseModel, 'models')
-              )
+          modelVersions = modelVersions.filter((mv) =>
+            isCardVisibleVersion(mv, {
+              anyStatus: !!sessionUser?.isModerator && !!status?.length,
+              publicOnly: !!(hidePrivateModels || publicVersionsOnly),
+            })
           );
-
-          if (hidePrivateModels || publicVersionsOnly) {
-            modelVersions = modelVersions.filter((mv) => mv.availability === 'Public');
-          }
 
           if (hidePaid) {
             const gatedVersionIds = paidAccessGates.get(model.id)?.versionIds ?? [];
@@ -2031,6 +2023,71 @@ async function holdCovers<I extends { nsfwLevel: number }>(
   return result;
 }
 
+/**
+ * A version a model card may show: published unless `anyStatus`, public when `publicOnly`, and not
+ * a mature version on a base model restricted for models.
+ */
+function isCardVisibleVersion(
+  version: { status: string; availability: string; nsfwLevel: number; baseModel: string },
+  { anyStatus, publicOnly }: { anyStatus: boolean; publicOnly: boolean }
+) {
+  if (!anyStatus && version.status !== ModelStatus.Published) return false;
+  if (publicOnly && version.availability !== Availability.Public) return false;
+  return !(
+    (version.nsfwLevel & nsfwBrowsingLevelsFlag) !== 0 &&
+    isMatureRestricted(version.baseModel, 'models')
+  );
+}
+
+// Bounds the read for a creator-controlled version count.
+const OTHER_VERSIONS_READ_LIMIT = 5;
+
+/**
+ * For each model whose shown version has no image within `level`, its images within `level` from
+ * the model's newest few other published public versions, newest version first: the same cached creator-only
+ * read as the shown version's, held the same way.
+ */
+async function getOtherVersionImagesWithin(
+  models: Parameters<typeof holdForViewer>[1],
+  byVersion: Record<number, { images: ImagesForModelVersions[] }>,
+  level: number,
+  viewer?: SessionUser,
+  holdExempt?: SessionUser
+) {
+  const within = (image: { nsfwLevel: number }) =>
+    image.nsfwLevel !== 0 && Flags.hasFlag(level, image.nsfwLevel);
+  const result = new Map<number, ImagesForModelVersions[]>();
+  const lacking = models.filter((model) => {
+    const shown = model.modelVersions[0]?.id;
+    return shown && !(byVersion[shown]?.images ?? []).some(within);
+  });
+  if (!lacking.length) return result;
+
+  const data = await dataForModelsCache.fetch(lacking.map((model) => model.id));
+  const others = lacking.map((model) => ({
+    ...model,
+    modelVersions: (data[model.id]?.versions ?? [])
+      .filter(
+        (version) =>
+          version.id !== model.modelVersions[0].id &&
+          isCardVisibleVersion(version, { anyStatus: false, publicOnly: true })
+      )
+      .slice(0, OTHER_VERSIONS_READ_LIMIT),
+  }));
+  const versionIds = others.flatMap((model) => model.modelVersions.map((version) => version.id));
+  if (!versionIds.length) return result;
+
+  let images = await getImagesForModelVersionCache(versionIds, viewer);
+  if (!holdExempt?.isModerator) images = await holdForViewer(images, others, holdExempt);
+  for (const model of others) {
+    const found = model.modelVersions.flatMap(
+      (version) => images[version.id]?.images.filter(within) ?? []
+    );
+    if (found.length) result.set(model.id, found);
+  }
+  return result;
+}
+
 export const getModelsWithImagesAndModelVersions = async ({
   input,
   user,
@@ -2056,6 +2113,7 @@ export const getModelsWithImagesAndModelVersions = async ({
   coverage,
   heldViewer,
   ownerView = heldViewer ?? true,
+  otherVersionImagesLevel,
 }: {
   input: GetAllModelsOutput;
   user?: SessionUser;
@@ -2080,6 +2138,12 @@ export const getModelsWithImagesAndModelVersions = async ({
   excludeModelIds?: number[];
   /** See `getModelsRaw`. */
   coverage?: CoverageAudience;
+  /**
+   * When the shown version has no image within this level, show the model's images within it from
+   * its other versions instead of dropping the model for having none. Off under a base-model filter
+   * or Hide Paid, where the card keeps to the shown version.
+   */
+  otherVersionImagesLevel?: number;
 }) => {
   input.limit = input.limit ?? 100;
 
@@ -2118,6 +2182,9 @@ export const getModelsWithImagesAndModelVersions = async ({
     .map((m) => m.id);
 
   const holdExempt = heldViewer ? user : undefined;
+  // Under a base-model filter or Hide Paid the card shows a chosen version, so an image from another
+  // (under Hide Paid, possibly a paid one) is not shown.
+  const sameVersionOnly = !!input.baseModels?.length || !!input.hidePaid;
   let modelVersionImages: Record<
     number,
     { modelVersionId: number; images: ImagesForModelVersions[] }
@@ -2151,6 +2218,22 @@ export const getModelsWithImagesAndModelVersions = async ({
     }
     if (!holdExempt?.isModerator)
       modelVersionImages = await holdForViewer(modelVersionImages, items, holdExempt);
+    if (otherVersionImagesLevel && !sameVersionOnly) {
+      const fallback = await getOtherVersionImagesWithin(
+        items.filter((model) => !isModelWithheld(model)),
+        modelVersionImages,
+        otherVersionImagesLevel,
+        user,
+        holdExempt
+      );
+      for (const [modelId, images] of fallback) {
+        const shown = items.find((model) => model.id === modelId)!.modelVersions[0].id;
+        modelVersionImages[shown] = {
+          modelVersionId: shown,
+          images: [...(modelVersionImages[shown]?.images ?? []), ...images],
+        };
+      }
+    }
   }
 
   const showSfwFace = showsSfwFace(faceBrowsingLevel ?? input.browsingLevel);
@@ -2163,9 +2246,7 @@ export const getModelsWithImagesAndModelVersions = async ({
       site: siteForCoverId(model, pickCoverImageId(model, showSfwFace)),
     })),
     modelVersionImages,
-    // Under a base-model filter or Hide Paid the card shows a chosen version, so a cover from another
-    // (under Hide Paid, possibly a paid one) stays put.
-    sameVersionOnly: !!input.baseModels?.length || !!input.hidePaid,
+    sameVersionOnly,
   });
   // A cover found outside the held images is read unheld, so it is held here too.
   const coverImages = holdExempt?.isModerator
@@ -2422,11 +2503,6 @@ export const updateModelById = async ({
   // the 'model' lag flag — deliberately not done here to avoid touching that shared
   // hot path for an origin window already inside the edge window.)
   await preventModelVersionLagBatch(id, []);
-  // Drop the origin-side public GET /api/v1/models/[id] response cache (Redis only;
-  // not the CF edge). Takedown/archive (changeModelModifierHandler sets `mode`) flows
-  // through here, and the cached body's images/files/downloadUrl depend on
-  // `model.mode` — without this the origin keeps serving a stale 200 for up to the TTL.
-  await bustPublicModelResponseCache(id);
   if (written && 'mode' in written) {
     const writtenMode =
       written.mode && typeof written.mode === 'object' ? written.mode.set : written.mode;
@@ -2604,9 +2680,6 @@ export const deleteModelById = async ({
       });
     }
   }
-  // Drop the origin-side public GET /api/v1/models/[id] response cache so a
-  // deleted model stops serving a stale 200 (it would 404 on rebuild).
-  await bustPublicModelResponseCache(id);
   if (refundError) throw refundError;
 
   return deletedModel;
@@ -2947,13 +3020,15 @@ export async function applyModelFlagSideEffects({
       // binding one parameter per image id blows past Postgres' 65535 parameter limit.
       // The value guard keeps a re-toggle from rewriting every row (and re-queueing every
       // id into the search index) when the flags already match.
-      // A lift leaves `minor` on an image withheld from moderators without the CSAM grant: their
-      // review keeps it, whoever lifts the model. Setting `minor` and writing `poi` stay unguarded.
+      // Whoever lifts the model, `minor` stays on withheld images and on owner self-flags no
+      // moderator has released. Setting `minor` and writing `poi` stay unguarded.
       const minorWrite = !syncMinor
         ? Prisma.sql`false`
         : after.minor
         ? Prisma.sql`true`
-        : Prisma.sql`NOT ${Prisma.raw(moderatorWithheldSql('i', { csamReview: false }))}`;
+        : Prisma.sql`NOT ${Prisma.raw(
+            moderatorWithheldSql('i', { csamReview: false })
+          )} AND NOT ${Prisma.raw(ownerSelfFlagHeldSql('i'))}`;
       const updatedImages = !syncImageFlags
         ? []
         : await dbWrite.$queryRaw<{ id: number }[]>`
@@ -3996,7 +4071,6 @@ async function liftRestore(
 /** A restored rating moves nsfw, which the model's nsfw level and public response are built from. */
 async function refreshRestoredRating(id: number) {
   await updateModelNsfwLevels([id]);
-  await bustPublicModelResponseCache(id);
 }
 
 function restoredFlagData(
@@ -5105,7 +5179,6 @@ export const upsertModel = async (
     const maturityChanged = result.nsfw !== beforeUpdate.nsfw;
     if (sfwFaceChanged || coverChanged || maturityChanged) {
       await updateModelNsfwLevels([result.id]);
-      await bustPublicModelResponseCache(result.id);
     }
     // The generator's cached version rows carry the .com title.
     if (sfwFaceChanged) {
@@ -5214,14 +5287,6 @@ export const upsertModel = async (
       }
     }
 
-    // Drop the origin-side public GET /api/v1/models/[id] response cache so an
-    // owner/mod edit (name/description/nsfw/tags/gallery — all carried in the
-    // cached body) stops serving a stale 200 on an edge-miss for up to the cache
-    // TTL. preventReplicationLag('model', id) above already guards the rebuild
-    // read against the replication window. Fail-open (the helper swallows Redis
-    // errors).
-    await bustPublicModelResponseCache(result.id);
-
     // Skipped when neither field moved. contentHash dedup would drop the moderation submit
     // anyway, but only after a round trip and an EntityModeration upsert on every unrelated
     // model edit. `result` carries the post-update values, not `beforeUpdate`'s.
@@ -5317,15 +5382,6 @@ export async function applyModelContentChange({
       : null;
     if (flagged) await writeAutoNsfw(dbWrite, { id, ...flagged });
   }
-
-  // The description is carried in the cached public GET /api/v1/models/[id] body, so without
-  // this an edge-miss keeps serving the pre-rewrite text for up to the cache TTL. Fail-open
-  // (the helper swallows Redis errors).
-  //
-  // Only when nobody handed us a `context`: a caller that passes one has already written the
-  // body, and `upsertModel` busts unconditionally a few lines before it calls this — so doing it
-  // here too was a second identical bust on every content-changing model save.
-  if (!context) await bustPublicModelResponseCache(id);
 
   // Fire-and-forget: the helper owns its own flag check and swallows its own errors, so a
   // moderation outage can never fail a model save.
@@ -7552,8 +7608,9 @@ export async function getModelsWithVersions({
     )
   );
   // Card images follow the viewer's browsing-settings exclusions at the request's level, also on a
-  // by-id lookup, where `ignoreBrowsingAddons` only stops them deciding which models are found.
-  const showsCardImage = await getShowcaseImageFilter({
+  // by-id lookup, where `ignoreBrowsingAddons` only stops them deciding which models are found. The
+  // minor rule goes by each image's own level, as on /api/v1/model-versions.
+  const showsCardImage = await getShowcaseImageFilterByImageLevel({
     browsingLevel: input.browsingLevel,
     viewer: { id: user?.id, username: user?.username, isModerator: user?.isModerator },
     excludedTagIds: input.excludedTagIds,

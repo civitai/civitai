@@ -9,7 +9,10 @@ import {
   type OffsiteRatingValue,
 } from '~/shared/constants/browsingLevel.constants';
 import { Flags } from '~/shared/utils/flags';
-import { classifyGatedImageForViewer } from '~/server/services/blocks/block-gated-images.logic';
+import {
+  classifyGatedImageForViewer,
+  hiddenTagsExclusionSql,
+} from '~/server/services/blocks/block-gated-images.logic';
 import { isImageNotRestricted } from '~/server/common/image-visibility';
 import { getAllHiddenForUser } from '~/server/services/user-preferences.service';
 import { heldUrlSql } from '@civitai/shared/held-url';
@@ -173,7 +176,7 @@ export async function getBlockGatedImagesByIds(input: {
   if (orderedIds.length === 0) return { images: [] };
 
   // The viewer's blocked-users + blocked-tags sets (canonical hidden-prefs) —
-  // excluded at the query level exactly like getAllImages' non-owner path.
+  // excluded at the query level as getAllImages does.
   const hidden = await getAllHiddenForUser({ userId: input.userId });
   const excludedUserIds = [
     ...hidden.hiddenUsers,
@@ -186,16 +189,7 @@ export async function getBlockGatedImagesByIds(input: {
   const excludedUserFrag = excludedUserIds.length
     ? Prisma.sql`AND i."userId" != ALL(${excludedUserIds}::int[])`
     : Prisma.empty;
-  // Canonical blocked-browsing-tags fragment: NOT EXISTS an enabled TagsOnImage
-  // detail row for one of the viewer's excluded tags (matches image.service.ts).
-  const excludedTagFrag = excludedTagIds.length
-    ? Prisma.sql`AND NOT EXISTS (
-        SELECT 1 FROM "TagsOnImageDetails" toi
-        WHERE toi."imageId" = i."id"
-          AND toi."tagId" IN (${Prisma.join([...new Set(excludedTagIds)])})
-          AND toi."disabled" = FALSE
-      )`
-    : Prisma.empty;
+  const excludedTagFrag = hiddenTagsExclusionSql(excludedTagIds, input.userId);
 
   // Bare rows scoped by equality to the verified appId: keeps the bridge from being a
   // cross-app / orphaned-row read oracle.

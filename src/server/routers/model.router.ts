@@ -1,8 +1,8 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import * as z from 'zod';
 import { getActiveSalesSchema } from '~/server/schema/model-sale.schema';
 import { getActiveSalesForModels } from '~/server/services/paid-access.service';
 import { env } from '~/env/server';
-import { CacheTTL } from '~/server/common/constants';
 import {
   changeModelModifierHandler,
   copyGalleryBrowsingLevelHandler,
@@ -246,11 +246,7 @@ const skipEdgeCache = middleware(async ({ input, ctx, next }) => {
 });
 
 // Add and remove share one quota: each busts the gallery cache of every model the creator owns.
-const creatorGalleryHiddenUsersRateLimit = rateLimit(
-  { limit: 100, period: CacheTTL.hour },
-  undefined,
-  { sharedKey: 'creator-gallery-hidden-users' }
-);
+const creatorGalleryHiddenUsersRateLimit = rateLimit(usageLimits('models.gallery-hidden-users'));
 
 // A deleted or taken-down model's epoch urls are withheld from everyone but moderators.
 const modelFileUrlsForOwner = ownerOnlyFileUrls<Awaited<ReturnType<typeof getModelHandler>>>({
@@ -404,7 +400,7 @@ export const modelRouter = router({
   checkSfwFace: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsWrite })
     .input(checkSfwFaceSchema)
-    .use(rateLimit({ limit: 300, period: CacheTTL.hour }))
+    .use(rateLimit(usageLimits('models.sfw-face-checks')))
     .mutation(({ input, ctx }) => checkSfwFace({ ...input, userId: ctx.user.id })),
   getCoverCandidates: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsRead, requireFullUserCredential: true })
@@ -414,7 +410,7 @@ export const modelRouter = router({
   draftSfwFace: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsWrite })
     .input(draftSfwFaceSchema)
-    .use(rateLimit({ limit: 20, period: CacheTTL.hour }))
+    .use(rateLimit(usageLimits('models.sfw-face-drafts')))
     .mutation(({ input, ctx }) => draftSfwFace({ ...input, userId: ctx.user.id })),
   delete: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsDelete })

@@ -46,7 +46,7 @@ export const getAllTagsHandler = async ({ input, ctx }: { input?: GetTagsInput; 
 
     if (
       input?.modelId &&
-      !(await canViewerOpenModel(input.modelId, ctx.user, { poi: ownerOrModeratorViewer(ctx) }))
+      !(await canViewerOpenModel(input.modelId, ctx.user, { owner: ownerOrModeratorViewer(ctx) }))
     )
       return getPagingData({ items: [] as TagListItem[] }, take, page);
 

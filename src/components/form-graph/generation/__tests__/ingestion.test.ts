@@ -427,7 +427,7 @@ describe('applyGenerationData: MOSS Image accelerator LoRA remix', () => {
     expect(state(store).resources).toHaveLength(1);
 
     store.set({ resources: [] });
-    expect(state(store)).toMatchObject({ steps: 25, cfgScale: 3 });
+    expect(state(store)).toMatchObject({ steps: 40, cfgScale: 3 });
   });
 
   // A rebuild that drops the kind (toResourceData) would file the LoRA under Additional Resources.

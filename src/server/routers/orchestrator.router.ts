@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { TRPCError } from '@trpc/server';
 import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { withholdTrainingOutputs } from '~/server/services/orchestrator/training/studio-withheld-outputs';
@@ -6,6 +7,9 @@ import { generatorAcceptsBoostRequired } from '~/server/services/generation/cove
 import { assertSourceMetadataWithinCap } from '~/server/services/orchestrator/source-metadata-cap';
 import { assertGenerationInputsUsable } from '~/server/services/generation-input-urls';
 import * as z from 'zod';
+import { getPostedOutputBlobIds } from '~/server/services/generated-image-source.service';
+import { getKyselyWithoutLag } from '~/server/db/db-lag-helpers';
+import { POSTED_OUTPUTS_MAX_IDS } from '~/shared/constants/generation.constants';
 import {
   boostWorkflow,
   buildGenerationContext,
@@ -275,7 +279,7 @@ export const orchestratorRouter = router({
     }),
   expandServiceDealPrompt: orchestratorEnhanceProcedure
     .use(isFlagProtected('creatorServices'))
-    .use(rateLimit({ limit: 60, period: 3600 }))
+    .use(rateLimit(usageLimits('service-deals.prompt-expansions')))
     .meta({ requiredScope: TokenScope.AIServicesWrite })
     .input(expandServiceDealPromptSchema)
     .mutation(({ ctx, input }) =>
@@ -362,9 +366,7 @@ export const orchestratorRouter = router({
   getBoostCost: orchestratorProcedure
     // Each call is a whatif PUT to the orchestrator, and a window focus re-prices every boostable
     // card at once.
-    .use(
-      rateLimit([{ limit: 120, period: 60 }], undefined, { sharedKey: 'orchestrator:boost-cost' })
-    )
+    .use(rateLimit(usageLimits('generation.boost-cost-reads')))
     .input(workflowIdSchema)
     .query(({ ctx, input }) =>
       getWorkflowBoostCost({ token: ctx.token, workflowId: input.workflowId })
@@ -471,6 +473,15 @@ export const orchestratorRouter = router({
         // Self-serve feed: token belongs to ctx.user, so the per-user cache is safe.
         cache: true,
       })
+    ),
+  getPostedOutputs: protectedProcedure
+    .meta({ requiredScope: TokenScope.AIServicesRead })
+    .input(z.object({ blobIds: z.array(z.string().max(64)).max(POSTED_OUTPUTS_MAX_IDS) }))
+    .query(async ({ ctx, input }) =>
+      getPostedOutputBlobIds(
+        { userId: ctx.user.id, blobIds: input.blobIds },
+        await getKyselyWithoutLag('userPostedOutputs', ctx.user.id)
+      )
     ),
   // #region [Generation Graph V2 endpoints]
   acceptGenerationLicense: protectedProcedure
@@ -661,10 +672,8 @@ export const orchestratorRouter = router({
       assertGenerationStatusAllows(status, { isModerator: ctx.user.isModerator, tier: userTier });
 
       // Rides alongside the graph input rather than inside it — it is not a graph node.
-      const { downloadPriority, acceptBoostRequired, ...graphInput } = (input ?? {}) as Record<
-        string,
-        unknown
-      >;
+      const { downloadPriority, acceptBoostRequired, civitaiTip, creatorTip, ...graphInput } =
+        (input ?? {}) as Record<string, unknown>;
 
       try {
         return await whatIfFromGraph({
@@ -678,6 +687,8 @@ export const orchestratorRouter = router({
           downloadPriority: downloadPriority === 'high' ? 'high' : undefined,
           acceptBoostRequired: generatorAcceptsBoostRequired(acceptBoostRequired, ctx),
           inputGate: { entry: 'whatIfFromGraph', isApiCaller: ctx.apiKeyId != null },
+          civitaiTip: typeof civitaiTip === 'number' ? civitaiTip : undefined,
+          creatorTip: typeof creatorTip === 'number' ? creatorTip : undefined,
         });
       } catch (e) {
         // ~94% of failures here are EXPECTED client-fault validation (BAD_REQUEST

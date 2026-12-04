@@ -8,7 +8,7 @@ import { CopyButton } from '~/components/CopyButton/CopyButton';
 import { useMetadataCopy } from '~/hooks/useMetadataCopy';
 import { getSurface } from '@civitai/shared/basemodel2';
 import { surfaceOfParams } from '~/shared/form-graph/generation/base-model';
-import { trpc } from '~/utils/trpc';
+import { useImageGenerationData } from '~/components/Image/DetailV2/useImageGenerationData';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 
 /** The picker name of the surface a song's saved base model (an older one's ecosystem key) is under. */
@@ -18,7 +18,7 @@ function surfaceNameOf(params: Record<string, unknown>): string | undefined {
 }
 
 export function ImageMeta({ imageId }: { imageId: number }) {
-  const { data } = trpc.image.getGenerationData.useQuery({ id: imageId });
+  const { data } = useImageGenerationData(imageId);
   const { meta, onSite, process } = data ?? {};
   const { copy: copyAll, copied: copiedAll } = useMetadataCopy(meta);
 

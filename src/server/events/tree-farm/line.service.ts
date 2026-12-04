@@ -22,6 +22,8 @@ import {
   TREE_LOAD_IN_MS,
 } from '~/shared/constants/treefarm2026.constants';
 import { areOrnamentNotesOn, countOrnaments, isTreeLineOn, shipsAt } from './tree-farm.service';
+import { treeFarmLineTopic } from '~/shared/utils/tree-farm-live';
+import { lineTopicId, sendLineChanged } from './live';
 import { ornamentOnImageSql, utcDayStartSql } from './ornament-row';
 import { ACTIVE_TREE_RECIPE, recipeLabel } from './recipes';
 import type { SkyBand } from '~/shared/utils/north-pole-time';
@@ -583,8 +585,18 @@ async function readLine() {
   return { trees: trees.filter((_, i) => passing[i]), treesShipped: shipped?.n ?? 0 };
 }
 
+/** After the line's set of trees changes: the shared read is dropped and viewers are told to re-read. */
 export async function bustLineCache() {
   await bustFetchThroughCache(LINE_CACHE_KEY).catch(() => null);
+  sendLineChanged();
+}
+
+async function liveLineTopic() {
+  try {
+    return treeFarmLineTopic(EVENT, await lineTopicId());
+  } catch {
+    return null; // No server secret to key the preview topic: the line still polls.
+  }
 }
 
 /** Fleet-wide, so ship-on-read costs the primary one pass per window, not one per poll. */
@@ -617,6 +629,7 @@ export async function getLine() {
     : { trees: [], treesShipped: 0 };
   return {
     capacity: TREE_CAPACITY,
+    liveTopic: await liveLineTopic(),
     notesEnabled: areOrnamentNotesOn(),
     northPole: { ...northPoleClock(), band: skyBandAt(), timeZone: NORTH_POLE_TIME_ZONE },
     treesShipped: line.treesShipped,

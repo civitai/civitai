@@ -23,7 +23,6 @@ import { createKrea3Input } from './krea3.handler';
 import { createMinimaxH3ImageInput } from './minimax-h3-image.handler';
 import { createFibo2Input } from './fibo2.handler';
 import { createPonyV7Input } from './pony-v7.handler';
-import { createReveInput } from './reve.handler';
 import { createMingInput } from './ming.handler';
 import { createMuseImageInput } from './muse-image.handler';
 import { createMAIInput } from './mai.handler';
@@ -40,7 +39,6 @@ import { createQwenInput } from './qwen.handler';
 import { createNanoBananaInput } from './nano-banana.handler';
 import { createWanImageInput } from './wan-image.handler';
 import { createGrokImageInput, createGrokVideoInput } from './grok.handler';
-import { createMochiInput } from './mochi.handler';
 import { createHunyuanInput } from './hunyuan.handler';
 import { createFlux3VideoInput } from './flux3-video.handler';
 import { createMiniMaxInput } from './minimax.handler';
@@ -83,7 +81,6 @@ export { createKrea3Input } from './krea3.handler';
 export { createMinimaxH3ImageInput } from './minimax-h3-image.handler';
 export { createFibo2Input } from './fibo2.handler';
 export { createPonyV7Input } from './pony-v7.handler';
-export { createReveInput } from './reve.handler';
 export { createMingInput } from './ming.handler';
 export { createMuseImageInput } from './muse-image.handler';
 export { createMAIInput } from './mai.handler';
@@ -100,7 +97,6 @@ export { createQwenInput } from './qwen.handler';
 export { createNanoBananaInput } from './nano-banana.handler';
 export { createWanImageInput } from './wan-image.handler';
 export { createGrokImageInput, createGrokVideoInput } from './grok.handler';
-export { createMochiInput } from './mochi.handler';
 export { createHunyuanInput } from './hunyuan.handler';
 export { createFlux3VideoInput } from './flux3-video.handler';
 export { createMiniMaxInput } from './minimax.handler';
@@ -203,8 +199,6 @@ function createStep(
     case 'PonyV7':
       return createPonyV7Input(data, handlerCtx);
 
-    case 'Reve':
-      return createReveInput(data, handlerCtx);
     case 'Ming':
       return createMingInput(data, handlerCtx);
     case 'MuseImage':
@@ -267,9 +261,6 @@ function createStep(
 
     case 'Seedance':
       return createSeedanceInput(data, handlerCtx);
-
-    case 'Mochi':
-      return createMochiInput(data, handlerCtx);
 
     case 'HyV1':
       return createHunyuanInput(data, handlerCtx);

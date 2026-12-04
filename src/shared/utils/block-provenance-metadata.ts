@@ -100,6 +100,13 @@ export const BLOCK_GENERATION_SOURCE_APP_ID_META_KEY =
  */
 export const BLOCK_GENERATION_SOURCE_REF_META_KEY = 'blockGenerationSourceRef' as const;
 
+/**
+ * The delegate agent client that kept a private generation source under a user's delegated grant
+ * (`POST /api/v1/blocks/generation-sources/persist`). Attribution only: no read decides anything
+ * on it. Absent on a source the viewer's own page kept.
+ */
+export const BLOCK_GENERATION_SOURCE_DELEGATE_META_KEY = 'blockDelegateClientId' as const;
+
 /** The provenance keys a post-from-app `published` source accepts. */
 export const BLOCK_POSTABLE_APP_ID_META_KEYS = [
   BLOCK_PUBLISHED_APP_ID_META_KEY,

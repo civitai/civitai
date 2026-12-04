@@ -37,19 +37,18 @@ import { modelVersionToAir } from '~/server/utils/resource-air';
 import { safeDecodeURIComponent } from '~/utils/string-helpers';
 import { resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { apiBrowsingLevel } from '~/server/utils/browsing-level';
-import { getBrowsingSettingAddons } from '~/server/services/system-cache';
-import { resolveStrictestAddons } from '~/shared/constants/browsing-settings-addons';
 import {
   hasCuratedShowcase,
   withCuratedShowcases,
 } from '~/server/services/version-showcase.service';
 import { showcaseSiteForBrowsingLevel } from '~/shared/constants/version-showcase.constants';
 import {
-  getShowcaseImageFilter,
+  getShowcaseImageFilterByImageLevel,
   resolveShowcaseExclusions,
 } from '~/server/services/blocked-browsing-tags.service';
 import {
   allBrowsingLevelsFlag,
+  isAboveSfwLevel,
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
 import { logToAxiom } from '~/server/logging/client';
@@ -239,26 +238,6 @@ export async function getVersionShowcaseImages(modelVersionIds: number[], browsi
   return images.map((image) => ({ ...image, tags: image.tags ?? [] }));
 }
 
-const aboveSfw = (nsfwLevel: number) => (nsfwLevel & ~sfwBrowsingLevelsFlag) !== 0;
-
-/**
- * `getShowcaseImageFilter` at `browsingLevel`, except that the minor exclusion applies to an SFW image
- * only if it is set for some SFW level: it is for mature images. Tag and poi rules still apply at
- * `browsingLevel`.
- */
-async function getVersionImageFilter(browsingLevel: number) {
-  const [shows, addonData] = await Promise.all([
-    getShowcaseImageFilter({ browsingLevel }),
-    getBrowsingSettingAddons(),
-  ]);
-  const { disableMinor: minorExcludedWithinSfw } = resolveStrictestAddons(
-    addonData,
-    sfwBrowsingLevelsFlag
-  );
-  return (image: Parameters<typeof shows>[0] & { nsfwLevel: number }) =>
-    shows(aboveSfw(image.nsfwLevel) || minorExcludedWithinSfw ? image : { ...image, minor: false });
-}
-
 /**
  * Whether a caller in a region served only SFW levels could get a different body than one served
  * every level: the version or a showcase image is above SFW, or the exclusions resolved at the two
@@ -268,10 +247,11 @@ export async function showcaseVariesByRegion(
   versionNsfwLevel: number,
   images: AsyncReturnType<typeof getImagesForModelVersion>
 ) {
-  if (aboveSfw(versionNsfwLevel) || images.some((image) => aboveSfw(image.nsfwLevel))) return true;
+  if (isAboveSfwLevel(versionNsfwLevel) || images.some((image) => isAboveSfwLevel(image.nsfwLevel)))
+    return true;
   const [withinSfw, withinAll] = await Promise.all([
-    getVersionImageFilter(sfwBrowsingLevelsFlag),
-    getVersionImageFilter(allBrowsingLevelsFlag),
+    getShowcaseImageFilterByImageLevel({ browsingLevel: sfwBrowsingLevelsFlag }),
+    getShowcaseImageFilterByImageLevel({ browsingLevel: allBrowsingLevelsFlag }),
   ]);
   return images.some((image) => withinSfw(image) !== withinAll(image));
 }
@@ -315,7 +295,7 @@ export async function prepareModelVersionResponse(
   images = (
     await curate({ [version.id]: { images } }, showcaseSiteForBrowsingLevel(browsingLevel))
   )[version.id].images;
-  const shows = await getVersionImageFilter(browsingLevel);
+  const shows = await getShowcaseImageFilterByImageLevel({ browsingLevel });
   images = images.filter((image) => (image.nsfwLevel & browsingLevel) !== 0 && shows(image));
   images = (
     await holdShowcaseImages(
@@ -332,7 +312,7 @@ export async function prepareModelVersionResponse(
   const listed = await trainingDataListing(dbRead, [{ id: version.id, files }], { redCapable });
 
   // Creator Controls: gate the version download count (public API — no owner/mod
-  // bypass wired here, matching buildPublicModelResponse). The base query doesn't
+  // bypass wired here, matching the public model API). The base query doesn't
   // carry meta/owner, so fetch the privacy inputs directly.
   const { kyselyRead } = await loadKyselyDb();
   let privacy = await readModelVersionPrivacyViaKysely(kyselyRead, version.id);

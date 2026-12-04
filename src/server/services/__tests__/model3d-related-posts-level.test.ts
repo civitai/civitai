@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import { NsfwLevel } from '~/server/common/enums';
+import { BlockedReason, NsfwLevel } from '~/server/common/enums';
 import { relatedPostsBrowsingLevel } from '~/server/utils/browsing-level';
 import { VERIFIED_BOT_HEADER } from '~/server/utils/bot-detection/header';
 import {
@@ -105,6 +105,10 @@ const POSTS = [
   // A post level that has drifted from its images: rated XXX, its one image PG.
   post(17, XXX, [image(PG)]),
   post(18, PG, [image(PG, { needsReview: 'minor' })]),
+  // The owner's own image under a block the owner may still see.
+  post(19, PG, [image(PG, { ingestion: 'Blocked', blockedFor: BlockedReason.AiNotVerified })]),
+  // The owner's own image after a rescan request cleared its block but left the Blocked level.
+  post(20, PG, [image(Blocked, { ingestion: 'Rescan' })]),
 ];
 
 type Args = {
@@ -147,6 +151,7 @@ const page = (
     input: { model3dId: MODEL3D, limit: extra.limit ?? 12, cursor: extra.cursor },
     user: user as never,
     browsingLevel: level,
+    asModerator: !!user?.isModerator,
   });
 const listed = async (...args: Parameters<typeof page>) =>
   (await page(...args)).items.map((p) => ({ id: p.id, cover: p.images[0]?.nsfwLevel ?? null }));
@@ -222,6 +227,15 @@ describe('getModel3DRelatedPosts', () => {
     expect(await ownCover(false)).toBe(null);
   });
 
+  it("gives the owner no cover from their own blocked image, but keeps an exempt block's", async () => {
+    const own = await listed({ id: OWNER }, allBrowsingLevelsFlag, { limit: 50 });
+    // Post 14's one image is blocked for ToS; post 19's for a reason the owner may still see;
+    // post 20's still has the Blocked level a rescan left behind.
+    expect(own.find((p) => p.id === 14)).toEqual({ id: 14, cover: null });
+    expect(own.find((p) => p.id === 19)).toEqual({ id: 19, cover: PG });
+    expect(own.find((p) => p.id === 20)).toEqual({ id: 20, cover: null });
+  });
+
   it('pages through what the viewer may see', async () => {
     const a = await page(undefined, publicBrowsingLevelsFlag, { limit: 2 });
     expect(a.items.map((p) => p.id)).toEqual([13, 4]);
@@ -252,6 +266,16 @@ describe('getModel3DRelatedPosts', () => {
     const all = await listed({ id: 1, isModerator: true }, publicBrowsingLevelsFlag, { limit: 50 });
     expect(all.find((p) => p.id === 18)).toEqual({ id: 18, cover: PG });
     expect(all.find((p) => p.id === 7)).toEqual({ id: 7, cover: null });
+  });
+
+  it('gives a moderator reading without the moderator view what anyone else sees', async () => {
+    const { items } = await getModel3DRelatedPosts({
+      input: { model3dId: MODEL3D, limit: 50 },
+      user: { id: 1, isModerator: true } as never,
+      browsingLevel: publicBrowsingLevelsFlag,
+      asModerator: false,
+    });
+    expect(items.map((p) => p.id)).toEqual([13, 4, 1]);
   });
 });
 
