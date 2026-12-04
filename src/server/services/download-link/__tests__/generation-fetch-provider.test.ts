@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 import type * as HotReads5 from '~/server/services/hot-reads-5.reads';
 import type * as HotReads6 from '~/server/services/hot-reads-6.reads';
@@ -322,13 +323,63 @@ describe('the provider widening is the provider principal only', () => {
 });
 
 describe('a weights-locked version', () => {
-  it('is served to a provider', async () => {
+  const GENERATION_KEY = { kind: 'apikey' as const, id: '41' };
+  const OTHER_PROVIDER_KEY = { kind: 'apikey' as const, id: '42' };
+  beforeEach(() =>
+    setEnv({
+      DOWNLOAD_LINK_API_KEY_IDS: ['41', '42'],
+      DOWNLOAD_LINK_PROVIDER_API_KEY_IDS: ['41', '42'],
+      LOCKED_WEIGHTS_API_KEY_IDS: ['41'],
+    })
+  );
+  const locked = (error: string) =>
+    expect.objectContaining(error === 'ok' ? { ok: true } : { ok: false, error });
+
+  it('is served to the generation service only, through its allowlisted key', async () => {
     for (const usageControl of ['Download', 'Generation', 'InternalGeneration'])
-      expect(await asProvider(version({ usageControl, flags: 128 }))).toMatchObject({ ok: true });
+      expect(
+        await asProvider(version({ usageControl, flags: ModelVersionFlag.WeightsLocked }), {
+          principal: { kind: 'provider', provider: 'orchestrator', credential: GENERATION_KEY },
+        })
+      ).toEqual(locked('ok'));
+  });
+
+  it('is refused to a provider token, and to a provider-list key not on the locked list', async () => {
+    const id = version({ flags: ModelVersionFlag.WeightsLocked });
+    expect(await asProvider(id)).toEqual(locked('weights-locked'));
+    expect(
+      await asProvider(id, {
+        principal: { kind: 'provider', provider: 'orchestrator', credential: OTHER_PROVIDER_KEY },
+      })
+    ).toEqual(locked('weights-locked'));
+    // Control: the same key on an unlocked version.
+    expect(
+      await asProvider(version(), {
+        principal: { kind: 'provider', provider: 'orchestrator', credential: OTHER_PROVIDER_KEY },
+      })
+    ).toEqual(locked('ok'));
+  });
+
+  it('is refused to every key while the locked list is unset', async () => {
+    setEnv({ LOCKED_WEIGHTS_API_KEY_IDS: [] });
+    expect(
+      await asProvider(version({ flags: ModelVersionFlag.WeightsLocked }), {
+        principal: { kind: 'provider', provider: 'orchestrator', credential: GENERATION_KEY },
+      })
+    ).toEqual(locked('weights-locked'));
+  });
+
+  it('is refused to a locked-list key that is off the provider list', async () => {
+    setEnv({ DOWNLOAD_LINK_PROVIDER_API_KEY_IDS: ['42'] });
+    expect(
+      await asProvider(version({ flags: ModelVersionFlag.WeightsLocked }), {
+        principal: { kind: 'provider', provider: 'orchestrator', credential: GENERATION_KEY },
+      })
+    ).toEqual(locked('weights-locked'));
   });
 
   it('is refused to a user principal, the owner included, and to a public link', async () => {
-    const id = version({ flags: 128, usageControl: 'Generation' });
+    const id = version({ flags: ModelVersionFlag.WeightsLocked, usageControl: 'Generation' });
     // The world's models all belong to user 1.
     for (const principal of [
       { id: 5, isModerator: false as const },

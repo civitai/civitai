@@ -1,3 +1,4 @@
+import { execFileSync } from 'child_process';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
@@ -1323,6 +1324,35 @@ describe('getFileForModelVersion — a weights-locked version', () => {
       'success',
       'success',
       'downloads-disabled',
+    ]);
+  });
+
+  it("serves the CSAM report archiver's fetch, and refuses the same moderator without it", async () => {
+    versionRead.mockResolvedValue(publishedModelVersion({ usageControl: 'Download', flags: 128 }));
+    const fetchAs = (weightsLockExempt?: 'csam-report') =>
+      getFileForModelVersion({
+        modelVersionId: 1,
+        user: moderator,
+        attribution: { caller: 'other', actor: 'internal' },
+        redCapable: true,
+        weightsLockExempt,
+      });
+
+    expect((await fetchAs('csam-report')).status).toBe('success');
+    expect((await fetchAs()).status).toBe('downloads-disabled');
+  });
+
+  it('is exempted only by the CSAM report services', () => {
+    const naming = execFileSync('git', ['grep', '-l', 'weightsLockExempt', '--', 'src'], {
+      encoding: 'utf8',
+    })
+      .trim()
+      .split('\n')
+      .filter((path) => !path.includes('__tests__'));
+    expect(naming.sort()).toEqual([
+      'src/server/services/csam.service-new.ts',
+      'src/server/services/csam.service.ts',
+      'src/server/services/file.service.ts',
     ]);
   });
 });

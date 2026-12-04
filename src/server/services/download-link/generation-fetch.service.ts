@@ -7,6 +7,10 @@ import { hasEntityAccess } from '~/server/services/common.service';
 import { getDownloadFilename } from '~/server/services/file.service';
 import { readModelVersionForFileViaKysely } from '~/server/services/hot-reads-5.reads';
 import { readDownloadFilesViaKysely } from '~/server/services/hot-reads-6.reads';
+import {
+  mayFetchLockedWeights,
+  type DownloadLinkCredential,
+} from '~/server/services/download-link/download-link.store';
 import { readModeratorFlags } from '~/server/services/download-link/moderator-review.reads';
 import { PROVIDER_FETCHABLE_STATUSES } from '~/server/services/download-link/provider-fetchable';
 import { hasFailedScan } from '~/server/utils/failed-scan';
@@ -28,11 +32,17 @@ import { Availability, ModelStatus, ModelUsageControl } from '~/shared/utils/pri
 export type GenerationFetchPrincipal = { id: number; isModerator: false };
 
 /**
- * A provider that runs generation jobs, authenticated by its per-provider download token. It is
- * served what generation is served today: any version that is not removed, refused or in moderator
- * review, whoever owns it and whatever its access settings, and any of its files.
+ * A provider that runs generation jobs, authenticated by its per-provider download token, or by a
+ * provider link minted for `credential`. It is served what generation is served today: any version
+ * that is not removed, refused or in moderator review, whoever owns it and whatever its access
+ * settings, and any of its files. A weights-locked version only when `credential` may fetch one
+ * (`mayFetchLockedWeights`).
  */
-export type ProviderFetchPrincipal = { kind: 'provider'; provider: string };
+export type ProviderFetchPrincipal = {
+  kind: 'provider';
+  provider: string;
+  credential?: DownloadLinkCredential;
+};
 
 /** The download route's file selectors, honored for a provider as `getFileForModelVersion` does. */
 export type GenerationFetchSelectors = {
@@ -112,8 +122,7 @@ const refuse = (error: GenerationFetchRefusal): GenerationFetchResult => ({ ok: 
  *
  * For a user or public principal, a generation-only (download-disabled) file is allowed and nothing
  * else is looser, and a weights-locked version is refused. A provider principal is served what
- * generation is served (see
- * `ProviderFetchPrincipal`). For everyone, the owner included, deleted, taken-down and archived
+ * generation is served (see `ProviderFetchPrincipal`). For everyone, the owner included, deleted, taken-down and archived
  * models, failed scans and POI models are refused, and nobody is treated as a moderator.
  *
  * `principal: null` is a public link: it names no user, so only a published, open-access version
@@ -163,6 +172,11 @@ export async function checkGenerationFetch({
       !PROVIDER_FETCHABLE_STATUSES.includes(version.model.status)
     )
       return refuse('not-found');
+    if (
+      isVersionWeightsLocked(version) &&
+      !(principal.credential && mayFetchLockedWeights(principal.credential))
+    )
+      return refuse('weights-locked');
     const flags = await read('flags', () => readModeratorFlags(kyselyRead, modelVersionId));
     if (flags.inReview) return refuse('in-review');
     allFiles = true;

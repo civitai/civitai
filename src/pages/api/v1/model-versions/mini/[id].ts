@@ -809,9 +809,9 @@ async function handler(
     status: modelVersion.status,
     model: { status: modelVersion.modelStatus, mode: modelVersion.modelMode },
   };
-  // A locked version's url goes only to the generation service, which fetches it as a provider.
+  // A locked version's url goes only to the generation service.
   const withholdLockedUrl =
-    weightsLocked && !(await isGenerationServiceCaller(req, isScopeRefused));
+    weightsLocked && !orchestrator && !(await isLockedWeightsCaller(req, isScopeRefused));
   const withholdEpochUrl =
     !!trainingResults &&
     (withholdLockedUrl ||
@@ -967,17 +967,17 @@ async function providerDownloadLink(
   return minted?.ok ? { url: minted.url, expiresAt: minted.expiresAt } : undefined;
 }
 
-/** Whether the request's credential is the one mini mints provider links for. */
-async function isGenerationServiceCaller(
+/** Whether the request's API key may fetch a weights-locked version (`mayFetchLockedWeights`). */
+async function isLockedWeightsCaller(
   req: NextApiRequest,
   isScopeRefused: () => Promise<boolean>
 ): Promise<boolean> {
-  const [{ headerApiKeyCredential }, { mayMintProviderLinks }] = await Promise.all([
+  const [{ headerApiKeyCredential }, { mayFetchLockedWeights }] = await Promise.all([
     import('~/server/services/download-link/download-link-minter'),
     import('~/server/services/download-link/download-link.store'),
   ]);
   const credential = headerApiKeyCredential(req);
-  return !!credential && mayMintProviderLinks(credential) && !(await isScopeRefused());
+  return !!credential && mayFetchLockedWeights(credential) && !(await isScopeRefused());
 }
 
 /** Logs which principal the request's credential resolves to. */

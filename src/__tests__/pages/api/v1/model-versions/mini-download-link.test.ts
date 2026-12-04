@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import type * as LinkStore from '~/server/services/download-link/download-link.store';
@@ -388,12 +389,37 @@ describe('mini/[id] downloadLink', () => {
 });
 
 describe('mini/[id] on a weights-locked version', () => {
-  const locked = { versionFlags: 128, usageControl: 'Generation' } as Partial<typeof baseRow>;
+  const locked = {
+    versionFlags: ModelVersionFlag.WeightsLocked,
+    usageControl: 'Generation',
+  } as Partial<typeof baseRow>;
   const ownerKey = sessionFor(OWNER_ID, false, 13);
   beforeEach(() => {
     h.bearerSession.mockImplementation(async (token: string) =>
       token === 'owner-key' ? ownerKey : KEYS[token] ?? null
     );
+    setEnv({ LOCKED_WEIGHTS_API_KEY_IDS: [String(ORCH_KEY_ID)] });
+  });
+
+  it('hands a provider-list key that is not on the locked list no url', async () => {
+    const { body } = await call({ authorization: 'Bearer orch-plain-key', row: locked });
+    expect(body?.weightsLocked).toBe(true);
+    expect(body?.downloadUrls).toEqual([]);
+  });
+
+  it('hands no key a url while the locked list is unset', async () => {
+    setEnv({ LOCKED_WEIGHTS_API_KEY_IDS: [] });
+    const { body } = await call({ authorization: 'Bearer orch-key', row: locked });
+    expect(body?.downloadUrls).toEqual([]);
+  });
+
+  it("hands the orchestrator's service token the url", async () => {
+    setEnv({ ORCHESTRATOR_SERVICE_TOKEN: 'svc-token-0123456789abcdef0123456789' });
+    const { body } = await call({
+      authorization: 'Bearer svc-token-0123456789abcdef0123456789',
+      row: locked,
+    });
+    expect(body?.downloadUrls).toEqual([expect.stringContaining(`/download/models/${VERSION_ID}`)]);
   });
 
   it.each([

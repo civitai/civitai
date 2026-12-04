@@ -568,7 +568,7 @@ describe('training data once training has started', () => {
 
     const lock = tx.$queryRaw.mock.calls.find((call) => sqlOf(call).includes('FOR UPDATE'));
     expect(lock && sqlOf(lock)).toBe(
-      'SELECT status, "trainingStatus" FROM "ModelVersion" WHERE id = ?::int FOR UPDATE'
+      'SELECT status, "trainingStatus", flags FROM "ModelVersion" WHERE id = ?::int FOR UPDATE'
     );
     expect(lock?.slice(1)).toEqual([10]);
     expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(

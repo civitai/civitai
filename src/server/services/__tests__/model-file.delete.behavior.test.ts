@@ -3,6 +3,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CacheHelpers from '~/server/utils/cache-helpers';
 import type * as StorageResolver from '~/utils/storage-resolver';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import {
   OWNER,
   createModelDb,
@@ -64,6 +65,10 @@ beforeEach(async () => {
 });
 
 const urlOf = (version: number) => `https://files.example.invalid/${version}`;
+const lockVersion = (version: number) =>
+  db.exec(
+    `UPDATE "ModelVersion" SET flags = ${ModelVersionFlag.WeightsLocked} WHERE id = ${version}`
+  );
 
 describe('deleteFile', () => {
   beforeEach(() => {
@@ -89,6 +94,30 @@ describe('deleteFile', () => {
       const error = await remove(isModerator).catch((e: Error) => e);
       expect((error as Error).message).toContain('deadlock detected');
     }
+    expect(await fileIds(db)).toContain(fileOf(versionOf(OWNER)));
+    expect(mockDeleteObject).not.toHaveBeenCalled();
+  });
+
+  it("refuses a weights-locked version's file, moderators included", async () => {
+    dbMock.dbWrite.modelFile.findFirst.mockResolvedValue({
+      type: 'Model',
+      modelVersion: {
+        trainingStatus: null,
+        flags: ModelVersionFlag.WeightsLocked,
+        model: { status: 'Published' },
+      },
+    } as never);
+
+    for (const isModerator of [false, true])
+      await expect(remove(isModerator)).rejects.toThrow(/locked/);
+    expect(await fileIds(db)).toContain(fileOf(versionOf(OWNER)));
+    expect(mockDeleteObject).not.toHaveBeenCalled();
+  });
+
+  it('keeps the file when the version is locked after the check', async () => {
+    await lockVersion(versionOf(OWNER));
+
+    await remove();
     expect(await fileIds(db)).toContain(fileOf(versionOf(OWNER)));
     expect(mockDeleteObject).not.toHaveBeenCalled();
   });
@@ -141,5 +170,14 @@ describe('a new upload replacing a file', () => {
     expect((error as Error).message).toContain('deadlock detected');
     expect(await fileIds(db)).toContain(fileOf(versionOf(OWNER)));
     expect(dbMock.dbWrite.modelFile.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses a new upload behind a weights-locked version's file", async () => {
+    await lockVersion(versionOf(OWNER));
+
+    await expect(replace()).rejects.toThrow(/locked/);
+    expect(await fileIds(db)).toContain(fileOf(versionOf(OWNER)));
+    expect(dbMock.dbWrite.modelFile.create).not.toHaveBeenCalled();
+    expect(mockDeleteObject).not.toHaveBeenCalled();
   });
 });

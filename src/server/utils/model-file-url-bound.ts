@@ -259,18 +259,21 @@ export function assertBountyEntryFileUrlAllowed({
 
 /**
  * A weights-locked version's stored files stay on that version: no one, moderators included, may
- * attach one to another version. Fails closed: an unreadable locked set throws.
+ * attach one to another version, or to a version not yet written (`modelVersionId` omitted). Fails
+ * closed: an unreadable locked set throws.
  */
-async function assertNotWeightsLockedElsewhere(url: string, modelVersionId: number) {
+export async function assertNotWeightsLockedElsewhere(url: string, modelVersionId?: number) {
   const parsed = parseUploadObjectUrl(url);
   const keys = parsed.ok ? [url, parsed.key] : [url];
   if (!(await isWeightsLockedStorageKey(...keys))) return;
-  // primary: guards the file write that follows.
-  const target = await dbWrite.modelVersion.findUnique({
-    where: { id: modelVersionId },
-    select: { flags: true },
-  });
-  if (target && isWeightsLocked(target.flags)) return;
+  if (modelVersionId !== undefined) {
+    // primary: guards the file write that follows.
+    const target = await dbWrite.modelVersion.findUnique({
+      where: { id: modelVersionId },
+      select: { flags: true },
+    });
+    if (target && isWeightsLocked(target.flags)) return;
+  }
   throw throwBadRequestError(
     "This file belongs to a version whose weights are locked, so it can't be added here."
   );

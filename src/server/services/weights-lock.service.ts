@@ -14,10 +14,9 @@ import { safeDecodeURIComponent } from '~/utils/delivery-worker';
 const GENERATION_KEY = `${REDIS_KEYS.CACHES.WEIGHTS_LOCKED_KEYS}:generation` as const;
 const newGeneration = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
-// The cache key carries a generation that every lock change replaces, so a fill computed before
-// the change lands under a key no reader uses any more, and no reader is served the old set while
-// another refreshes. Without a generation (evicted, or the cache unreadable) the set is read from
-// the database. A database failure throws.
+// Cache key carries a generation replaced on every lock change, so a fill computed before the
+// change lands under an unused key. With no generation (evicted or cache down) read the database; a
+// database failure throws.
 async function lockedKeysGeneration(): Promise<string | null> {
   try {
     const current = await redis.packed.get<string>(GENERATION_KEY);

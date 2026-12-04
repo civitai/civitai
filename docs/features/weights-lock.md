@@ -10,9 +10,15 @@ can download them, the owner and moderators included.
   the state before and after.
 - While it is on, the routes that deliver the version's files refuse, before any owner, moderator
   or purchase exception: file downloads, attachments, training epochs, and the epoch urls stored in
-  the version's training-data metadata. Only Civitai's generation service fetches the files.
-- Deleting or merging the locked version, moving a training checkpoint into it, and attaching one of
-  its files' urls to another version are refused until a moderator unlocks it.
+  the version's training-data metadata. Only Civitai's generation service fetches the files, and
+  only with a credential named in `LOCKED_WEIGHTS_API_KEY_IDS` (deployment config). Being allowed to
+  fetch for generation in general is not enough; while that list is unset, no one fetches a locked
+  version's files and it does not generate. Set it before locking anything.
+- One system path is exempt: the CSAM report pipeline's own fetch of a reported version's files.
+- Deleting or merging the locked version, deleting the model that holds it, deleting or replacing
+  one of its files, moving a training checkpoint into it, and attaching one of its files' urls to
+  another version are refused until a moderator unlocks it. The old-drafts cleanup keeps a model
+  that holds a locked version.
 
 ## Where it lives
 

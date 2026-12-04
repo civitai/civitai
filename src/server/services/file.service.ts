@@ -228,6 +228,7 @@ export const getFileForModelVersion = async ({
   direct,
   attribution,
   redCapable,
+  weightsLockExempt,
 }: {
   modelVersionId: number;
   type?: ModelFileType;
@@ -260,6 +261,9 @@ export const getFileForModelVersion = async ({
    *  Training Data file rated above PG13 or not fully rated is not-found for anyone but its owner
    *  or a moderator. */
   redCapable: boolean;
+  /** The CSAM report archiver's own server-side fetch, the one path the weights lock exempts.
+   *  Every other check still applies. */
+  weightsLockExempt?: 'csam-report';
 }): Promise<ModelVersionFileResult> => {
   // The version and its model. The read's inner join drops a version whose model row was
   // hard-deleted (an orphaned foreign key), so that version is `not-found` (404), not a 500.
@@ -268,7 +272,8 @@ export const getFileForModelVersion = async ({
 
   if (!modelVersion) return { status: 'not-found' };
   // Before every exception below.
-  if (isVersionWeightsLocked(modelVersion)) return { status: 'downloads-disabled' };
+  if (isVersionWeightsLocked(modelVersion) && weightsLockExempt !== 'csam-report')
+    return { status: 'downloads-disabled' };
 
   // disablePoi - Disables downloads for POI resources.
   const poiViewer = ownerViewOrModerator(user, poiOwnerView);
