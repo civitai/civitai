@@ -6,6 +6,7 @@ export function TreeFarmShopSection() {
     <EventShop
       event={TREE_FARM_EVENT}
       color="red"
+      boxColor="var(--mantine-color-red-6)"
       subtitle={(boxesShown) =>
         boxesShown
           ? 'More ornaments to hang. Some only come from the Mystery Box.'
