@@ -68,6 +68,13 @@ describe('plain-text fallback', () => {
     );
   });
 
+  it('removeTags leaves an out-of-range or zero code point as written, never throwing', async () => {
+    const { removeTags } = await import('../string');
+    expect(removeTags('<p>a &#x110000; b &#0; c &#99999999999;</p>')).toBe(
+      'a &#x110000; b &#0; c &#99999999999;'
+    );
+  });
+
   it('a template with no text() gets a text part with the real characters, not entities', async () => {
     vi.resetModules(); // client.ts memoizes its transport
     const { createEmail } = await import('../create-email');
