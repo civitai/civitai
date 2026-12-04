@@ -208,3 +208,23 @@ describe('page search on tools and downloads', () => {
     expect(pageSearchFor({}, '/tools')).toBeUndefined();
   });
 });
+
+// Songs from the search bar land on /music?query= (docs/features/music.md, Top search bar).
+describe('songs', () => {
+  it('lands a songs search on /music only with the music flag', () => {
+    expect(feedSearchPathname({ music: true }, 'songs')).toBe('/music');
+    expect(feedSearchPathname({}, 'songs')).toBeUndefined();
+  });
+
+  it('filters /music in place with the music flag, and not without it', () => {
+    expect(searchesFeedInPlace({ music: true }, 'songs', '/music')).toBe(true);
+    expect(searchesFeedInPlace({}, 'songs', '/music')).toBe(false);
+    // Control: another index on /music opens its own search.
+    expect(searchesFeedInPlace({ music: true }, 'models', '/music')).toBe(false);
+  });
+
+  it('follows /music to the Songs target', () => {
+    expect(searchSectionFor('/music', {})).toBe('songs');
+    expect(searchSectionFor('/models', {})).toBe('models');
+  });
+});

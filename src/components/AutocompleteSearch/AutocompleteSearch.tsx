@@ -63,7 +63,11 @@ import { reverseSearchIndexMap, searchIndexMap } from '~/components/Search/searc
 import { paired } from '~/utils/type-guards';
 import { BrowsingLevelFilter } from '../Search/CustomSearchComponents';
 import { withSearchBrowsingScope } from '~/components/Search/SearchBrowsingScope';
-import { buildAutocompleteBaseFilters } from '~/components/AutocompleteSearch/autocomplete-filters';
+import {
+  buildAutocompleteBaseFilters,
+  offeredSearchTargets,
+  SEARCH_TARGETS,
+} from '~/components/AutocompleteSearch/autocomplete-filters';
 import { emptyMeiliResults } from '~/components/Search/emptySearchClient';
 import {
   offersImageSearch,
@@ -163,18 +167,6 @@ const searchClient: InstantSearchProps['searchClient'] = withUserHydration(
 
 const DEFAULT_DROPDOWN_ITEM_LIMIT = 6;
 
-const targetData = [
-  { value: 'models', label: 'Models' },
-  { value: 'images', label: 'Images' },
-  { value: 'articles', label: 'Articles' },
-  { value: 'users', label: 'Users' },
-  { value: 'collections', label: 'Collections' },
-  { value: 'bounties', label: 'Bounties' },
-  { value: 'tools', label: 'Tools' },
-  { value: 'comics', label: 'Comics' },
-  { value: 'songs', label: 'Songs' },
-] as const;
-
 const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref) => {
   const browsingSettingsAddons = useBrowsingSettingsAddons();
   const features = useFeatureFlags();
@@ -198,7 +190,7 @@ const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref)
   // Default only: an explicit selector pick is not routed through here (see resolveSearchTarget).
   const imageSearchOn = offersImageSearch(features);
   const searchTarget = resolveSearchTarget(
-    targetData.find((t) => t.value === currentSection)?.value ?? 'models',
+    SEARCH_TARGETS.find((t) => t.value === currentSection)?.value ?? 'models',
     { imageSearch: imageSearchOn }
   );
   useEffect(() => {
@@ -208,7 +200,7 @@ const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref)
     // again — in the next section they land in.
     //
     // 🔴 This runs when `searchTarget` CHANGES, which is narrower than "on navigation": the
-    // statement above collapses every first path segment outside `targetData` to `'models'` (and
+    // statement above collapses every first path segment outside `SEARCH_TARGETS` to `'models'` (and
     // `images` too while image search is off), so `/` → `/models/123/slug`, or any move between two
     // such paths, leaves it unchanged and this never runs. The other explicit discard is
     // `blurAndDiscardCarriedText`, on submit and on Escape; separately, emptying the input discards
@@ -230,15 +222,7 @@ const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref)
   // The options the selector OFFERS: every target, narrowed by feature flag. Computed once here
   // because the render below reads it twice — as `data`, and in the `value` expression that
   // blanks the label when the target is not one of these.
-  const enabledTargets = targetData.filter(
-    ({ value }) =>
-      (imageSearchOn ? true : value !== 'images') &&
-      (features.bounties ? true : value !== 'bounties') &&
-      (features.articles ? true : value !== 'articles') &&
-      (features.toolSearch ? true : value !== 'tools') &&
-      (features.comicSearch ? true : value !== 'comics') &&
-      (features.music ? true : value !== 'songs')
-  );
+  const enabledTargets = offeredSearchTargets(features, imageSearchOn);
 
   return (
     <Group ref={wrapperRef} className={classes.wrapper} gap={0} wrap="nowrap">

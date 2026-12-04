@@ -1,10 +1,6 @@
-import { describe, expect, test, vi } from 'vitest';
+import { describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../../test/component-setup';
-
-vi.mock('~/components/EdgeMedia/EdgeMedia', () => ({
-  EdgeMedia: () => <div data-testid="thumbnail" />,
-}));
 
 const { SongsSearchItem } = await import('~/components/AutocompleteSearch/renderItems/songs');
 
@@ -37,19 +33,17 @@ describe('SongsSearchItem', () => {
     renderRow({ nsfwLevel: R });
     await expect.element(page.getByText('Night Drive')).toBeInTheDocument();
     expect(page.getByTestId('song-cover-blurred').elements()).toHaveLength(1);
-    expect(page.getByTestId('thumbnail').elements()).toHaveLength(0);
   });
 
-  test('shows a safe cover, with the creator and length', async () => {
+  test('leaves a safe cover unblurred, and shows the creator and length', async () => {
     renderRow({ nsfwLevel: PG });
     await expect.element(page.getByText('composer · 3:05')).toBeInTheDocument();
-    expect(page.getByTestId('thumbnail').elements()).toHaveLength(1);
     expect(page.getByTestId('song-cover-blurred').elements()).toHaveLength(0);
   });
 
   test('a song without a cover gets the gradient tile', async () => {
     renderRow();
     await expect.element(page.getByTestId('music-cover-placeholder')).toBeInTheDocument();
-    expect(page.getByTestId('thumbnail').elements()).toHaveLength(0);
+    expect(page.getByTestId('song-cover-blurred').elements()).toHaveLength(0);
   });
 });

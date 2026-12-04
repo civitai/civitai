@@ -34,7 +34,7 @@ const RISING_READ_WITHOUT_GENRE = 25;
 const RECENT_CARD_HEIGHT = songCardHeightForWidth(MUSIC_FEED_COLUMN_WIDTH);
 
 /** `ids` read through the image feed, which drops songs the viewer may not see; the rest keep the order of `ids`, at most `max`. */
-function useSongsInOrder({
+export function useSongsInOrder({
   ids,
   tags,
   max,

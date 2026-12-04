@@ -10,6 +10,9 @@ const genreTags = vi.hoisted(() => ({ Pop: 11, Synthwave: 29 }));
 const landing = vi.hoisted(() => ({
   rising: [] as number[],
   imageReads: [] as { ids?: number[]; tags?: number[] }[],
+  searchInputs: [] as { query: string; sort: string; tagIds?: number[] }[],
+  searchIds: [] as number[],
+  searchError: null as unknown,
 }));
 
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
@@ -24,6 +27,20 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
     ...stubbed.image,
     getSongGenreTags: { useQuery: () => ({ data: genreTags, isLoading: false }) },
     getRisingSongs: { useQuery: () => ({ data: landing.rising }) },
+    searchSongs: {
+      useInfiniteQuery: (
+        input: { query: string; sort: string; tagIds?: number[] },
+        options: { enabled?: boolean }
+      ) => {
+        if (options.enabled) landing.searchInputs.push(input);
+        return {
+          data: landing.searchError ? undefined : { pages: [{ ids: landing.searchIds }] },
+          error: landing.searchError,
+          isLoading: false,
+          hasNextPage: false,
+        };
+      },
+    },
   };
   const trpc = new Proxy(stubbed, {
     get: (target, key) => (key === 'image' ? image : Reflect.get(target, key)),
@@ -95,6 +112,7 @@ vi.mock('~/components/Filters/useSortAvailability', () => ({
 import { MusicFeedPage } from '~/components/Music/MusicFeedPage';
 import { FiltersProvider, getInitialLocalStorageValues } from '~/providers/FiltersProvider';
 import { useMusicPlayerStore } from '~/store/music-player.store';
+import { SEARCH_POLICY_MESSAGE } from '~/shared/constants/search-refusal.constants';
 
 const render = () =>
   renderWithProviders(
@@ -109,6 +127,9 @@ const lastReplace = () => vi.mocked(Router.replace).mock.calls.at(-1)?.[0] as { 
 beforeEach(() => {
   landing.rising = [];
   landing.imageReads = [];
+  landing.searchInputs = [];
+  landing.searchIds = [];
+  landing.searchError = null;
   useMusicPlayerStore.setState({ recentlyPlayed: [] });
   localStorage.clear();
   Router.query = {};
@@ -215,6 +236,47 @@ describe('the genre chips', () => {
 
     await chip('All').click();
     expect(lastReplace().query).toEqual({});
+  });
+});
+
+// `?query=` from the search bar (docs/features/music.md, Top search bar).
+describe('the /music page searched', () => {
+  test('shows the matches in rank order in place of the landing sections and the feed', async () => {
+    landing.rising = [7];
+    landing.searchIds = [3, 1, 2];
+    Router.query = { query: ' night drive ' };
+    await render();
+
+    await expect.element(page.getByText('Results for “night drive”')).toBeVisible();
+    await expect.element(page.getByText('Song 3')).toBeVisible();
+    const titles = page
+      .getByText(/^Song \d$/)
+      .elements()
+      .map((el) => el.textContent);
+    expect(titles).toEqual(['Song 3', 'Song 1', 'Song 2']);
+    expect(landing.searchInputs.at(-1)).toMatchObject({ query: 'night drive', sort: 'relevance' });
+    expect(page.getByText('Rising this week').elements()).toHaveLength(0);
+    expect(page.getByTestId('feed').elements()).toHaveLength(0);
+  });
+
+  test('without a query the landing sections and the feed show, and nothing is searched', async () => {
+    landing.rising = [7];
+    await render();
+    await expect.element(page.getByText('Rising this week')).toBeVisible();
+    await expect.element(page.getByTestId('feed')).toBeInTheDocument();
+    expect(landing.searchInputs).toEqual([]);
+  });
+
+  test('a query the server refuses shows the search policy message, not results', async () => {
+    landing.searchIds = [3];
+    landing.searchError = {
+      message: 'search_refused',
+      data: { code: 'UNPROCESSABLE_CONTENT' },
+    };
+    Router.query = { query: 'something refused' };
+    await render();
+    await expect.element(page.getByText(SEARCH_POLICY_MESSAGE.title)).toBeVisible();
+    expect(page.getByText('Song 3').elements()).toHaveLength(0);
   });
 });
 
