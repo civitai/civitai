@@ -44,7 +44,12 @@ import {
 import { ingestionResolveRefusal } from '@civitai/shared/image-ingestion';
 import { mirrorBlockedHashesSql, NEWEST_BLOCKLIST_ROW_SQL } from '@civitai/shared/held-media';
 import { randomUUID } from 'crypto';
-import { chunk, isEqual, truncate, uniq, uniqBy } from 'lodash-es';
+import { chunk, isEqual, partition, truncate, uniq, uniqBy } from 'lodash-es';
+import {
+  MINOR_QUEUE_REVIEW_DETAILS,
+  MINOR_REVIEW_QUEUE,
+  ownerSelfFlagUnruledSql,
+} from '@civitai/shared/minor-review-activity';
 import {
   filterViewableModelVersions,
   modelVersionVisibilitySelect,
@@ -1539,6 +1544,11 @@ export async function handleUnblockImages({
           WHERE id IN (${Prisma.join(groupedIds)})
             AND ${liftableByUnblockSql}
             AND ${notWithheld}
+            ${
+              needsReview === 'minor' && !removeMinorFlag
+                ? Prisma.sql`AND NOT ${Prisma.raw(ownerSelfFlagUnruledSql('"Image"'))}`
+                : Prisma.sql``
+            }
           RETURNING id, ${liftKeptBlockedSql} AS "keptBlocked";
         `
       )
@@ -1600,11 +1610,21 @@ export async function handleUnblockImages({
 
     if (moderatorId) {
       // A kept row must not log 'review': that is a takedown activity, which licenses retraction.
-      if (restoredIds.length)
+      // A restore out of the minor queue is a ruling on the flag: the owner minor cooldown reads it.
+      const fromMinor = new Set(grouped[MINOR_REVIEW_QUEUE] ?? []);
+      const [minorRestored, otherRestored] = partition(restoredIds, (id) => fromMinor.has(id));
+      if (otherRestored.length)
         await trackModActivity(moderatorId, {
           entityType: 'image',
-          entityId: restoredIds,
+          entityId: otherRestored,
           activity: 'review',
+        });
+      if (minorRestored.length)
+        await trackModActivity(moderatorId, {
+          entityType: 'image',
+          entityId: minorRestored,
+          activity: 'review',
+          details: MINOR_QUEUE_REVIEW_DETAILS,
         });
       if (keptIds.size)
         await trackModActivity(moderatorId, {
@@ -9469,7 +9489,8 @@ export const toggleImageFlag = async ({
   id,
   flag,
   csamReview,
-}: ToggleImageFlagInput & { csamReview: boolean }) => {
+  moderatorId,
+}: ToggleImageFlagInput & { csamReview: boolean; moderatorId: number }) => {
   // primary: the current value decides whether this toggle clears the flag.
   const image = await dbWrite.image.findUnique({
     where: { id },
@@ -9484,6 +9505,7 @@ export const toggleImageFlag = async ({
     ids: [id],
     flag,
     value: !clearing,
+    moderatorId,
     ...(clearing && { withheldFor: { csamReview } }),
   });
   if (!written.length) {
@@ -9495,39 +9517,107 @@ export const toggleImageFlag = async ({
   return true;
 };
 
-/** With `withheldFor`, a row `moderatorWithheldSql` withholds from that caller is left as it is. Returns the ids written. */
+/**
+ * With `withheldFor`, a row `moderatorWithheldSql` withholds from that caller is left as it is.
+ * With `moderatorId`, each written row's `${flag}:${value}` ModActivity row is written in the same
+ * statement: the owner minor release and cooldown read it, so a flag must never commit without it.
+ * Returns the ids written.
+ */
 export const updateImagesFlag = async ({
   ids,
   flag,
   value,
   withheldFor,
+  moderatorId,
 }: Pick<ToggleImageFlagInput, 'flag'> & {
   ids: number[];
   value: boolean;
   withheldFor?: { csamReview: boolean };
+  moderatorId?: number;
 }) => {
   if (ids.length === 0) return [];
 
-  const rows = await kyselyWrite
-    .updateTable('Image as i')
-    .set({ [flag]: value, updatedAt: new Date() })
-    .where('i.id', 'in', ids)
-    .$if(!!withheldFor, (qb) => qb.where(notWithheldRowSql(withheldFor!)))
-    .returning('i.id')
-    .execute();
+  const update = (db: typeof kyselyWrite) =>
+    db
+      .updateTable('Image as i')
+      .set({ [flag]: value, updatedAt: new Date() })
+      .where('i.id', 'in', ids)
+      .$if(!!withheldFor, (qb) => qb.where(notWithheldRowSql(withheldFor!)))
+      .returning('i.id');
+  const rows =
+    moderatorId === undefined
+      ? await update(kyselyWrite).execute()
+      : await kyselyWrite
+          .with('written', () => update(kyselyWrite))
+          .with('logged', (db) =>
+            db
+              .insertInto('ModActivity')
+              .columns(['userId', 'entityType', 'entityId', 'activity'])
+              .expression((eb) =>
+                eb
+                  .selectFrom('written')
+                  .select([
+                    sql<number>`${moderatorId}::int`.as('userId'),
+                    sql<string>`'image'`.as('entityType'),
+                    'written.id as entityId',
+                    sql<string>`${`${flag}:${value}`}`.as('activity'),
+                  ])
+              )
+              .onConflict((oc) => oc.doNothing())
+          )
+          .selectFrom('written')
+          .select('written.id')
+          .execute();
   // Only the rows it wrote: a gone id is neither reported nor reindexed.
   const written = rows.map((r) => r.id);
-  if (!written.length) return written;
-  await imageMetadataCache.refresh(written);
-  if (flag === 'minor') await queueDocumentsForImageMinorChanges({ minorImageIds: written });
-
-  // Ensure we update the search index:
-  await imagesMetricsSearchIndex.queueUpdate(
-    written.map((id) => ({ id, action: SearchIndexUpdateQueueAction.Update }))
-  );
-
+  await afterImagesFlagWritten({ ids: written, flag });
   return written;
 };
+
+/**
+ * What every write of an image's minor or poi flag must be followed by, whichever path wrote it,
+ * moderator or owner. A minor flag on an R+ image hides it from public reads, so it also leaves the
+ * shared caches now, not when they expire. The flag is already written: each step runs whatever
+ * another does, and a failed one is logged, never thrown.
+ */
+export async function afterImagesFlagWritten({
+  ids,
+  flag,
+}: Pick<ToggleImageFlagInput, 'flag'> & { ids: number[] }) {
+  if (!ids.length) return;
+  const results = await Promise.allSettled([
+    imageMetadataCache.refresh(ids),
+    imagesMetricsSearchIndex.queueUpdate(
+      ids.map((id) => ({ id, action: SearchIndexUpdateQueueAction.Update }))
+    ),
+    ...(flag === 'minor'
+      ? [
+          queueDocumentsForImageMinorChanges({ minorImageIds: ids }),
+          bustCachesForImagePosts(ids),
+          refreshProfilePicturesForImages(ids),
+          evictHomeBlocksForImages({ imageIds: ids }),
+        ]
+      : []),
+  ]);
+  for (const result of results)
+    if (result.status === 'rejected')
+      logToAxiom({
+        type: 'error',
+        name: 'image-flag-after-write',
+        imageIds: ids,
+        payload: { flag },
+        error: safeError(result.reason),
+      });
+}
+
+async function bustCachesForImagePosts(imageIds: number[]) {
+  const rows = await dbWrite.$queryRaw<{ postId: number }[]>`
+    SELECT DISTINCT "postId" FROM "Image" WHERE id IN (${Prisma.join(
+      imageIds
+    )}) AND "postId" IS NOT NULL
+  `;
+  await bustCachesForPosts(rows.map((r) => r.postId));
+}
 
 /** Re-runs detection for an image and returns the version ids of the detected rows it removed. */
 export async function reconcileDetectedImageResources(imageId: number) {

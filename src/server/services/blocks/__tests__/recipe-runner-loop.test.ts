@@ -1,10 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import type { Workflow } from '@civitai/orchestration-client';
 import type { RecipeRunsCall, RecipeRunsResult } from '~/server/services/blocks/recipe-runs.client';
 import type { RecipeRunsReader } from '~/server/services/blocks/recipe-runs.read';
 import {
   mirrorFinalAttempt,
   mirrorFinalFromLedger,
+  GONE_CONFIRM_MS,
+  noteWorkflowGone,
+  clearWorkflowGone,
   pipeAuthorizationsFromEnv,
   runKeyFor,
   runRecipeRunnerLoop,
@@ -794,12 +799,86 @@ describe('mirrorFinalAttempt', () => {
     expect(calls.map((c) => c.fn)).toEqual(['run-update', 'verdict-post']);
   });
 
-  it('mirrors a settled attempt whose workflow is gone, without output, instead of retrying it forever', async () => {
+  // A two-tick NOT_FOUND: the first only marks when it was seen; a later tick, a tick interval on,
+  // that still reads NOT_FOUND mirrors it as gone.
+  const goneMarker = () => {
+    const seen = new Map<string, number>();
+    return async (id: string, now: number) => {
+      if (!seen.has(id)) seen.set(id, now);
+      return seen.get(id)!;
+    };
+  };
+
+  it('mirrors a settled attempt whose workflow is gone only after a second NOT_FOUND a tick later', async () => {
     const { calls, deps } = setup({ urn, charged: 12 });
     const fetchWorkflow = vi.fn(async (): Promise<Workflow | null> => null);
-    await mirrorFinalFromLedger('att', 'settled', 'wf-1', { fetchWorkflow, mirror: deps });
+    const noteGone = goneMarker();
+    let now = 1_000_000;
+    const pass = () =>
+      mirrorFinalFromLedger('att', 'settled', 'wf-1', {
+        fetchWorkflow,
+        mirror: deps,
+        noteGone,
+        now: () => now,
+      });
+    await pass();
+    expect(calls).toEqual([]);
+    now += GONE_CONFIRM_MS - 1;
+    await pass();
+    expect(calls).toEqual([]);
+    now += 1;
+    await pass();
     expect(calls.map((c) => c.fn)).toEqual(['run-update']);
     expect(calls[0].input).toMatchObject({ run: urn, status: 'settled', workflowId: 'wf-1' });
+  });
+
+  it('posts the verdict when the workflow is back on the tick after a NOT_FOUND', async () => {
+    const { calls, deps } = setup({ urn, charged: 12 });
+    const fetchWorkflow = vi
+      .fn<(id: string) => Promise<Workflow | null>>()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(workflow(verdict));
+    const opts = { fetchWorkflow, mirror: deps, noteGone: goneMarker(), now: () => 0 };
+    await mirrorFinalFromLedger('att', 'settled', 'wf-1', opts);
+    expect(calls).toEqual([]);
+    await mirrorFinalFromLedger('att', 'settled', 'wf-1', opts);
+    expect(calls.map((c) => c.fn)).toEqual(['run-update', 'verdict-post']);
+  });
+
+  it('starts the NOT_FOUND wait over once the workflow has been read again', async () => {
+    const { calls, deps } = setup({ urn, charged: 12 });
+    const seen = new Map<string, number>();
+    const noteGone = async (id: string, at: number) => {
+      if (!seen.has(id)) seen.set(id, at);
+      return seen.get(id)!;
+    };
+    const clearGone = async (id: string) => void seen.delete(id);
+    const fetchWorkflow = vi
+      .fn<(id: string) => Promise<Workflow | null>>()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(workflow(verdict))
+      .mockResolvedValueOnce(null);
+    let now = 0;
+    const opts = { fetchWorkflow, mirror: deps, noteGone, clearGone, now: () => now };
+    await mirrorFinalFromLedger('att', 'settled', 'wf-1', opts);
+    now += 1;
+    await mirrorFinalFromLedger('att', 'settled', 'wf-1', opts);
+    const afterFound = calls.length;
+    // A miss a tick after the first one, but the first was answered by a read in between.
+    now += GONE_CONFIRM_MS;
+    await mirrorFinalFromLedger('att', 'settled', 'wf-1', opts);
+    expect(calls.length).toBe(afterFound);
+  });
+
+  it('mirrors nothing on a NOT_FOUND when the marker cannot be read', async () => {
+    const { calls, deps } = setup({ urn, charged: 12 });
+    await mirrorFinalFromLedger('att', 'settled', 'wf-1', {
+      fetchWorkflow: async () => null,
+      mirror: deps,
+      noteGone: async () => null,
+      now: () => 10 * GONE_CONFIRM_MS,
+    });
+    expect(calls).toEqual([]);
   });
 
   it.each(['failed', 'refunded'] as const)(
@@ -850,5 +929,31 @@ describe('stillShadow', () => {
   it('is a no when the read does not return the run', async () => {
     const store: Store = { [`${P}spam`]: pipe() };
     expect(await stillShadow(runUrn, fakeReader(store), auths)).toBe(false);
+  });
+});
+
+describe('noteWorkflowGone', () => {
+  it('keeps the first NOT_FOUND time, answers null when Redis is down, and starts over once cleared', async () => {
+    installFakeCacheRedis();
+    expect(await noteWorkflowGone('a1', 100)).toBe(100);
+    expect(await noteWorkflowGone('a1', 500)).toBe(100);
+    redisMock.redis.set.mockRejectedValueOnce(new Error('redis down'));
+    expect(await noteWorkflowGone('a1', 900)).toBeNull();
+    await clearWorkflowGone('a1');
+    expect(await noteWorkflowGone('a1', 1_000)).toBe(1_000);
+  });
+
+  it('lets a marker lapse after 30 minutes, so a stale one cannot confirm a later NOT_FOUND', async () => {
+    vi.useFakeTimers();
+    try {
+      installFakeCacheRedis();
+      expect(await noteWorkflowGone('a2', 100)).toBe(100);
+      vi.advanceTimersByTime(29 * 60_000);
+      expect(await noteWorkflowGone('a2', 200)).toBe(100);
+      vi.advanceTimersByTime(2 * 60_000);
+      expect(await noteWorkflowGone('a2', 300)).toBe(300);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

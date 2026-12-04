@@ -1,5 +1,11 @@
 import { env } from '~/env/server';
 import { logToAxiom, safeError } from '~/server/logging/client';
+import type { KeySet, RelayEntity } from '~/server/services/blocks/recipe-runs.origin-sig';
+import {
+  JwksFetcher,
+  SeqGuard,
+  verifyOrigin,
+} from '~/server/services/blocks/recipe-runs.origin-sig';
 import { outboundFetch } from '~/server/utils/fetch-timeout';
 
 /**
@@ -18,6 +24,11 @@ import { outboundFetch } from '~/server/utils/fetch-timeout';
  * - closing a run on a re-pinned recipe needs a complete fresh pipe read and closes nothing without
  *   one; the tick's pipe read and the mirror's shadow check treat a pipe the read did not return as
  *   not served.
+ *
+ * Every body is origin-checked (`recipe-runs.origin-sig.ts`) before the loop sees it. A record that
+ * fails is left out; the read stays complete unless the key set could not be had or every requested
+ * record failed (see `getRecords`). To the loop a record left out is one it was not sent this tick:
+ * a run left out only costs a resend that run-request answers `unchanged`.
  */
 
 export const RECIPE_RUNS_SCHEMAS = {
@@ -51,7 +62,10 @@ export interface RecipeRunsReader {
     index: RecipeRunsIndex,
     opts: { filter?: Record<string, string>; dir: 'asc' | 'desc'; cap: number }
   ): Promise<IndexList>;
-  /** The bodies of `urns` of one schema. A URN the relay does not send makes the read incomplete. */
+  /**
+   * The bodies of `urns` of one schema, origin-checked. A URN the relay does not send makes the read
+   * incomplete; one whose signature fails is left out and the read stays complete (see `getRecords`).
+   */
   getRecords(schema: string, urns: string[]): Promise<RecordRead>;
 }
 
@@ -130,14 +144,15 @@ function filterNode(filter: Record<string, string> | undefined) {
 }
 
 /**
- * The records an event stream holds so far: each `upsert` sets `entity.body` under its URN, each
- * `delete` drops it. `done` once the relay sends `live` (complete) or `end`/`error` (incomplete).
+ * The records an event stream holds so far: each `upsert` sets its entity (`urn`, `schemas`, `rev`,
+ * `body`, `meta`) under its URN, so the last upsert is the one checked; each `delete` drops it. `done`
+ * once the relay sends `live` (complete) or `end`/`error` (incomplete).
  */
 export function parseSubscribeStream(
   text: string,
-  records = new Map<string, Record<string, unknown>>()
+  records = new Map<string, RelayEntity>()
 ): {
-  records: Map<string, Record<string, unknown>>;
+  records: Map<string, RelayEntity>;
   done: 'live' | 'ended' | null;
   /** The partial last frame, to prepend to the next chunk. */
   rest: string;
@@ -155,7 +170,7 @@ export function parseSubscribeStream(
     if (event === 'live') return { records, done: 'live', rest };
     if (event === 'end' || event === 'error') return { records, done: 'ended', rest };
     if ((event !== 'upsert' && event !== 'delete') || !data.length) continue;
-    let payload: { urn?: unknown; entity?: { urn?: unknown; body?: unknown } };
+    let payload: { urn?: unknown; entity?: Partial<RelayEntity> & { urn?: unknown } };
     try {
       payload = JSON.parse(data.join('\n'));
     } catch {
@@ -166,14 +181,30 @@ export function parseSubscribeStream(
       continue;
     }
     const entity = payload?.entity;
-    if (typeof entity?.urn === 'string' && entity.body && typeof entity.body === 'object')
-      records.set(entity.urn, entity.body as Record<string, unknown>);
+    if (typeof entity?.urn !== 'string') continue;
+    if (entity.body && typeof entity.body === 'object') {
+      records.set(entity.urn, {
+        urn: entity.urn,
+        schemas: entity.schemas,
+        rev: entity.rev,
+        body: entity.body as Record<string, unknown>,
+        meta: entity.meta && typeof entity.meta === 'object' ? entity.meta : undefined,
+      });
+    } else {
+      // A later upsert with no body must not leave an earlier body standing for the URN.
+      records.delete(entity.urn);
+    }
   }
   return { records, done: null, rest };
 }
 
-async function subscribeOnce(base: string, schema: string, urns: string[]): Promise<RecordRead> {
-  const empty = new Map<string, Record<string, unknown>>();
+interface EntityRead {
+  entities: Map<string, RelayEntity>;
+  complete: boolean;
+}
+
+async function subscribeOnce(base: string, schema: string, urns: string[]): Promise<EntityRead> {
+  const empty = new Map<string, RelayEntity>();
   const params = new URLSearchParams({ schema });
   for (const urn of urns) params.append('urn', urn);
   const controller = new AbortController();
@@ -186,11 +217,11 @@ async function subscribeOnce(base: string, schema: string, urns: string[]): Prom
     // 410 (gone from the relay's window) is incomplete like any other refusal, never absent.
     if (!res.ok || !res.body) {
       log('recipe-runs registry refused', { status: res.status });
-      return { records: empty, complete: false };
+      return { entities: empty, complete: false };
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
-    const records = new Map<string, Record<string, unknown>>();
+    const records = new Map<string, RelayEntity>();
     // Each frame is parsed once: only the partial tail is carried into the next chunk.
     let rest = '';
     for (;;) {
@@ -202,31 +233,82 @@ async function subscribeOnce(base: string, schema: string, urns: string[]): Prom
       if (parsed.done || done) {
         controller.abort();
         const complete = parsed.done === 'live' && urns.every((u) => records.has(u));
-        return { records, complete };
+        return { entities: records, complete };
       }
     }
   } catch (error) {
     controller.abort();
     log('recipe-runs registry failed', { schema }, error);
-    return { records: empty, complete: false };
+    return { entities: empty, complete: false };
   }
 }
 
-async function getRecords(base: string, schema: string, urns: string[]): Promise<RecordRead> {
+export interface OriginCheck {
+  keys: KeySet;
+  seqs?: SeqGuard;
+}
+
+/**
+ * The bodies of `urns`, each checked against its origin signature. A record that fails is left out
+ * and logged (`recipe-runs record refused`), and the read stays complete, so one bad record cannot
+ * stall a pipe. Keys that cannot be had (or cannot yet say a new kid is unknown), or every requested
+ * record failing, make it incomplete. Records for URNs not asked for are dropped.
+ */
+async function getRecords(
+  base: string,
+  schema: string,
+  urns: string[],
+  origin: OriginCheck
+): Promise<RecordRead> {
   const records = new Map<string, Record<string, unknown>>();
   let complete = true;
+  let sent = 0;
+  let refused = 0;
+  let unrequested = 0;
   for (let i = 0; i < urns.length; i += SUBSCRIBE_CHUNK) {
-    const part = await subscribeOnce(base, schema, urns.slice(i, i + SUBSCRIBE_CHUNK));
-    for (const [urn, record] of part.records) records.set(urn, record);
+    const chunk = urns.slice(i, i + SUBSCRIBE_CHUNK);
+    const asked = new Set(chunk);
+    const part = await subscribeOnce(base, schema, chunk);
     complete &&= part.complete;
+    for (const [urn, entity] of part.entities) {
+      if (!asked.has(urn)) {
+        unrequested += 1;
+        continue;
+      }
+      sent += 1;
+      const checked = await verifyOrigin(entity, origin.keys, origin.seqs);
+      if (checked.ok) {
+        records.set(urn, entity.body);
+        continue;
+      }
+      refused += 1;
+      if (checked.code === 'keys_unavailable') complete = false;
+      logToAxiom({
+        name: 'recipe-runs-read',
+        type: 'error',
+        message: 'recipe-runs record refused',
+        payload: { schema, urn, code: checked.code },
+      });
+    }
   }
+  if (unrequested > 0) {
+    logToAxiom({
+      name: 'recipe-runs-read',
+      type: 'error',
+      message: 'recipe-runs unrequested records dropped',
+      payload: { schema, count: unrequested },
+    });
+  }
+  if (sent > 0 && refused === sent) complete = false;
   return { records, complete };
 }
+
+const defaultOrigin: OriginCheck = { keys: new JwksFetcher(), seqs: new SeqGuard() };
 
 let warnedUnconfigured = false;
 
 /** The live reader, or null (logged once per process) when either read URL is unset. */
-export function recipeRunsReader(): RecipeRunsReader | null {
+export function recipeRunsReader(origin: OriginCheck = defaultOrigin): RecipeRunsReader | null {
   const config = readConfig();
   if (!config) {
     if (!warnedUnconfigured) {
@@ -242,6 +324,6 @@ export function recipeRunsReader(): RecipeRunsReader | null {
   }
   return {
     listIndex: (index, opts) => listIndex(config.index, index, opts),
-    getRecords: (schema, urns) => getRecords(config.registry, schema, urns),
+    getRecords: (schema, urns) => getRecords(config.registry, schema, urns, origin),
   };
 }

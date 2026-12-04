@@ -115,11 +115,13 @@ const search = (
   {
     browsingLevel = PG,
     user,
+    asModerator = !!user?.isModerator,
     tagIds,
     correctedQuery,
   }: {
     browsingLevel?: number;
     user?: SessionUser;
+    asModerator?: boolean;
     tagIds?: number[];
     correctedQuery?: string;
   } = {}
@@ -127,6 +129,7 @@ const search = (
   searchSemanticModels3D({
     input: { query: 'robot', browsingLevel, tagIds, limit: 10 },
     user,
+    asModerator,
     candidateSource: ranking(ids, correctedQuery),
   });
 const shown = (r: { items: { id: number }[] }) => r.items.map((m) => m.id);
@@ -163,6 +166,12 @@ describe('semantic 3D model search', () => {
       excludedUserIds: [901],
       excludedTagIds: [66],
     });
+  });
+
+  it('holds a moderator searching without the moderator view to the safe levels', async () => {
+    await search([], { browsingLevel: PG | R, user: MOD, asModerator: false });
+    expect(sent[0].gate).toMatchObject({ nsfwLevels: expect.arrayContaining([PG]) });
+    expect(sent[0].gate).not.toMatchObject({ nsfwLevels: expect.arrayContaining([R]) });
   });
 
   it('serves an eligible model, in rank order', async () => {
@@ -223,7 +232,8 @@ describe('semantic 3D model search', () => {
     sent = [];
     h.includesInappropriate.mockReturnValue('minor');
     expect(shown(await search([2, 1], { browsingLevel: PG | R, user: viewer }))).toEqual([1]);
-    expect(sent[0].gate).toMatchObject({ nsfwLevels: expect.not.arrayContaining([R]) });
+    expect(sent[0].gate).toMatchObject({ nsfwLevels: expect.arrayContaining([PG]) });
+    expect(sent[0].gate).not.toMatchObject({ nsfwLevels: expect.arrayContaining([R]) });
   });
 
   it('refuses a refused query before asking the index', async () => {
@@ -250,6 +260,7 @@ describeSemanticAuditContract({
     return searchSemanticModels3D({
       input: { query: 'robot', browsingLevel: PG, limit: 10, cursor },
       user,
+      asModerator: !!user?.isModerator,
       candidateSource: source,
     });
   },

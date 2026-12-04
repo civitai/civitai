@@ -81,7 +81,13 @@ export type TreeFarmMyMilestone = {
 
 export type TreeFarmBoard = 'ornaments' | 'trees';
 export type TreeFarmLeaderboard = {
-  rows: { rank: number; count: number; user: NonNullable<UserAvatarProps['user']> | null }[];
+  rows: {
+    rank: number;
+    count: number;
+    user: NonNullable<UserAvatarProps['user']> | null;
+    /** The ornament they picked to show off, while they hold it and it may be shown; else null. */
+    ornament: { cosmeticId: number; name: string; url: string } | null;
+  }[];
   updatedAt: Date | null;
 };
 export type TreeFarmMyRanks = Record<TreeFarmBoard, { rank: number | null; count: number }>;

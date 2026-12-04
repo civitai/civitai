@@ -757,6 +757,9 @@ export const updateImageAcceptableMinorSchema = z.object({
 /** Moderators are not limited. */
 export const updateImageAcceptableMinorRateLimits = usageLimits('images.acceptable-minor-updates');
 
+export const ownerFlagMinorRateLimits = usageLimits('images.owner-minor-flags');
+export const requestMinorReviewRateLimits = usageLimits('images.minor-review-requests');
+
 export type SetTosViolationSchema = z.infer<typeof setTosViolationSchema>;
 export const setTosViolationSchema = z.object({
   id: z.number(),

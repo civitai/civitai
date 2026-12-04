@@ -1242,7 +1242,7 @@
   "src/server/controllers/__tests__/collection.controller.roster.test.ts": 1,
   "src/server/controllers/__tests__/commentv3.controller.test.ts": 7,
   "src/server/controllers/__tests__/commentv3.write.test.ts": 12,
-  "src/server/controllers/__tests__/crucible-by-id-cover-review.test.ts": 2,
+  "src/server/controllers/__tests__/crucible-by-id-cover-review.test.ts": 1,
   "src/server/controllers/__tests__/crucible.cancel-handler.test.ts": 1,
   "src/server/controllers/__tests__/crucible.judge-score-gate.test.ts": 1,
   "src/server/controllers/__tests__/csam-file-generated-image-report.test.ts": 5,

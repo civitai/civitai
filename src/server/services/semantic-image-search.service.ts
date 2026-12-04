@@ -23,6 +23,7 @@ import {
   queryVerdictLevel,
   refusedTextCandidates,
   resolveSemanticBrowsingLevel,
+  searchViewer,
 } from '~/server/services/semantic-query-guard';
 import { withCandidateCache } from '~/server/services/semantic-candidate-cache';
 import type {
@@ -120,11 +121,7 @@ export async function searchSemanticImages({
     pgOnly?: boolean;
   };
 }) {
-  // Every moderator exemption below reads `user.isModerator`, so the viewer carries the view.
-  const user = sessionUser && {
-    ...sessionUser,
-    isModerator: asModerator && !!sessionUser.isModerator,
-  };
+  const user = searchViewer(sessionUser, asModerator);
   let browsingLevel = resolveSemanticBrowsingLevel(
     input.browsingLevel,
     user,
