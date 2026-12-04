@@ -3572,7 +3572,7 @@ export const addLinkedComponent = async (
         code: 'BAD_REQUEST',
         message: 'Cannot replace a primary model or training-data file',
       });
-    // A replaced file is purged after 30 days. The lock never blocks a moderator's removal.
+    // A replaced file is later purged, so replacing is a removal. The lock never blocks a moderator's removal.
     if (!isModerator && isWeightsLocked(replaceFile.modelVersion.flags))
       throw new TRPCError({
         code: 'BAD_REQUEST',

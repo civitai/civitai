@@ -74,9 +74,8 @@ export async function findOfficialDedupePairs(since: Date, limit: number): Promi
     WHERE hm."userId" <> ${OFFICIAL_USER_ID}
       AND hm.status = 'Published'
       AND hv.status = 'Published'
-      AND (hv.flags & ${
-        ModelVersionFlag.WeightsLocked
-      }) = 0 -- a skipped pair gets no pointer, so it would come back every pass
+      -- a skipped pair gets no pointer, so it would come back every pass
+      AND (hv.flags & ${ModelVersionFlag.WeightsLocked}) = 0
       AND h.type IN (${Prisma.join([
         ...LINKABLE_HOST_FILE_TYPES,
       ])}) -- only types processDedupePairs can rehome; excludes primary weights

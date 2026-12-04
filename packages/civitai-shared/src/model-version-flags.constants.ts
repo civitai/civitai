@@ -38,8 +38,9 @@ export const ModelVersionFlag = {
   PartnerTrains: 1 << 6, // 64
 
   /** Only Civitai's generation service may fetch this version's files: moderators and the owner
-   *  are refused at every download path, and the version still generates. For unreleased partner
-   *  weights. Moderator-controlled. */
+   *  are refused at every user-facing download path (the CSAM report archiver's server-side fetch
+   *  is the one exemption), and the version still generates. For unreleased partner weights.
+   *  Moderator-controlled. */
   WeightsLocked: 1 << 7, // 128
 } as const;
 

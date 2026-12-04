@@ -300,7 +300,7 @@ describe('a weights-locked version', () => {
           v !== null &&
           'sql' in v &&
           'values' in v &&
-          String((v as { sql: string }).sql).includes('mv.flags &') &&
+          /^\(mv\.flags & \?\) = 0$/.test(String((v as { sql: string }).sql)) &&
           (v as { values: unknown[] }).values.includes(ModelVersionFlag.WeightsLocked)
       );
     expect(dbWrite.$queryRaw).toHaveBeenCalledTimes(2);

@@ -62,5 +62,6 @@ describe('findOfficialDedupePairs', () => {
     const lockAt = strings.findIndex((s) => /hv\.flags &\s*$/.test(s));
     expect(lockAt).toBeGreaterThanOrEqual(0);
     expect(values[lockAt]).toBe(ModelVersionFlag.WeightsLocked);
+    expect(strings[lockAt + 1]).toMatch(/^\) = 0\b/);
   });
 });
