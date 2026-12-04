@@ -855,9 +855,10 @@ export async function clearWorkflowGone(attemptId: string): Promise<void> {
  * Mirrors a final attempt from the ledger, re-reading its workflow for the output and timings. A
  * settled attempt whose workflow read fails is left for the next tick: mirroring it without the
  * output would post the final state with no verdict, and the run would then leave the scan for good.
- * A workflow the orchestrator no longer has is mirrored without its output, since no retry can
- * bring the verdict back, but only once a later tick, at least `GONE_CONFIRM_MS` on, reads
- * NOT_FOUND again: the first NOT_FOUND only records when it was seen (`noteGone`).
+ * For a settled attempt, a workflow the orchestrator no longer has is mirrored without its output,
+ * since no retry can bring the verdict back, but only once a later tick, at least `GONE_CONFIRM_MS`
+ * on, reads NOT_FOUND again: the first NOT_FOUND only records when it was seen (`noteGone`). Other
+ * final states mirror at once.
  */
 export async function mirrorFinalFromLedger(
   attemptId: string,

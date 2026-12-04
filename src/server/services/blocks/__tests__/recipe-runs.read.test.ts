@@ -291,9 +291,28 @@ describe('recipeRunsReader().getRecords origin check', () => {
     expect(got.records.has(B)).toBe(true);
   });
 
+  it('refuses a foreign issuer before looking up any key for it', async () => {
+    const asked: string[] = [];
+    const anyIssuer: KeySet = {
+      keyFor: async (iss) => {
+        asked.push(iss);
+        return { kty: 'OKP', crv: 'Ed25519', kid: KID, x: publicX, use: 'sig' };
+      },
+    };
+    const e = entity(A, { status: 'requested' });
+    const foreign = frame({ ...e, meta: { signing: signing(e, '0001', { iss: 'evil.example' }) } });
+    const got = await get(foreign + upsert(B, {}) + live, [A, B], {
+      keys: anyIssuer,
+      seqs: new SeqGuard(),
+    });
+    expect(got.records.has(A)).toBe(false);
+    expect(got.records.has(B)).toBe(true);
+    expect(asked).not.toContain('evil.example');
+  });
+
   it('drops a valid record for a URN it did not ask for, and it never makes the read complete', async () => {
     const C = `${RUN}c`;
-    const got = await get(frame({ ...entity(A, {}), meta: {} }) + upsert(C, {}) + live, [A]);
+    const got = await get(upsert(C, {}) + live, [A]);
     expect(got.records.has(C)).toBe(false);
     expect(got.complete).toBe(false);
   });
