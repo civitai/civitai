@@ -83,7 +83,7 @@ export type KnightsSourcesConfig = {
   nsfwRate: number;
   /** Scan sampling pauses while more than this many Knight-stage rating items are open (yes/no questions do not count). Absent when not stored: read it with `knightsSourcesMaxOpen`. */
   maxOpen?: number;
-  /** Share of yes/no questions Knights serves, 0 to 1 (0 turns them off). Absent when not stored: Knights then uses `KNIGHTS_YESNO_DEFAULT_SHARE`. */
+  /** Share of yes/no questions Knights serves, 0 to 1 (0 turns them off). Absent when not stored: Knights then uses its built-in default. */
   yesNoShare?: number;
   /** Knights game tuning saved on the moderator Config page. Absent when nothing is stored. */
   game?: KnightsGameSettings;

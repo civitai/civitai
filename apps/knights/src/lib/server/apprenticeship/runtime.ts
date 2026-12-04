@@ -9,6 +9,5 @@ export const apprenticeDeps: ApprenticeDeps = {
   now: () => new Date(),
   mirrorXp: legacyExpMirror(getSysRedis),
   resetPlayer: resetDeps.resetPlayer,
-  // Read per answer so a saved switch is picked up without a rebuild.
   settings: async () => apprenticeSettings(await storedSettings()),
 };

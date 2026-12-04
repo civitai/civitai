@@ -4,9 +4,7 @@ import { env } from '$env/dynamic/private';
 import { storedSettings } from '../settings/runtime';
 import { buzzPort, type BuzzPort } from './buzz';
 
-/**
- * Converting gold to Buzz is on unless the kill switch saved on the moderator Config page is set. Gold still accrues.
- */
+/** Converting gold to Buzz is on unless its kill switch is set; gold still accrues. */
 export const conversionEnabled = async (): Promise<boolean> =>
   !((await storedSettings()).conversionDisabled ?? GAME.conversionDisabled.default);
 

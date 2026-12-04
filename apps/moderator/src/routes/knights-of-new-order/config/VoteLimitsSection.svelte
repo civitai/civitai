@@ -35,7 +35,7 @@
     lastChange: ConfigChange<Omit<VoteLimitsSettings, 'stored'>> | null;
   } = $props();
 
-  // Keyed on the stored JSON, so a reload that leaves these settings unchanged (a save above) keeps the draft.
+  // `seed` derives from the stored JSON string, so a reload that leaves these settings unchanged (a save above) keeps the draft.
   const seedKey = $derived(JSON.stringify(settings));
   const seed = $derived(JSON.parse(seedKey) as VoteLimitsSettings | null);
   let draft = $derived(seed ? editable(seedVoteLimits(seed)) : null);

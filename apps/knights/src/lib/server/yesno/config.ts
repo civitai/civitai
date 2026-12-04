@@ -19,7 +19,7 @@ export type YesNoSettings = {
   reportThreshold: number;
 };
 
-/** `share` and `playerDefault` apply while the moderator Config page stores none. */
+/** `share`, `playerDefault` and `tagReview` apply while the moderator Config page stores none; the rest are fixed. */
 export const DEFAULT_YESNO: YesNoSettings = {
   share: KNIGHTS_YESNO_DEFAULT_SHARE,
   stretch: 8,

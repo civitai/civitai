@@ -57,7 +57,7 @@
     beforeDanger?: Snippet;
   } = $props();
 
-  // Keyed on the stored JSON, so a reload that leaves these settings unchanged (a vote-limits save) keeps the draft.
+  // `seed` derives from the stored JSON string, so a reload that leaves these settings unchanged (a vote-limits save) keeps the draft.
   const seedKey = $derived(JSON.stringify(settings));
   const seed = $derived(JSON.parse(seedKey) as SourcesSettings);
   let draft = $derived(editable(seedDraft(seed)));

@@ -6,7 +6,6 @@ import type { ResetDeps } from './smites.service';
 
 export const resetDeps: ResetDeps = {
   resetPlayer: resetPlayerInMainApp,
-  // Read per call so a saved switch is picked up without a rebuild.
   acolyteSmites: async () => apprenticeSettings(await storedSettings()).smites,
 };
 

@@ -5,11 +5,10 @@ import { reportImageToMainApp } from './image-report';
 import type { ReportDeps } from './report';
 import { createTagReviewPort, type TagReviewPort } from './tag-writeback';
 
-/** The moderators' saved values are read at most every 30s. */
 export const yesNoConfig = async (): Promise<YesNoSettings> =>
   yesNoSettings(await storedSettings());
 
-/** The moderator app's tag write-back, with the credential scoped to it. Read per call, so a changed environment is picked up without a rebuild. */
+/** The moderator app's tag write-back, with the credential scoped to it. */
 export const tagReviewPort = (): TagReviewPort =>
   createTagReviewPort({
     endpoint: env.MODERATOR_APP_INTERNAL_URL || env.MODERATOR_APP_URL,

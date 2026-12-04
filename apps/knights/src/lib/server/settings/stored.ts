@@ -21,8 +21,7 @@ const NOTHING_STORED: StoredSettings = {};
 /**
  * The game settings saved in the moderator app, read at most once per `ttlMs` so serving an item never waits on it. A read
  * that fails or times out keeps what was known: nothing before the first good read, so every reader uses its built-in
- * default (shop open, conversion and live updates on). The kill switches go through the same rule, so a store outage
- * never flips the shop or conversion away from the last known state.
+ * default. A store outage never flips a kill switch away from the last known state.
  */
 export function createStoredSettingsSource({
   read,
