@@ -295,7 +295,7 @@ export const addEntityToShowcaseHandler = async ({
 /** Nothing for a viewer the owner blocked, as the profile itself is a stub for them. */
 const blockedViewer = async (ctx: Context, userId: number) =>
   !!ctx.user &&
-  !ctx.user.isModerator &&
+  !actsAsModerator(ctx) &&
   ctx.user.id !== userId &&
   (await amIBlockedByUser({ userId: ctx.user.id, targetUserId: userId }));
 
@@ -316,7 +316,7 @@ export const getProfileCustomizationHandler = async ({
     return await getProfileCustomization({
       userId: input.userId,
       viewerId: ctx.user?.id,
-      isModerator: ctx.user?.isModerator,
+      isModerator: actsAsModerator(ctx),
       domain: ctx.domain,
       browsingLevel: input.browsingLevel,
     });

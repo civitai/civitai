@@ -175,7 +175,7 @@ const LEDGER: Record<string, { decision: Decision; sites: number; evidence: stri
   'src/server/selectors/image.selector.ts#imageSelect': {
     decision: 'viewer-applied',
     sites: 3,
-    evidence: 'every non-moderator reader applies imageForViewer',
+    evidence: 'imageForViewer, or an explicit projection (challenge covers)',
   },
   'src/server/selectors/imagev2.selector.ts#getImageV2Select': {
     decision: 'server-internal',
@@ -300,7 +300,7 @@ const LEDGER: Record<string, { decision: Decision; sites: number; evidence: stri
   'src/server/services/comics/chapter-visibility.ts#coverBlockSelect': {
     decision: 'stripped',
     sites: 1,
-    evidence: 'withServableCover via blockLeavesMedia; referenceForViewer',
+    evidence: 'withServableCover: blockLeavesMedia admits only a null or owner-exempt reason',
   },
   'src/server/services/comics/chapter-visibility.ts#panelImageVisibilitySelect': {
     decision: 'viewer-applied',
