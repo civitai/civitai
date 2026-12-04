@@ -109,7 +109,6 @@ vi.mock('~/server/services/image-models-reindex.service', () => ({
 vi.mock('~/server/services/model-file.service', () => ({ getFilesForModelVersionCache: {} }));
 vi.mock('~/server/services/model-version.service', () => ({
   bustMvCache: vi.fn(),
-  bustPublicModelResponseCache: vi.fn(),
   createModelVersionPostFromTraining: vi.fn(),
   publishModelVersionsWithEarlyAccess: vi.fn(),
   purgePublicModelShowcaseEdgeCache: vi.fn(),
@@ -142,7 +141,6 @@ import {
   setModelPoi,
   setModelSfwOnly,
 } from '~/server/services/model.service';
-import { bustPublicModelResponseCache } from '~/server/services/model-version.service';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { rowChangesBeforeLock, sqlOf as sqlText } from './model-row-lock.fake';
@@ -660,7 +658,6 @@ describe('setModelMinor — a lift restores the nsfw ruling the flag replaced', 
     mockBefore({ ...flagged, meta: { ownerFlagOverride } });
     await setModelMinor({ id: MODEL_ID, minor: false, userId: MODERATOR_ID });
     expect(mockUpdateModelNsfwLevels).toHaveBeenCalledWith([MODEL_ID]);
-    expect(vi.mocked(bustPublicModelResponseCache)).toHaveBeenCalledWith(MODEL_ID);
 
     mockUpdateModelNsfwLevels.mockClear();
     mockBefore({ ...flagged, meta: {} });
@@ -749,7 +746,6 @@ describe('restoreOwnerFlagOverride — after a revert put back its own snapshot'
     expect(dropped).toHaveLength(1);
     expect(JSON.stringify(dropped[0])).not.toContain('flags');
     expect(mockUpdateModelNsfwLevels).toHaveBeenCalledWith([MODEL_ID]);
-    expect(vi.mocked(bustPublicModelResponseCache)).toHaveBeenCalledWith(MODEL_ID);
   });
 
   // The revert undoes the automated flag; the owner's own declaration of it stands.

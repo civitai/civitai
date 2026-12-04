@@ -416,7 +416,7 @@ describe('blockImage for a likeness request', () => {
     // The reports-queue read checks the owner's ban and rule blocks.
     await pg.exec(`
       CREATE TABLE IF NOT EXISTS "User" ("id" INTEGER PRIMARY KEY, "bannedAt" TIMESTAMP(3));
-      CREATE TABLE IF NOT EXISTS "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
       CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" ("ruleId" INTEGER NOT NULL, "action" TEXT NOT NULL);
     `);
     await pg.query(

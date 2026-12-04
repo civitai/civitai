@@ -26,6 +26,7 @@ import {
 import { canOwnerEditListing, getOwnerEditHref } from '~/components/Apps/appListingCardView';
 import { listingEditHref } from '~/components/Apps/appListingEditorTabs';
 import { ListingTakedownModal } from '~/components/Apps/ListingTakedownModal';
+import { WorkOnAppMenuItem } from '~/components/Apps/WorkOnAppAction';
 import { ListingVisibilityMenuModal } from '~/components/Apps/ListingVisibilityMenuModal';
 import { MessageAppOwnerModal } from '~/components/Apps/MessageAppOwnerModal';
 import { ModListingVisibilityModal } from '~/components/Apps/ModListingVisibilityModal';
@@ -392,6 +393,12 @@ export function AppListingActionsMenu({
               >
                 Edit
               </Menu.Item>
+            )}
+            {/* "Work on this app" — the team's own code in App Assistant. Reads the
+                server's answer only while this dropdown is open (Mantine mounts it then);
+                renders nothing for anyone outside the team. */}
+            {listing.kind === 'onsite' && (
+              <WorkOnAppMenuItem listingId={listing.id} slug={listing.slug} />
             )}
             {/* Owner "Visibility" — opens the per-listing level picker. Its inputs are
                 fetched when clicked; see `ListingVisibilityMenuModal`. */}

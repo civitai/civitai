@@ -250,6 +250,23 @@ func TestLoadServeModelGetAllDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS is off unless set to a true value (DESIGN.md §21.5).
+func TestLoadHomeBlockUserCollectionsDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.HomeBlockServeUserCollections != want {
+			t.Errorf("%q -> %v, want %v", in, c.HomeBlockServeUserCollections, want)
+		}
+	}
+}
+
 // FEED_GO_SERVE_HOME_BLOCK is off unless set to a true value (homeBlock.getHomeBlock, DESIGN.md §21).
 func TestLoadServeHomeBlockDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
@@ -263,6 +280,102 @@ func TestLoadServeHomeBlockDefaultsOff(t *testing.T) {
 		}
 		if c.ServeHomeBlock != want {
 			t.Errorf("FEED_GO_SERVE_HOME_BLOCK=%q -> %v, want %v", in, c.ServeHomeBlock, want)
+		}
+	}
+}
+
+// FEED_GO_REMIX_GALLERY_SERVE_CARDS is off unless set to a true value (DESIGN.md §22).
+func TestLoadRemixGalleryServeCardsDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_REMIX_GALLERY_SERVE_CARDS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.RemixGalleryServeCards != want {
+			t.Errorf("FEED_GO_REMIX_GALLERY_SERVE_CARDS=%q -> %v, want %v", in, c.RemixGalleryServeCards, want)
+		}
+	}
+}
+
+// FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY is off unless set to a true value; on, it reads DATABASE_URL
+// (the primary) and refuses to start without it; off, DATABASE_URL is not read for it (DESIGN.md §25).
+func TestLoadRemixGalleryServeVisibility(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_CACHE_WRITEBACK", "")
+	t.Setenv("DATABASE_URL", "x://primary")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.RemixGalleryServeVisibility != want {
+			t.Errorf("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY=%q -> %v, want %v", in, c.RemixGalleryServeVisibility, want)
+		}
+		if primary := c.PrimaryDatabaseURL == "x://primary"; primary != want {
+			t.Errorf("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY=%q: primary URL %q read %v, want %v", in, c.PrimaryDatabaseURL, primary, want)
+		}
+	}
+	t.Setenv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", "true")
+	t.Setenv("DATABASE_URL", "")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY needs DATABASE_URL") {
+		t.Errorf("on without DATABASE_URL: %v, want the refusal", err)
+	}
+}
+
+// FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK is off unless set to a true value (DESIGN.md §22.5).
+func TestLoadRemixGalleryHostsWriteBackDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.RemixGalleryHostsWriteBack != want {
+			t.Errorf("FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK=%q -> %v, want %v", in, c.RemixGalleryHostsWriteBack, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_COMMENT_SECTION is off unless set to a true value (DESIGN.md §24).
+func TestLoadServeCommentSectionDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_COMMENT_SECTION", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeCommentSection != want {
+			t.Errorf("FEED_GO_SERVE_COMMENT_SECTION=%q -> %v, want %v", in, c.ServeCommentSection, want)
+		}
+	}
+}
+
+// FEED_GO_RESOURCE_SELECT_SERVE is off unless set to a true value (DESIGN.md §23).
+func TestLoadResourceSelectServeDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_RESOURCE_SELECT_SERVE", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ResourceSelectServe != want {
+			t.Errorf("FEED_GO_RESOURCE_SELECT_SERVE=%q -> %v, want %v", in, c.ResourceSelectServe, want)
 		}
 	}
 }
@@ -835,9 +948,10 @@ func TestLoadInfiniteInputPortsDefaultOff(t *testing.T) {
 		"FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR":        func(c *Config) bool { return c.InfiniteServeInputNextCursor },
 		"FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS":          func(c *Config) bool { return c.InfiniteServeInputWithTags },
 		"FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS":        func(c *Config) bool { return c.InfiniteServeInputClientKeys },
+		"FEED_GO_INFINITE_NULL_PARITY":                    func(c *Config) bool { return c.InfiniteNullParity },
 	}
-	if len(ports) != 10 {
-		t.Fatalf("%d ports, want 10", len(ports))
+	if len(ports) != 11 {
+		t.Fatalf("%d ports, want 11", len(ports))
 	}
 	for name, get := range ports {
 		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {

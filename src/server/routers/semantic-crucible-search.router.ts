@@ -7,6 +7,7 @@ import { isFlagProtected, publicProcedure, router } from '~/server/trpc';
 import { requestDomainBrowsingLevelCap } from '~/server/utils/browsing-level';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { refuseProfaneSearch } from '~/server/utils/refuse-profane-search';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 
 export const semanticCrucibleSearchRouter = router({
   search: publicProcedure
@@ -23,6 +24,7 @@ export const semanticCrucibleSearchRouter = router({
       const result = await searchSemanticCrucibles({
         input,
         user: ctx.user,
+        asModerator: actsAsModerator(ctx),
         isGreen: !!ctx.features.isGreen,
         browsingLevelCap: requestDomainBrowsingLevelCap(ctx),
         track: ctx.track,

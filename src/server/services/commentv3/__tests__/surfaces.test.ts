@@ -16,7 +16,10 @@ const m = vi.hoisted(() => ({
 }));
 
 vi.mock('~/server/services/bounty-visibility', () => ({ assertBountyVisible: m.bountyVisible }));
-vi.mock('~/server/services/crucible.service', () => ({ assertCrucibleVisible: m.crucibleVisible }));
+vi.mock('~/server/services/crucible.service', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  assertCrucibleVisible: m.crucibleVisible,
+}));
 vi.mock('~/server/services/storyline.service', () => ({
   assertStorylineVisible: m.storylineVisible,
 }));
@@ -380,12 +383,13 @@ describe('a model', () => {
     await expect(visible(moderator)).resolves.toBeUndefined();
   });
 
-  it("hides the owner's own poi model from their scoped key, not their own draft", async () => {
+  it("hides the owner's own poi model and own draft from their scoped key, as the model page does", async () => {
     const scopedOwner = { ...owner, apiKeyId: 9, tokenScope: 1n };
     dbMock.dbRead.model.findUnique.mockResolvedValue(model({ poi: true }) as never);
     await expect(visible(scopedOwner)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     dbMock.dbRead.model.findUnique.mockResolvedValue(model({ status: 'Draft' }) as never);
-    await expect(visible(scopedOwner)).resolves.toBeUndefined();
+    await expect(visible(scopedOwner)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(visible(owner)).resolves.toBeUndefined();
   });
 
   it('keeps a locked model readable', async () => {

@@ -170,6 +170,54 @@ describe('addPostImage — metadata of an upload sent without meta', () => {
     );
   });
 
+  it('records the generator output an image came from, and keeps it out of the image row', async () => {
+    dbMock.dbRead.post.findFirst.mockResolvedValue({ userId: 5, collection: null } as never);
+    dbMock.dbRead.image.findFirst.mockResolvedValue(null);
+    const { createImage, createImageResources } = await import('~/server/services/image.service');
+    vi.mocked(createImage).mockResolvedValueOnce({ id: 77 } as never);
+    vi.mocked(createImageResources).mockResolvedValueOnce(undefined as never);
+    const generatedOutput = { workflowId: 'wf-1', blobId: 'blob-1' };
+
+    await addPostImage({
+      url: KEY,
+      type: 'image',
+      postId: 1,
+      user,
+      generatedOutput,
+    } as never).catch(() => null);
+
+    expect(vi.mocked(createImage).mock.calls[0][0]).not.toHaveProperty('generatedOutput');
+    expect(dbMock.dbWrite.generatedImageSource.create).toHaveBeenCalledExactlyOnceWith({
+      data: { imageId: 77, workflowId: 'wf-1', blobId: 'blob-1' },
+    });
+  });
+
+  it('still adds the image when recording its generator output fails (table not migrated yet)', async () => {
+    dbMock.dbRead.post.findFirst.mockResolvedValue({ userId: 5, collection: null } as never);
+    dbMock.dbRead.image.findFirst.mockResolvedValue(null);
+    const { createImage, createImageResources } = await import('~/server/services/image.service');
+    vi.mocked(createImage).mockResolvedValueOnce({ id: 77 } as never);
+    vi.mocked(createImageResources).mockResolvedValueOnce(undefined as never);
+    dbMock.dbWrite.generatedImageSource.create.mockRejectedValueOnce(
+      new Error('relation "GeneratedImageSource" does not exist')
+    );
+
+    await addPostImage({
+      url: KEY,
+      type: 'image',
+      postId: 1,
+      user,
+      generatedOutput: { workflowId: 'wf-1', blobId: 'blob-1' },
+    } as never).catch(() => null);
+
+    expect(dbMock.dbWrite.generatedImageSource.create).toHaveBeenCalledExactlyOnceWith({
+      data: { imageId: 77, workflowId: 'wf-1', blobId: 'blob-1' },
+    });
+    expect(dbMock.dbWrite.image.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 77 } })
+    );
+  });
+
   it("puts a new image after a post's storyline text items, whatever index the client sent", async () => {
     dbMock.dbRead.post.findFirst.mockResolvedValue({ userId: 5, collection: null } as never);
     dbMock.dbRead.image.findFirst.mockResolvedValue(null);

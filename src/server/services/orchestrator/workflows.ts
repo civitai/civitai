@@ -5,7 +5,7 @@ import type {
   SubmitWorkflowData,
   UpdateWorkflowRequest,
   Workflow,
-  WorkflowTemplate,
+  WorkflowTemplateWritable,
 } from '@civitai/orchestration-client';
 import {
   addWorkflowTag,
@@ -364,8 +364,14 @@ export async function submitWorkflow({
   body,
   query,
   source,
+  maxAttempts,
 }: Options<SubmitWorkflowData> & {
   token: string;
+  /**
+   * Total submit attempts, default 3. A ledger that counts one workflow per call passes 1: a retried
+   * 5xx could otherwise create a second workflow the ledger never sees.
+   */
+  maxAttempts?: number;
   /**
    * Which submit population this call belongs to, for `orchestrator_submit_duration_seconds{source}`.
    * Defaults to `other`, so a caller that does not opt in can never be silently counted as `generate`.
@@ -431,10 +437,11 @@ export async function submitWorkflow({
         query,
       },
       {
-        // KEEP the default 3 retries on BOTH paths (transient orchestrator blips still
-        // recover), but bound each attempt so a stuck orchestrator can't park the request and
+        // The default 3 retries on BOTH paths unless the caller caps them (transient orchestrator
+        // blips still recover), but bound each attempt so a stuck orchestrator can't park the request and
         // head-of-line-block the api pool; a real submit also gets one overall deadline.
         ...bounds,
+        ...(maxAttempts !== undefined && { maxAttempts }),
         // Declared source only. The whatIf coercion is NOT applied here: it lives in the wrapper, which
         // reads `options.query` itself, so a caller that goes DIRECT to the wrapper with a whatIf query
         // is classified the same way this one is. Keeping it here would have made the label's own
@@ -947,8 +954,7 @@ export async function liftWorkflowMatureRestriction({
 
 /**
  * Moves the workflow's pending downloads to the high lane. With `whatif` the orchestrator prices the
- * change without charging for it. `@civitai/orchestration-client`, which every call here goes through, predates
- * `downloadPriority` and this route's `whatif` query, hence the casts.
+ * change without charging for it.
  */
 export async function setWorkflowDownloadPriority({
   token,
@@ -963,8 +969,8 @@ export async function setWorkflowDownloadPriority({
   const { data, error, response } = await clientUpdateWorkflow({
     client,
     path: { workflowId },
-    body: { downloadPriority: 'high' } as UpdateWorkflowRequest,
-    ...(whatif ? { query: { whatif: true } as never } : {}),
+    body: { downloadPriority: 'high' },
+    ...(whatif ? { query: { whatif: true } } : {}),
   });
 
   if (!response?.ok)
@@ -1114,7 +1120,7 @@ const MAX_BLOB_DEPTH = 20;
 type BlobRef = { blobId: string; apply: (url: string) => void };
 
 export async function refreshBlobUrlsInBody(
-  body: WorkflowTemplate,
+  body: WorkflowTemplateWritable,
   client: ReturnType<typeof createOrchestratorClient>
 ) {
   const refs = collectBlobRefs(body);

@@ -108,6 +108,32 @@ type Config struct {
 	// public route (`/api/trpc/homeBlock.getHomeBlock`; DESIGN.md §21). Off, every request there is the
 	// `home-block-off` fallback, proxied to the Node app unchanged.
 	ServeHomeBlock bool
+	// HomeBlockServeUserCollections is FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS (default off; inert
+	// without FEED_GO_SERVE_HOME_BLOCK): a user's own Collection block whose collection every viewer may
+	// read is answered from the shared entry (DESIGN.md §21.5). Off, it is the
+	// `home-block-collection-audience` hand-back, as before.
+	HomeBlockServeUserCollections bool
+	// RemixGalleryServeCards is FEED_GO_REMIX_GALLERY_SERVE_CARDS (default off): compute
+	// `placement.getRemixGalleryCardSummaries` on the public route (DESIGN.md §22). Off, every request
+	// there is the `remix-gallery-cards-off` fallback, proxied to the Node app unchanged.
+	RemixGalleryServeCards bool
+	// RemixGalleryServeVisibility is FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY (default off): compute
+	// `placement.getRemixGalleryVisibility` on the public route (DESIGN.md §25). Off, every request there
+	// is the `remix-gallery-visibility-off` fallback, proxied to the Node app unchanged; on, the primary
+	// pool (DATABASE_URL) is opened for the reads Node sends to the primary.
+	RemixGalleryServeVisibility bool
+	// RemixGalleryHostsWriteBack is FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK (default off): write a
+	// looked-up hosts-cache miss back as Node's fetch writes it (DESIGN.md §22.5). Off, a miss is
+	// answered from the replica and nothing is written.
+	RemixGalleryHostsWriteBack bool
+	// ResourceSelectServe is FEED_GO_RESOURCE_SELECT_SERVE (default off): compute
+	// `model.getResourceSelect` on the public route (DESIGN.md §23). Off, every request there is the
+	// `resource-select-off` fallback, proxied to the Node app unchanged.
+	ResourceSelectServe bool
+	// ServeCommentSection is FEED_GO_SERVE_COMMENT_SECTION (default off): compute `commentv3.getSection`
+	// on the public route (DESIGN.md §24). Off, every request there is the `comment-section-off`
+	// fallback, proxied to the Node app unchanged.
+	ServeCommentSection bool
 	// GetAllServeInputIDs / GetAllServeInputFollowed are FEED_GO_GETALL_SERVE_INPUT_IDS and
 	// FEED_GO_GETALL_SERVE_INPUT_FOLLOWED (each default off): compute a model.getAll request with
 	// `ids` / `followed` (DESIGN.md §15.2.4). Off, it is the `input-ids` / `input-followed` fallback, as
@@ -300,6 +326,13 @@ type Config struct {
 	// whatever its value (feed.InfinitePorts.ClientKeys). Off, such a request is the
 	// `input-unknown-key` fallback, as before the port.
 	InfiniteServeInputClientKeys bool
+	// InfiniteNullParity is FEED_GO_INFINITE_NULL_PARITY (default off): read an `image.getInfinite`
+	// input's JSON nulls as getInfiniteImagesSchema does (feed.InfiniteNullRefused): a null the
+	// schema refuses is the app's 400 BAD_REQUEST, answered here with this service's message once the
+	// viewer resolves, or the `input-invalid` hand-back (a batch included); a level null only where
+	// nothing is capped (server.Server.InfiniteNullParity). Off, a null reads as an absent key and the
+	// request is computed, as before.
+	InfiniteNullParity bool
 	// InfiniteServeSortRandom is FEED_GO_INFINITE_SERVE_SORT_RANDOM (default off): compute an
 	// image.getInfinite request for a collection's `sort: 'Random'` (feed.InfinitePorts.SortRandom). Off,
 	// it is the `input-sort` fallback, as before the port. It changes nothing while ServeInfinite is
@@ -586,6 +619,11 @@ type Config struct {
 	// FEED_GO_TRPC_ANSWER_ORIGIN, only in front of a production build of the app (its origin 401s; any
 	// other build accepts every origin).
 	TRPCAnswerMalformed bool
+	// TRPCHandBackNestedUndefined is FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED (default off): every tRPC
+	// route hands back an input whose nested superjson `undefined` annotation (`tags.1`, `a.b`) lies
+	// over a value that is not null (the app reads undefined there), as the `input-envelope` fallback
+	// (branch `annotation`). Off, a nested annotation is not applied: the value is read as it is.
+	TRPCHandBackNestedUndefined bool
 	// InfiniteServeInputEnvelope is FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE (default off): the public
 	// image.getInfinite route's 400 (the app's ZodError) to an unbatched GET with no `input` and no
 	// credential. Off, it is the `input-envelope` fallback, as before.
@@ -751,7 +789,8 @@ type Config struct {
 	FrameCacheNegative bool
 	// PrimaryDatabaseURL is DATABASE_URL, the primary (Node's dbWrite), read only when CacheWriteBack
 	// holds a cache whose lookup reads it (hydrate.PrimaryCaches: the frame, event-decoration,
-	// version-images and model-data lookups then read it as Node's do; DESIGN.md §3.1).
+	// version-images and model-data lookups then read it as Node's do; DESIGN.md §3.1), or when
+	// RemixGalleryServeVisibility is on (the target, space and subscription reads Node sends there).
 	PrimaryDatabaseURL string
 
 	// The ClickHouse reader the image metric-hash misses are computed with (DESIGN.md §3.1), from this
@@ -873,6 +912,12 @@ func Load() (*Config, error) {
 		HeapDump:                         boolEnv("FEED_GO_HEAP_DUMP", false),
 		ServeModelGetAll:                 boolEnv("FEED_GO_SERVE_MODEL_GETALL", false),
 		ServeHomeBlock:                   boolEnv("FEED_GO_SERVE_HOME_BLOCK", false),
+		HomeBlockServeUserCollections:    boolEnv("FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS", false),
+		RemixGalleryServeCards:           boolEnv("FEED_GO_REMIX_GALLERY_SERVE_CARDS", false),
+		RemixGalleryServeVisibility:      boolEnv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", false),
+		RemixGalleryHostsWriteBack:       boolEnv("FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", false),
+		ResourceSelectServe:              boolEnv("FEED_GO_RESOURCE_SELECT_SERVE", false),
+		ServeCommentSection:              boolEnv("FEED_GO_SERVE_COMMENT_SECTION", false),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),
 		HandBackOff:                      setEnv("FEED_GO_HANDBACK_OFF"),
 		InfiniteServeSortRandom:          boolEnv("FEED_GO_INFINITE_SERVE_SORT_RANDOM", false),
@@ -891,6 +936,7 @@ func Load() (*Config, error) {
 		InfiniteServeInputNextCursor:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR", false),
 		InfiniteServeInputWithTags:         boolEnv("FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS", false),
 		InfiniteServeInputClientKeys:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS", false),
+		InfiniteNullParity:                 boolEnv("FEED_GO_INFINITE_NULL_PARITY", false),
 
 		InfiniteServeJudgeScore:     boolEnv("FEED_GO_INFINITE_SERVE_JUDGE_SCORE", false),
 		InfiniteServeHatTurfIgnored: boolEnv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", false),
@@ -954,6 +1000,7 @@ func Load() (*Config, error) {
 		InfiniteServeFeedHydrateEmpty: boolEnv("FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY", false),
 		TRPCAnswerOrigin:              boolEnv("FEED_GO_TRPC_ANSWER_ORIGIN", false),
 		TRPCAnswerMalformed:           boolEnv("FEED_GO_TRPC_ANSWER_MALFORMED", false),
+		TRPCHandBackNestedUndefined:   boolEnv("FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED", false),
 		InfiniteServeInputEnvelope:    boolEnv("FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", false),
 		InfiniteServeBatch:            boolEnv("FEED_GO_INFINITE_SERVE_BATCH", false),
 		WriteDevalue:                  trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
@@ -1056,7 +1103,7 @@ func Load() (*Config, error) {
 	c.CacheWriteBack = writeBack
 	c.CacheWriteLogPerMinute = max(intEnv("FEED_GO_CACHE_WRITE_LOG_PER_MIN", 0), 0)
 	c.FrameCacheNegative = boolEnv("FEED_GO_FRAME_CACHE_NEGATIVE", false)
-	if c.CacheWriteBack.NeedsPrimary() {
+	if c.CacheWriteBack.NeedsPrimary() || c.RemixGalleryServeVisibility {
 		c.PrimaryDatabaseURL = os.Getenv("DATABASE_URL")
 	}
 	if c.ComputeMisses && os.Getenv("FEED_GO_CLICKHOUSE_HOST") != "" && os.Getenv("FEED_GO_CLICKHOUSE_USERNAME") != "" {
@@ -1120,6 +1167,9 @@ func Load() (*Config, error) {
 	if c.CacheWriteBack.NeedsPrimary() && c.PrimaryDatabaseURL == "" {
 		return nil, errors.New("FEED_GO_CACHE_WRITEBACK needs DATABASE_URL for " + strings.Join(primaryWrites(c.CacheWriteBack), ",") +
 			" (the primary those lookups read)")
+	}
+	if c.RemixGalleryServeVisibility && c.PrimaryDatabaseURL == "" {
+		return nil, errors.New("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY needs DATABASE_URL (the primary its target, space and subscription reads use)")
 	}
 	if err := c.ValidateGetAllPersonalLeadHiddenMiss(); err != nil {
 		return nil, err

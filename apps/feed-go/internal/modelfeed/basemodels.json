@@ -363,9 +363,6 @@
     "Qwen3": [
       "Checkpoint"
     ],
-    "Reve": [
-      "Checkpoint"
-    ],
     "SD 1.4": [
       "Checkpoint",
       "DoRA",
@@ -972,7 +969,6 @@
     "MageFlow",
     "Ming Image Design 0.1",
     "MiniMax Music 3",
-    "Mochi",
     "Muse Image",
     "Nano Banana",
     "OpenAI",
@@ -981,7 +977,6 @@
     "Qwen 2",
     "Qwen 2.1",
     "Qwen 3",
-    "Reve",
     "Seedance",
     "Seedream",
     "Sonilo",

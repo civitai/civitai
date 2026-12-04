@@ -34,7 +34,6 @@ import {
 } from '$lib/server/audio-review.service';
 import {
   AppealRestoreRefusedError,
-  APPEAL_RESTORE_REFUSED,
   resolveImageAppeal,
 } from '$lib/server/image-moderation.service';
 import {
@@ -442,7 +441,7 @@ async function decideAppeal(event: RequestEvent, status: 'Approved' | 'Rejected'
       });
   } catch (e) {
     if (e instanceof AppealRestoreRefusedError)
-      return fail(409, { error: APPEAL_RESTORE_REFUSED, key: imageId });
+      return fail(409, { error: e.refusal, key: imageId });
     throw e;
   }
   return { success: true, key: imageId };
