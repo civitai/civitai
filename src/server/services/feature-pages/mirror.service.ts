@@ -721,11 +721,20 @@ const finishedFor = (
 
 /**
  * The scan of the comment's current text: clean, finished and not clean (flagged, or failed), or
- * not yet in (none, in flight, or for older text).
+ * not yet in (none, in flight, for older text, or clean but not yet recorded as cleared). A clean
+ * verdict the verdict path never recorded, as after an edit that left the scanned text unchanged, is
+ * recorded here first, so the gate does not wait on the sweep for it.
  */
-async function currentTextScan(commentId: number) {
+async function currentTextScan(row: FpMirrorFactsRow) {
+  const { commentId, version } = row;
   const hash = (await currentScanContentHashes('CommentV3', [commentId])).get(commentId);
   if (!hash) return 'pending' as const;
+  try {
+    await clearFpScans(kyselyWrite, [{ commentId, version, hash }]);
+  } catch (error) {
+    // Left unrecorded, the read below holds the row as pending and the next push tries again.
+    log('error', 'scan clear failed', { commentId, error: (error as Error).message });
+  }
   return readFpTextScan(kyselyWrite, commentId, hash);
 }
 
@@ -1105,7 +1114,7 @@ async function readDecidingVerdict(
 async function visibleGate(row: FpMirrorFactsRow) {
   if ((await getTextScanMode('CommentV3', row.commentId)) !== 'active')
     return { minutes: SCAN_INACTIVE_WAIT_MINUTES, why: 'text scan not active' };
-  const scan = await currentTextScan(row.commentId);
+  const scan = await currentTextScan(row);
   if (scan === 'not clean' && row.liftGrantedVersion !== row.version)
     return { minutes: UNRESOLVED_WAIT_MINUTES, why: 'current text scanned, not clean' };
   if (scan === 'pending')

@@ -89,6 +89,14 @@ const fpTextScan = (em: string) =>
        OR coalesce(cardinality(${em}."triggeredLabels"), 0) > 0 THEN 'not clean'
      ELSE 'clean' END`;
 
+/**
+ * A clean scan whose text version is not yet recorded in `scanClearVersion`: still scanning, unless
+ * the author is not in standing (never recorded; the standing gate holds those).
+ */
+const fpClearUnrecorded = (em: string, m: string, u: string) =>
+  `(${fpTextScan(em)} = 'clean' AND ${m}."scanClearVersion" IS DISTINCT FROM ${m}.version
+    AND ${fpAuthorInStanding(u)})`;
+
 const FACTS = `
   SELECT m."commentId", m."userId", m."requestId", m.urn, m."goneCause", m.version, m."pushedState",
          m."pushedDigest", m."platformDigest", m."pendingDigest", m."pushAttempts", m."nextPushAt",
@@ -263,7 +271,8 @@ export type FpPushRecord = {
 
 /**
  * Records one push outcome and frees the lease. What was pushed is always recorded, except that
- * 'erased' is final: a push in flight when the erasure landed cannot overwrite it. The schedule
+ * 'erased' is final: a push in flight when the erasure landed cannot overwrite it or schedule the
+ * row again. The schedule
  * (next push, attempts, and on success the pending digest and the restriction owed) is written only
  * if nothing changed the row since it was read; otherwise the row is due again at once with its
  * attempts reset.
@@ -278,7 +287,8 @@ export async function recordFpPush(db: Kysely<DB>, commentId: number, r: FpPushR
        "platformDigest" = CASE WHEN $5::boolean THEN $6 ELSE "platformDigest" END,
        urn = COALESCE($7, urn),
        "postSeq" = COALESCE($10, "postSeq"),
-       "nextPushAt" = CASE WHEN $11::timestamptz IS NULL OR "updatedAt" = $11 THEN $8 ELSE now() END,
+       "nextPushAt" = CASE WHEN "pushedState" = 'erased' THEN NULL
+         WHEN $11::timestamptz IS NULL OR "updatedAt" = $11 THEN $8 ELSE now() END,
        "pushAttempts" = CASE WHEN $11::timestamptz IS NULL OR "updatedAt" = $11
          THEN COALESCE($9, "pushAttempts") ELSE 0 END,
        "pendingDigest" = CASE WHEN ($11::timestamptz IS NULL OR "updatedAt" = $11) AND $8 IS NULL
@@ -635,17 +645,16 @@ export async function countFpSubjectWaits(db: Kysely<DB>) {
 }
 
 /**
- * The scan of the comment's text with this contentHash (fpTextScan). A clean scan reads 'pending'
- * until its text version is recorded in `scanClearVersion`, unless the author is not in standing
- * (never recorded; the standing gate holds it): the rule liftModeratorFpHide holds by.
+ * The scan of the comment's text with this contentHash (fpTextScan), read as 'pending' while the
+ * clear is unrecorded (fpClearUnrecorded): the rule liftModeratorFpHide holds by.
  */
 export async function readFpTextScan(db: Kysely<DB>, commentId: number, contentHash: string) {
   const [row] = await rows<{ scan: 'clean' | 'not clean' | 'pending' }>(
     db,
-    `SELECT CASE WHEN ${fpTextScan(
+    `SELECT CASE WHEN ${fpClearUnrecorded('em', 'm', 'u')} THEN 'pending' ELSE ${fpTextScan(
       'em'
-    )} = 'clean' AND m."scanClearVersion" IS DISTINCT FROM m.version
-         AND ${fpAuthorInStanding('u')} THEN 'pending' ELSE ${fpTextScan('em')} END AS scan
+    )} END
+       AS scan
      FROM (SELECT 1) one
      LEFT JOIN "FeaturePageCommentMirror" m ON m."commentId" = $1
      LEFT JOIN "User" u ON u.id = m."userId"
@@ -991,9 +1000,7 @@ export async function liftModeratorFpHide(
          c."tosViolation" AS tos,
          ${fpTextScan('em')} = 'not clean'
            AND m."liftGrantedVersion" IS DISTINCT FROM m.version AS flagged,
-         ${fpTextScan('em')} = 'pending' OR (${fpTextScan('em')} = 'clean'
-           AND m."scanClearVersion" IS DISTINCT FROM m.version AND ${fpAuthorInStanding('u')})
-           AS scanning,
+         ${fpTextScan('em')} = 'pending' OR ${fpClearUnrecorded('em', 'm', 'u')} AS scanning,
          ${fpLiftHolds('$2', '$5::int')},
          COALESCE(n.t <= m."modHideSentAt", false) AS "sentLater"
        FROM (SELECT clock_timestamp() AS t) n, "FeaturePageCommentMirror" m

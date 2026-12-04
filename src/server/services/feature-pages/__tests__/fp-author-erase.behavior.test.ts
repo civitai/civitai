@@ -12,6 +12,7 @@ import {
   readFpTextScan,
   recordFpAuthorErasure,
   recordFpPush,
+  unclearFpScan,
 } from '@civitai/db-queries/feature-page-comments';
 import type * as FliptClient from '~/server/flipt/client';
 import type * as MirrorService from '~/server/services/feature-pages/mirror.service';
@@ -23,6 +24,7 @@ import {
   pg,
   q,
   resetFpState,
+  runMirror,
   seedFpComment,
 } from '~/server/services/feature-pages/__tests__/fp-harness';
 
@@ -137,12 +139,14 @@ describe('recording an erasure', () => {
     await recordFpPush(kysely(), a, {
       pushedState: 'hidden',
       pushedDigest: 'late-push',
-      nextPushAt: null,
+      nextPushAt: new Date(),
       readAt,
     });
     const row = await mirrorRow(a);
     expect(row.pushedState).toBe('erased');
     expect(row.pushedDigest).toBe('late-push');
+    // Not scheduled again: the erasure was already pushed, and a due erased row would push it forever.
+    expect(row.nextPushAt).toBeNull();
   });
 
   it('records an author with no comments, and refuses new authors past the hourly cap', async () => {
@@ -392,6 +396,37 @@ describe('the scan clear', () => {
     expect(await cleared(failed)).toBe(false);
     expect(await readFpTextScan(kysely(), failed, hash)).toBe('not clean');
     expect(await cleared(untouched)).toBe(true);
+  });
+
+  it('a not-clean verdict on older text or another hash leaves the current clear alone', async () => {
+    const id = (await seed('fine')).comment.sourceId;
+    const hash = await verdict(id, ['scam']);
+    const { version } = await mirrorRow(id);
+    await q(
+      `UPDATE "FeaturePageCommentMirror" SET version = version + 1, "scanClearVersion" = version + 1
+       WHERE "commentId" = $1`,
+      [id]
+    );
+    expect(await unclearFpScan(kysely(), { commentId: id, version, hash })).toBe(false);
+    expect(
+      await unclearFpScan(kysely(), { commentId: id, version: version + 1, hash: 'other' })
+    ).toBe(false);
+    expect(await cleared(id)).toBe(true);
+    expect(await unclearFpScan(kysely(), { commentId: id, version: version + 1, hash })).toBe(true);
+    expect(await cleared(id)).toBe(false);
+  });
+
+  it('the push records the clear of an edit that left the scanned text unchanged', async () => {
+    const id = (await seed('fine')).comment.sourceId;
+    // An edit the scan sees as the same text: the version moves, and no new verdict comes.
+    await q(
+      `UPDATE "FeaturePageCommentMirror" SET version = version + 1, "contentAt" = now()
+       WHERE "commentId" = $1`,
+      [id]
+    );
+    expect(await cleared(id)).toBe(false);
+    await runMirror(mirror);
+    expect(await cleared(id)).toBe(true);
   });
 
   it('the text scan reads pending until the clean verdict is recorded as cleared', async () => {
