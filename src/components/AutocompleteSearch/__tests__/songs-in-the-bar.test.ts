@@ -46,7 +46,7 @@ describe('song hits and hidden preferences', () => {
       browsingLevel: 1,
       currentUser: null,
     } as never);
-    expect(items.map((item) => item.id)).toEqual([2]);
+    expect(items.map((item) => (item as { id: number }).id)).toEqual([2]);
   });
 
   it('drops a minor-flagged song for a viewer with minor content off, and keeps another', () => {
@@ -61,6 +61,6 @@ describe('song hits and hidden preferences', () => {
       currentUser: null,
       minorDisabled: true,
     } as never);
-    expect(items.map((item) => item.id)).toEqual([2]);
+    expect(items.map((item) => (item as { id: number }).id)).toEqual([2]);
   });
 });
