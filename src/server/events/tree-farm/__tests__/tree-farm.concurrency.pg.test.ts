@@ -250,7 +250,12 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
     vi.stubGlobal('fetch', sent);
     try {
       const place = () =>
-        createStickerPlacement({ placerId: 1, imageId, data: { ...pose, cosmeticId: ORNAMENT } });
+        createStickerPlacement({
+          placerId: 1,
+          imageId,
+          data: { ...pose, cosmeticId: ORNAMENT },
+          spendType: 'yellow',
+        });
       await place();
       // The same ornament again today is refused, and a refused hang pushes nothing.
       await expect(place()).rejects.toThrow("You've already hung that ornament today");
