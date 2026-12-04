@@ -34,7 +34,8 @@ vi.mock('~/server/db/kyselyDb.lazy', async () => {
   );
 });
 
-// `image.getStats` reads nothing while `image-metrics-ssr-guard` is off; every other flag answers as unset.
+// `image.getStats` reads nothing while `image-metrics-ssr-guard` is off, so it is on here; every
+// other flag answers as unset.
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   isFliptSync: (flag: string) => (flag === 'image-metrics-ssr-guard' ? true : null),
