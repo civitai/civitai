@@ -297,3 +297,24 @@ describe('model.getDownloadCommand on a POI-flagged model', () => {
     expect((await call(OWNER, {}, SCOPED_KEY))?.commands).toHaveLength(1);
   });
 });
+
+describe('model.getDownloadCommand on a weights-locked version', () => {
+  it.each([
+    ['a moderator', MODERATOR],
+    ['its owner', OWNER],
+    ['another user', OTHER_USER],
+  ])('is refused to %s', async (_who, user) => {
+    givenModel({}, 'Download');
+    const version = await dbMock.dbRead.modelVersion.findFirst();
+    dbMock.dbRead.modelVersion.findFirst.mockResolvedValue({ ...version, flags: 128 } as never);
+
+    await expect(call(user)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(resolveDownloadUrl).not.toHaveBeenCalled();
+  });
+
+  it('control: a moderator still gets an unlocked Generation-Only version', async () => {
+    givenModel({}, 'Generation');
+
+    expect((await call(MODERATOR))?.commands).toHaveLength(1);
+  });
+});

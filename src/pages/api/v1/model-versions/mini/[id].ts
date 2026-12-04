@@ -67,7 +67,7 @@ import {
 import { resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { UserFlag } from '~/shared/constants/user-flags.constants';
 import { isCreatorTipEligible } from '~/shared/utils/creator-tip';
-import { isEvictable } from '~/shared/constants/model-version-flags.constants';
+import { isEvictable, isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import { ownerViewOrModerator } from '~/server/auth/full-user-credential';
 import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
 import { canViewModelVersionStatus } from '~/server/common/model-version-visibility';
@@ -593,6 +593,7 @@ async function handler(
   }
 
   const downloadUrls = [downloadUrl];
+  const weightsLocked = isWeightsLocked(modelVersion.versionFlags);
   const sha256 = targetFile.hashes.SHA256;
   // Anything else would lead with a url that refuses where the id url serves.
   const hashRouteServes = hashRouteServesEveryone({
@@ -609,6 +610,7 @@ async function handler(
   });
   if (
     !trainingResults &&
+    !weightsLocked &&
     hashRouteServes &&
     sha256 &&
     // A scan that never ran writes 64 zeros, which every such file would share.
@@ -808,7 +810,8 @@ async function handler(
     model: { status: modelVersion.modelStatus, mode: modelVersion.modelMode },
   };
   const withholdEpochUrl =
-    !!trainingResults && !user?.isModerator && (isModelDeleted(gated) || isModelTakenDown(gated));
+    !!trainingResults &&
+    (weightsLocked || (!user?.isModerator && (isModelDeleted(gated) || isModelTakenDown(gated))));
 
   // The stored url was signed once, at publish, and is signed again here for a caller it is served
   // to. Each refresh also extends the blob's life on the orchestrator, so never for a withheld url.
@@ -848,6 +851,10 @@ async function handler(
       ? await providerDownloadLink(req, modelVersion.id, targetFile.id, isScopeRefused)
       : undefined;
 
+  // A locked version's url goes only to the generation service, which fetches it as a provider.
+  const withholdLockedUrl =
+    weightsLocked && !(await isGenerationServiceCaller(req, isScopeRefused));
+
   const includeModeration = receivesMiniModeration(req, user);
   const data = {
     air,
@@ -871,7 +878,8 @@ async function handler(
     ),
     // nullable - hashes (all available hash types)
     hashes: targetFile.hashes,
-    downloadUrls: withholdEpochUrl ? [] : downloadUrls, // nullable
+    downloadUrls: withholdEpochUrl || withholdLockedUrl ? [] : downloadUrls, // nullable
+    weightsLocked,
     format, // nullable
     // An epoch response downloads the epoch, not the file this summary describes.
     precision: trainingResults
@@ -899,7 +907,8 @@ async function handler(
     ...(downloadLink ? { downloadLink } : {}),
   };
   logMiniModerationCaller(req, user, modelVersion, includeModeration);
-  if (includeModeration || downloadLink) res.setHeader('Cache-Control', 'private, no-store');
+  if (includeModeration || downloadLink || weightsLocked)
+    res.setHeader('Cache-Control', 'private, no-store');
   const preset = res.getHeader?.('X-Expires');
   const presetAt = typeof preset === 'string' ? Date.parse(preset) : undefined;
   // Built while the gate rules are unreadable (every version marked gated): kept briefly, so
@@ -956,6 +965,19 @@ async function providerDownloadLink(
     fileId,
   }).catch(() => null);
   return minted?.ok ? { url: minted.url, expiresAt: minted.expiresAt } : undefined;
+}
+
+/** Whether the request's credential is the one mini mints provider links for. */
+async function isGenerationServiceCaller(
+  req: NextApiRequest,
+  isScopeRefused: () => Promise<boolean>
+): Promise<boolean> {
+  const [{ headerApiKeyCredential }, { mayMintProviderLinks }] = await Promise.all([
+    import('~/server/services/download-link/download-link-minter'),
+    import('~/server/services/download-link/download-link.store'),
+  ]);
+  const credential = headerApiKeyCredential(req);
+  return !!credential && mayMintProviderLinks(credential) && !(await isScopeRefused());
 }
 
 /** Logs which principal the request's credential resolves to. */

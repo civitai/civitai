@@ -38,6 +38,7 @@ import {
   isModelDeleted,
   isModelTakenDown,
   isVersionPublished,
+  isVersionWeightsLocked,
 } from '~/server/utils/model-version-gates';
 
 export const getFilesByEntity = async ({ id, ids, type }: GetFilesByEntitySchema) => {
@@ -261,6 +262,8 @@ export const getFileForModelVersion = async ({
   const modelVersion = await readModelVersionForFileViaKysely(kyselyRead, modelVersionId);
 
   if (!modelVersion) return { status: 'not-found' };
+  // Before every exception below (moderator, owner, internal, paid or granted access).
+  if (isVersionWeightsLocked(modelVersion)) return { status: 'downloads-disabled' };
 
   // disablePoi - Disables downloads for POI resources.
   const poiViewer = ownerViewOrModerator(user, poiOwnerView);

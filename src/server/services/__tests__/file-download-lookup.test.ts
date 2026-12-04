@@ -143,6 +143,7 @@ function publishedModelVersion(overrides: Record<string, unknown> = {}) {
     requireAuth: false,
     usageControl: 'Download',
     baseModel: 'SD 1.5',
+    flags: 0,
     ...overrides,
   };
 }
@@ -1183,6 +1184,67 @@ describe('getFileForModelVersion — a file that failed its scan', () => {
       await statusFor({ pickleScanResult: 'Error', virusScanResult: 'Success' }, member),
       await statusFor({ pickleScanResult: 'Pending', virusScanResult: 'Pending' }, member),
     ]).toEqual(['success', 'success']);
+  });
+});
+
+describe('getFileForModelVersion — a weights-locked version', () => {
+  let getFileForModelVersion: typeof FileService.getFileForModelVersion;
+  beforeAll(async () => {
+    ({ getFileForModelVersion } = await import('../file.service'));
+  }, 60000);
+
+  beforeEach(() => {
+    versionRead.mockReset();
+    listDownloadFilesMock.mockReset();
+    hasEntityAccessMock.mockReset();
+    resolveDownloadUrlMock.mockReset();
+    getPaidAccessMock.mockReset();
+
+    listDownloadFilesMock.mockResolvedValue([
+      { ...aFile, pickleScanResult: 'Success', virusScanResult: 'Success' },
+    ]);
+    // A grant carrying every permission bit, a buyer's download included.
+    hasEntityAccessMock.mockResolvedValue([{ hasAccess: true, permissions: -1 }]);
+    getPaidAccessMock.mockResolvedValue({});
+    resolveDownloadUrlMock.mockResolvedValue({ url: 'https://cdn/ok', urlExpiryDate: new Date() });
+  });
+
+  const owner = { id: 999 };
+  const member = { id: 5 };
+  const moderator = { id: 6, isModerator: true };
+
+  const statusesFor = async (version: Record<string, unknown>) => {
+    versionRead.mockResolvedValue(publishedModelVersion(version));
+    const statuses: string[] = [];
+    for (const user of [moderator, owner, member]) {
+      const result = await getFileForModelVersion({
+        modelVersionId: 1,
+        user,
+        attribution: { caller: 'download-route', actor: 'user' },
+        redCapable: false,
+      });
+      statuses.push(result.status);
+    }
+    return statuses;
+  };
+
+  it('refuses a moderator, the owner and a member holding a download grant', async () => {
+    for (const usageControl of ['Download', 'Generation']) {
+      expect(await statusesFor({ usageControl, flags: 128 })).toEqual([
+        'downloads-disabled',
+        'downloads-disabled',
+        'downloads-disabled',
+      ]);
+    }
+    expect(resolveDownloadUrlMock).not.toHaveBeenCalled();
+  });
+
+  it('still serves an unlocked Generation-Only version to a moderator and the owner only', async () => {
+    expect(await statusesFor({ usageControl: 'Generation', flags: 0 })).toEqual([
+      'success',
+      'success',
+      'downloads-disabled',
+    ]);
   });
 });
 

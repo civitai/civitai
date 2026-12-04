@@ -11,6 +11,7 @@ import {
   resolveWildcardPackSchema,
   resolveResourceFileSchema,
   setEvictableSchema,
+  setWeightsLockedSchema,
   setAdditionalResourceFeeWaivedSchema,
   setPartnerDisclosureSchema,
   // sendFeedbackSchema,
@@ -36,6 +37,7 @@ import {
   // textToImageTestRun,
   toggleGenerationDisabled,
   setEvictable,
+  setWeightsLocked,
   setAdditionalResourceFeeWaived,
   setPartnerDisclosure,
 } from '~/server/services/generation/generation.service';
@@ -170,6 +172,11 @@ export const generationRouter = router({
   setEvictable: moderatorProcedure
     .input(setEvictableSchema)
     .mutation(({ input, ctx }) => setEvictable({ ...input, isModerator: ctx.user.isModerator })),
+  setWeightsLocked: moderatorProcedure
+    .input(setWeightsLockedSchema)
+    .mutation(({ input, ctx }) =>
+      setWeightsLocked({ ...input, isModerator: ctx.user.isModerator })
+    ),
   setAdditionalResourceFeeWaived: moderatorProcedure
     .input(setAdditionalResourceFeeWaivedSchema)
     .mutation(({ input, ctx }) =>

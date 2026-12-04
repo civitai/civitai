@@ -17,6 +17,7 @@ import {
   isModelDeleted,
   isModelTakenDown,
   isVersionPublished,
+  isVersionWeightsLocked,
 } from '~/server/utils/model-version-gates';
 import { Availability, ModelStatus, ModelUsageControl } from '~/shared/utils/prisma/enums';
 
@@ -53,6 +54,7 @@ export const GENERATION_FETCH_REFUSALS = [
   'unauthorized',
   'in-review',
   'unsupported-file',
+  'weights-locked',
 ] as const;
 export type GenerationFetchRefusal = (typeof GENERATION_FETCH_REFUSALS)[number];
 
@@ -109,7 +111,7 @@ const refuse = (error: GenerationFetchRefusal): GenerationFetchResult => ({ ok: 
  * `getFileForModelVersion`.
  *
  * For a user or public principal, a generation-only (download-disabled) file is allowed and nothing
- * else is looser. A provider principal is served what generation is served (see
+ * else is looser; a weights-locked version is refused. A provider principal is served what generation is served (see
  * `ProviderFetchPrincipal`). For everyone, the owner included, deleted, taken-down and archived
  * models, failed scans and POI models are refused, and nobody is treated as a moderator.
  *
@@ -164,6 +166,7 @@ export async function checkGenerationFetch({
     if (flags.inReview) return refuse('in-review');
     allFiles = true;
   } else {
+    if (isVersionWeightsLocked(version)) return refuse('weights-locked');
     const isOwner = !!principal && version.model.userId === principal.id;
     if (!isOwner && !isVersionPublished(version)) return refuse('not-found');
     if (!principal && version.requireAuth) return refuse('unauthorized');

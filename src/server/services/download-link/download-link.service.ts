@@ -82,6 +82,7 @@ const REFUSAL_STATUS: Record<MintError, number> = {
   unauthorized: 403,
   'in-review': 403,
   'unsupported-file': 400,
+  'weights-locked': 403,
   'rate-limited': 429,
 };
 

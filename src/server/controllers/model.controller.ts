@@ -259,6 +259,7 @@ import {
   isModelDeleted,
   isModelTakenDown,
   isVersionPublished,
+  isVersionWeightsLocked,
 } from '~/server/utils/model-version-gates';
 import { resolveDownloadUrl } from '~/utils/delivery-worker';
 import { failedScanFileWhere } from '~/server/utils/failed-scan';
@@ -1367,6 +1368,7 @@ export const getDownloadCommandHandler = async ({
           },
         },
         usageControl: true,
+        flags: true,
         // images: {
         //   select: {
         //     image: { select: { url: true } },
@@ -1396,6 +1398,8 @@ export const getDownloadCommandHandler = async ({
       orderBy: { index: 'asc' },
     });
     if (!modelVersion) throw throwNotFoundError();
+    if (isVersionWeightsLocked(modelVersion))
+      throw throwAuthorizationError('Downloads are locked for this version');
     // Matches the download route: a deleted or taken-down model is moderators-only, and that is
     // decided before any other refusal.
     if ((isModelDeleted(modelVersion) || isModelTakenDown(modelVersion)) && !ctx.user?.isModerator)

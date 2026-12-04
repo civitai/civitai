@@ -1,5 +1,6 @@
 import { isPaidAccessActive } from '@civitai/buzz';
 import { getPaidAccess } from '~/server/services/paid-access.service';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
 import { ModelModifier, ModelStatus } from '~/shared/utils/prisma/enums';
 
@@ -34,3 +35,11 @@ export async function getVersionEarlyAccess(modelVersionId: number) {
     deadline: paidAccess?.endsAt ?? undefined,
   };
 }
+
+/**
+ * The weights lock: only Civitai's generation service, as a provider principal, may fetch the
+ * version's files. Every download path refuses everyone else with it, moderators, the owner and
+ * buyers included, before any of those exceptions apply.
+ */
+export const isVersionWeightsLocked = (version: { flags: number }) =>
+  isWeightsLocked(version.flags);

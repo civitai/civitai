@@ -89,6 +89,22 @@ describe('/api/download/vault/[vaultItemId] — a taken-down model', () => {
     }));
   });
 
+  it('refuses a weights-locked version to its buyer and to a moderator', async () => {
+    mockModelVersionFindUnique.mockResolvedValue({
+      id: 9,
+      usageControl: 'Download',
+      flags: 128,
+      model: { status: 'Published', mode: null },
+    } as never);
+    for (const isModerator of [false, true]) {
+      TEST_USER.isModerator = isModerator;
+      const { promise, res } = run();
+      await promise;
+      expect(res.status).toHaveBeenCalledWith(503);
+    }
+    expect(mockResolveDownloadUrl).not.toHaveBeenCalled();
+  });
+
   it("refuses the vault's owner with the same 404 as a file it does not hold", async () => {
     givenModel({ status: 'Published', mode: 'TakenDown' });
     const missing = run('999');

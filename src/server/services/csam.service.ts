@@ -570,6 +570,7 @@ async function getTrainingDataZipStream({
   versionId: number;
 }) {
   const reportingUser = await getReportingUser(reportedById);
+  // Refused for a weights-locked version as for everyone, so a report on one throws below.
   const modelFile = await getFileForModelVersion({
     modelVersionId: versionId,
     type: 'Training Data',

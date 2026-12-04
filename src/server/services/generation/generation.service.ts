@@ -40,6 +40,7 @@ import type {
   GetGenerationDataSchema,
   ResolveImageMetaInput,
   SetEvictableInput,
+  SetWeightsLockedInput,
   SetAdditionalResourceFeeWaivedInput,
   SetPartnerDisclosureInput,
 } from '~/server/schema/generation.schema';
@@ -97,12 +98,14 @@ import {
 } from '~/shared/generation/messages';
 import { fromJson, toJson } from '~/utils/json-helpers';
 import { removeNulls } from '~/utils/object-helpers';
+import { bustWeightsLockedStorageKeys } from '~/server/services/weights-lock.service';
 import { parseAIR, stringifyAIR } from '~/shared/utils/air';
 import {
   ModelVersionFlag,
   getPartnerDisclosure,
   isAdditionalResourceFeeWaived,
   isEvictable,
+  isWeightsLocked,
   isGenerationDisabled,
 } from '~/shared/constants/model-version-flags.constants';
 import { pickPreviewImage } from '~/shared/utils/resource-preview';
@@ -1120,6 +1123,22 @@ export async function setEvictable({
       : Prisma.sql`flags | ${ModelVersionFlag.NotEvictable}`
   );
   return { id, evictable: isEvictable(flags) };
+}
+
+export async function setWeightsLocked({
+  id,
+  locked,
+  isModerator,
+}: SetWeightsLockedInput & { isModerator?: boolean }) {
+  if (!isModerator) throw throwAuthorizationError();
+  const flags = await updateModelVersionFlags(
+    id,
+    locked
+      ? Prisma.sql`flags | ${ModelVersionFlag.WeightsLocked}`
+      : Prisma.sql`flags & ~(${ModelVersionFlag.WeightsLocked}::int)`
+  );
+  await bustWeightsLockedStorageKeys();
+  return { id, weightsLocked: isWeightsLocked(flags) };
 }
 
 export async function setAdditionalResourceFeeWaived({

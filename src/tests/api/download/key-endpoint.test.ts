@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NextApiRequest, NextApiResponse } from 'next';
+import type * as DeliveryWorker from '~/utils/delivery-worker';
 
 // The catch-all `/api/download/[...key]` handler resolves a download key via the
 // delivery worker and 302-redirects to the signed URL. We drive its branches in
@@ -20,7 +21,8 @@ const { mockGetDownloadUrl, MockDeliveryWorkerError } = vi.hoisted(() => {
   return { mockGetDownloadUrl: vi.fn(), MockDeliveryWorkerError };
 });
 
-vi.mock('~/utils/delivery-worker', () => ({
+vi.mock('~/utils/delivery-worker', async (importOriginal) => ({
+  ...(await importOriginal<typeof DeliveryWorker>()),
   getDownloadUrl: mockGetDownloadUrl,
   DeliveryWorkerError: MockDeliveryWorkerError,
 }));
@@ -55,7 +57,17 @@ import handler from '~/pages/api/download/[...key]';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 const mockFindUnique = dbMock.dbRead.keyValue.findUnique;
+const lockedFileUrls = dbMock.dbRead.$queryRaw;
+
+// No version is weights-locked unless a test says so.
+beforeEach(() => {
+  installFakeCacheRedis();
+  lockedFileUrls.mockReset();
+  lockedFileUrls.mockResolvedValue([]);
+});
 
 // The branch tests below sign in as a moderator, so they pass the gate and reach the delivery
 // worker. The gate itself is covered by its own describe block at the end.
@@ -407,6 +419,46 @@ describe('/api/download/[...key] — moderators only', () => {
     await handler(req, res);
 
     expect(res._getStatusCode()).toBe(404);
+    expect(mockGetDownloadUrl).not.toHaveBeenCalled();
+  });
+});
+
+describe('/api/download/[...key] — a weights-locked file', () => {
+  const lockedKey = ['model', '99', 'locked.safetensors'];
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockFindUnique.mockResolvedValue({ value: '' });
+    mockGetDownloadUrl.mockResolvedValue({ url: 'https://cdn.example.com/signed' });
+    mockGetServerAuthSession.mockResolvedValue({ user: { id: 1, isModerator: true } });
+    lockedFileUrls.mockResolvedValue([
+      { url: 'https://bucket.s3.example.com/model/99/locked.safetensors' },
+    ]);
+  });
+
+  const download = async (key: string[]) => {
+    const { req, res } = createMocks({ key });
+    await handler(req, res);
+    return res;
+  };
+
+  it('refuses a moderator the key of a locked file, and serves any other key', async () => {
+    expect((await download(lockedKey))._getStatusCode()).toBe(403);
+    expect(mockGetDownloadUrl).not.toHaveBeenCalled();
+    expect((await download(['model', '99', 'other.safetensors']))._getRedirect()).toBe(
+      'https://cdn.example.com/signed'
+    );
+  });
+
+  it('reads the locked set from the database when the cache cannot be read', async () => {
+    redisMock.redis.packed.get.mockRejectedValueOnce(new Error('cache down'));
+    expect((await download(lockedKey))._getStatusCode()).toBe(403);
+    expect(lockedFileUrls).toHaveBeenCalled();
+  });
+
+  it('serves nothing when the locked set cannot be read at all', async () => {
+    redisMock.redis.packed.get.mockRejectedValueOnce(new Error('cache down'));
+    lockedFileUrls.mockRejectedValue(new Error('db down'));
+    expect((await download(['model', '99', 'other.safetensors']))._getStatusCode()).toBe(503);
     expect(mockGetDownloadUrl).not.toHaveBeenCalled();
   });
 });

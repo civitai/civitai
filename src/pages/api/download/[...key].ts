@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { DeliveryWorkerError, getDownloadUrl } from '~/utils/delivery-worker';
+import { isWeightsLockedStorageKey } from '~/server/services/weights-lock.service';
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
 import { getDownloadBlocklistValue } from '~/server/services/download-blocklist.service';
 import { getTrustedClientIp, parseIpBlocklist } from '~/server/utils/client-ip';
@@ -57,6 +58,15 @@ async function downloadTrainingData(req: NextApiRequest, res: NextApiResponse) {
   logToAxiom({ type: 'info', name: 'download-key-route', userId, key, allowed });
   if (!moderator) return res.status(404).json({ error: 'Not found' });
   if (!requireFullScopeSession(req, res)) return;
+  // A weights-locked version's files reach no one through a raw key. Fails closed: when the locked
+  // set cannot be read, nothing is served.
+  let locked: boolean;
+  try {
+    locked = await isWeightsLockedStorageKey(key);
+  } catch {
+    return res.status(503).json({ error: 'Try again later' });
+  }
+  if (locked) return res.status(403).json({ error: 'Downloads are locked for this file' });
 
   // This is a catch-all `/api/download/[...key]` route. Clients that hit a
   // non-existent sub-path (e.g. `/api/download/images/:id`, which is NOT a real

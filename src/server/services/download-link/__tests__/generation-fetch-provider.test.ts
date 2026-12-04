@@ -57,6 +57,7 @@ vi.mock('~/server/services/hot-reads-5.reads', async (importOriginal) => ({
       createdAt: new Date(0),
       requireAuth: v.requireAuth,
       usageControl: v.usageControl,
+      flags: v.flags ?? 0,
       baseModel: 'SDXL 1.0',
     };
   },
@@ -317,5 +318,26 @@ describe('the provider widening is the provider principal only', () => {
       ok: false,
       error: 'not-found',
     });
+  });
+});
+
+describe('a weights-locked version', () => {
+  it('is served to a provider', async () => {
+    for (const usageControl of ['Download', 'Generation', 'InternalGeneration'])
+      expect(await asProvider(version({ usageControl, flags: 128 }))).toMatchObject({ ok: true });
+  });
+
+  it('is refused to a user principal, the owner included, and to a public link', async () => {
+    const id = version({ flags: 128, usageControl: 'Generation' });
+    // The world's models all belong to user 1.
+    for (const principal of [
+      { id: 5, isModerator: false as const },
+      { id: 1, isModerator: false as const },
+      null,
+    ])
+      expect(await checkGenerationFetch({ modelVersionId: id, principal })).toEqual({
+        ok: false,
+        error: 'weights-locked',
+      });
   });
 });
