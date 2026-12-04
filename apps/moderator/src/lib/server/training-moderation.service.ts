@@ -580,7 +580,12 @@ export async function getTrainingVersionDetail(
           ...stored,
           epochs: stored.epochs?.map((epoch) => {
             if (!epoch || typeof epoch !== 'object') return epoch;
-            const { modelUrl: _modelUrl, ...kept } = epoch as Record<string, unknown>;
+            // `model_url` is the v1 run shape.
+            const {
+              modelUrl: _modelUrl,
+              model_url: _legacyModelUrl,
+              ...kept
+            } = epoch as Record<string, unknown>;
             return kept;
           }),
         }

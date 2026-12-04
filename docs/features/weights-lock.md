@@ -11,8 +11,8 @@ can download them, the owner and moderators included.
 - While it is on, the routes that deliver the version's files refuse, before any owner, moderator
   or purchase exception: file downloads, attachments, training epochs, and the epoch urls stored in
   the version's training-data metadata. Only Civitai's generation service fetches the files.
-- A locked version cannot be deleted, merged into another version, or have its files attached to
-  another version until a moderator unlocks it.
+- Deleting or merging the locked version, moving a training checkpoint into it, and attaching one of
+  its files' urls to another version are refused until a moderator unlocks it.
 
 ## Where it lives
 

@@ -29,6 +29,7 @@ vi.mock('../user-actions.service', () => ({ callModEndpoint: vi.fn() }));
 const { getTrainingVersionDetail } = await import('../training-moderation.service');
 
 const EPOCH_URL = 'https://orchestration.example.invalid/blobs/epoch-3.safetensors';
+const LEGACY_EPOCH_URL = 'https://orchestration.example.invalid/blobs/epoch-4.safetensors';
 let db: PGlite;
 
 beforeEach(async () => {
@@ -49,7 +50,11 @@ beforeEach(async () => {
     INSERT INTO "ModelFile" VALUES (100, 10, 'Training Data', '${JSON.stringify({
       trainingResults: {
         workflowId: 'wf-1',
-        epochs: [{ epochNumber: 3, modelUrl: EPOCH_URL }],
+        // A v1 run's epochs carry `model_url`.
+        epochs: [
+          { epochNumber: 3, modelUrl: EPOCH_URL },
+          { epochNumber: 4, model_url: LEGACY_EPOCH_URL },
+        ],
       },
     })}');
   `);
@@ -63,7 +68,9 @@ afterEach(async () => {
 
 describe('the training-data audit detail on a weights-locked version', () => {
   it('withholds the epoch urls and keeps the rest of the run', async () => {
-    expect(JSON.stringify(await getTrainingVersionDetail(10))).toContain(EPOCH_URL);
+    const unlocked = JSON.stringify(await getTrainingVersionDetail(10));
+    expect(unlocked).toContain(EPOCH_URL);
+    expect(unlocked).toContain(LEGACY_EPOCH_URL);
 
     await db.exec(
       `UPDATE "ModelVersion" SET flags = ${ModelVersionFlag.WeightsLocked} WHERE id = 10`
@@ -71,7 +78,8 @@ describe('the training-data audit detail on a weights-locked version', () => {
     const detail = await getTrainingVersionDetail(10);
 
     expect(JSON.stringify(detail)).not.toContain(EPOCH_URL);
+    expect(JSON.stringify(detail)).not.toContain(LEGACY_EPOCH_URL);
     expect(detail?.workflowId).toBe('wf-1');
-    expect(detail?.trainingResults.epochs).toEqual([{ epochNumber: 3 }]);
+    expect(detail?.trainingResults.epochs).toEqual([{ epochNumber: 3 }, { epochNumber: 4 }]);
   });
 });
