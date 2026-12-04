@@ -1,6 +1,7 @@
 /**
  * State for the Go-transport flags (`feedGoTransport`, `feedGoTransportModelGetAll`,
- * `feedGoTransportInfinite`, `feedGoTransportHomeBlock`), kept out of
+ * `feedGoTransportInfinite`, `feedGoTransportHomeBlock`, `feedGoTransportRemixCards`,
+ * `feedGoTransportResourceSelect`), kept out of
  * `~/utils/trpc` so the provider that writes them does not import the tRPC client module (component
  * tests mock that module with a fixed export list) — the same split as `~/utils/trpc-batch-window`.
  *
@@ -18,19 +19,24 @@ let feedGoTransportEnabled = false;
 let feedGoTransportModelGetAllEnabled = false;
 let feedGoTransportInfiniteEnabled = false;
 let feedGoTransportHomeBlockEnabled = false;
+let feedGoTransportRemixCardsEnabled = false;
+let feedGoTransportResourceSelectEnabled = false;
 
 /**
  * Procedure → whether its flag is on. Each procedure has its OWN flag, so one can be turned on (or
- * killed) without moving the other. Each must also never be batched (a batched request names
- * several procedures in one path and could not be routed by path at all): the feed procedures are in
- * `NEVER_BATCH_PROCEDURES`, `homeBlock.getHomeBlock` is unbatched by being edge-cacheable
- * (`CACHEABLE_PROCEDURES`). Each has its own exact rewrite in `next.config.mjs`. Tests pin both.
+ * killed) without moving the other. A batched request names several procedures in one path and could
+ * not be routed by path at all, so an operation whose flag is on is never batched (`shouldBatch`
+ * checks `isGoTransportEnabledFor`; the feed procedures are also in `NEVER_BATCH_PROCEDURES` for
+ * their own reasons, and `homeBlock.getHomeBlock` is unbatched by being edge-cacheable,
+ * `CACHEABLE_PROCEDURES`), and each has its own exact rewrite in `next.config.mjs`. Tests pin both.
  */
 const GO_TRANSPORT_FLAGS: Readonly<Record<string, () => boolean>> = {
   'image.getImagesAsPostsInfinite': () => feedGoTransportEnabled,
   'model.getAll': () => feedGoTransportModelGetAllEnabled,
   'image.getInfinite': () => feedGoTransportInfiniteEnabled,
   'homeBlock.getHomeBlock': () => feedGoTransportHomeBlockEnabled,
+  'placement.getRemixGalleryCardSummaries': () => feedGoTransportRemixCardsEnabled,
+  'model.getResourceSelect': () => feedGoTransportResourceSelectEnabled,
 };
 
 /** Procedures a Go-transport flag can move (whichever flag is on). */
@@ -72,4 +78,14 @@ export function setFeedGoTransportInfiniteEnabled(enabled: boolean) {
 /** `feedGoTransportHomeBlock`: `homeBlock.getHomeBlock`. */
 export function setFeedGoTransportHomeBlockEnabled(enabled: boolean) {
   feedGoTransportHomeBlockEnabled = enabled;
+}
+
+/** `feedGoTransportRemixCards`: `placement.getRemixGalleryCardSummaries`. */
+export function setFeedGoTransportRemixCardsEnabled(enabled: boolean) {
+  feedGoTransportRemixCardsEnabled = enabled;
+}
+
+/** `feedGoTransportResourceSelect`: `model.getResourceSelect`. */
+export function setFeedGoTransportResourceSelectEnabled(enabled: boolean) {
+  feedGoTransportResourceSelectEnabled = enabled;
 }

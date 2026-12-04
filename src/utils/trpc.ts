@@ -348,6 +348,8 @@ export const NEVER_BATCH_PROCEDURES: ReadonlySet<string> = new Set([
  *  - we're in an authenticated browser (see `isAuthedBrowser` — anon stays cacheable),
  *  - the procedure is NOT edge-cacheable for authed sessions (see `CACHEABLE_PROCEDURES`),
  *  - the procedure is NOT excluded for a non-caching reason (see `NEVER_BATCH_PROCEDURES`),
+ *  - the procedure's own Go-transport flag is NOT on (`isGoTransportEnabledFor`): a batched path
+ *    names several procedures and cannot be routed to the Go service by path,
  *  - the procedure is NOT a block-token or private-URL query (`BLOCK_TOKEN_QUERY_PROCEDURES`,
  *    `PRIVATE_URL_QUERY_PROCEDURES` — the batch link sends queries as GET, which would put the
  *    token or URL in the request URL),
@@ -368,6 +370,7 @@ export function shouldBatch(op: {
     isAuthedBrowser() &&
     !CACHEABLE_PROCEDURES.has(op.path) &&
     !NEVER_BATCH_PROCEDURES.has(op.path) &&
+    !isGoTransportEnabledFor(op.path) &&
     !BLOCK_TOKEN_QUERY_PROCEDURES.has(op.path) &&
     !PRIVATE_URL_QUERY_PROCEDURES.has(op.path) &&
     op.context.skipBatch !== true &&
@@ -381,7 +384,8 @@ export function shouldBatch(op: {
  *  - THAT procedure's own flag is on for this user (`feedGoTransport` for
  *    `image.getImagesAsPostsInfinite`, `feedGoTransportModelGetAll` for `model.getAll`,
  *    `feedGoTransportInfinite` for `image.getInfinite`, `feedGoTransportHomeBlock` for
- *    `homeBlock.getHomeBlock`),
+ *    `homeBlock.getHomeBlock`, `feedGoTransportRemixCards` for
+ *    `placement.getRemixGalleryCardSummaries`),
  *  - we're in an authenticated browser: a signed-out browser always uses `/api/trpc`,
  *  - it would leave as a GET (`shouldSendQueryAsPost` false): the Go service answers GETs only.
  */
@@ -482,7 +486,8 @@ function terminatingLink({
       feedTransportTimingLink({
         transport: 'node',
         isAuthed: isAuthedBrowser,
-        skip: shouldSendQueryAsPost,
+        // POST-sized or batched: the go arm (one unbatched GET) can never contain either.
+        skip: (op) => shouldSendQueryAsPost(op) || shouldBatch(op),
       }),
       defaultLink,
     ],

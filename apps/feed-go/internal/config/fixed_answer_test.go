@@ -22,6 +22,7 @@ func TestLoadFixedAnswerSwitches(t *testing.T) {
 			"FEED_GO_TRPC_ANSWER_ORIGIN":              c.TRPCAnswerOrigin,
 			"FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE":   c.InfiniteServeInputEnvelope,
 			"FEED_GO_TRPC_ANSWER_MALFORMED":           c.TRPCAnswerMalformed,
+			"FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED":  c.TRPCHandBackNestedUndefined,
 			"FEED_GO_INFINITE_SERVE_BATCH":            c.InfiniteServeBatch,
 		}
 	}
@@ -30,8 +31,8 @@ func TestLoadFixedAnswerSwitches(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := read(c)
-	if len(names) != 13 {
-		t.Fatalf("%d switches, want 13", len(names))
+	if len(names) != 14 {
+		t.Fatalf("%d switches, want 14", len(names))
 	}
 	for name, on := range names {
 		if on {

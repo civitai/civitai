@@ -71,6 +71,7 @@ const deleteImages = (ids: number[]) => deleteModeratorImages(ids, MODERATOR);
 
 const SCHEMA = `
 CREATE DOMAIN "ImageIngestionStatus" AS TEXT;
+CREATE TABLE IF NOT EXISTS "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL);
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY,
   "url" TEXT,

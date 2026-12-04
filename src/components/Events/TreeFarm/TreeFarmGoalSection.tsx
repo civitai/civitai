@@ -1,6 +1,7 @@
 import { Button, Text } from '@mantine/core';
 import { IconCheck, IconGift, IconTree, IconTruckDelivery } from '@tabler/icons-react';
 import clsx from 'clsx';
+import { useEffect, useRef } from 'react';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { CosmeticSample } from '~/components/Shop/CosmeticSample';
@@ -22,6 +23,16 @@ export function TreeFarmGoalSection({
   signedIn: boolean;
   onClaimed: () => void;
 }) {
+  // A rung that opens while the page is open: re-read whether this viewer may claim it.
+  const utils = trpc.useUtils();
+  const reached = goal.milestones.filter((m) => m.reached).length;
+  const seenReached = useRef(reached);
+  useEffect(() => {
+    if (reached === seenReached.current) return;
+    seenReached.current = reached;
+    if (signedIn) void utils.treeFarm.getMyMilestones.invalidate();
+  }, [reached, signedIn, utils]);
+
   const claim = trpc.user.claimCosmetic.useMutation({
     onSuccess: onClaimed,
     onError: (error) =>

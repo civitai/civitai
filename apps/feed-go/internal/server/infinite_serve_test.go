@@ -226,13 +226,15 @@ func TestServeInfiniteInFlightGaugeByEndpoint(t *testing.T) {
 // (PublicEndpoint), as the other two public routes' are; any other path stays unattributed.
 func TestPublicEndpointCoversEveryPublicRoute(t *testing.T) {
 	for path, want := range map[string]string{
-		"/api/trpc/image.getImagesAsPostsInfinite": "as-posts",
-		"/api/trpc/model.getAll":                   "model-getall",
-		"/api/trpc/image.getInfinite":              "infinite",
-		"/api/trpc/homeBlock.getHomeBlock":         "home-block",
-		"/api/trpc/image.getInfinite,model.getAll": "",
-		"/api/trpc/model.getById":                  "",
-		"/api/trpc-go/image.getInfinite":           "",
+		"/api/trpc/image.getImagesAsPostsInfinite":         "as-posts",
+		"/api/trpc/model.getAll":                           "model-getall",
+		"/api/trpc/image.getInfinite":                      "infinite",
+		"/api/trpc/homeBlock.getHomeBlock":                 "home-block",
+		"/api/trpc/placement.getRemixGalleryCardSummaries": "remix-gallery-cards",
+		"/api/trpc/image.getInfinite,model.getAll":         "",
+		"/api/trpc/model.getById":                          "",
+		"/api/trpc-go/image.getInfinite":                   "",
+		"/api/trpc/model.getResourceSelect":                "resource-select",
 	} {
 		if got := PublicEndpoint(path); got != want {
 			t.Errorf("PublicEndpoint(%q) = %q, want %q", path, got, want)

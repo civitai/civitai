@@ -284,6 +284,40 @@ func TestLoadServeHomeBlockDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_REMIX_GALLERY_SERVE_CARDS is off unless set to a true value (DESIGN.md §22).
+func TestLoadRemixGalleryServeCardsDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_REMIX_GALLERY_SERVE_CARDS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.RemixGalleryServeCards != want {
+			t.Errorf("FEED_GO_REMIX_GALLERY_SERVE_CARDS=%q -> %v, want %v", in, c.RemixGalleryServeCards, want)
+		}
+	}
+}
+
+// FEED_GO_RESOURCE_SELECT_SERVE is off unless set to a true value (DESIGN.md §23).
+func TestLoadResourceSelectServeDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_RESOURCE_SELECT_SERVE", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ResourceSelectServe != want {
+			t.Errorf("FEED_GO_RESOURCE_SELECT_SERVE=%q -> %v, want %v", in, c.ResourceSelectServe, want)
+		}
+	}
+}
+
 func TestLoadGetAllServeHidePaidDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
 		t.Setenv(k, "x://"+k)
@@ -852,9 +886,10 @@ func TestLoadInfiniteInputPortsDefaultOff(t *testing.T) {
 		"FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR":        func(c *Config) bool { return c.InfiniteServeInputNextCursor },
 		"FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS":          func(c *Config) bool { return c.InfiniteServeInputWithTags },
 		"FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS":        func(c *Config) bool { return c.InfiniteServeInputClientKeys },
+		"FEED_GO_INFINITE_NULL_PARITY":                    func(c *Config) bool { return c.InfiniteNullParity },
 	}
-	if len(ports) != 10 {
-		t.Fatalf("%d ports, want 10", len(ports))
+	if len(ports) != 11 {
+		t.Fatalf("%d ports, want 11", len(ports))
 	}
 	for name, get := range ports {
 		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {

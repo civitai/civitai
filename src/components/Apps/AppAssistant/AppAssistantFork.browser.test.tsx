@@ -74,6 +74,19 @@ const m = vi.hoisted(() => ({
   refetches: 0,
   /** What the service's list holds by the time the page re-reads it (made meanwhile). */
   afterRefetch: null as null | Sandbox[],
+  // "Work on this app"
+  workTarget: undefined as unknown,
+  workTargetInputs: [] as unknown[],
+  workStarts: [] as unknown[],
+  workStartResult: null as unknown,
+  opened: [] as string[],
+  woken: [] as string[],
+  sleeping: [] as Array<{ app: string }>,
+  /** What the page's list query shows; the arrival reads `sleeping` fresh instead. */
+  sleepingListed: [] as Array<{ app: string }>,
+  sleepingReadFails: 0,
+  wakeFails: 0,
+  removeError: null as unknown,
 }));
 
 vi.mock('~/components/Apps/AppAssistant/AppAssistantChat', async () => {
@@ -119,7 +132,31 @@ vi.mock('~/components/Apps/AppAssistant/useSandboxes', () => ({
       isLoading: false,
       error: null,
     },
-    open: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, error: null },
+    open: {
+      mutate: vi.fn(),
+      mutateAsync: async (app: string) => {
+        m.opened.push(app);
+        const found = m.list.find((s) => s.app === app);
+        return {
+          sandbox: { ...(found ?? sandbox('sbx-opened00001', { app })), state: 'running' },
+          created: false,
+        };
+      },
+      isPending: false,
+      error: null,
+    },
+    wake: {
+      mutateAsync: async ({ app }: { app: string }) => {
+        m.woken.push(app);
+        if (m.wakeFails > 0) {
+          m.wakeFails--;
+          throw new Error('wake unavailable');
+        }
+        const woken = sandbox('sbx-woken000001', { app });
+        m.list = [...m.list, woken];
+        return { sandbox: woken, alreadyAwake: false, sha256: 'e'.repeat(64) };
+      },
+    },
     seed: {
       mutate: (
         args: { app: string; seed: SandboxSeed },
@@ -139,6 +176,11 @@ vi.mock('~/components/Apps/AppAssistant/useSandboxes', () => ({
     },
     suspend: { mutate: vi.fn(), isPending: false, error: null },
     remove: {
+      mutateAsync: async (name: string) => {
+        if (m.removeError) throw m.removeError;
+        m.removed.push(name);
+        m.list = m.list.filter((s) => s.name !== name);
+      },
       mutate: (name: string, opts?: { onSuccess?: () => void }) => {
         m.removed.push(name);
         m.list = m.list.filter((s) => s.name !== name);
@@ -158,6 +200,8 @@ vi.mock('~/components/Apps/AppAssistant/assistantToken', async (importOriginal) 
 }));
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcMod>()),
+  // The page's direct reads: the sleeping records an arrival reads fresh; the rest are inert.
+  trpcVanilla: vanillaProxy([]),
   trpc: makeTrpcProxy({
     'appListings.getForkSession': {
       useQuery: (input: { forkSlug: string }, opts?: { enabled?: boolean }) =>
@@ -167,6 +211,28 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
               isFetched: true,
               isSuccess: true,
             }
+          : { data: undefined, isFetched: false, isSuccess: false },
+    },
+    'appListings.getWorkTarget': {
+      useQuery: (input: unknown, opts?: { enabled?: boolean }) => {
+        if (!opts?.enabled) return { data: undefined, isFetched: false, isSuccess: false };
+        m.workTargetInputs.push(input);
+        return { data: m.workTarget, isFetched: true, isSuccess: true };
+      },
+    },
+    'appListings.startWork': {
+      useMutation: () => ({
+        mutateAsync: async (input: unknown) => {
+          m.workStarts.push(input);
+          return m.workStartResult;
+        },
+        isPending: false,
+      }),
+    },
+    'appHibernation.listMine': {
+      useQuery: (_input: unknown, opts?: { enabled?: boolean }) =>
+        opts?.enabled
+          ? { data: m.sleepingListed, isFetched: true, isSuccess: true }
           : { data: undefined, isFetched: false, isSuccess: false },
     },
     'appListings.startFork': {
@@ -180,6 +246,25 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
     },
   }),
 }));
+
+function vanillaProxy(path: string[]): unknown {
+  return new Proxy(() => undefined, {
+    get: (_target, key) => {
+      if (typeof key !== 'string' || key === 'then') return undefined;
+      const next = [...path, key];
+      if (next.join('.') === 'appHibernation.listMine.query')
+        return async () => {
+          if (m.sleepingReadFails > 0) {
+            m.sleepingReadFails--;
+            throw new Error('records unreadable');
+          }
+          return m.sleeping;
+        };
+      if (key === 'query' || key === 'mutate') return async () => [];
+      return vanillaProxy(next);
+    },
+  });
+}
 
 const { AppAssistantWorkspace } = await import('./AppAssistantWorkspace');
 
@@ -202,6 +287,17 @@ beforeEach(async () => {
   m.refetches = 0;
   m.afterRefetch = null;
   m.newChat.mockClear();
+  m.workTarget = undefined;
+  m.workTargetInputs = [];
+  m.workStarts = [];
+  m.workStartResult = null;
+  m.opened = [];
+  m.woken = [];
+  m.sleeping = [];
+  m.sleepingListed = [];
+  m.sleepingReadFails = 0;
+  m.wakeFails = 0;
+  m.removeError = null;
   router.query = { fork: FORK_SLUG };
   router.pathname = '/apps/build';
   router.push.mockClear();
@@ -413,5 +509,257 @@ describe('no usable fork session', () => {
     expect(m.seedCalls).toEqual([]);
     await userEvent.click(page.getByRole('button', { name: 'Try again' }));
     expect(m.starts).toEqual([{ listingId: PARENT_LISTING }]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// "Work on this app" — `/apps/build?work=<slug>` (AppAssistantWork), through the same REAL
+// workspace: the team's own app is opened as it is (started if paused, woken if asleep) or created
+// from the work seed, and only an arrival through the button does anything.
+// ---------------------------------------------------------------------------
+
+describe('"Work on this app" (?work=)', () => {
+  const WORK_SLUG = 'tide-journal';
+  const WORK_SEED: SandboxSeed = {
+    url: 'https://seeds.fork.test/fork-seeds/work-1-tide-journal/bb.zip',
+    sha256: 'd'.repeat(64),
+    bytes: 4096,
+  };
+  const TARGET = {
+    listingId: 'apl_work_ws_9301',
+    slug: WORK_SLUG,
+    appName: 'Tide Journal',
+    publishRequestId: 'pubreq_work_ws_9302',
+    version: '0.1.3',
+    state: 'in-review',
+    notice: { kind: 'in-review-by-teammate', submitterUsername: 'tide_owner' },
+  };
+  const work = (name: string, overrides: Partial<Sandbox> = {}) =>
+    sandbox(name, { app: WORK_SLUG, ...overrides });
+  const arrival = () => page.getByTestId('app-work-arrival');
+
+  async function mountWork(props: { workOnApp?: boolean; hibernate?: boolean } = {}) {
+    await renderWithProviders(
+      <>
+        <AppAssistantWorkspace
+          canPreview
+          sandboxUrl={BASE}
+          workOnApp={props.workOnApp ?? true}
+          hibernate={props.hibernate ?? false}
+        />
+        <DialogProvider />
+      </>
+    );
+    await expect.element(page.getByTestId('chat')).toBeInTheDocument();
+  }
+
+  beforeEach(() => {
+    router.query = { work: WORK_SLUG };
+    m.workTarget = TARGET;
+    m.workStartResult = { ...TARGET, seed: WORK_SEED };
+    m.seedResult = { sandbox: work('sbx-work00000001') };
+  });
+
+  test('(c) not in the workspace: created WITH the work seed, a new chat, the card; nothing sent', async () => {
+    await mountWork();
+    await expect.element(arrival()).toBeInTheDocument();
+    expect(m.workTargetInputs[0]).toEqual({ slug: WORK_SLUG });
+    expect(m.workStarts).toEqual([{ slug: WORK_SLUG }]);
+    expect(m.seedCalls).toEqual([{ app: WORK_SLUG, seed: WORK_SEED }]);
+    expect(m.newChat).toHaveBeenCalledTimes(1);
+    await expect.element(switcher()).toHaveAccessibleName(`Switch app: ${WORK_SLUG}, Running`);
+    expect(arrival().element().textContent).toBe(
+      'Loaded v0.1.3 (in review). What do you want to change?' +
+        'In review, submitted by @tide_owner; your submit waits until it’s decided.' +
+        'Secrets in .env files aren’t copied: add them again before you run anything that needs them.'
+    );
+    expect(router.replace).toHaveBeenCalledWith({ pathname: '/apps/build', query: {} }, undefined, {
+      shallow: true,
+    });
+    expect(m.sent).toEqual([]);
+  });
+
+  test('(a) already in the workspace: opened as it is — no seed, no new chat, only the notice', async () => {
+    m.list = [work('sbx-work00000002')];
+    await mountWork();
+    await expect.element(switcher()).toHaveAccessibleName(`Switch app: ${WORK_SLUG}, Running`);
+    await expect.element(page.getByTestId('app-work-notice')).toBeInTheDocument();
+    expect(arrival().element().textContent).toBe(
+      'In review, submitted by @tide_owner; your submit waits until it’s decided.'
+    );
+    expect(m.workStarts).toEqual([]);
+    expect(m.seedCalls).toEqual([]);
+    expect(m.newChat).not.toHaveBeenCalled();
+  });
+
+  test('(a) paused in the workspace: opened and started by the page’s own start', async () => {
+    m.list = [work('sbx-work00000003', { state: 'suspended' })];
+    await mountWork();
+    await expect.poll(() => m.opened).toEqual([WORK_SLUG]);
+    expect(m.seedCalls).toEqual([]);
+    expect(m.workStarts).toEqual([]);
+  });
+
+  test('(b) asleep (app hibernate): woken, never seeded over', async () => {
+    m.sleeping = [{ app: WORK_SLUG }];
+    await mountWork({ hibernate: true });
+    await expect.poll(() => m.woken).toEqual([WORK_SLUG]);
+    await expect.element(switcher()).toHaveAccessibleName(`Switch app: ${WORK_SLUG}, Running`);
+    expect(m.workStarts).toEqual([]);
+    expect(m.seedCalls).toEqual([]);
+  });
+
+  test('opens the TARGET, not the app worked on most recently', async () => {
+    m.list = [
+      sandbox('sbx-recent000009', {
+        app: 'recent-other-app',
+        lastActivityAt: '2026-10-23T12:00:00.000Z',
+      }),
+      work('sbx-work00000004', { lastActivityAt: '2026-10-01T12:00:00.000Z' }),
+    ];
+    await mountWork();
+    await expect.element(switcher()).toHaveAccessibleName(`Switch app: ${WORK_SLUG}, Running`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await expect.element(switcher()).toHaveAccessibleName(`Switch app: ${WORK_SLUG}, Running`);
+  });
+
+  test('no target for this user: its sentence, nothing created', async () => {
+    m.workTarget = null;
+    await mountWork();
+    await expect.element(page.getByTestId('app-work-problem')).toBeInTheDocument();
+    expect(page.getByTestId('app-work-problem').element().textContent).toBe(
+      'This app isn’t available to work on.'
+    );
+    expect(m.workStarts).toEqual([]);
+    expect(m.seedCalls).toEqual([]);
+  });
+
+  test('with the flag off, ?work= is ignored: no target read, the recent app opens', async () => {
+    m.list = [
+      sandbox('sbx-recent000010', {
+        app: 'recent-other-app',
+        lastActivityAt: '2026-10-23T12:00:00.000Z',
+      }),
+    ];
+    await mountWork({ workOnApp: false });
+    await expect.element(switcher()).toHaveAccessibleName('Switch app: recent-other-app, Running');
+    expect(m.workTargetInputs).toEqual([]);
+    expect(m.workStarts).toEqual([]);
+  });
+});
+
+describe('"Work on this app": never a copy over a sleeping one (fresh reads, Try again)', () => {
+  const WORK_SLUG = 'tide-journal';
+  const WORK_SEED: SandboxSeed = {
+    url: 'https://seeds.fork.test/fork-seeds/work-1-tide-journal/dd.zip',
+    sha256: 'b'.repeat(64),
+    bytes: 2048,
+  };
+  const TARGET = {
+    listingId: 'apl_work_ws_9501',
+    slug: WORK_SLUG,
+    appName: 'Tide Journal',
+    publishRequestId: 'pubreq_work_ws_9502',
+    version: '0.2.0',
+    state: 'live',
+    notice: null,
+  };
+  const problemBox = () => page.getByTestId('app-work-problem');
+
+  async function mountWork() {
+    await renderWithProviders(
+      <>
+        <AppAssistantWorkspace canPreview sandboxUrl={BASE} workOnApp hibernate />
+        <DialogProvider />
+      </>
+    );
+    await expect.element(page.getByTestId('chat')).toBeInTheDocument();
+  }
+
+  beforeEach(() => {
+    router.query = { work: WORK_SLUG };
+    m.workTarget = TARGET;
+    m.workStartResult = { ...TARGET, seed: WORK_SEED };
+    m.seedResult = { sandbox: sandbox('sbx-work00000021', { app: WORK_SLUG }) };
+  });
+
+  test('a record the page’s list has not caught up with is still woken, not seeded over', async () => {
+    m.sleepingListed = [];
+    m.sleeping = [{ app: WORK_SLUG }];
+    await mountWork();
+    await expect.poll(() => m.woken).toEqual([WORK_SLUG]);
+    expect(m.workStarts).toEqual([]);
+    expect(m.seedCalls).toEqual([]);
+  });
+
+  test('🔴 Try again after a failed wake wakes again; it never creates a copy over the record', async () => {
+    m.sleeping = [{ app: WORK_SLUG }];
+    m.wakeFails = 1;
+    await mountWork();
+    await expect.element(problemBox()).toBeInTheDocument();
+    expect(problemBox().element().textContent).toBe(
+      'Your app’s code couldn’t be loaded. Try again.Try again'
+    );
+    await userEvent.click(page.getByRole('button', { name: 'Try again' }));
+    await expect.poll(() => m.woken).toEqual([WORK_SLUG, WORK_SLUG]);
+    await expect.element(switcher()).toHaveAccessibleName(`Switch app: ${WORK_SLUG}, Running`);
+    expect(m.workStarts).toEqual([]);
+    expect(m.seedCalls).toEqual([]);
+  });
+
+  test('sleeping records that cannot be read create nothing; Try again reads them again', async () => {
+    m.sleepingReadFails = 1;
+    await mountWork();
+    await expect.element(problemBox()).toBeInTheDocument();
+    expect(problemBox().element().textContent).toBe(
+      'Your sleeping apps couldn’t be checked, so nothing was loaded. Try again.Try again'
+    );
+    expect(m.workStarts).toEqual([]);
+    expect(m.seedCalls).toEqual([]);
+    await userEvent.click(page.getByRole('button', { name: 'Try again' }));
+    await expect.poll(() => m.seedCalls).toEqual([{ app: WORK_SLUG, seed: WORK_SEED }]);
+  });
+
+  test('a create the service did not seed: Try again deletes the EMPTY app first, then loads again', async () => {
+    m.seedResult = {
+      error: new SandboxSeedNotAppliedError(
+        sandbox('sbx-work00000022', { app: WORK_SLUG, state: 'starting' })
+      ),
+    };
+    await mountWork();
+    await expect.element(problemBox()).toBeInTheDocument();
+    m.seedResult = { sandbox: sandbox('sbx-work00000023', { app: WORK_SLUG }) };
+    await userEvent.click(page.getByRole('button', { name: 'Try again' }));
+    await expect.poll(() => m.seedCalls.length).toBe(2);
+    expect(m.removed).toEqual(['sbx-work00000022']);
+  });
+
+  test('an EMPTY copy (seed_lost) in the list is deleted and the version loaded, never opened', async () => {
+    m.list = [sandbox('sbx-work00000024', { app: WORK_SLUG, state: 'seed_lost' })];
+    await mountWork();
+    await expect.poll(() => m.seedCalls).toEqual([{ app: WORK_SLUG, seed: WORK_SEED }]);
+    expect(m.removed).toEqual(['sbx-work00000024']);
+  });
+
+  test('an empty app already gone (404) by the time of Try again still lets it load', async () => {
+    m.seedResult = {
+      error: new SandboxSeedNotAppliedError(
+        sandbox('sbx-work00000025', { app: WORK_SLUG, state: 'starting' })
+      ),
+    };
+    m.removeError = new SandboxApiError('gone', 404, 'not_found');
+    await mountWork();
+    await expect.element(problemBox()).toBeInTheDocument();
+    m.seedResult = { sandbox: sandbox('sbx-work00000026', { app: WORK_SLUG }) };
+    await userEvent.click(page.getByRole('button', { name: 'Try again' }));
+    await expect.poll(() => m.seedCalls.length).toBe(2);
+  });
+
+  test('a fresh copy says which running app it paused', async () => {
+    m.list = [sandbox('sbx-other0000031', { app: 'other-running-app' })];
+    await mountWork();
+    await expect
+      .element(page.getByTestId('app-work-arrival'))
+      .toHaveTextContent('other-running-app was paused: one app runs at a time.');
   });
 });
