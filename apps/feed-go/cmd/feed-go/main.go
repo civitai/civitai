@@ -795,8 +795,6 @@ func run(log *slog.Logger) error {
 			NextCursor:       cfg.InfiniteServeInputNextCursor,
 			WithTags:         cfg.InfiniteServeInputWithTags,
 			ClientKeys:       cfg.InfiniteServeInputClientKeys,
-			// FEED_GO_INFINITE_NULL_PARITY: a JSON null read as the schema reads it.
-			NullParity: cfg.InfiniteNullParity,
 		},
 		// A collection's Random seed: the system redis key, read-only.
 		RandomSeed: &feed.RandomSeed{Sys: sys},
@@ -1230,6 +1228,7 @@ func run(log *slog.Logger) error {
 		InfiniteAnswerFeedRefused: cfg.InfiniteAnswerFeedRefused,
 		InfiniteServeUsernameMiss: cfg.InfiniteServeUsernameMiss,
 		InfiniteAnswerInputSort:   cfg.InfiniteAnswerInputSort,
+		InfiniteNullParity:        cfg.InfiniteNullParity,
 		// FEED_GO_INFINITE_SERVE_CREDENTIAL: image.getInfinite's narrow-scope API keys decided here, as
 		// createContext and enforceTokenScope decide them.
 		InfiniteServeCredential: cfg.InfiniteServeCredential,

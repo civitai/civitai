@@ -301,10 +301,11 @@ type Config struct {
 	// `input-unknown-key` fallback, as before the port.
 	InfiniteServeInputClientKeys bool
 	// InfiniteNullParity is FEED_GO_INFINITE_NULL_PARITY (default off): read an `image.getInfinite`
-	// input's JSON nulls as getInfiniteImagesSchema does (feed.InfinitePorts.NullParity): a null the
+	// input's JSON nulls as getInfiniteImagesSchema does (feed.InfiniteNullRefused): a null the
 	// schema refuses is the app's 400 BAD_REQUEST, answered here with this service's message once the
 	// viewer resolves, or the `input-invalid` hand-back (a batch included); a level null only where
-	// nothing is capped. Off, a null reads as an absent key and the request is computed, as before.
+	// nothing is capped (server.Server.InfiniteNullParity). Off, a null reads as an absent key and the
+	// request is computed, as before.
 	InfiniteNullParity bool
 	// InfiniteServeSortRandom is FEED_GO_INFINITE_SERVE_SORT_RANDOM (default off): compute an
 	// image.getInfinite request for a collection's `sort: 'Random'` (feed.InfinitePorts.SortRandom). Off,

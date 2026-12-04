@@ -169,14 +169,14 @@ func InputNullMessage(path string) string {
 
 // inputNullAfterViewer is image.getInfinite's answer to an input holding a JSON null its schema refuses
 // at path (fb, the `input-invalid` fallback feed.NullRefusedPath marks), with
-// feed.InfinitePorts.NullParity: the schema's 400 under schemaAfterViewer's conditions, otherwise fb,
+// InfiniteNullParity: the schema's 400 under schemaAfterViewer's conditions, otherwise fb,
 // the hand-back (never the page the null would be computed as).
 func (s *Server) inputNullAfterViewer(ctx context.Context, r *http.Request, fb error, path string) error {
 	return s.schemaAfterViewer(ctx, r, fb, nodeanswer.InfiniteInputNull, InputNullMessage(path))
 }
 
 // levelNullAnswer decides an image.getInfinite input whose level key (`browsingLevel` or
-// `preCapBrowsingLevel`) is a JSON null (feed.InfiniteInput.LevelNull), once the viewer resolved: applyDomainFeature rewrites the
+// `preCapBrowsingLevel`) is a JSON null (feed.InfiniteNullRefused's levelNull), once the viewer resolved: applyDomainFeature rewrites the
 // null to the domain cap where there is one (nil: the page is computed, the level read as absent,
 // which is the cap too), and where there is none (cap 0) the schema refuses it: the 400 here for an
 // input the app reads as ParseInput read it, with no verified crawler (whose cap is decided apart),

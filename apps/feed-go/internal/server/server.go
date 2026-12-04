@@ -618,6 +618,11 @@ type Server struct {
 	// InfiniteAnswerInputSort is FEED_GO_INFINITE_ANSWER_INPUT_SORT (default off): image.getInfinite's
 	// schema 400 to a sort outside ImageSort (inputSortAfterViewer); off, the `input-sort` hand-back.
 	InfiniteAnswerInputSort bool
+	// InfiniteNullParity is FEED_GO_INFINITE_NULL_PARITY (default off): image.getInfinite's input read
+	// for JSON nulls as its schema reads them (feed.InfiniteNullRefused) before it is parsed: a null the
+	// schema refuses is its 400 (inputNullAfterViewer; a batch handed back), a level null decided by
+	// the domain cap (levelNullAnswer). Off, a null reads as an absent key, as before.
+	InfiniteNullParity bool
 	// InfiniteServeCredential is FEED_GO_INFINITE_SERVE_CREDENTIAL (default off): on image.getInfinite
 	// only, an API key that is not a full-scope personal key (the `bearer-scoped-key` hand-back) is
 	// decided as createContext and enforceTokenScope decide it (infiniteViewer): a key holding
@@ -963,14 +968,20 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 		}
 		return feed.InfiniteRequest{}, nil, false, s.inputEnvelopeError(ctx, r, EndpointInfinite, err)
 	}
+	levelNull := ""
+	if s.InfiniteNullParity {
+		// Before the parser: a null the schema refuses is its 400 whatever else the input holds.
+		if levelNull, err = feed.InfiniteNullRefused(raw); err != nil {
+			if path, ok := feed.NullRefusedPath(err); ok {
+				return feed.InfiniteRequest{}, nil, false, s.inputNullAfterViewer(ctx, r, err, path)
+			}
+			return feed.InfiniteRequest{}, nil, false, err
+		}
+	}
 	in, err := feed.ParseInfiniteWith(raw, s.Infinite.Ports)
 	if err != nil {
 		if s.InfiniteAnswerInputSort && feed.SortOutsideSchema(err) {
 			return feed.InfiniteRequest{}, nil, false, s.inputSortAfterViewer(ctx, r, err)
-		}
-		if path, ok := feed.NullRefusedPath(err); ok {
-			// FEED_GO_INFINITE_NULL_PARITY: the schema's 400 to a null it refuses.
-			return feed.InfiniteRequest{}, nil, false, s.inputNullAfterViewer(ctx, r, err, path)
 		}
 		return feed.InfiniteRequest{}, nil, false, err
 	}
@@ -989,10 +1000,10 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 		Cap:        browsing.DomainCap(authorized || (crawler && canViewNsfw), canViewNsfw),
 		BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries),
 	}
-	if in.LevelNull != "" {
+	if levelNull != "" {
 		// FEED_GO_INFINITE_NULL_PARITY: a level null is the cap under one (applyDomainFeature), the
 		// schema's 400 where nothing is capped; decided ahead of the handler, as the schema runs first.
-		if err := levelNullAnswer(r, in.LevelNull, req.Cap, crawler, user != nil && user.Banned); err != nil {
+		if err := levelNullAnswer(r, levelNull, req.Cap, crawler, user != nil && user.Banned); err != nil {
 			return feed.InfiniteRequest{}, nil, false, err
 		}
 	}

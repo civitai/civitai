@@ -16,14 +16,14 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 )
 
-// FEED_GO_INFINITE_NULL_PARITY (feed.InfinitePorts.NullParity). Measured on the public route
+// FEED_GO_INFINITE_NULL_PARITY (Server.InfiniteNullParity, feed.InfiniteNullRefused). Measured on the public route
 // (2026-12-03): `{"json":{"limit":1,"cursor":null}}` was answered 200 with a page by this service, and
 // the same input handed to the app (an unknown key beside it) its 400 BAD_REQUEST (invalid_union:
 // expected bigint / number / string, received null). With the switch on, a null the schema refuses is
 // the 400 here (this service's message), and a batch of one is handed back as it came (no batch error
 // is written here). Red before the reader: every refused case below was computed and served.
 
-// nullServer is a server serving image.getInfinite with the null port set as on; its compute runs the
+// nullServer is a server serving image.getInfinite with the null switch set as on; its compute runs the
 // real input and viewer steps (prepareInfiniteViewer) and answers a fixed page when they pass, so a
 // served answer means the input was taken.
 func nullServer(on bool) (*Server, *prometheus.Registry, *urlRecorder, *bool) {
@@ -31,8 +31,8 @@ func nullServer(on bool) (*Server, *prometheus.Registry, *urlRecorder, *bool) {
 	up := &urlRecorder{}
 	s := &Server{
 		Metrics: NewMetrics(reg), Log: quietLog(), AllowedOrigins: allowed, Fallback: up,
-		ServeInfinite: true, InfiniteServeBatch: true,
-		Infinite: &feed.InfiniteDeps{Ports: feed.InfinitePorts{NullParity: on, HubID: true}},
+		ServeInfinite: true, InfiniteServeBatch: true, InfiniteNullParity: on,
+		Infinite: &feed.InfiniteDeps{Ports: feed.InfinitePorts{HubID: true}},
 		Resolver: &auth.Resolver{},
 		// The request's host (methodRequest) is a blue one: a signed-in viewer there has no cap.
 		Hosts: browsing.HostColors{"blue": {"site.example.test"}},

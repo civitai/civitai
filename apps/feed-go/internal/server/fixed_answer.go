@@ -114,8 +114,7 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 	case nodeanswer.InfiniteInputSort:
 		return s.InfiniteAnswerInputSort
 	case nodeanswer.InfiniteInputNull:
-		// Marked only with the port on (feed.InfinitePorts.NullParity, FEED_GO_INFINITE_NULL_PARITY).
-		return s.Infinite != nil && s.Infinite.Ports.NullParity
+		return s.InfiniteNullParity
 	case nodeanswer.InfiniteKeyScope:
 		return s.InfiniteServeCredential
 	case nodeanswer.GetAllKeyScope:

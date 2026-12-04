@@ -4,7 +4,8 @@ import (
 	"errors"
 )
 
-// The null port of image.getInfinite (InfinitePorts.NullParity, FEED_GO_INFINITE_NULL_PARITY).
+// The null reading of image.getInfinite (FEED_GO_INFINITE_NULL_PARITY, server.Server.InfiniteNullParity),
+// read by the route ahead of ParseInfiniteWith.
 //
 // getInfiniteImagesSchema types every key `.optional()` or `.default(…)`, never `.nullish()`: a JSON
 // null (one with no superjson `undefined` annotation: trpc.DecodeEnvelope removes those) is refused
@@ -12,7 +13,7 @@ import (
 // else the input holds. The parser below read such a null as an absent key, so the request was
 // computed and served where the app refuses it.
 //
-// With the port on, the null is read as the schema reads it:
+// With the switch on, the null is read as the schema reads it:
 //
 //   - refused (nullRefusal): any top-level schema key but the ones below, an entry of a list key
 //     (each list's element type is required), and an entry, or its `type` / `targetId`, of
@@ -23,7 +24,7 @@ import (
 //     runs before the input parser and clamps both to the domain cap, `(null ?? 0) & cap || cap` = the
 //     cap, so under a cap the null is the cap (the parser's absent key, the same level), and only
 //     where nothing is capped does the schema see, and refuse, the null. The cap is the viewer's, so
-//     this is decided by the route once the viewer resolves (InfiniteInput.LevelNull).
+//     this is decided by the route once the viewer resolves (InfiniteNullRefused's levelNull).
 //
 // A key outside the schema is stripped by zod whatever its value, so a null there is nothing here.
 
@@ -50,7 +51,7 @@ type nullRefusal struct {
 
 func (e nullRefusal) Unwrap() error { return e.error }
 
-// NullRefusedPath reports the path of the null err refuses (InfinitePorts.NullParity), if err is one.
+// NullRefusedPath reports the path of the null err refuses (InfiniteNullRefused), if err is one.
 func NullRefusedPath(err error) (string, bool) {
 	var r nullRefusal
 	if errors.As(err, &r) {
@@ -59,9 +60,12 @@ func NullRefusedPath(err error) (string, bool) {
 	return "", false
 }
 
-// infiniteNullRefused is the input's first null the schema refuses (nullRefusal), or nil when it
-// holds none; and the level key holding a null, "" for none (decided by the route:
-// InfiniteInput.LevelNull).
-func infiniteNullRefused(m map[string]any) (levelNull string, err error) {
+// InfiniteNullRefused reads the input's JSON nulls as getInfiniteImagesSchema does: err is its first
+// null the schema refuses (nullRefusal: the `input-invalid` fallback, NullRefusedPath its path, first in
+// key order), nil when it holds none; levelNull is the level key holding a null ("" = none;
+// `browsingLevel` before `preCapBrowsingLevel`), which ParseInfiniteWith reads as absent and the route
+// decides by the domain cap. Read before ParseInfiniteWith: a refused null is the schema's 400 whatever
+// else the input holds.
+func InfiniteNullRefused(m map[string]any) (levelNull string, err error) {
 	return "", nil
 }

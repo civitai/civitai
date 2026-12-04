@@ -6,19 +6,27 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 )
 
-// FEED_GO_INFINITE_NULL_PARITY (InfinitePorts.NullParity): a JSON null on a getInfiniteImagesSchema
-// key is read as the schema reads it. Measured on the public route (2026-12-03, signed out): the app
-// answers `cursor: null`, `limit: null`, `withMeta: null` and `userId: null` its 400 BAD_REQUEST, and
-// `fromPlatform: null`, `notPublished: null`, `browsingLevel: null` and `preCapBrowsingLevel: null`
-// a page (200). Red before the reader: every refused null below parsed (served, or another
-// hand-back), and no level null was marked.
+// FEED_GO_INFINITE_NULL_PARITY (InfiniteNullRefused, read by the route before ParseInfiniteWith): a
+// JSON null on a getInfiniteImagesSchema key is read as the schema reads it. Measured on the public
+// route (2026-12-03, signed out): the app answers `cursor: null`, `limit: null`, `withMeta: null` and
+// `userId: null` its 400 BAD_REQUEST, and `fromPlatform: null`, `notPublished: null`,
+// `browsingLevel: null` and `preCapBrowsingLevel: null` a page (200). Red before the reader: every
+// refused null below was found by nothing (and parsed: served, or another hand-back), and no level
+// null was named.
 
-// nullOn is every port off but NullParity.
-var nullOn = InfinitePorts{NullParity: true}
+// readNull is the route's reading with the switch on: the null reader first, then the parser.
+func readNull(m map[string]any, ports InfinitePorts) (in *InfiniteInput, levelNull string, err error) {
+	if levelNull, err = InfiniteNullRefused(m); err != nil {
+		return nil, "", err
+	}
+	in, err = ParseInfiniteWith(m, ports)
+	return in, levelNull, err
+}
 
-// Each top-level key the schema refuses null on, with whether the parser, port off, read the null as
-// an absent key and so parsed the input (true: the request was served where the app answers 400; the
-// divergence this port closes) or refused it already (false: a hand-back, the app answering).
+// Each top-level key the schema refuses null on, with whether the parser alone (the switch off) read
+// the null as an absent key and so parsed the input (true: the request was served where the app
+// answers 400; the divergence this switch closes) or refused it already (false: a hand-back, the app
+// answering).
 var refusedNullKeys = []struct {
 	key       string
 	servedOff bool
@@ -49,18 +57,17 @@ var refusedNullKeys = []struct {
 
 func TestInfiniteNullRefused(t *testing.T) {
 	for _, c := range refusedNullKeys {
-		m := map[string]any{c.key: nil}
-		_, err := ParseInfiniteWith(m, nullOn)
+		_, _, err := readNull(map[string]any{c.key: nil}, InfinitePorts{})
 		path, ok := NullRefusedPath(err)
 		if !ok || path != c.key || fallback.Reason(err) != "input-invalid" {
-			t.Errorf("%s: null with the port on: %v (path %q, %v), want the input-invalid null refusal at %q", c.key, err, path, ok, c.key)
+			t.Errorf("%s: null with the switch on: %v (path %q, %v), want the input-invalid null refusal at %q", c.key, err, path, ok, c.key)
 		}
 		_, err = ParseInfiniteWith(map[string]any{c.key: nil}, InfinitePorts{})
 		if served := err == nil; served != c.servedOff {
-			t.Errorf("%s: null with the port off parsed = %v (%v), want %v", c.key, served, err, c.servedOff)
+			t.Errorf("%s: null with the switch off parsed = %v (%v), want %v", c.key, served, err, c.servedOff)
 		}
 		if _, refused := NullRefusedPath(err); refused {
-			t.Errorf("%s: port off marked a null refusal", c.key)
+			t.Errorf("%s: the parser alone marked a null refusal", c.key)
 		}
 	}
 }
@@ -91,12 +98,12 @@ func TestInfiniteNullLedgerCoversTheSchema(t *testing.T) {
 
 // A null entry of a list key, and a null hubExcludedSources entry or required field, is refused at its
 // path; off, each was already a hand-back (the readers refuse a non-number / non-string entry), so the
-// port changes the answer (the 400 here), not what is served. A stripped field of an entry is nothing.
+// switch changes the answer (the 400 here), not what is served.
 func TestInfiniteNullRefusedNested(t *testing.T) {
 	for input, path := range map[string]string{
 		`{"tags":[5,null]}`:                                        "tags.1",
 		`{"tools":[null]}`:                                         "tools.0",
-		`{"include":["cosmetics",null]}`:                           "include.0",
+		`{"include":["cosmetics",null]}`:                           "include.1",
 		`{"hatTeams":[null]}`:                                      "hatTeams.0",
 		`{"baseModels":[null]}`:                                    "baseModels.0",
 		`{"hubExcludedSources":[null]}`:                            "hubExcludedSources.0",
@@ -105,8 +112,9 @@ func TestInfiniteNullRefusedNested(t *testing.T) {
 		`{"prioritizedUserIds":[null,null]}`:                       "prioritizedUserIds.0",
 		`{"hubExcludedSources":[{"type":"User","targetId":null}]}`: "hubExcludedSources.0.targetId",
 		`{"hubExcludedSources":[{"type":null,"targetId":3}]}`:      "hubExcludedSources.0.type",
+		`{"hubExcludedSources":["x",null]}`:                        "hubExcludedSources.1",
 	} {
-		_, err := ParseInfiniteWith(parseObj(t, input), nullOn)
+		_, _, err := readNull(parseObj(t, input), InfinitePorts{})
 		got, ok := NullRefusedPath(err)
 		if !ok || got != path || fallback.Reason(err) != "input-invalid" {
 			t.Errorf("%s: %v (path %q, %v), want the null refusal at %q", input, err, got, ok, path)
@@ -114,16 +122,32 @@ func TestInfiniteNullRefusedNested(t *testing.T) {
 	}
 }
 
-// include's entry 0 above is "cosmetics": the path names the null's own index.
+// A value that holds no null where the schema refuses one is left to the parser, read as it is with
+// the switch off: a non-list on a list key, a list on a scalar key, a list key whose entries are all
+// set, a hubExcludedSources entry that is not an object (the parser's refusal).
+func TestInfiniteNullLeavesOtherShapes(t *testing.T) {
+	for _, input := range []string{
+		`{"tags":5}`, `{"cursor":[null]}`, `{"tags":[1,2]}`, `{"hubExcludedSources":["x"]}`,
+		`{"hubExcludedSources":5}`, `{"browsingLevel":[null]}`,
+	} {
+		_, _, errOn := readNull(parseObj(t, input), InfinitePorts{HubID: true})
+		_, errOff := ParseInfiniteWith(parseObj(t, input), InfinitePorts{HubID: true})
+		if _, refused := NullRefusedPath(errOn); refused || fallback.Reason(errOn) != fallback.Reason(errOff) {
+			t.Errorf("%s: on %v, off %v, want the same reading and no null refusal", input, errOn, errOff)
+		}
+	}
+}
+
+// The path names the null's own index, past entries that are not null.
 func TestInfiniteNullNestedIndex(t *testing.T) {
-	_, err := ParseInfiniteWith(parseObj(t, `{"include":["cosmetics","tags",null]}`), nullOn)
+	_, _, err := readNull(parseObj(t, `{"include":["cosmetics","tags",null]}`), InfinitePorts{})
 	if got, _ := NullRefusedPath(err); got != "include.2" {
 		t.Errorf("path %q, want include.2", got)
 	}
 }
 
-// Controls: a null the schema accepts parses with the port on as it did off, and a level null is read
-// as absent and marked for the route. A stripped key (outside the schema) holding a null is nothing.
+// Controls: a null the schema accepts is read as with the switch off, and a level null is read as
+// absent and named for the route. A stripped key (outside the schema) holding a null is nothing.
 func TestInfiniteNullAccepted(t *testing.T) {
 	for _, input := range []string{
 		`{"fromPlatform":null}`, `{"notPublished":null}`, `{"scheduled":null}`,
@@ -131,13 +155,13 @@ func TestInfiniteNullAccepted(t *testing.T) {
 		`{"hubExcludedSources":[{"type":"User","targetId":3,"extra":null}]}`,
 	} {
 		off, errOff := ParseInfiniteWith(parseObj(t, input), InfinitePorts{HubID: true})
-		on, errOn := ParseInfiniteWith(parseObj(t, input), InfinitePorts{HubID: true, NullParity: true})
+		on, level, errOn := readNull(parseObj(t, input), InfinitePorts{HubID: true})
 		if errOn != nil || errOff != nil {
 			t.Errorf("%s: on %v, off %v, want both parsed", input, errOn, errOff)
 			continue
 		}
-		if on.LevelNull != "" || on.FromPlatform || on.NotPublished || on.Scheduled {
-			t.Errorf("%s: parsed %+v, want no level null and every coerced flag false", input, on)
+		if level != "" || on.FromPlatform || on.NotPublished || on.Scheduled {
+			t.Errorf("%s: parsed %+v (level null %q), want no level null and every coerced flag false", input, on, level)
 		}
 		if off.FromPlatform != on.FromPlatform || len(off.HubExcludedSources) != len(on.HubExcludedSources) {
 			t.Errorf("%s: on and off parse differently", input)
@@ -149,39 +173,26 @@ func TestInfiniteNullAccepted(t *testing.T) {
 		`{"browsingLevel":null,"preCapBrowsingLevel":null}`: "browsingLevel",
 		`{"browsingLevel":1,"preCapBrowsingLevel":null}`:    "preCapBrowsingLevel",
 	} {
-		in, err := ParseInfiniteWith(parseObj(t, input), nullOn)
-		if err != nil || in.LevelNull != key {
-			t.Errorf("%s: %v, level null %q, want parsed and %q", input, err, levelNullOf(in), key)
+		in, level, err := readNull(parseObj(t, input), InfinitePorts{})
+		if err != nil || level != key {
+			t.Errorf("%s: %v, level null %q, want parsed and %q", input, err, level, key)
 			continue
 		}
 		if in.PreCapBrowsingLevel != nil || (key == "browsingLevel" && in.BrowsingLevel != nil) {
 			t.Errorf("%s: a null level was read as a level", input)
 		}
-		// Off, the same input parses unmarked.
-		if off, err := ParseInfiniteWith(parseObj(t, input), InfinitePorts{}); err != nil || off.LevelNull != "" {
-			t.Errorf("%s off: %v, level null %q", input, err, levelNullOf(off))
-		}
 	}
 	// A level null beside a refused null: the refusal (the schema's 400 whatever the cap).
-	if _, err := ParseInfiniteWith(parseObj(t, `{"browsingLevel":null,"sort":null}`), nullOn); func() bool {
-		p, ok := NullRefusedPath(err)
-		return !ok || p != "sort"
-	}() {
+	_, _, err := readNull(parseObj(t, `{"browsingLevel":null,"sort":null}`), InfinitePorts{})
+	if p, ok := NullRefusedPath(err); !ok || p != "sort" {
 		t.Errorf("a level null beside sort:null: %v, want the refusal at sort", err)
 	}
-}
-
-func levelNullOf(in *InfiniteInput) string {
-	if in == nil {
-		return "<nil>"
-	}
-	return in.LevelNull
 }
 
 // Two refused nulls: the path is the first in key order, whatever the map's order.
 func TestInfiniteNullFirstPathIsDeterministic(t *testing.T) {
 	for range 20 {
-		_, err := ParseInfiniteWith(parseObj(t, `{"userId":null,"cursor":null,"tags":[null],"limit":null}`), nullOn)
+		_, _, err := readNull(parseObj(t, `{"userId":null,"cursor":null,"tags":[null],"limit":null}`), InfinitePorts{})
 		if p, _ := NullRefusedPath(err); p != "cursor" {
 			t.Fatalf("path %q, want cursor", p)
 		}
@@ -195,7 +206,7 @@ func TestInfiniteNullBeforeOtherRefusals(t *testing.T) {
 		`{"cursor":null,"sort":"Hot"}`, `{"cursor":null,"zzq":1}`, `{"cursor":null,"hatSort":"most"}`,
 		`{"cursor":null,"ids":[1.5]}`, `{"cursor":null,"userId":0}`,
 	} {
-		_, err := ParseInfiniteWith(parseObj(t, input), nullOn)
+		_, _, err := readNull(parseObj(t, input), InfinitePorts{})
 		if p, ok := NullRefusedPath(err); !ok || p != "cursor" || SortOutsideSchema(err) {
 			t.Errorf("%s: %v, want the null refusal at cursor", input, err)
 		}
