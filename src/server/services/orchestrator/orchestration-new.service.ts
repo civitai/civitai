@@ -10,7 +10,7 @@
  * 1. WORKFLOW DISCRIMINATOR (first level):
  *    - vid2vid:interpolate → videoInterpolation step
  *    - vid2vid:upscale → videoUpscaler step
- *    - img2img:upscale → comfy step (img2img-upscale)
+ *    - img2img:upscale → imageUpscaler step (one per non-excluded image)
  *    - img2img:remove-background → imageBackgroundRemoval step
  *    - img2img:preprocess → preprocessImage step
  *    - vid2vid:preprocess → preprocessVideo step
@@ -25,6 +25,7 @@ import { dbWrite } from '~/server/db/client';
 import type {
   ImageBackgroundRemovalModel,
   ImageBackgroundRemovalStepTemplateWritable,
+  ImageUpscalerStepTemplateWritable,
   Priority as DownloadPriority,
   PreprocessImageInputWritable,
   PreprocessImageStepTemplateWritable,
@@ -160,8 +161,7 @@ import { reconcileSelectors } from '~/shared/form-graph/generation/reconcile';
 import { normalizeSelection, storedComputedKeys } from '~/shared/form-graph/generation/base-model';
 import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
 import { isWorkflowAvailableFor } from '~/shared/generation/config/workflow-availability';
-import { createComfyInput, resourcesToImageMetadataResources } from './handlers/comfy-input';
-import { withImageMetadata } from './step-image-metadata';
+import { resourcesToImageMetadataResources, withImageMetadata } from './step-image-metadata';
 import { sanitizeStepErrors } from './provider-errors';
 import { resolveSourceImageIds, signProvenance, unionSourceImageIds } from './remix-provenance';
 import { removeEmpty } from '~/utils/object-helpers';
@@ -987,11 +987,11 @@ function createVideoUpscaleInput(data: LooseGenerationData): VideoUpscalerStepTe
  * Handle img2img:upscale workflow.
  * Returns an array of step inputs — one per non-excluded image in the batch.
  */
-async function createImageUpscaleSteps(
+function createImageUpscaleSteps(
   data: LooseGenerationData,
   handlerCtx: GenerationHandlerCtx,
   sourceCtx?: SourceCtx
-): Promise<StepInput[]> {
+): StepInput[] {
   const images = data.images ?? [];
   const targetDimensions = Array.isArray(data.targetDimensions) ? data.targetDimensions : [];
 
@@ -1001,7 +1001,7 @@ async function createImageUpscaleSteps(
   const upscalerAir = handlerCtx.airs.getOrThrow(data.upscaler.id);
 
   // Build steps for non-null entries (images that can be upscaled)
-  const steps: Promise<StepInput>[] = [];
+  const steps: StepInput[] = [];
   for (let i = 0; i < images.length; i++) {
     const dims = targetDimensions[i];
     if (!dims) continue; // null = excluded
@@ -1011,20 +1011,18 @@ async function createImageUpscaleSteps(
       throw throwBadRequestError(`Invalid image data at index ${i}`);
     }
 
+    const step: ImageUpscalerStepTemplateWritable = {
+      $type: 'imageUpscaler',
+      input: removeEmpty({
+        engine: 'comfy',
+        image: image.url,
+        model: upscalerAir,
+        scale: dims.effectiveMultiplier,
+        outputFormat: data.outputFormat,
+      }),
+    };
     steps.push(
-      createComfyInput({
-        key: 'img2img-upscale',
-        params: {
-          image: image.url,
-          upscaleWidth: dims.width,
-          upscaleHeight: dims.height,
-          outputFormat: data.outputFormat,
-          upscaler: upscalerAir,
-        },
-      }).then((step) => {
-        if (!sourceCtx) return step;
-        return { ...step, resolvedSource: buildResolvedSource(image.url, sourceCtx) };
-      })
+      sourceCtx ? { ...step, resolvedSource: buildResolvedSource(image.url, sourceCtx) } : step
     );
   }
 
@@ -1032,7 +1030,7 @@ async function createImageUpscaleSteps(
     throw throwBadRequestError('No images can be upscaled with the selected settings');
   }
 
-  return Promise.all(steps);
+  return steps;
 }
 
 /**
@@ -1130,7 +1128,7 @@ async function createStepInputs(
       break;
 
     case 'img2img:upscale':
-      rawResult = await createImageUpscaleSteps(
+      rawResult = createImageUpscaleSteps(
         data as LooseGenerationData,
         handlerCtx,
         metadataCtx.sourceCtx
@@ -1225,7 +1223,11 @@ async function createStepInputs(
       input: withImageMetadata(
         rest.input as object,
         rest.$type,
-        buildImageMetadata(mergedMeta.params, mergedMeta.resources, metadataCtx.provenance)
+        buildImageMetadata(
+          withStepSeed(mergedMeta.params, rest.input),
+          mergedMeta.resources,
+          metadataCtx.provenance
+        )
       ),
       metadata: handlerMeta,
     };
@@ -2835,6 +2837,7 @@ export function normalizeStepOutput(step: StepWithOutput): NormalizedBlobItem[] 
     case 'comfy':
       return output.blobs?.map((blob) => ({ ...blob, type: 'image' as const })) ?? [];
     case 'imageGen':
+    case 'imageFaceFix':
     case 'textToImage':
     // model3DPreview renders 2D preview image(s) of a prior polyGen mesh; its
     // output shape mirrors an image step. The queue card reads these as the
@@ -2912,6 +2915,15 @@ export function normalizeStepOutput(step: StepWithOutput): NormalizedBlobItem[] 
 export { getModel3DPreviewNsfwLevel };
 
 /**
+ * A step's own seed wins over the workflow's: SD face fix and hires run one step per image, each
+ * with that image's seed.
+ */
+function withStepSeed(params: Record<string, unknown> | undefined, input: unknown) {
+  const seed = (input as { seed?: unknown } | null | undefined)?.seed;
+  return typeof seed === 'number' ? { ...params, seed } : { ...params };
+}
+
+/**
  * Formats step outputs into normalized images array
  */
 export function formatStepOutputs(
@@ -2922,7 +2934,7 @@ export function formatStepOutputs(
   const items = normalizeStepOutput(step);
   const metadata = (step.metadata as Record<string, unknown>) ?? {};
   const params = resolvedParams ?? ((metadata.params ?? {}) as Record<string, unknown>);
-  const seed = params.seed as number | undefined;
+  const seed = withStepSeed(params, step.input).seed as number | undefined;
   const transformations = (metadata.transformations ?? []) as Array<{
     params?: Record<string, unknown>;
   }>;
@@ -3348,6 +3360,10 @@ export async function assertUnlockReleasesOutput({
     );
   if (cap === 'pg' || cap === 'pg13') throw capRefusal();
   const matureLevels = (workflow.steps ?? [])
+    // A hidden intermediate (an SD first pass before face fix or hires) is never released.
+    .filter(
+      (step) => (step.metadata as { suppressOutput?: boolean } | null)?.suppressOutput !== true
+    )
     .flatMap((step) => normalizeStepOutput(step as StepWithOutput))
     .map((item) => item.nsfwLevel)
     .filter((level): level is NsfwLevel => !!isMature(level));

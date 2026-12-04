@@ -56,26 +56,28 @@ export interface UpscaleSelectionMeta {
   imageCount: number;
 }
 
+function scaleToLongSide(sourceWidth: number, sourceHeight: number, target: number) {
+  return target / Math.max(sourceWidth, sourceHeight);
+}
+
+/** .NET `Math.Round`, which the orchestrator sizes the output with: an exact .5 goes to the even neighbour. */
+function roundHalfToEven(n: number) {
+  const floor = Math.floor(n);
+  const fraction = n - floor;
+  if (Math.abs(fraction - 0.5) > 1e-9) return Math.round(n);
+  return floor % 2 === 0 ? floor : floor + 1;
+}
+
+/** The orchestrator's output size for source × scale, so the shown size is the one it returns. */
 function computeUpscaleDimensions(
   sourceWidth: number,
   sourceHeight: number,
   target: number
 ): { width: number; height: number } {
-  const aspectRatio = sourceWidth / sourceHeight;
-  let width: number;
-  let height: number;
-
-  if (sourceWidth >= sourceHeight) {
-    width = target;
-    height = Math.round(target / aspectRatio);
-  } else {
-    width = Math.round(target * aspectRatio);
-    height = target;
-  }
-
+  const scale = scaleToLongSide(sourceWidth, sourceHeight, target);
   return {
-    width: Math.ceil(width / 64) * 64,
-    height: Math.ceil(height / 64) * 64,
+    width: roundHalfToEven(sourceWidth * scale),
+    height: roundHalfToEven(sourceHeight * scale),
   };
 }
 
@@ -230,8 +232,11 @@ export const imageUpscale = defineGraph<GenerationCtx>()
           if (maxDim >= selection.resolution) return null;
           const dims = computeUpscaleDimensions(image.width, image.height, selection.resolution);
           if (Math.max(dims.width, dims.height) > MAX_OUTPUT_RESOLUTION) return null;
-          const effectiveMultiplier =
-            Math.max(dims.width, dims.height) / Math.max(image.width, image.height);
+          const effectiveMultiplier = scaleToLongSide(
+            image.width,
+            image.height,
+            selection.resolution
+          );
           return { ...dims, effectiveMultiplier };
         }
 

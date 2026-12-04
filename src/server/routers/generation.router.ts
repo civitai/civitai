@@ -46,10 +46,6 @@ import { edgeCacheIt, purgeOnSuccess, rateLimit } from '~/server/middleware.trpc
 import { resolveWildcardPackForUser } from '~/server/services/wildcard-pack.service';
 import { resolveResourceFileForUser } from '~/server/services/resource-file.service';
 import { CacheTTL } from '~/server/common/constants';
-import {
-  getWorkflowDefinitions,
-  setWorkflowDefinition,
-} from '~/server/services/orchestrator/comfy/comfy.utils';
 import * as z from 'zod';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { getRequestBrowsingLevel } from '~/server/utils/browsing-level';
@@ -66,22 +62,6 @@ async function storedGateRule(id: string) {
 }
 
 export const generationRouter = router({
-  getWorkflowDefinitions: publicProcedure
-    .meta({ requiredScope: TokenScope.AIServicesRead })
-    .query(({ ctx }) =>
-      getWorkflowDefinitions().then((res) =>
-        res
-          .filter((x) => {
-            if (x.status === 'disabled') return false;
-            if (x.status === 'mod-only' && !ctx.user?.isModerator) return false;
-            return true;
-          })
-          .map(({ template, ...rest }) => rest)
-      )
-    ),
-  setWorkflowDefinition: moderatorProcedure
-    .input(z.any())
-    .mutation(({ input }) => setWorkflowDefinition(input.key, input)),
   getGenerationData: publicProcedure
     .meta({ requiredScope: TokenScope.AIServicesRead })
     .input(getGenerationDataSchema)
