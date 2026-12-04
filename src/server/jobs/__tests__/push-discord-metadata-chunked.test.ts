@@ -11,10 +11,29 @@ import { pushDiscordMetadata } from '~/server/jobs/push-discord-metadata';
 vi.mock('~/server/clickhouse/client', () => ({ clickhouse: undefined }));
 
 // @discordjs/rest sends with its own copy of undici, not global fetch, so intercept that copy.
+// undici is not a direct dependency, so type only the part of it this test uses.
+type Dispatcher = object;
+type MockInterceptor = {
+  reply(
+    statusCode: number,
+    data: (opts: { body?: unknown }) => object,
+    responseOptions?: { headers?: Record<string, string> }
+  ): { persist(): void };
+};
+type MockAgent = Dispatcher & {
+  disableNetConnect(): void;
+  get(origin: string): {
+    intercept(options: { path: RegExp; method: string }): MockInterceptor;
+  };
+  close(): Promise<void>;
+};
+type UndiciSubset = {
+  MockAgent: new () => MockAgent;
+  getGlobalDispatcher(): Dispatcher;
+  setGlobalDispatcher(dispatcher: Dispatcher): void;
+};
 const requireFromHere = createRequire(import.meta.url);
-const undici = createRequire(requireFromHere.resolve('@discordjs/rest'))(
-  'undici'
-) as typeof import('undici');
+const undici = createRequire(requireFromHere.resolve('@discordjs/rest'))('undici') as UndiciSubset;
 
 const BIND_VARIABLE_LIMIT = 32_767;
 const FAR_FUTURE = Math.floor(Date.UTC(2100, 0, 1) / 1000);
@@ -27,7 +46,7 @@ const state = {
   pushedUsernames: [] as string[],
 };
 
-let previousDispatcher: ReturnType<typeof undici.getGlobalDispatcher>;
+let previousDispatcher: Dispatcher;
 const agent = new undici.MockAgent();
 
 beforeAll(() => {
@@ -38,7 +57,7 @@ beforeAll(() => {
     .intercept({ path: /\/role-connection$/, method: 'PUT' })
     .reply(
       200,
-      (opts) => {
+      (opts: { body?: unknown }) => {
         state.pushedUsernames.push(JSON.parse(String(opts.body)).platform_username);
         return {};
       },
