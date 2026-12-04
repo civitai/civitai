@@ -2367,8 +2367,8 @@ export const updateCollectionCoverImage = async ({
   await assertImageVisibleToViewer({
     id: imageId,
     userId: ownerViewerId(userId, ownerView),
-    isModerator,
-    music: !!canUseMusic || !!isModerator,
+    isModerator: asModerator,
+    music: !!canUseMusic || asModerator,
     confirmBlockOnPrimary: true,
   });
   await assertCollectionCoverAllowed(imageId, asModerator);

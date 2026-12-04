@@ -44,6 +44,7 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
 import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 import { imageRouter } from '~/server/routers/image.router';
 import { tagRouter } from '~/server/routers/tag.router';
+import { challengeRouter } from '~/server/routers/challenge.router';
 import { generationRouter } from '~/server/routers/generation.router';
 import { childSafetyCaseTablesSql } from '~/server/services/__tests__/child-safety-case-tables';
 import { toggleReactionHandler } from '~/server/controllers/reaction.controller';
@@ -309,6 +310,11 @@ const modCallerCtx = (credential: Credential) =>
 const modImageCaller = (credential: Credential) =>
   imageRouter.createCaller(modCallerCtx(credential));
 
+/**
+ * A session answer of `threw relation "X" does not exist` is the first read behind the image gate,
+ * on a table this DB does not create: it proves the session got past the gate. Creating X here moves
+ * that row's answer to whatever the site reads next; update the row, the gate is not at fault.
+ */
 const PAST_RESOURCES = 'threw relation "ImageResourceHelper" does not exist';
 const PAST_COLLECTIONS = 'threw relation "CollectionItem" does not exist';
 
@@ -375,6 +381,19 @@ describe.each<[string, (credential: Credential) => Promise<unknown>, unknown, st
       tagRouter.createCaller(modCallerCtx(credential)).getVotableTags({ type: 'image', id: IMAGE }),
     'threw relation "ImageTag" does not exist',
     'not found',
+  ],
+  // An image it may not open answers as one with no judge comment.
+  [
+    'challenge.getJudgeComment',
+    (credential) =>
+      challengeRouter
+        .createCaller({
+          ...(modCallerCtx(credential) as object),
+          features: { challengePlatform: true },
+        } as never)
+        .getJudgeComment({ imageId: IMAGE, judgeUserId: OWNER }),
+    'threw relation "CommentV3" does not exist',
+    'answered null',
   ],
   [
     'an image reaction',
