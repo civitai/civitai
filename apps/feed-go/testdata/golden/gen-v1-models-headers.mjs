@@ -94,12 +94,6 @@ const cases = [
     expect: { ...BASE, vary: 'Authorization, Cookie', 'cache-control': NO_STORE },
   },
   {
-    name: 'detail-origin-cache-hit',
-    fixture: 'detail-origin-cache-hit.json',
-    headers: {},
-    expect: { ...BASE, 'cache-control': NO_STORE },
-  },
-  {
     // The not-found 404: PublicEndpoint's headers and the handler's no-store are set before the
     // handler finds nothing, and res.json sets the ETag of the 404 body as of any other.
     name: 'detail-not-found',

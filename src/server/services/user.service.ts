@@ -1405,11 +1405,9 @@ async function dropDeletedModelCaches(userId: number) {
 
 /** The caches and search entries of models already set to Deleted. */
 export async function dropDeletedModelIdCaches(modelIds: number[]) {
-  const { bustPublicModelResponseCache } = await import('~/server/services/model-version.service');
   for (const ids of chunkIds(modelIds, DELETED_MODEL_CACHE_CHUNK)) {
     await preventReplicationLagBatch('model', ids);
     await dataForModelsCache.refresh(ids);
-    await bustPublicModelResponseCache(ids);
     await modelsSearchIndex.queueUpdate(
       ids.map((id) => ({ id, action: SearchIndexUpdateQueueAction.Delete }))
     );
