@@ -59,7 +59,6 @@ export function TreeFarmOrnamentCard({
             <Button
               size="compact-xs"
               radius="xl"
-              color="red"
               disabled={!canHang}
               onClick={onHang}
               className="absolute bottom-3 left-1/2 -translate-x-1/2 shadow-md"
@@ -73,7 +72,7 @@ export function TreeFarmOrnamentCard({
       <Text fw={700} size="sm" truncate>
         {ornament.name}
       </Text>
-      <Text size="xs" c="dimmed" className="mt-auto" tt="capitalize">
+      <Text size="xs" c="dimmed" className="mt-auto first-letter:uppercase">
         {hungToday ? `Ready again ${resetLabel}` : ornament.tier ?? 'Hangs once a day'}
       </Text>
     </EventItemCard>
