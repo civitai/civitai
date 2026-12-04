@@ -21,6 +21,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/otel/propagation"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/activesales"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/authhub"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
@@ -1215,6 +1216,10 @@ func run(log *slog.Logger) error {
 		// user.getCreator reads the creator-card cache entry only, never writes it (a miss is handed back).
 		UserCreator:      &usercreator.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix},
 		ServeUserCreator: cfg.ServeUserCreator,
+		// model.getActiveSales reads the sale-window cache and looks its misses up on the replica with
+		// Node's statement; it writes nothing.
+		ActiveSales:      &activesales.Deps{Cache: packed, Replica: pool},
+		ServeActiveSales: cfg.ServeActiveSales,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR: a flagged viewer's later Hot pages, lead excluded.
 		ServePersonalLeadCursor: cfg.GetAllServePersonalLeadCursor,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1: a flagged viewer's Hot page 1, led by their lead.
@@ -1484,6 +1489,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", cfg.RemixGalleryHostsWriteBack)
 	log.Info("public commentv3.getSection", "FEED_GO_SERVE_COMMENT_SECTION", cfg.ServeCommentSection, "flag_read", music != nil)
 	log.Info("public user.getCreator", "FEED_GO_SERVE_USER_CREATOR", cfg.ServeUserCreator)
+	log.Info("public model.getActiveSales", "FEED_GO_SERVE_ACTIVE_SALES", cfg.ServeActiveSales)
 	log.Info("public model.getResourceSelect", "FEED_GO_RESOURCE_SELECT_SERVE", cfg.ResourceSelectServe,
 		"FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", cfg.ResourceSelectServeOfficialPin,
 		"search configured", rawSearch != nil)

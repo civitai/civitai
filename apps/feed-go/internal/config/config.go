@@ -143,6 +143,10 @@ type Config struct {
 	// public route (DESIGN.md §26). Off, every request there is the `user-creator-off` fallback, proxied
 	// to the Node app unchanged.
 	ServeUserCreator bool
+	// ServeActiveSales is FEED_GO_SERVE_ACTIVE_SALES (default off): compute `model.getActiveSales` on the
+	// public route (DESIGN.md §27). Off, every request there is the `active-sales-off` fallback, proxied
+	// to the Node app unchanged.
+	ServeActiveSales bool
 	// GetAllServeInputIDs / GetAllServeInputFollowed are FEED_GO_GETALL_SERVE_INPUT_IDS and
 	// FEED_GO_GETALL_SERVE_INPUT_FOLLOWED (each default off): compute a model.getAll request with
 	// `ids` / `followed` (DESIGN.md §15.2.4). Off, it is the `input-ids` / `input-followed` fallback, as
@@ -933,6 +937,7 @@ func Load() (*Config, error) {
 		ResourceSelectServeOfficialPin:   boolEnv("FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", false),
 		ServeCommentSection:              boolEnv("FEED_GO_SERVE_COMMENT_SECTION", false),
 		ServeUserCreator:                 boolEnv("FEED_GO_SERVE_USER_CREATOR", false),
+		ServeActiveSales:                 boolEnv("FEED_GO_SERVE_ACTIVE_SALES", false),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),
 		HandBackOff:                      setEnv("FEED_GO_HANDBACK_OFF"),
 		InfiniteServeSortRandom:          boolEnv("FEED_GO_INFINITE_SERVE_SORT_RANDOM", false),

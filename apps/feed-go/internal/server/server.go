@@ -23,6 +23,7 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/activesales"
 	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
@@ -442,6 +443,13 @@ type Server struct {
 	// public route. Off, every request there is the `user-creator-off` fallback (proxied to the Node app)
 	// before anything is computed or a serve slot taken.
 	ServeUserCreator bool
+	// ActiveSales serves the public `model.getActiveSales` route with ServeActiveSales (activesales.go);
+	// nil (or no Cache or Replica) = every request there is the `active-sales-unconfigured` fallback.
+	ActiveSales *activesales.Deps
+	// ServeActiveSales is FEED_GO_SERVE_ACTIVE_SALES (default off): compute `model.getActiveSales` on the
+	// public route. Off, every request there is the `active-sales-off` fallback (proxied to the Node app)
+	// before anything is computed or a serve slot taken.
+	ServeActiveSales bool
 	// CommentSection serves the public `commentv3.getSection` route with ServeCommentSection
 	// (commentv3.go); nil = every request there is the `comment-section-unconfigured` fallback.
 	CommentSection *commentv3.Deps
@@ -811,6 +819,8 @@ type Server struct {
 	computeCommentSectionFn func(context.Context, *http.Request) (*computed, error)
 	// computeUserCreatorFn replaces computeUserCreator (tests only).
 	computeUserCreatorFn func(context.Context, *http.Request) (*computed, error)
+	// computeActiveSalesFn replaces computeActiveSales (tests only).
+	computeActiveSalesFn func(context.Context, *http.Request) (*computed, error)
 	// computeRemixVisibilityFn replaces computeRemixVisibility (tests only).
 	computeRemixVisibilityFn func(context.Context, *http.Request) (*computed, error)
 	// computeResourceSelectFn replaces computeResourceSelect (tests only).
