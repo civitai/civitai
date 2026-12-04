@@ -1227,6 +1227,9 @@ func run(log *slog.Logger) error {
 		// Authorization header with no token, decided as the app decides them.
 		V1ModelsServeKeyProvider: mc.ServeKeyProvider,
 		V1ModelsServeKeyNone:     mc.ServeKeyNone,
+		// FEED_GO_V1_MODELS_SERVE_BEARER_WITH_COOKIE: an Authorization token beside a session cookie,
+		// decided as the token alone (the app reads no cookie once it has a token).
+		V1ModelsServeBearerWithCookie: mc.ServeBearerWithCookie,
 		// FEED_GO_V1_MODELS_SERVE_OWN_LIST: the list's own lists, with the app's REST_SCOPE_ENFORCE.
 		V1ModelsServeOwnList: mc.ServeOwnList,
 		RestScopeEnforce:     mc.RestScopeEnforce,
@@ -1480,6 +1483,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_MODELS_SERVE_SESSION_ANON", mc.ServeSessionAnon,
 		"FEED_GO_V1_MODELS_SERVE_SIGNED_IN", mc.ServeSignedIn, "FEED_GO_V1_MODELS_SERVE_OWN_USERNAME", mc.ServeOwnUsername, "FEED_GO_V1_MODELS_SERVE_OAUTH_KEY", mc.ServeOAuthKey,
 		"FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER", mc.ServeKeyProvider, "FEED_GO_V1_MODELS_SERVE_KEY_NONE", mc.ServeKeyNone,
+		"FEED_GO_V1_MODELS_SERVE_BEARER_WITH_COOKIE", mc.ServeBearerWithCookie,
 		"FEED_GO_V1_MODELS_SERVE_OWN_LIST", mc.ServeOwnList, "FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT", mc.ServeOwnListRecent,
 		"FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING", mc.ServeQueryEncoding, "FEED_GO_V1_MODELS_SERVE_QUERY_UTF8", mc.ServeQueryUTF8,
 		"REST_SCOPE_ENFORCE", mc.RestScopeEnforce)

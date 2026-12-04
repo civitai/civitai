@@ -5,7 +5,7 @@ import { trpc } from '~/utils/trpc';
 import styles from './TreeFarm.module.scss';
 import clsx from 'clsx';
 import { Text } from '@mantine/core';
-import { TreeFarmGoalBar } from './TreeFarmGoalBar';
+import { TreeFarmGoalCard } from './TreeFarmGoalCard';
 import { TreeFarmGoalSection } from './TreeFarmGoalSection';
 import { TreeFarmLeaderboardPreview } from './TreeFarmLeaderboardPreview';
 import { TreeFarmLineSection } from './TreeFarmLineSection';
@@ -76,7 +76,7 @@ export function TreeFarmEventPage() {
                 Hang ornaments on the trees. When a tree fills it ships to the feed, and every ship
                 moves the community goal.
               </Text>
-              <TreeFarmGoalBar goal={goal} />
+              <TreeFarmGoalCard goal={goal} />
             </div>
           </header>
           <TreeFarmLineSection trees={line.trees} />
