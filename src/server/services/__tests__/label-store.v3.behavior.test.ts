@@ -31,6 +31,7 @@ beforeAll(async () => {
     ALTER TABLE "ModelVersion" ADD COLUMN "status" text NOT NULL DEFAULT 'Published';
     ALTER TABLE "ModelVersion" ADD COLUMN "trainingStatus" text;
     ALTER TABLE "Model" ADD COLUMN "tosViolation" boolean NOT NULL DEFAULT false;
+    ALTER TABLE "Model" ADD COLUMN IF NOT EXISTS "deletedAt" timestamp;
     CREATE TABLE "ModelFile" ("id" integer PRIMARY KEY, "modelVersionId" integer NOT NULL);
     CREATE TABLE "Article" ("id" integer PRIMARY KEY, "userId" integer NOT NULL,
       "tosViolation" boolean NOT NULL DEFAULT false, "ingestion" text NOT NULL DEFAULT 'Scanned');
@@ -38,15 +39,16 @@ beforeAll(async () => {
     CREATE TABLE "Challenge" ("id" integer PRIMARY KEY, "createdById" integer,
       "ingestion" text NOT NULL DEFAULT 'Scanned');
     CREATE TABLE "Crucible" ("id" integer PRIMARY KEY, "userId" integer NOT NULL,
-      "ingestion" text NOT NULL DEFAULT 'Scanned');
+      "ingestion" text NOT NULL DEFAULT 'Scanned', "takenDownAt" timestamp);
     CREATE TABLE "Collection" ("id" integer PRIMARY KEY, "userId" integer NOT NULL);
     CREATE TABLE "Storyline" ("id" integer PRIMARY KEY, "userId" integer NOT NULL,
-      "minorByScan" boolean NOT NULL DEFAULT false, "tosViolation" boolean NOT NULL DEFAULT false);
+      "minorByScan" boolean NOT NULL DEFAULT false, "tosViolation" boolean NOT NULL DEFAULT false,
+      "nsfwLevel" integer NOT NULL DEFAULT 1, "moderatorNsfwLevel" integer);
     CREATE TABLE "ComicProject" ("id" integer PRIMARY KEY, "userId" integer NOT NULL,
       "tosViolation" boolean NOT NULL DEFAULT false);
     CREATE TABLE "Model3D" ("id" integer PRIMARY KEY, "userId" integer NOT NULL,
       "minor" boolean NOT NULL DEFAULT false, "poi" boolean NOT NULL DEFAULT false,
-      "tosViolation" boolean NOT NULL DEFAULT false);
+      "tosViolation" boolean NOT NULL DEFAULT false, "deletedAt" timestamp);
   `);
 });
 
@@ -673,12 +675,54 @@ describe('v3_text_held', () => {
       `UPDATE "Model3D" SET "tosViolation" = true`,
       `INSERT INTO "Model3D" VALUES (5, ${OWNER})`,
     ],
+    [
+      'model3d_text',
+      `UPDATE "Model3D" SET "deletedAt" = now()`,
+      `INSERT INTO "Model3D" VALUES (5, ${OWNER})`,
+    ],
+    [
+      'crucible_text',
+      `UPDATE "Crucible" SET "takenDownAt" = now()`,
+      `INSERT INTO "Crucible" VALUES (5, ${OWNER})`,
+    ],
+    [
+      'model_text',
+      `UPDATE "Model" SET "deletedAt" = now()`,
+      `INSERT INTO "Model" ("id", "userId") VALUES (5, ${OWNER})`,
+    ],
+    [
+      'storyline_text',
+      `UPDATE "Storyline" SET "nsfwLevel" = 0`,
+      `INSERT INTO "Storyline" VALUES (5, ${OWNER})`,
+    ],
   ])('refuses a %s once %s', async (subjectType, flag, setup) => {
     await run(setup);
     expect(await subjectAllowed(subjectType, '5')).toBe(true);
     await run(flag);
     expect(await subjectAllowed(subjectType, '5')).toBe(false);
   });
+
+  it('routes a storyline whose title scan has not run once a moderator has rated it', async () => {
+    await run(`INSERT INTO "Storyline" ("id", "userId", "nsfwLevel") VALUES (5, ${OWNER}, 0)`);
+    expect(await subjectAllowed('storyline_text', '5')).toBe(false);
+    await run(`UPDATE "Storyline" SET "moderatorNsfwLevel" = 1`);
+    expect(await subjectAllowed('storyline_text', '5')).toBe(true);
+  });
+
+  // trainingDataContentRestrictedSql's image half: any image posted to the version.
+  it.each([[`"needsReview" = 'minor'`], [`"blockedFor" = 'tos'`], [`"ingestion" = 'Blocked'`]])(
+    'refuses a training entry once an image posted to its version has %s',
+    async (held) => {
+      await run(`INSERT INTO "Model" ("id", "userId") VALUES (7, ${OWNER});
+               INSERT INTO "ModelVersion" ("id", "modelId") VALUES (8, 7);
+               INSERT INTO "ModelFile" VALUES (9, 8);
+               INSERT INTO "Post" ("id", "modelVersionId") VALUES (40, 8);
+               INSERT INTO "Image" ("id", "userId", "url", "postId") VALUES (41, ${OWNER}, 'u-41', 40)`);
+      expect(await subjectAllowed('training_entry', '9:blob-1')).toBe(true);
+      await run(`UPDATE "Image" SET ${held} WHERE "id" = 41`);
+      expect(await subjectAllowed('training_entry', '9:blob-1')).toBe(false);
+    }
+  );
 
   it('refuses the text of a model handed to the placeholder owner -1', async () => {
     await run(`INSERT INTO "User" ("id") VALUES (-1);

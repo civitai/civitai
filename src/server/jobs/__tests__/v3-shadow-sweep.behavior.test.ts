@@ -25,7 +25,8 @@ beforeAll(async () => {
     ALTER TABLE "Model" ADD COLUMN "status" text NOT NULL DEFAULT 'Published';
     ALTER TABLE "ModelVersion" ADD COLUMN "status" text NOT NULL DEFAULT 'Published';
     ALTER TABLE "ModelVersion" ADD COLUMN "trainingStatus" text;
-    ALTER TABLE "Model" ADD COLUMN "tosViolation" boolean NOT NULL DEFAULT false`);
+    ALTER TABLE "Model" ADD COLUMN "tosViolation" boolean NOT NULL DEFAULT false;
+    ALTER TABLE "Model" ADD COLUMN IF NOT EXISTS "deletedAt" timestamp`);
 });
 
 afterAll(async () => {

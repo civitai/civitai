@@ -3,7 +3,7 @@
 -- - label_store.v3_route(type, id): 'general' or 'restricted', the one router every V3 producer, the sweep and the
 --   moderator Lab call. Only 'general' is written; anything else, unknown or NULL included, is restricted. Its legs
 --   are v3_allowed(image), v3_allowed_owner(user), v3_owner_media_held(user), v3_text_held(type, id) and
---   v3_subject_allowed(type, id). Text routes general only once Scanned; unscanned text is restricted. Images
+--   v3_subject_allowed(type, id). Article, challenge, crucible and storyline text routes general only once scanned. Images
 --   are judged by the site's held-media rule through the views label_store.v3_image_held and v3_image_allowed, which
 --   no role but their owner may read: grant nothing on them.
 -- - label_store.subject_owner(type, id): the owner of every subject type V3 writes, so submit_prediction stores an
@@ -437,15 +437,19 @@ BEGIN
   ELSIF p_subject_type = 'challenge_text' THEN
     v_clean := EXISTS (SELECT 1 FROM public."Challenge" e WHERE e."id" = v_id AND e."ingestion"::text = 'Scanned');
   ELSIF p_subject_type = 'crucible_text' THEN
-    v_clean := EXISTS (SELECT 1 FROM public."Crucible" e WHERE e."id" = v_id AND e."ingestion"::text = 'Scanned');
+    v_clean := EXISTS (SELECT 1 FROM public."Crucible" e
+      WHERE e."id" = v_id AND e."ingestion"::text = 'Scanned' AND e."takenDownAt" IS NULL);
   ELSIF p_subject_type = 'storyline_text' THEN
     v_clean := EXISTS (SELECT 1 FROM public."Storyline" e
-      WHERE e."id" = v_id AND e."minorByScan" IS FALSE AND e."tosViolation" IS FALSE);
+      WHERE e."id" = v_id AND e."minorByScan" IS FALSE AND e."tosViolation" IS FALSE
+        -- The title scan's rating is 0 until it runs; a moderator's rating stands in for it.
+        AND (e."nsfwLevel" <> 0 OR e."moderatorNsfwLevel" IS NOT NULL));
   ELSIF p_subject_type = 'comic_text' THEN
     v_clean := EXISTS (SELECT 1 FROM public."ComicProject" e WHERE e."id" = v_id AND e."tosViolation" IS FALSE);
   ELSIF p_subject_type = 'model3d_text' THEN
     v_clean := EXISTS (SELECT 1 FROM public."Model3D" e
-      WHERE e."id" = v_id AND e."minor" IS FALSE AND e."poi" IS FALSE AND e."tosViolation" IS FALSE);
+      WHERE e."id" = v_id AND e."minor" IS FALSE AND e."poi" IS FALSE AND e."tosViolation" IS FALSE
+        AND e."deletedAt" IS NULL);
   END IF;
   IF v_clean IS FALSE THEN
     RETURN true;
@@ -453,10 +457,16 @@ BEGIN
   IF p_subject_type = 'model_text' THEN
     v_model := v_id;
   ELSIF p_subject_type = 'training_entry' THEN
-    -- A training run held for review (Paused) or denied by a moderator holds its entries, as
-    -- trainingDataContentRestrictedSql (src/server/services/training-data-restricted.service.ts) holds its dataset.
+    -- A training run held for review (Paused) or denied by a moderator, or any image posted to the version under
+    -- review, blocked or failed to ingest, holds its entries, as trainingDataContentRestrictedSql
+    -- (src/server/services/training-data-restricted.service.ts) holds its dataset.
     SELECT v."modelId", label_store.v3_unpublished_minor(v."status"::text, v."meta")
         OR COALESCE(v."trainingStatus"::text IN ('Paused', 'Denied'), false)
+        OR EXISTS (
+          SELECT 1 FROM public."Post" hp JOIN public."Image" hi ON hi."postId" = hp."id"
+          WHERE hp."modelVersionId" = v."id"
+            AND (hi."needsReview" IS NOT NULL OR hi."blockedFor" IS NOT NULL OR hi."ingestion"::text = 'Blocked')
+        )
     INTO v_model, v_version_held
     FROM public."ModelFile" f JOIN public."ModelVersion" v ON v."id" = f."modelVersionId"
     WHERE f."id" = v_id;
@@ -478,6 +488,7 @@ BEGIN
       OR NOT EXISTS (
         SELECT 1 FROM public."Model" m
         WHERE m."id" = v_model AND m."minor" IS FALSE AND m."poi" IS FALSE AND m."tosViolation" IS FALSE
+          AND m."deletedAt" IS NULL
           AND NOT label_store.v3_unpublished_minor(m."status"::text, m."meta")
       )
     ))
