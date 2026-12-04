@@ -4,6 +4,7 @@ import { legacySessionCookieName } from '@civitai/auth';
 import { EncryptJWT } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
+import { pageRenderAuthContext } from '~/server/auth/page-render-auth-context';
 import { checkPreviewAccess } from '~/server/auth/preview-access';
 import { resolveAuthGuard } from '~/server/auth/route-guard';
 import {
@@ -30,7 +31,8 @@ import type { SessionUser } from '~/types/session';
  * `resolveAuthGuard`, then `checkPreviewAccess`) and the `/login` page's `getServerSideProps`
  * (session from the page request; signed in -> `returnUrl`). The Flipt client is not initialised in
  * tests, so `checkPreviewAccess` fails closed and the user is refused, as the smoke suite's
- * `restricted` user is.
+ * `restricted` user is. That `_app` takes its render session from `resolveSettingsBootstrapForRender`
+ * (called once, with the page request) is pinned by `app-settings-bootstrap.test.ts`.
  */
 
 const HOST = 'pr-1.preview.test';
@@ -132,6 +134,27 @@ describe('a refused signed-in user on a dev-database preview', () => {
     const cookie = await previewCookie(RESTRICTED);
     const session = await getServerAuthSession({
       req: settingsBootstrapRequest(pageRequest('/api/page-data/images/1', cookie)),
+      res: noopRes,
+    });
+    expect(session).toBeNull();
+    // Control: the same cookie does resolve, on a request built with the page-render context.
+    const rendered = await getServerAuthSession({
+      req: settingsBootstrapRequest(pageRequest('/api/page-data/images/1', cookie), {
+        context: pageRenderAuthContext(),
+      }),
+      res: noopRes,
+    });
+    expect(rendered?.user?.id).toBe(RESTRICTED.id);
+  });
+
+  it('is not exempted by a copy of the page-render context', async () => {
+    // The exemption is the object `pageRenderAuthContext` built, not anything shaped like it.
+    devDatabasePreview();
+    const cookie = await previewCookie(RESTRICTED);
+    const session = await getServerAuthSession({
+      req: settingsBootstrapRequest(pageRequest('/api/page-data/images/1', cookie), {
+        context: { ...pageRenderAuthContext() },
+      }),
       res: noopRes,
     });
     expect(session).toBeNull();

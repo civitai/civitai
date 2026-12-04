@@ -41,8 +41,8 @@ import { trpcMutation, trpcQuery } from './preview-trpc';
  * Verified tRPC shapes (against origin/main, paths relative to civitai/src):
  *  - blocks.listAvailable → `{ items: AvailableBlock[]; nextCursor? }` (NOT a
  *    bare array). Each item's `id` is the appBlockId and its `manifest.targets`
- *    the public slot list. Used to discover an id whose manifest has an install
- *    slot (`hasInstallSlot`; skip if the page has none).
+ *    the public slot list. Paged (`cursor`) to discover an id whose manifest
+ *    has an install slot (`hasInstallSlot`; skip if none has one).
  *  - blocks.getInstallConfig (blocks.router.ts:1133 moderatorProcedure + flag;
  *    input { appBlockId }) → `{ settings: Record<string,unknown>; scopes:
  *    string[] }` where `scopes` = manifest.scopes ∩ approvedScopes (the
@@ -87,6 +87,8 @@ import { trpcMutation, trpcQuery } from './preview-trpc';
 
 const ROLE = 'mod' as const;
 const SCOPE = 'viewer_personal' as const;
+// Bound on the listAvailable pages scanned for an installable app (50 per page).
+const MAX_LISTING_PAGES = 10;
 
 type AvailableBlock = { id: string; manifest?: InstallSlotManifest | null };
 type ListAvailableResult = { items: AvailableBlock[]; nextCursor?: string };
@@ -120,23 +122,32 @@ test.describe('App Blocks install + consent round-trip (mod, self-cleaning)', ()
     // ONLY — never networkidle.
     await page.goto('/', { waitUntil: 'domcontentloaded' });
 
-    // DISCOVER an appBlockId at runtime (never hardcode). The schema's max page
-    // (50) widens the pool the install-slot filter below picks from.
-    const listing = await trpcQuery<ListAvailableResult>(page.request, 'blocks.listAvailable', {
-      limit: 50,
-    });
-    const blocks = listing?.items ?? [];
+    // DISCOVER an appBlockId at runtime (never hardcode). Only an app with a
+    // model/in-context target slot can hold a subscription: upsertSubscription
+    // refuses a page-only app with 400 "This app has no install slot to subscribe
+    // to". `hasInstallSlot` is the same predicate the server uses. Page through the
+    // catalog (max page size), so a first page of page-only apps does not skip.
+    let seen = 0;
+    let installable: AvailableBlock | undefined;
+    let cursor: string | undefined;
+    for (let pageNo = 0; pageNo < MAX_LISTING_PAGES && !installable; pageNo++) {
+      const listing = await trpcQuery<ListAvailableResult>(page.request, 'blocks.listAvailable', {
+        limit: 50,
+        ...(cursor ? { cursor } : {}),
+      });
+      const items = listing?.items ?? [];
+      seen += items.length;
+      installable = items.find((b) => hasInstallSlot(b.manifest));
+      cursor = listing?.nextCursor ?? undefined;
+      if (!cursor) break;
+    }
     test.skip(
-      blocks.length === 0,
+      seen === 0,
       'No approved app blocks in this dev-DB clone — nothing to install (the weekly prod clone can have zero). Skipping rather than hard-failing.'
     );
-    // Only an app with a model/in-context target slot can hold a subscription:
-    // upsertSubscription refuses a page-only app with 400 "This app has no install
-    // slot to subscribe to". `hasInstallSlot` is the same predicate the server uses.
-    const installable = blocks.find((b) => hasInstallSlot(b.manifest));
     test.skip(
       !installable,
-      `None of the ${blocks.length} approved app blocks on the first listAvailable page has an install slot (all page-only) — nothing to subscribe to. Skipping rather than hard-failing.`
+      `None of the ${seen} approved app blocks listed has an install slot (all page-only) — nothing to subscribe to. Skipping rather than hard-failing.`
     );
     const appBlockId = installable!.id;
     expect(typeof appBlockId, 'discovered appBlockId should be a string').toBe('string');

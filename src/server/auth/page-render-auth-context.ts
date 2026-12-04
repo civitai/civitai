@@ -1,4 +1,8 @@
-const PAGE_RENDER = 'pageRender';
+/**
+ * The contexts `pageRenderAuthContext` built. Membership is by object identity, so a copy or a spread
+ * of one is not marked, and no key on a free-form `req.context` can turn the exemption on.
+ */
+const pageRenderContexts = new WeakSet<object>();
 
 /**
  * A `req.context` for a session lookup made in-process on behalf of a PAGE render (`_app`'s settings
@@ -9,10 +13,12 @@ const PAGE_RENDER = 'pageRender';
  * gate leaves it alone.
  */
 export function pageRenderAuthContext(): Record<string, unknown> {
-  return { [PAGE_RENDER]: true };
+  const context: Record<string, unknown> = {};
+  pageRenderContexts.add(context);
+  return context;
 }
 
-/** True for a context built by `pageRenderAuthContext`. */
-export function isPageRenderAuthContext(context: Record<string, unknown> | undefined): boolean {
-  return context?.[PAGE_RENDER] === true;
+/** True only for a context object built by `pageRenderAuthContext`. */
+export function isPageRenderAuthContext(context: object | undefined): boolean {
+  return !!context && pageRenderContexts.has(context);
 }

@@ -86,7 +86,7 @@ const NON_CREDENTIAL_MODULES: Record<string, string> = {
   'server/auth/preview-access.ts':
     'decides the preview gate from a path string and a session already resolved, plus process.env; takes no request',
   'server/auth/page-render-auth-context.ts':
-    'reads one marker key of req.context; takes no request and reads no credential',
+    'checks whether req.context is a context object it built; takes no request and reads no credential',
   'server/auth/session-scope.ts':
     'narrows a session already resolved, from the credential the entry point recorded on req.context; reads req.url only to name the route in a log',
 };
