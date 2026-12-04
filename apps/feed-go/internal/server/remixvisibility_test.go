@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"net/http/httptest"
 	"testing"
 
@@ -107,7 +106,7 @@ func TestRemixVisibilityStateHandBacks(t *testing.T) {
 		c.mutate(&fx)
 		s, _, _, db := visibilityServer(t, prometheus.NewRegistry(), fx)
 		r := visibilityRequest(fx.Request.Host, fx.Request.Input, &c.viewer, nil)
-		_, err := s.computeRemixVisibility(context.Background(), r)
+		_, err := s.computeRemixVisibility(r.Context(), r)
 		if got := fallback.Reason(err); got != c.reason {
 			t.Errorf("%s: reason %q (%v), want %q", c.name, got, err, c.reason)
 		}
@@ -143,7 +142,7 @@ func TestRemixVisibilityInputHandBacks(t *testing.T) {
 	} {
 		s, _, _, db := visibilityServer(t, prometheus.NewRegistry(), fx)
 		r := visibilityRequest(fx.Request.Host, in, nil, nil)
-		_, err := s.computeRemixVisibility(context.Background(), r)
+		_, err := s.computeRemixVisibility(r.Context(), r)
 		if got := fallback.Reason(err); got != reason {
 			t.Errorf("%s: reason %q (%v), want %q", in, got, err, reason)
 		}
