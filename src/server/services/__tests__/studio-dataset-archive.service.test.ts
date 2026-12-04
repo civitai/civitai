@@ -821,11 +821,11 @@ describe('archiveStudioDataset for an in-app trainer run', () => {
   describe('found by the run it records', () => {
     const byRun = (source: ReturnType<typeof sourceFile>) => {
       withSource(source);
-      dbMock.dbWrite.modelVersion.findMany.mockResolvedValue([{ id: 60 }, { id: 80 }]);
+      dbMock.dbRead.modelVersion.findMany.mockResolvedValue([{ id: 60 }, { id: 80 }]);
       dbMock.dbWrite.modelFile.findMany.mockResolvedValue([source]);
     };
     beforeEach(() => {
-      dbMock.dbWrite.modelVersion.findMany.mockReset();
+      dbMock.dbRead.modelVersion.findMany.mockReset();
       dbMock.dbWrite.modelFile.findMany.mockReset();
     });
 
@@ -839,7 +839,7 @@ describe('archiveStudioDataset for an in-app trainer run', () => {
       getWorkflow.mockRejectedValue(new TRPCError({ code: 'NOT_FOUND' }));
 
       await expect(archiveStudioDataset(7)).resolves.toMatchObject({ outcome: 'archived' });
-      expect(dbMock.dbWrite.modelVersion.findMany.mock.calls[0][0]).toMatchObject({
+      expect(dbMock.dbRead.modelVersion.findMany.mock.calls[0][0]).toMatchObject({
         where: { model: { userId: 5 } },
       });
       expect(dbMock.dbWrite.modelFile.findMany.mock.calls[0][0]).toMatchObject({

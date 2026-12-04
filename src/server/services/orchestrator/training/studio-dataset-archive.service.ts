@@ -13,7 +13,7 @@ import archiver from 'archiver';
 import { PassThrough, pipeline, Readable } from 'stream';
 import type { ReadableStream as NodeReadableStream } from 'stream/web';
 import { UploadType } from '~/server/common/enums';
-import { dbWrite } from '~/server/db/client';
+import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
 import { deleteFilesForModelVersionCache } from '~/server/services/model-file.service';
@@ -441,9 +441,9 @@ async function toClassicDatasetFile(
  *  this run) the owner's dataset file that records the run. */
 async function findRunSource(workflow: Workflow | undefined, workflowId: string, userId: number) {
   const stepFileId = workflow && classicDatasetFileId(workflow);
-  // primary: `metadata` is TOASTed jsonb, which the replica can return empty after an UPDATE.
   const fromStep = stepFileId
     ? await toClassicDatasetFile(
+        // primary: `metadata` is TOASTed jsonb, which the replica can return empty after an UPDATE.
         await dbWrite.modelFile.findUnique({
           where: { id: stepFileId },
           select: CLASSIC_SOURCE_SELECT,
@@ -454,11 +454,12 @@ async function findRunSource(workflow: Workflow | undefined, workflowId: string,
     : null;
   if (fromStep) return fromStep;
   // Rooted at the owner's versions, so the jsonb filter runs only on their files.
-  const versions = await dbWrite.modelVersion.findMany({
+  const versions = await dbRead.modelVersion.findMany({
     where: { model: { userId } },
     select: { id: true },
   });
   if (!versions.length) return null;
+  // primary: the filter reads TOASTed `metadata` jsonb, which the replica can return empty after an UPDATE.
   const recorded = await dbWrite.modelFile.findMany({
     where: {
       modelVersionId: { in: versions.map((version) => version.id) },
