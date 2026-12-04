@@ -29,6 +29,7 @@ import type {
   ToggleCrucibleFollowInput,
 } from '~/server/schema/crucible.schema';
 import { crucibleListSelect } from '~/server/selectors/crucible.selector';
+import { isCrucibleImageWithheld } from '~/server/services/crucible-visibility.sql';
 import {
   assertCanJudgeCrucible,
   getCrucibleCreateEligibility,
@@ -40,7 +41,6 @@ import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import { logToAxiom } from '~/server/logging/client';
 import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
 import { actsAsModerator, credentialViewer } from '~/server/utils/image-media-visibility';
-import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 import { boundExcludedUserIds } from '~/server/utils/excluded-user-ids';
 import {
   checkCrucibleEntryEligibility,
@@ -106,21 +106,39 @@ export const getInfiniteCruciblesHandler = async ({
   return { items: await withEntryCounts(items), nextCursor };
 };
 
-/** The images' review fields decide visibility on the server; they never reach the client. */
+type CheckedImageFields = {
+  needsReview?: unknown;
+  tosViolation?: unknown;
+  blockedFor?: unknown;
+  minor?: unknown;
+  acceptableMinor?: unknown;
+  poi?: unknown;
+};
+
+/** The images' review and cover fields decide visibility on the server; they never reach the client. */
+const withoutCheckedFields = <I extends CheckedImageFields>({
+  needsReview: _review,
+  tosViolation: _tos,
+  blockedFor: _blocked,
+  minor: _minor,
+  acceptableMinor: _acceptable,
+  poi: _poi,
+  ...image
+}: I) => image;
+
 const withoutCoverReview = <
-  I extends { needsReview?: unknown; tosViolation?: unknown },
-  H extends { needsReview?: unknown },
+  I extends CheckedImageFields,
+  H extends CheckedImageFields,
   T extends { image: I | null; heroImage?: H | null }
 >(
   crucible: T | null
 ) => {
   if (!crucible) return crucible;
   const heroImage = crucible.heroImage
-    ? (({ needsReview: _review, ...hero }) => hero)(crucible.heroImage)
+    ? withoutCheckedFields(crucible.heroImage)
     : crucible.heroImage;
   if (!crucible.image) return { ...crucible, heroImage } as T & { image: null };
-  const { needsReview: _review, tosViolation: _tos, ...image } = crucible.image;
-  return { ...crucible, image, heroImage };
+  return { ...crucible, image: withoutCheckedFields(crucible.image), heroImage };
 };
 
 export const getCrucibleByIdHandler = async (args: {
@@ -160,15 +178,25 @@ const crucibleForViewer = async ({
   // On green a non-SFW crucible is returned so the page can point to the mature site; its adult
   // text stays off green.
   const canPreview = actsAsModerator(ctx) || crucible?.userId === ctx.user?.id;
-  // A background image that hasn't passed its scan, has no rating or is held for review falls back
-  // to the cover for everyone else.
-  const withheldHero =
-    !!crucible?.heroImage &&
-    (crucible.heroImage.ingestion !== ImageIngestionStatus.Scanned ||
-      crucible.heroImage.nsfwLevel === 0 ||
-      crucible.heroImage.needsReview != null) &&
-    !canPreview;
-  const served = crucible && withheldHero ? { ...crucible, heroImage: null } : crucible;
+  // The crucible still shows; a withheld background falls back to the cover.
+  const withheld = (image: Parameters<typeof isCrucibleImageWithheld>[0] | null | undefined) =>
+    !!crucible &&
+    !!image &&
+    isCrucibleImageWithheld(image, {
+      ownerId: crucible.userId,
+      viewerId: ctx.user?.id,
+      isModerator: actsAsModerator(ctx),
+    });
+  const withheldHero = withheld(crucible?.heroImage);
+  const withheldCover = withheld(crucible?.image);
+  const served =
+    crucible && (withheldHero || withheldCover)
+      ? {
+          ...crucible,
+          ...(withheldHero ? { heroImage: null } : {}),
+          ...(withheldCover ? { image: null, imageId: null } : {}),
+        }
+      : crucible;
   if (served && ctx.features?.isGreen && served.textNsfw && !canPreview)
     return { ...served, name: 'Crucible', description: null };
   return served;
