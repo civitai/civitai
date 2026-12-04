@@ -54,6 +54,7 @@ beforeEach(() => seed());
 const { ownerFlagImageMinor, requestImageMinorReview, getOwnerMinorReviewState } = await import(
   '~/server/services/image-owner-minor.service'
 );
+const { handleUnblockImages } = await import('~/server/services/image.service');
 
 const image = async () =>
   (
@@ -398,5 +399,74 @@ describe('the cooldown after a moderator ruling, by door', () => {
     await seed({ minor: true });
     await logged(activity, details, userId);
     expect(await request()).toBe('ok');
+  });
+});
+
+// The writer side of the unblock door: the cooldown sees an unblock only through the detail the
+// unblock writes, so a drift in how it splits the minor queue's rows off must fail here.
+describe('an unblock out of the minor queue, end to end', () => {
+  const OTHER_QUEUE_IMAGE = 2;
+  // Only the unblock's own UPDATE, its CSAM re-read and its ModActivity rows reach the database:
+  // the follow-up effects read tables this schema lacks and are covered elsewhere.
+  const unblock = async (ids: number[]) => {
+    const raw = pgliteRaw(holder.db);
+    const sql = (strings: TemplateStringsArray) => strings.join('');
+    dbMock.dbWrite.$queryRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
+      /UPDATE "Image" SET|SELECT id FROM "Image"/.test(sql(s))
+        ? raw.queryRaw(s, ...v)
+        : Promise.resolve([])) as never);
+    dbMock.dbWrite.$executeRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
+      sql(s).includes('INSERT INTO "ModActivity"')
+        ? raw.executeRaw(s, ...v)
+        : Promise.resolve(0)) as never);
+    try {
+      await handleUnblockImages({ ids, moderatorId: 5, csamReview: false });
+    } finally {
+      dbMock.dbWrite.$queryRaw.mockImplementation(raw.queryRaw as never);
+      dbMock.dbWrite.$executeRaw.mockImplementation(raw.executeRaw as never);
+    }
+  };
+
+  it('logs a minor-queue restore as a ruling, a restore from another queue plainly, and the owner then waits', async () => {
+    await holder.db.exec(`
+      DELETE FROM "Image"; DELETE FROM "ModActivity";
+      INSERT INTO "Image" (id, url, "userId", "nsfwLevel", minor, "needsReview")
+      VALUES (${IMAGE}, 'https://example.com/a.jpeg', ${OWNER}, 1, true, 'minor'),
+        (${OTHER_QUEUE_IMAGE}, 'https://example.com/b.jpeg', ${OWNER}, 1, false, 'poi');
+    `);
+    dbMock.dbRead.image.findMany.mockResolvedValue(
+      (
+        [
+          [IMAGE, 'minor'],
+          [OTHER_QUEUE_IMAGE, 'poi'],
+        ] as const
+      ).map(([id, needsReview]) => ({
+        id,
+        userId: OWNER,
+        pHash: null,
+        postId: null,
+        nsfwLevel: 1,
+        blockedFor: null,
+        needsReview,
+      })) as never
+    );
+
+    await unblock([IMAGE, OTHER_QUEUE_IMAGE]);
+
+    const { rows } = await holder.db.query<{
+      entityId: number;
+      activity: string;
+      details: unknown;
+    }>(
+      `SELECT "entityId", activity, details FROM "ModActivity" WHERE "userId" = 5 ORDER BY "entityId"`
+    );
+    expect(rows).toEqual([
+      { entityId: IMAGE, activity: 'review', details: { queue: 'minor' } },
+      { entityId: OTHER_QUEUE_IMAGE, activity: 'review', details: null },
+    ]);
+    expect(await image()).toEqual({ minor: true, needsReview: null });
+    expect(await code(requestImageMinorReview({ imageId: IMAGE, userId: OWNER }))).toBe(
+      'BAD_REQUEST'
+    );
   });
 });
