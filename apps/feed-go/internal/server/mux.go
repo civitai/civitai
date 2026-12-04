@@ -69,6 +69,7 @@ func publicRoutes(s *Server) []publicRoute {
 		{"/api/trpc/" + ProcedureInfinite, s.countTRPCEntry(EndpointInfinite, http.HandlerFunc(s.ServeInfiniteHTTP))},
 		{"/api/trpc/" + ProcedureHomeBlock, s.countTRPCEntry(EndpointHomeBlock, http.HandlerFunc(s.ServeHomeBlockHTTP))},
 		{"/api/trpc/" + ProcedureRemixCards, s.countTRPCEntry(EndpointRemixCards, http.HandlerFunc(s.ServeRemixCardsHTTP))},
+		{"/api/trpc/" + ProcedureRemixVisibility, s.countTRPCEntry(EndpointRemixVisibility, http.HandlerFunc(s.ServeRemixVisibilityHTTP))},
 		{"/api/trpc/" + ProcedureResourceSelect, s.countTRPCEntry(EndpointResourceSelect, http.HandlerFunc(s.ServeResourceSelectHTTP))},
 		{"/api/trpc/" + ProcedureCommentSection, s.countTRPCEntry(EndpointCommentSection, http.HandlerFunc(s.ServeCommentSectionHTTP))},
 	}

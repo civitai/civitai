@@ -1,0 +1,184 @@
+{
+  "name": "signed-out-defaults",
+  "request": {
+    "host": "red.example.test",
+    "input": "{\"json\":{\"imageId\":5100}}",
+    "viewerId": null
+  },
+  "redis": {
+    "hosts": {
+      "packed:caches:remix-gallery-hosts:5100": {
+        "value": {
+          "hostId": 5100,
+          "notFound": true,
+          "cachedAt": {
+            "$date": "2026-12-03T11:00:00.000Z"
+          }
+        },
+        "packed": "3gADpmhvc3RJZM0T7Khub3RGb3VuZMOoY2FjaGVkQXTW/2sRS7A="
+      }
+    }
+  },
+  "expect": {
+    "level": 1,
+    "domainLevels": 31,
+    "statements": [
+      {
+        "name": "target",
+        "pool": "primary",
+        "sql": "select \"Image\".\"id\", \"Image\".\"userId\", \"Image\".\"postId\", \"Image\".\"type\", \"User\".\"username\" from \"Image\" left join \"User\" on \"User\".\"id\" = \"Image\".\"userId\" where \"Image\".\"id\" = $1",
+        "args": [
+          5100
+        ],
+        "rows": [
+          {
+            "id": 5100,
+            "userId": 610,
+            "postId": 7100,
+            "type": "image",
+            "username": "owner610"
+          }
+        ]
+      },
+      {
+        "name": "spaces",
+        "pool": "primary",
+        "sql": "select \"entityType\", \"mode\", \"price\", \"freeSlots\", \"settings\" from \"PlacementSpace\" where \"surface\" = $1 and ((\"entityType\" = $2 and \"entityId\" = $3) or (\"entityType\" = $4 and \"entityId\" = $5) or (\"entityType\" = $6 and \"entityId\" = $7))",
+        "args": [
+          "remixGallery",
+          "image",
+          5100,
+          "post",
+          7100,
+          "user",
+          610
+        ],
+        "rows": []
+      },
+      {
+        "name": "config",
+        "pool": "replica",
+        "sql": "select \"KeyValue\".\"key\", \"KeyValue\".\"value\" from \"KeyValue\" where \"KeyValue\".\"key\" = $1",
+        "args": [
+          "placement:config"
+        ],
+        "rows": []
+      },
+      {
+        "name": "score",
+        "pool": "replica",
+        "sql": "select floor((meta -> 'scores' ->> 'total')::numeric)::int as \"score\" from \"User\" where \"id\" = $1",
+        "args": [
+          610
+        ],
+        "rows": [
+          {
+            "score": null
+          }
+        ]
+      },
+      {
+        "name": "subscriptions",
+        "pool": "primary",
+        "sql": "select \"s\".\"id\", \"s\".\"status\", \"s\".\"cancelAtPeriodEnd\", \"s\".\"cancelAt\", \"s\".\"canceledAt\", \"s\".\"currentPeriodStart\", \"s\".\"currentPeriodEnd\", \"s\".\"createdAt\", \"s\".\"endedAt\", \"s\".\"metadata\", \"s\".\"buzzType\", \"product\".\"id\" as \"productId\", \"product\".\"name\" as \"productName\", \"product\".\"description\" as \"productDescription\", \"product\".\"metadata\" as \"productMetadata\", \"product\".\"provider\" as \"productProvider\", \"product\".\"active\" as \"productActive\", \"price\".\"id\" as \"priceId\", \"price\".\"unitAmount\" as \"priceUnitAmount\", \"price\".\"interval\" as \"priceInterval\", \"price\".\"intervalCount\" as \"priceIntervalCount\", \"price\".\"currency\" as \"priceCurrency\", \"price\".\"active\" as \"priceActive\" from \"CustomerSubscription\" as \"s\" inner join \"Product\" as \"product\" on \"product\".\"id\" = \"s\".\"productId\" inner join \"Price\" as \"price\" on \"price\".\"id\" = \"s\".\"priceId\" where \"s\".\"userId\" = $1 and \"s\".\"status\" not in ($2, $3, $4, $5)",
+        "args": [
+          610,
+          "canceled",
+          "incomplete_expired",
+          "past_due",
+          "unpaid"
+        ],
+        "rows": []
+      },
+      {
+        "name": "host",
+        "pool": "replica",
+        "sql": "\n    SELECT i.\"nsfwLevel\", ((\"i\".minor OR \"i\".\"acceptableMinor\" OR \"i\".\"needsReview\" = 'minor') IS TRUE) AS minor, ((\n    \"i\".\"needsReview\" IS NULL\n    AND (\n    \"i\".\"ingestion\" = $1::\"ImageIngestionStatus\"\n    OR (\n      \"i\".\"nsfwLevelLocked\" = TRUE\n      AND \"i\".\"ingestion\" NOT IN ($2::\"ImageIngestionStatus\", $3::\"ImageIngestionStatus\")\n      AND NOT (\n        \"i\".\"ingestion\" = $4::\"ImageIngestionStatus\"\n        AND (\n          COALESCE(\"i\".\"metadata\"->>'nsfwLevelReason', '') = $5\n          OR (\n  COALESCE(\"i\".\"scanJobs\"->'error'->>'failureClass', '') = $6\n  OR COALESCE(\"i\".\"scanJobs\"->'lastFailure'->>'failureClass', '') = $7\n  OR COALESCE(\"i\".\"scanJobs\"->'permanentFailure' = 'true'::jsonb, FALSE)\n)\n        )\n      )\n    )\n  )\n    AND NOT (\n    \"i\".\"ingestion\" = $8::\"ImageIngestionStatus\"\n    OR \"i\".\"nsfwLevel\" = $9\n    OR \"i\".\"blockedFor\" IS NOT NULL\n  )\n    AND NOT \"i\".\"tosViolation\"\n    AND \"i\".\"nsfwLevel\" != $10\n    AND ((i.\"nsfwLevel\" & $11) = 0 OR NOT i.\"modelRestricted\")\n  ) IS TRUE) AS showable\n    FROM \"Image\" i WHERE i.id = $12\n  ",
+        "args": [
+          "Scanned",
+          "Blocked",
+          "NotFound",
+          "Error",
+          "Knights Vote",
+          "permanent",
+          "permanent",
+          "Blocked",
+          32,
+          32,
+          60,
+          5100
+        ],
+        "rows": [
+          {
+            "nsfwLevel": 1,
+            "minor": false,
+            "showable": true
+          }
+        ]
+      },
+      {
+        "name": "reserved",
+        "pool": "replica",
+        "sql": "select count(*) as \"count\" from \"Placement\" where \"surface\" = $1 and \"targetType\" = $2 and \"targetId\" = $3 and \"free\" = $4 and \"status\" in ($5, $6)",
+        "args": [
+          "remixGallery",
+          "image",
+          5100,
+          true,
+          "pending",
+          "approved"
+        ],
+        "rows": [
+          {
+            "count": 2
+          }
+        ],
+        "nodeOnly": true
+      },
+      {
+        "name": "reservedTeam",
+        "pool": "replica",
+        "sql": "select count(*) as \"count\" from \"Placement\" where \"surface\" = $1 and \"targetType\" = $2 and \"targetId\" = $3 and \"free\" = $4 and \"status\" in ($5, $6) and \"data\"->>$7 = $8",
+        "args": [
+          "remixGallery",
+          "image",
+          5100,
+          true,
+          "pending",
+          "approved",
+          "waiver",
+          "team"
+        ],
+        "rows": [
+          {
+            "count": 1
+          }
+        ],
+        "nodeOnly": true
+      },
+      {
+        "name": "reservedEvent",
+        "pool": "replica",
+        "sql": "select count(*) as \"count\" from \"Placement\" where \"surface\" = $1 and \"targetType\" = $2 and \"targetId\" = $3 and \"free\" = $4 and \"status\" in ($5, $6) and \"data\"->>$7 = $8",
+        "args": [
+          "remixGallery",
+          "image",
+          5100,
+          true,
+          "pending",
+          "approved",
+          "waiver",
+          "event"
+        ],
+        "rows": [
+          {
+            "count": 0
+          }
+        ],
+        "nodeOnly": true
+      }
+    ],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"open\":true,\"hasEntries\":false,\"render\":true,\"price\":100,\"ownerId\":610,\"ownerUsername\":\"owner610\",\"ownerShare\":1,\"freeSlots\":1,\"freeSlotsRemaining\":null,\"declineFee\":30,\"pendingCount\":0,\"viewerPending\":[],\"maxSubmissionLevel\":null,\"acceptedMaxLevel\":null}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"open\\\":1,\\\"hasEntries\\\":2,\\\"render\\\":1,\\\"price\\\":3,\\\"ownerId\\\":4,\\\"ownerUsername\\\":5,\\\"ownerShare\\\":6,\\\"freeSlots\\\":6,\\\"freeSlotsRemaining\\\":7,\\\"declineFee\\\":8,\\\"pendingCount\\\":9,\\\"viewerPending\\\":10,\\\"maxSubmissionLevel\\\":7,\\\"acceptedMaxLevel\\\":7},true,false,100,610,\\\"owner610\\\",1,null,30,0,[]]\"}}"
+  }
+}

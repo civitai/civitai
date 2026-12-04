@@ -416,6 +416,11 @@ type Server struct {
 	// `remix-gallery-cards-off` fallback (proxied to the Node app) before anything is computed or a
 	// serve slot taken.
 	ServeRemixCards bool
+	// ServeRemixVisibility is FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY (default off): compute
+	// `placement.getRemixGalleryVisibility` on the public route (remixvisibility.go). Off, every request
+	// there is the `remix-gallery-visibility-off` fallback (proxied to the Node app) before anything is
+	// computed or a serve slot taken.
+	ServeRemixVisibility bool
 	// StorylinesReader and RemixGalleryReader read the `storylines` and `remix-gallery` Flipt flags
 	// per viewer (remixStorylines); nil = every card-summaries request is the
 	// `remix-gallery-flag-unknown` fallback.
@@ -796,6 +801,8 @@ type Server struct {
 	computeRemixCardsFn func(context.Context, *http.Request) (*computed, error)
 	// computeCommentSectionFn replaces computeCommentSection (tests only).
 	computeCommentSectionFn func(context.Context, *http.Request) (*computed, error)
+	// computeRemixVisibilityFn replaces computeRemixVisibility (tests only).
+	computeRemixVisibilityFn func(context.Context, *http.Request) (*computed, error)
 	// computeResourceSelectFn replaces computeResourceSelect (tests only).
 	computeResourceSelectFn func(context.Context, *http.Request) (*computed, error)
 }

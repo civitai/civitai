@@ -6864,3 +6864,85 @@ visibility reads on Postgres.
 Known divergences: superjson's `meta.referentialEqualities` are not written (§9); the per-caller headers
 every Go-served tRPC route lacks (§9). The route has no shadow: the fallback ledger by reason is what
 reads the flip.
+
+## 25. `placement.getRemixGalleryVisibility` (tRPC; served only behind `FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY`, default off)
+
+Whether an image detail view draws the remix-gallery card, and at what price. Its Node CPU is the
+space resolution and its reads (up to twelve statements on the two pools) per call, on every image view.
+It writes nothing. No shadow: parity is pinned by fixtures the running Node service is checked against
+(§25.4).
+
+### 25.1 What the Node path does
+
+Router `placement.getRemixGalleryVisibility` (`publicProcedure`, input `{ imageId, browsingLevel }`,
+the level defaulting to every level), after `applyDomainFeature` and `viewerBrowsingLevel` as for the
+cards (§22.1). `getRemixGalleryVisibility` (`remix-gallery.service.ts`) runs, concurrently:
+
+1. `resolvePlacementSpaceFor` (`placement-space.service.ts`): the host image's owner, post and username
+   from the **primary**; the space rows at the image, post and owner levels from the primary; the
+   `placement:config` KeyValue row; the owner's score; the owner's subscriptions from the primary
+   (`getCapTierViaKysely`: the cap tier, bad-state rows dropped); then the cascade (image over post over
+   account for mode, price and free slots separately; settings merged), the caps by score and tier, the
+   decline fee and owner share, and, when the space has free slots, the reserved free-slot count (three
+   counts, net of waived rows);
+2. `galleryHasEntries`: the hosts cache (§22.1), then one EXISTS over the cards' entry predicate;
+3. `readHostImage`: the host's rating, minor flag and whether it can show a gallery.
+
+Then, for the owner, the count of listable pending submissions; for any other signed-in viewer, their own
+pending submissions with their images. The ceiling a submitter may send (`maxSubmissionLevel`) and the free
+slots remaining are shown only to a signed-in viewer who is not the owner, on an open gallery over a
+showable host; `acceptedMaxLevel` only to the owner.
+
+### 25.2 What is served, and what is handed back
+
+Served (`internal/remixgallery`, `computeRemixVisibility`): an unbatched GET with
+`{ imageId, browsingLevel? }` (integers), from a signed-out caller or a signed-in session that is not a
+moderator, an API key's user, a banned session or the host's owner, and has no pending submission to the
+host. The statements are Node's text with Node's arguments, each on Node's pool: the target, space and
+subscription reads on the primary (`DATABASE_URL`, the pool `FEED_GO_CACHE_WRITEBACK`'s primary lookups
+use, opened when this switch is on), the rest on the replica. The reserved count is read only where it is
+shown; Node reads it for every caller whenever the space has free slots.
+
+| Reason | Why |
+|---|---|
+| `remix-gallery-visibility-off` | the switch is off (nothing is read) |
+| `remix-gallery-unconfigured` | no stores wired, or no primary |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | as §22.2; also an id past int4 (Node's primary read fails on it) |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
+| `remix-gallery-moderator`, `remix-gallery-api-key`, `remix-gallery-banned` | viewers this port does not answer yet |
+| `remix-visibility-owner` | the host's owner: the pending count and accepted ceiling are not modelled |
+| `remix-visibility-viewer-pending` | a viewer with a pending submission to the host: the rows (dates, queue images) are not modelled |
+| `remix-visibility-no-image` | a host the primary does not hold (Node refuses it) |
+| `remix-visibility-product-metadata` | an owner subscription whose product metadata this port cannot say the schema accepts (Node's parse throws on a refusal) |
+| `remix-visibility-tier` | an owner in good standing on a subscription, where the price or free slots would differ by cap tier: Node reads the tier from the product metadata under `TIER_METADATA_KEY`, a deployment setting this service has not verified, so it reads no tier and serves only an answer every tier gives |
+| `remix-visibility-settings` | a space's settings carrying `__proto__` (Object.assign would set the merged object's prototype) |
+| `remix-gallery-value` | an owner username holding U+2028 / U+2029 |
+
+### 25.3 Flags and settings
+
+`FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY` (default off; on, it needs `DATABASE_URL`). The route shares the
+serve slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and
+`remix-gallery-visibility` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web
+client's Go transport or the ingress routes the procedure here; nothing in this change does.
+
+### 25.4 Parity evidence and known divergences
+
+`testdata/golden/remix-visibility/` (written by `gen-remix-visibility.mjs`) holds per fixture the rows
+each pool returns, the hosts cache entry, the statements Node sends (text, arguments and pool) and Node's
+answer as superjson and devalue bytes. The statements and the value are transcriptions;
+`src/server/services/__tests__/remix-gallery-visibility.feed-go-golden.test.ts` runs the real service
+over the same rows and requires the same statements, pools and bytes; `TestRemixVisibilityGolden`
+requires the same of this route, the reserved counts Node reads and shows to nobody excepted.
+
+Known divergences, each accepted:
+
+- the product metadata is checked conservatively, not by zod: coerced numbers are accepted as a number,
+  null or a plain decimal string, boolean strings only as `true` / `false`; anything else is handed back;
+- no cap tier is read (`remix-visibility-tier` above): an owner without a good-standing subscription is
+  the free tier, as in Node whatever the key; for any other owner the price and free slots are computed
+  under every tier and served only when they agree;
+- a failed `placement:config` read is handed back where Node reads it as every default;
+- the primary reads share the primary pool the write-back lookups use (`primaryMaxConns`, 4 per pod, under
+  the login's own connection limit): a wait for a connection counts against the request budget, and a
+  request that runs out of it is handed back;
+- the gap every Go-served tRPC route has (§9).

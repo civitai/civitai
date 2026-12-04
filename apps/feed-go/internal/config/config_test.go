@@ -301,6 +301,34 @@ func TestLoadRemixGalleryServeCardsDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY is off unless set to a true value; on, it reads DATABASE_URL
+// (the primary) and refuses to start without it; off, DATABASE_URL is not read for it (DESIGN.md §25).
+func TestLoadRemixGalleryServeVisibility(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_CACHE_WRITEBACK", "")
+	t.Setenv("DATABASE_URL", "x://primary")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.RemixGalleryServeVisibility != want {
+			t.Errorf("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY=%q -> %v, want %v", in, c.RemixGalleryServeVisibility, want)
+		}
+		if primary := c.PrimaryDatabaseURL == "x://primary"; primary != want {
+			t.Errorf("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY=%q: primary URL %q read %v, want %v", in, c.PrimaryDatabaseURL, primary, want)
+		}
+	}
+	t.Setenv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", "true")
+	t.Setenv("DATABASE_URL", "")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY needs DATABASE_URL") {
+		t.Errorf("on without DATABASE_URL: %v, want the refusal", err)
+	}
+}
+
 // FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK is off unless set to a true value (DESIGN.md §22.5).
 func TestLoadRemixGalleryHostsWriteBackDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {

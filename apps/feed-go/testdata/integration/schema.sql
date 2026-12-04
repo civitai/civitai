@@ -40,7 +40,9 @@ CREATE TABLE "User" (
   "deletedAt"        timestamp(3),
   "profilePictureId" integer UNIQUE,
   -- source: placement.getRemixGalleryCardSummaries' storylines (internal/remixgallery/sql.go).
-  "bannedAt"         timestamp(3)
+  "bannedAt"         timestamp(3),
+  -- source: placement.getRemixGalleryVisibility's owner score (internal/remixgallery/visibility_sql.go).
+  meta               jsonb DEFAULT '{}'
 );
 
 CREATE TABLE "Post" (
@@ -281,7 +283,13 @@ CREATE TABLE "Placement" (
   "targetId"   integer NOT NULL,
   data         jsonb NOT NULL DEFAULT '{}',
   status       text NOT NULL,
-  "resolvedAt" timestamp(3)
+  "resolvedAt" timestamp(3),
+  -- source: placement.getRemixGalleryVisibility (internal/remixgallery/visibility_sql.go).
+  "placerId"   integer NOT NULL DEFAULT 0,
+  amount       integer NOT NULL DEFAULT 0,
+  free         boolean NOT NULL DEFAULT false,
+  "createdAt"  timestamp(3) NOT NULL DEFAULT now(),
+  "expiresAt"  timestamp(3)
 );
 
 -- model.getAll (internal/modelfeed).
@@ -439,7 +447,54 @@ CREATE TABLE "PlacementSpace" (
   "entityType" text NOT NULL,
   "entityId"   integer NOT NULL,
   mode         text NOT NULL,
-  settings     jsonb
+  settings     jsonb,
+  -- source: placement.getRemixGalleryVisibility (internal/remixgallery/visibility_sql.go).
+  price        integer,
+  "freeSlots"  integer
+);
+
+-- placement.getRemixGalleryVisibility: the placement config, and the owner's subscriptions
+-- (internal/remixgallery/visibility_sql.go).
+CREATE TABLE "KeyValue" (
+  key   text PRIMARY KEY,
+  value jsonb NOT NULL
+);
+
+CREATE TYPE "PaymentProvider" AS ENUM ('Stripe', 'Paddle', 'Civitai');
+
+CREATE TABLE "Product" (
+  id          text PRIMARY KEY,
+  active      boolean NOT NULL,
+  name        text NOT NULL,
+  description text,
+  metadata    jsonb NOT NULL,
+  provider    "PaymentProvider" NOT NULL DEFAULT 'Stripe'
+);
+
+CREATE TABLE "Price" (
+  id              text PRIMARY KEY,
+  active          boolean NOT NULL,
+  currency        text NOT NULL,
+  "unitAmount"    integer,
+  interval        text,
+  "intervalCount" integer
+);
+
+CREATE TABLE "CustomerSubscription" (
+  id                   text PRIMARY KEY,
+  "userId"             integer NOT NULL,
+  "buzzType"           text NOT NULL DEFAULT 'yellow',
+  metadata             jsonb NOT NULL,
+  status               text NOT NULL,
+  "priceId"            text NOT NULL,
+  "productId"          text NOT NULL,
+  "cancelAtPeriodEnd"  boolean NOT NULL,
+  "cancelAt"           timestamp(3),
+  "canceledAt"         timestamp(3),
+  "currentPeriodStart" timestamp(3) NOT NULL,
+  "currentPeriodEnd"   timestamp(3) NOT NULL,
+  "createdAt"          timestamp(3) NOT NULL,
+  "endedAt"            timestamp(3)
 );
 
 CREATE TABLE "UserEngagement" (
