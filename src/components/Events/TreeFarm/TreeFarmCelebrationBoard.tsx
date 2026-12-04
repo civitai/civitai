@@ -61,6 +61,7 @@ export function TreeFarmCelebrationBoard({
     key: r.user?.id ?? `gone-${i}`,
     score: r.count,
     user: r.user,
+    art: r.ornament,
   }));
 
   return (
