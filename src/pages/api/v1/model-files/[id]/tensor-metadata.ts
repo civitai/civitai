@@ -127,7 +127,7 @@ async function handler(
   // is real and recorded rather than silently equalised.)
   try {
     // The fill job already found this file's header unreadable, so a fresh read on every view
-    // would fail the same way. The response keeps the no-store header set above.
+    // would fail the same way.
     if (isUnreadableTensorSummary(file.tensorSummary))
       return res.status(422).json({ error: 'Unable to read tensor metadata for this file' });
 

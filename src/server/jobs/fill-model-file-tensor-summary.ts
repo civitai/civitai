@@ -37,7 +37,7 @@ const CONCURRENCY = 20;
 const OUTAGE_MIN_FAILURES = 10;
 // After this many backfill runs in a row stopped by an outage, the batch's failures are marked for a
 // retry and the cursor moves on: files that keep failing that way are not a host outage.
-const MAX_STALLED_RUNS = 30;
+export const MAX_STALLED_RUNS = 30;
 
 /**
  * Where the backfill has got to. `end` is the newest file id when it started; files after it are
@@ -196,8 +196,11 @@ export async function fillTensorSummaries(
   let stored = 0;
   let unreadable = 0;
   const transient: { file: QueuedFile; error: unknown }[] = [];
+  // Latched: once reads are skipped, later successes must not clear it, or the cursor passes them.
+  let tripped = false;
   const isOutage = () =>
-    stopOnOutage && transient.length >= OUTAGE_MIN_FAILURES && transient.length * 2 > finished;
+    (tripped ||=
+      stopOnOutage && transient.length >= OUTAGE_MIN_FAILURES && transient.length * 2 > finished);
 
   await limitConcurrency(
     files.map((file) => async () => {

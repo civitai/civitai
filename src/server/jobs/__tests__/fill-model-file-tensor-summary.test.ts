@@ -3,6 +3,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { Prisma } from '@prisma/client';
 import {
   fillTensorSummaries,
+  MAX_STALLED_RUNS,
   nextBackfillProgress,
   stopsOnOutage,
   tensorSummaryFillCounter,
@@ -146,6 +147,19 @@ describe('fillTensorSummaries', () => {
     expect(tensorSummaryFillCounter.inc).toHaveBeenCalledWith({ result: 'deferred' }, reads);
   });
 
+  it('stays an outage once it has skipped reads, even if slower reads then succeed', async () => {
+    const read: TensorSummaryReader = async ({ id }) => {
+      if (id <= 10) throw hostDown();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return SUMMARY;
+    };
+    const files = Array.from({ length: 30 }, (_, i) => file(i + 1));
+
+    const result = await fillTensorSummaries(files, read);
+
+    expect(result.outage).toBe(true);
+  });
+
   it('in an outage, pushes back a file already marked without spending an attempt', async () => {
     const marker = {
       version: 1,
@@ -265,8 +279,8 @@ describe('nextBackfillProgress', () => {
   });
 
   it('stops holding for an outage after enough stalled runs', () => {
-    expect(stopsOnOutage({ ...progress, stalledRuns: 29 })).toBe(true);
-    expect(stopsOnOutage({ ...progress, stalledRuns: 30 })).toBe(false);
+    expect(stopsOnOutage({ ...progress, stalledRuns: MAX_STALLED_RUNS - 1 })).toBe(true);
+    expect(stopsOnOutage({ ...progress, stalledRuns: MAX_STALLED_RUNS })).toBe(false);
   });
 
   it('holds during an outage, so the files left NULL are read again', () => {
