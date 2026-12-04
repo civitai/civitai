@@ -833,6 +833,23 @@ export async function noteWorkflowGone(attemptId: string, now: number): Promise<
   }
 }
 
+/** Clears the attempt's NOT_FOUND marker once its workflow is read again, so a later miss starts over. */
+export async function clearWorkflowGone(attemptId: string): Promise<void> {
+  try {
+    const { redis, REDIS_KEYS } = await import('~/server/redis/client');
+    await redis.del(`${REDIS_KEYS.BLOCKS.RECIPE_RUNNER_WORKFLOW_GONE}:${attemptId}` as const);
+  } catch (error) {
+    // A marker left behind only matters on a later NOT_FOUND, and then it is at worst 24h old.
+    logToAxiom({
+      name: 'recipe-runner-loop',
+      type: 'warning',
+      message: 'workflow-gone marker not cleared',
+      payload: { attemptId },
+      error: safeError(error),
+    });
+  }
+}
+
 /**
  * Mirrors a final attempt from the ledger, re-reading its workflow for the output and timings. A
  * settled attempt whose workflow read fails is left for the next tick: mirroring it without the
@@ -849,6 +866,7 @@ export async function mirrorFinalFromLedger(
     fetchWorkflow?: (workflowId: string) => Promise<Workflow | null>;
     mirror?: Parameters<typeof mirrorFinalAttempt>[3];
     noteGone?: (attemptId: string, now: number) => Promise<number | null>;
+    clearGone?: (attemptId: string) => Promise<void>;
     now?: () => number;
   } = {}
 ) {
@@ -881,6 +899,10 @@ export async function mirrorFinalFromLedger(
         message: 'workflow gone; final mirror has no output',
         payload: { attemptId, workflowId, state },
       });
+    }
+    // Read again after a NOT_FOUND: drop the marker, so a later miss waits a full tick again.
+    if (read !== null && read !== WORKFLOW_UNREAD && state === 'settled') {
+      await (deps.clearGone ?? clearWorkflowGone)(attemptId);
     }
     workflow = read === WORKFLOW_UNREAD ? null : read;
   }

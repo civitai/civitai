@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import type * as RecipeRunsRead from '~/server/services/blocks/recipe-runs.read';
 import type { KeySet } from '~/server/services/blocks/recipe-runs.origin-sig';
-import { entityPayload, SeqGuard } from '~/server/services/blocks/recipe-runs.origin-sig';
+import {
+  entityPayload,
+  JwksFetcher,
+  SeqGuard,
+} from '~/server/services/blocks/recipe-runs.origin-sig';
 
 const env = vi.hoisted(() => ({
   RECIPE_RUNS_INDEX_URL: 'http://index.test' as string | undefined,
@@ -195,6 +199,13 @@ describe('recipeRunsReader().getRecords origin check', () => {
         return frame({ ...e, meta: { signing: signing(e, '0001', { kid: 'k2' }) } });
       },
     ],
+    [
+      'whose seq is not a decimal integer',
+      () => {
+        const e = entity(A, { status: 'requested' });
+        return frame({ ...e, meta: { signing: signing(e, '1e3') } });
+      },
+    ],
   ])('leaves out a record %s and keeps the rest, the read complete', async (_name, bad) => {
     const got = await get(bad() + upsert(B, { status: 'requested' }) + live);
     expect(got.records.has(A)).toBe(false);
@@ -229,6 +240,28 @@ describe('recipeRunsReader().getRecords origin check', () => {
 
   it('is incomplete when every record the relay sent fails', async () => {
     const got = await get(frame({ ...entity(A, {}), meta: {} }) + live, [A]);
+    expect(got.complete).toBe(false);
+  });
+
+  it('refuses a record outside the trusted namespace, even signed by the trusted key and issuer', async () => {
+    const X = 'urn:evil.example:recipe-runs/runs/a';
+    const got = await get(upsert(X, {}) + upsert(B, {}) + live, [X, B]);
+    expect(got.records.has(X)).toBe(false);
+    expect(got.records.has(B)).toBe(true);
+  });
+
+  it('refuses a seq that is not a decimal integer even with no seq guard', async () => {
+    const e = entity(A, {});
+    const bad = frame({ ...e, meta: { signing: signing(e, '1e3') } });
+    const got = await get(bad + upsert(B, {}) + live, [A, B], { keys, seqs: undefined });
+    expect(got.records.has(A)).toBe(false);
+    expect(got.records.has(B)).toBe(true);
+  });
+
+  it('drops a valid record for a URN it did not ask for, and it never makes the read complete', async () => {
+    const C = `${RUN}c`;
+    const got = await get(frame({ ...entity(A, {}), meta: {} }) + upsert(C, {}) + live, [A]);
+    expect(got.records.has(C)).toBe(false);
     expect(got.complete).toBe(false);
   });
 
@@ -305,5 +338,134 @@ describe('recipeRunsReader().listIndex', () => {
     env.RECIPE_RUNS_REGISTRY_URL = undefined;
     expect(read.recipeRunsReader()).toBeNull();
     env.RECIPE_RUNS_REGISTRY_URL = 'http://registry.test';
+  });
+});
+
+describe('SeqGuard', () => {
+  it('compares seqs as integers, so 9 is below 10 whatever their width', () => {
+    const g = new SeqGuard();
+    expect(g.accept('u', '10', 'r2')).toBe(true);
+    expect(g.accept('u', '9', 'r1')).toBe(false);
+    expect(g.accept('u', '010', 'r2')).toBe(true);
+    expect(g.accept('u', '11', 'r3')).toBe(true);
+  });
+
+  it('refuses a seq that is not a decimal integer', () => {
+    expect(new SeqGuard().accept('u', '-1', 'r')).toBe(false);
+  });
+
+  it('accepts an equal seq only for the same rev', () => {
+    const g = new SeqGuard();
+    expect(g.accept('u', '5', 'r1')).toBe(true);
+    expect(g.accept('u', '5', 'r1')).toBe(true);
+    expect(g.accept('u', '5', 'r2')).toBe(false);
+  });
+
+  it('forgets the oldest URN past its bound, and only that one', () => {
+    const g = new SeqGuard(2);
+    g.accept('a', '5', 'r');
+    g.accept('b', '5', 'r');
+    g.accept('c', '5', 'r');
+    expect(g.accept('a', '1', 'r')).toBe(true);
+    expect(g.accept('c', '1', 'r')).toBe(false);
+  });
+});
+
+describe('recipeRunsReader().getRecords with the JWKS fetcher', () => {
+  const A = `${RUN}a`;
+  const B = `${RUN}b`;
+  const live = 'event: live\ndata: {}\n\n';
+  const jwk = (kid: string) => ({ kty: 'OKP', crv: 'Ed25519', kid, x: publicX, use: 'sig' });
+  let jwks: () => Response;
+  let stream = '';
+  beforeEach(() => {
+    fetchMock.mockImplementation(async (url) =>
+      String(url).includes('/.well-known/jwks.json') ? jwks() : sse(stream)
+    );
+  });
+  const upsertKid = (urn: string, kid: string) => {
+    const e = { urn, schemas: [], rev: 1, body: {} };
+    return frame({ ...e, meta: { signing: signing(e, '0001', { kid }) } });
+  };
+  const setUp = () => {
+    let now = 1_000_000;
+    const o = { keys: new JwksFetcher(() => now), seqs: new SeqGuard() };
+    const reader = read.recipeRunsReader(o)!;
+    const getRecords = async (text: string) => {
+      stream = text;
+      return reader.getRecords(read.RECIPE_RUNS_SCHEMAS.run, [A, B]);
+    };
+    return { getRecords, advance: (ms: number) => (now += ms) };
+  };
+  const up =
+    (...kids: string[]) =>
+    () =>
+      Response.json({ keys: kids.map(jwk) });
+  const down = () => new Response('', { status: 503 });
+
+  it('is incomplete for a new kid while the cached set cannot be refreshed, then refuses it once a fresh set lacks it', async () => {
+    const { getRecords, advance } = setUp();
+    jwks = up('k1');
+    expect((await getRecords(upsertKid(A, 'k1') + upsertKid(B, 'k1') + live)).complete).toBe(true);
+
+    // Inside the refetch window: the cached set may predate a rotated-in key.
+    jwks = down;
+    const inWindow = await getRecords(upsertKid(A, 'k2') + upsertKid(B, 'k1') + live);
+    expect(inWindow.complete).toBe(false);
+
+    // Window passed, but the refetch fails: the cache cannot say k2 is unknown either.
+    advance(6 * 60_000);
+    const refetchFailed = await getRecords(upsertKid(A, 'k2') + upsertKid(B, 'k1') + live);
+    expect(refetchFailed.complete).toBe(false);
+    expect(refetchFailed.records.has(A)).toBe(false);
+
+    // A set fetched since k2 was first asked for lacks it: a real refusal, the read complete.
+    advance(6 * 60_000);
+    jwks = up('k1');
+    const refused = await getRecords(upsertKid(A, 'k2') + upsertKid(B, 'k1') + live);
+    expect(refused.complete).toBe(true);
+    expect(refused.records.has(A)).toBe(false);
+    expect(refused.records.has(B)).toBe(true);
+  });
+
+  const jwksCalls = () =>
+    fetchMock.mock.calls.filter(([u]) => String(u).includes('/.well-known/jwks.json')).length;
+
+  it('refetches for unknown kids at most once per window, however many it sees', async () => {
+    const { getRecords, advance } = setUp();
+    jwks = up('k1');
+    await getRecords(upsertKid(A, 'k1') + upsertKid(B, 'k1') + live);
+    expect(jwksCalls()).toBe(1);
+    await getRecords(upsertKid(A, 'k2') + upsertKid(B, 'k3') + live);
+    await getRecords(upsertKid(A, 'k4') + upsertKid(B, 'k5') + live);
+    expect(jwksCalls()).toBe(1);
+    advance(6 * 60_000);
+    await getRecords(upsertKid(A, 'k2') + upsertKid(B, 'k3') + live);
+    expect(jwksCalls()).toBe(2);
+  });
+
+  it('fails closed with nothing cached and backs off before asking again', async () => {
+    const { getRecords, advance } = setUp();
+    jwks = down;
+    const first = await getRecords(upsertKid(A, 'k1') + upsertKid(B, 'k1') + live);
+    expect(first.complete).toBe(false);
+    expect(first.records.size).toBe(0);
+    const calls = jwksCalls();
+    jwks = up('k1');
+    expect((await getRecords(upsertKid(A, 'k1') + upsertKid(B, 'k1') + live)).complete).toBe(false);
+    expect(jwksCalls()).toBe(calls);
+    advance(61_000);
+    expect((await getRecords(upsertKid(A, 'k1') + upsertKid(B, 'k1') + live)).complete).toBe(true);
+  });
+
+  it('accepts a rotated-in kid once the refetch has it', async () => {
+    const { getRecords, advance } = setUp();
+    jwks = up('k1');
+    await getRecords(upsertKid(A, 'k1') + upsertKid(B, 'k1') + live);
+    advance(6 * 60_000);
+    jwks = up('k1', 'k2');
+    const got = await getRecords(upsertKid(A, 'k2') + upsertKid(B, 'k1') + live);
+    expect(got.complete).toBe(true);
+    expect(got.records.has(A)).toBe(true);
   });
 });

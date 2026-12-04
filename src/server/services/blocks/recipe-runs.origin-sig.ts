@@ -46,7 +46,11 @@ interface Jwk {
 }
 
 export interface KeySet {
-  /** The issuer's Ed25519 signing key named `kid`, or undefined. Throws when the set can't be had. */
+  /**
+   * The issuer's Ed25519 signing key named `kid`, or undefined when a set fetched since the kid was
+   * first asked for lacks it. Throws when that cannot be said: the set can't be had, or the only set
+   * to hand predates the kid (a key rotated in since), so the read is incomplete, not a refusal.
+   */
   keyFor(iss: string, kid: string): Promise<Jwk | undefined>;
 }
 
@@ -71,12 +75,21 @@ export class JwksFetcher implements KeySet {
   private readonly cache = new Map<string, Jwk[]>();
   private readonly inflight = new Map<string, Promise<Jwk[]>>();
   private readonly lastFetch = new Map<string, { at: number; ok: boolean }>();
+  /**
+   * Fetches are numbered as they start. Per `iss kid` the cached set lacked: the number of the last
+   * fetch started before it was first asked for (bounded like `SeqGuard`). Per issuer: the newest
+   * fetch that succeeded. A kid is unknown once a fetch started after it was asked for has succeeded.
+   */
+  private started = 0;
+  private readonly firstAsked = new Map<string, number>();
+  private readonly okFetch = new Map<string, number>();
 
   constructor(private readonly now: () => number = Date.now) {}
 
   private fetchKeys(iss: string): Promise<Jwk[]> {
     const pending = this.inflight.get(iss);
     if (pending) return pending;
+    const gen = ++this.started;
     const run = (async () => {
       const url = `https://${iss}/.well-known/jwks.json`;
       try {
@@ -87,6 +100,7 @@ export class JwksFetcher implements KeySet {
         const keys = json.keys as Jwk[];
         this.cache.set(iss, keys);
         this.lastFetch.set(iss, { at: this.now(), ok: true });
+        this.okFetch.set(iss, Math.max(this.okFetch.get(iss) ?? 0, gen));
         return keys;
       } catch (error) {
         this.lastFetch.set(iss, { at: this.now(), ok: false });
@@ -105,10 +119,27 @@ export class JwksFetcher implements KeySet {
     if (hit) return hit;
     const last = this.lastFetch.get(iss);
     if (cached) {
-      // A kid the cached set lacks: refetch at most once per window; a failed refetch keeps the cache.
-      if (last && this.now() - last.at < UNKNOWN_KID_REFETCH_MS) return undefined;
-      const fresh = await this.fetchKeys(iss).catch(() => cached);
-      return fresh.find((k) => isSigningKey(k, kid));
+      // A kid the cached set lacks is unknown only once a set fetched since it was first asked for
+      // lacks it too. Until then (inside the refetch window, or the refetch failed) it may be a key
+      // rotated in since, so this throws and the read is incomplete rather than the record refused.
+      const askedKey = `${iss} ${kid}`;
+      let asked = this.firstAsked.get(askedKey);
+      if (asked === undefined) {
+        asked = this.started;
+        this.firstAsked.set(askedKey, asked);
+        if (this.firstAsked.size > 1_000) {
+          this.firstAsked.delete(this.firstAsked.keys().next().value as string);
+        }
+      }
+      const confirmed = () => (this.okFetch.get(iss) ?? 0) > (asked as number);
+      if (confirmed()) return undefined;
+      if (last && this.now() - last.at < UNKNOWN_KID_REFETCH_MS) {
+        throw new Error('jwks not refetched for an unknown kid yet');
+      }
+      const fresh = await this.fetchKeys(iss);
+      const found = fresh.find((k) => isSigningKey(k, kid));
+      if (found || confirmed()) return found;
+      throw new Error('jwks refetch predates the unknown kid');
     }
     if (last && !last.ok && this.now() - last.at < FAILED_FETCH_BACKOFF_MS) {
       throw new Error('jwks unavailable (backing off)');
@@ -117,16 +148,22 @@ export class JwksFetcher implements KeySet {
   }
 }
 
+/** A `seq` is a non-negative decimal integer; `verifyOrigin` refuses any other as `malformed`. */
+export const SEQ_PATTERN = /^\d{1,40}$/;
+
 /**
  * Per URN, the highest `seq` accepted; a lower one is refused, and an equal one only for the same
- * `rev` (two versions never share a seq). In process only: this is enough while the runner is
- * shadow-only (Moderation Lead ruling); a persisted guard is a gate before it goes live.
+ * `rev` (two versions never share a seq). Seqs compare as integers, not strings, so `9` < `10` whatever
+ * their width; one that is not a decimal integer is refused. In process only: a persisted guard is a
+ * gate before the runner acts on what it reads.
  */
 export class SeqGuard {
-  private readonly top = new Map<string, { seq: string; rev: string }>();
+  private readonly top = new Map<string, { seq: bigint; rev: string }>();
   constructor(private readonly maxUrns = 50_000) {}
 
-  accept(urn: string, seq: string, rev: string) {
+  accept(urn: string, seqText: string, rev: string) {
+    if (!SEQ_PATTERN.test(seqText)) return false;
+    const seq = BigInt(seqText);
     const t = this.top.get(urn);
     if (t && seq < t.seq) return false;
     if (t && seq === t.seq && rev !== t.rev) return false;
@@ -157,6 +194,7 @@ export async function verifyOrigin(
   const signing = entity.meta?.signing as { seq?: unknown; jws?: unknown } | undefined;
   if (signing === undefined || signing === null) return fail('unsigned');
   if (typeof signing.seq !== 'string' || typeof signing.jws !== 'string') return fail('malformed');
+  if (!SEQ_PATTERN.test(signing.seq)) return fail('malformed');
   const parts = signing.jws.split('.');
   if (parts.length !== 3 || parts[1] !== '') return fail('malformed');
   let header: { alg?: unknown; iss?: unknown; kid?: unknown };

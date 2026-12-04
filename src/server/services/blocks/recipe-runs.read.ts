@@ -248,10 +248,12 @@ export interface OriginCheck {
 }
 
 /**
- * The bodies of `urns`, each checked against its origin signature (Moderation Lead ruling, 12/04):
+ * The bodies of `urns`, each checked against its origin signature:
  * - a record that fails its check is left out and counted (`recipe-runs record refused`, alerted on),
  *   but leaves the read complete, so one bad record cannot stall a pipe;
- * - an unreachable key set, or every record the relay sent failing, makes the read incomplete.
+ * - an unreachable key set (or one too old to say a new kid is unknown), or every requested record
+ *   the relay sent failing, makes the read incomplete;
+ * - a record for a URN that was not asked for is dropped and counted, and never makes a read complete.
  */
 async function getRecords(
   base: string,
@@ -263,10 +265,17 @@ async function getRecords(
   let complete = true;
   let sent = 0;
   let refused = 0;
+  let unrequested = 0;
   for (let i = 0; i < urns.length; i += SUBSCRIBE_CHUNK) {
-    const part = await subscribeOnce(base, schema, urns.slice(i, i + SUBSCRIBE_CHUNK));
+    const chunk = urns.slice(i, i + SUBSCRIBE_CHUNK);
+    const asked = new Set(chunk);
+    const part = await subscribeOnce(base, schema, chunk);
     complete &&= part.complete;
     for (const [urn, entity] of part.entities) {
+      if (!asked.has(urn)) {
+        unrequested += 1;
+        continue;
+      }
       sent += 1;
       const checked = await verifyOrigin(entity, origin.keys, origin.seqs);
       if (checked.ok) {
@@ -282,6 +291,14 @@ async function getRecords(
         payload: { schema, urn, code: checked.code },
       });
     }
+  }
+  if (unrequested > 0) {
+    logToAxiom({
+      name: 'recipe-runs-read',
+      type: 'error',
+      message: 'recipe-runs unrequested records dropped',
+      payload: { schema, count: unrequested },
+    });
   }
   if (sent > 0 && refused === sent) complete = false;
   return { records, complete };
