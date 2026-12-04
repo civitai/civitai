@@ -13,7 +13,9 @@ const { shared, dedicated, flags, isFliptSyncMock } = vi.hoisted(() => {
   const fakeClickhouse = () => {
     const query = vi.fn(async ({ query }: { query: string }) => {
       const ids = (/entityId IN \(([^)]*)\)/.exec(query)?.[1] ?? '').split(',').map(Number);
-      return { json: async () => ids.map((id) => ({ entityId: id, metricType: 'Like', value: 7 })) };
+      return {
+        json: async () => ids.map((id) => ({ entityId: id, metricType: 'Like', value: 7 })),
+      };
     });
     return { client: { query }, query };
   };
