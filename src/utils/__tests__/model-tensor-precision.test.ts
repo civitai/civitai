@@ -62,6 +62,7 @@ describe('isTransientTensorReadError', () => {
   });
 });
 
+// The pricing scope: generation pricing reads precision from checkpoint, diffusionmodel and unet AIRs.
 describe('storesTensorSummary', () => {
   it.each([
     ['a checkpoint model file', 'Checkpoint', 'Model', 'SafeTensor', true],

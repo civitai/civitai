@@ -39,11 +39,13 @@ const {
   mockGetFullTensorAnalysisCached,
   mockParseModelTensorMetadata,
   fetchThroughCacheCalls,
+  cacheStore,
 } = vi.hoisted(() => ({
   mockGetFileForModelVersion: vi.fn(),
   mockGetFullTensorAnalysisCached: vi.fn(),
   mockParseModelTensorMetadata: vi.fn(),
   fetchThroughCacheCalls: [] as { key: string; options: Record<string, unknown> | undefined }[],
+  cacheStore: new Map<string, unknown>(),
 }));
 
 const mockFindUnique = dbMock.dbRead.modelFile.findUnique;
@@ -71,15 +73,16 @@ vi.mock('~/server/services/tensor-metadata.service', async (importOriginal) => (
   getFullTensorAnalysisCached: (...args: any[]) => mockGetFullTensorAnalysisCached(...args),
 }));
 
-// Records (key, options) and then runs the fetcher, so both caches resolve normally.
+// Records (key, options) and keeps what the fetcher returns, like redis, so a second request hits.
 vi.mock('~/server/utils/cache-helpers', () => ({
-  fetchThroughCache: (
+  fetchThroughCache: async (
     key: string,
     fetcher: () => Promise<unknown>,
     options?: Record<string, unknown>
   ) => {
     fetchThroughCacheCalls.push({ key, options });
-    return fetcher();
+    if (!cacheStore.has(key)) cacheStore.set(key, await fetcher());
+    return cacheStore.get(key);
   },
 }));
 
@@ -122,6 +125,7 @@ describe('/api/v1/model-files/[id]/tensor-metadata — codec cache_name at the c
   beforeEach(() => {
     vi.clearAllMocks();
     fetchThroughCacheCalls.length = 0;
+    cacheStore.clear();
     mockFindUnique.mockResolvedValue({
       id: FILE_ID,
       modelVersionId: 3176604,
@@ -180,6 +184,15 @@ describe('/api/v1/model-files/[id]/tensor-metadata — codec cache_name at the c
       summaryCall()!.options?.cacheName,
       'an uncompressed cache records no codec samples, so a label there would name nothing'
     ).toBeUndefined();
+  });
+
+  it('answers a second badge view from the summary cache, without the full analysis', async () => {
+    await invoke({ id: String(FILE_ID), summaryOnly: 'true' });
+    const second = await invoke({ id: String(FILE_ID), summaryOnly: 'true' });
+
+    expect(second.statusCode).toBe(200);
+    expect(second.body).not.toHaveProperty('tensors');
+    expect(mockGetFullTensorAnalysisCached).toHaveBeenCalledTimes(1);
   });
 
   it('reaches the FULL cache (still named) on a summary cache miss', async () => {

@@ -139,10 +139,6 @@ async function handler(
     // Cached by file id; auth is still re-checked per request above via getFileForModelVersion.
     // The badge reads the summary on the row for files pricing reads, and a small redis summary for
     // the rest; the full analysis, with every tensor, is cached in redis for the expanded panel.
-    //
-    // A full read pays a brotli decompress and a synchronous msgpack unpack on the shared event
-    // loop, so `getFullTensorAnalysisCached` holds the decoded analysis in a bounded per-pod LRU;
-    // the redis blob stays compressed.
     const fetchFull = () =>
       getFullTensorAnalysisCached(id, () =>
         fetchThroughCache(

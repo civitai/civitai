@@ -164,6 +164,19 @@ describe('fillTensorSummaries', () => {
     expect(reads).toBe(1);
     expect(writes()).toEqual([{ id: 3, tensorSummary: { ...SUMMARY, version: 1 } }]);
   });
+
+  it('takes the retry marker off a file marked due that is not one pricing reads', async () => {
+    const due = { version: 1, error: 'not read yet', retryable: true, attempts: 0, retryAt: 'x' };
+    const read: TensorSummaryReader = async () => SUMMARY;
+
+    await fillTensorSummaries(
+      [file(1, { name: '1.ckpt', metadata: { format: 'PickleTensor' }, tensorSummary: due })],
+      read
+    );
+
+    expect(writes()).toEqual([{ id: 1, tensorSummary: Prisma.DbNull }]);
+    expect(replaced()).toEqual([due]);
+  });
 });
 
 describe('fillTensorSummary', () => {

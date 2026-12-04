@@ -112,6 +112,14 @@ export async function storeTensorSummary(
   return count ? stored : null;
 }
 
+/** Takes a retry marker off a file no longer in scope, so the fill job stops selecting it. */
+export async function clearRetryMarker(file: { id: number }, marker: StoredTensorSummary) {
+  await dbWrite.modelFile.updateMany({
+    where: { id: file.id, tensorSummary: { equals: marker } },
+    data: { tensorSummary: Prisma.DbNull },
+  });
+}
+
 /**
  * Marks the scanned files in scope, of these files or this model, that have no summary yet as due
  * for the fill job, which reads them on its next run: after a relabel or a model's type change

@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as TrainingDataRestricted from '~/server/services/training-data-restricted.service';
 
@@ -201,6 +201,8 @@ describe('markFileReplaced', () => {
 });
 
 describe('restoreReplacedFile', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
   const restorable = (modelType: string, metadata: Record<string, unknown> = {}) => ({
     id: 88,
     url: 'https://storage.test/88',
@@ -257,7 +259,6 @@ describe('restoreReplacedFile', () => {
         })
       )
     );
-    vi.unstubAllGlobals();
   });
 
   it('rejects when the file is not replaced', async () => {

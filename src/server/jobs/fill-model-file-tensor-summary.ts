@@ -4,7 +4,11 @@ import { sql } from 'kysely';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { registerCounterWithLabels } from '~/server/prom/client';
 import type { TensorSummaryFailure } from '~/server/services/tensor-metadata.service';
-import { readRetryMarker, storeTensorSummary } from '~/server/services/tensor-metadata.service';
+import {
+  clearRetryMarker,
+  readRetryMarker,
+  storeTensorSummary,
+} from '~/server/services/tensor-metadata.service';
 import type { TensorSummaryFile } from '~/server/services/tensor-summary-fill.service';
 import {
   hostFailure,
@@ -160,7 +164,7 @@ export async function fillTensorSummaries(
   checkIfCanceled: () => void = () => undefined
 ) {
   // GGUF and other formats carry no precision pricing reads; they are left NULL.
-  const files = queued.filter((file) =>
+  const inScope = (file: QueuedFile) =>
     storesTensorSummary({
       modelType: file.modelType,
       fileType: file.type,
@@ -168,8 +172,13 @@ export async function fillTensorSummaries(
         name: file.name,
         metadata: file.metadata as BasicFileMetadata | null,
       }),
-    })
-  );
+    });
+  const files = queued.filter(inScope);
+  // A file marked due by type alone, or no longer in scope: without this it is selected every run.
+  for (const file of queued) {
+    const marker = readRetryMarker(file.tensorSummary);
+    if (marker && !inScope(file)) await clearRetryMarker(file, marker);
+  }
 
   let finished = 0;
   let stored = 0;
