@@ -3,6 +3,10 @@ import { dbRead } from '~/server/db/client';
 import { discord } from '~/server/integrations/discord';
 import { clickhouse } from '~/server/clickhouse/client';
 import { Prisma } from '@prisma/client';
+import { chunk } from 'lodash-es';
+
+// Postgres caps a prepared statement at 32,767 bind variables; one id is one variable.
+const USER_ID_CHUNK_SIZE = 5_000;
 
 export const pushDiscordMetadata = createJob('push-discord-metadata', '14 1 * * *', async () => {
   const [lastUpdate, setLastUpdate] = await getJobDate('push-discord-metadata');
@@ -41,8 +45,25 @@ export const pushDiscordMetadata = createJob('push-discord-metadata', '14 1 * * 
     return;
   }
 
-  // Step 4: Get Discord metadata for active users (uses partial index on Account)
-  const discordUsers = (await dbRead.$queryRaw`
+  // Step 4 + 5: Get Discord metadata for active users (uses partial index on Account), in chunks
+  // so each query stays under the bind-variable limit, then enrich and push to Discord.
+  for (const userIds of chunk(activeUserIds, USER_ID_CHUNK_SIZE)) {
+    const discordUsers = await getDiscordUsers(userIds);
+    for (const user of discordUsers) {
+      const metadata: UserMetadataResult = {
+        ...user,
+        last_image: imageActivityMap.get(user.user_id) ?? null,
+        last_upload: modelActivityMap.get(user.user_id) ?? null,
+      };
+      await discord.pushMetadata(metadata);
+    }
+  }
+
+  setLastUpdate();
+});
+
+async function getDiscordUsers(userIds: number[]) {
+  return (await dbRead.$queryRaw`
     SELECT
       u.username,
       u.id as user_id,
@@ -58,21 +79,9 @@ export const pushDiscordMetadata = createJob('push-discord-metadata', '14 1 * * 
       AND a.scope LIKE '%role_connections.write%'
     LEFT JOIN "UserMetric" um ON um."userId" = u.id AND um.timeframe = 'AllTime'
     LEFT JOIN "UserRank" ur ON ur."userId" = u.id AND ur."leaderboardRank" <= 100
-    WHERE u.id IN (${Prisma.join(activeUserIds)})
+    WHERE u.id IN (${Prisma.join(userIds)})
   `) as Omit<UserMetadataResult, 'last_image' | 'last_upload'>[];
-
-  // Step 5: Enrich with activity dates and push to Discord
-  for (const user of discordUsers) {
-    const metadata: UserMetadataResult = {
-      ...user,
-      last_image: imageActivityMap.get(user.user_id) ?? null,
-      last_upload: modelActivityMap.get(user.user_id) ?? null,
-    };
-    await discord.pushMetadata(metadata);
-  }
-
-  setLastUpdate();
-});
+}
 
 export async function getUserDiscordMetadata(userId: number): Promise<UserMetadataResult> {
   const results = (await dbRead.$queryRaw`
