@@ -612,7 +612,6 @@ export function StickerPlacementOverlay({
                     },
                   }
                 : null)}
-              // Over a video the controls' strip takes the pointer back (video-control-strip.ts).
               {...(interactive ? { [DECORATION_HIT_ATTR]: '' } : null)}
               className={clsx(
                 'absolute',

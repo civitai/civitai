@@ -21,7 +21,7 @@ function Guard({ rootRef }: { rootRef: React.RefObject<HTMLElement | null> }) {
   return null;
 }
 
-// The hat sits where it sits; the video is then slid so its bottom edge lands
+// The video is slid so its bottom edge lands
 // `videoBottomBelowHat` px below the hat's hit area centre. Under VIDEO_CONTROL_STRIP_PX puts the
 // hat in the strip; well over it puts the hat above the strip.
 function Stage({
