@@ -170,8 +170,8 @@ function liveCustomComfyCost(workflow: Workflow): number {
 
 /**
  * Release attempts a submit stalled on. `reserved` (never sent) -> `refunded`. `submitting` (may
- * have been sent) -> `unknown`, never refunded. Alarms on every `unknown` older than an hour,
- * which is resolved by hand, then again every six hours while it stays `unknown`.
+ * have been sent) -> `unknown`, never refunded. Then alarms on stale `unknown` rows
+ * (`alarmStaleUnknownAttempts`), which are resolved by hand.
  */
 export async function sweepRunnerAttempts(db: Kysely<DB>, now = new Date()) {
   const stale = new Date(now.getTime() - RUNNER_ATTEMPT_STALE_MS);
