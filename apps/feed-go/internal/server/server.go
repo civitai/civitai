@@ -38,6 +38,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
+	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
@@ -394,6 +395,14 @@ type Server struct {
 	// public route. Off, every request there is the `home-block-off` fallback (proxied to the Node app)
 	// before anything is computed or a serve slot taken.
 	ServeHomeBlock bool
+	// ResourceSelect serves the public `model.getResourceSelect` route with ServeResourceSelect
+	// (resourceselect.go); nil = every request there is the `resource-select-unconfigured` fallback.
+	ResourceSelect *resourceselect.Deps
+	// ServeResourceSelect is FEED_GO_RESOURCE_SELECT_SERVE (default off): compute
+	// `model.getResourceSelect` on the public route. Off, every request there is the
+	// `resource-select-off` fallback (proxied to the Node app) before anything is computed or a serve
+	// slot taken.
+	ServeResourceSelect bool
 	// PersonalHotLead reads the `personal-hot-lead` flag per viewer (personal_lead.go); nil = every
 	// request that flag could lead is the model-getall-personal-hot-lead-unknown fallback.
 	PersonalHotLead UserFlagReader
@@ -740,6 +749,8 @@ type Server struct {
 	computeAssociatedFn func(context.Context, *http.Request) (*computed, error)
 	// computeHomeBlockFn replaces computeHomeBlock (tests only).
 	computeHomeBlockFn func(context.Context, *http.Request) (*computed, error)
+	// computeResourceSelectFn replaces computeResourceSelect (tests only).
+	computeResourceSelectFn func(context.Context, *http.Request) (*computed, error)
 }
 
 // phaseClock is the start of one shadow phase.

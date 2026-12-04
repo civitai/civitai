@@ -346,13 +346,23 @@ func (c *MeiliClient) search(ctx context.Context, req SearchRequest) ([]int, err
 		return nil, err
 	}
 	target := c.base.ResolveReference(&url.URL{Path: "indexes/" + req.Index + "/search"}).String()
+	raw, err := c.call(ctx, target, body, maxSearchResponse)
+	if err != nil {
+		return nil, err
+	}
+	return parseSearchHits(raw)
+}
+
+// call is one search call's POST, re-sent once with the next key while the keys are rotated: the 2xx
+// body (at most max bytes), else an error.
+func (c *MeiliClient) call(ctx context.Context, target string, body []byte, max int) ([]byte, error) {
 	key := c.keys.Key()
-	status, raw, err := c.post(ctx, target, body, key)
+	status, raw, err := c.post(ctx, target, body, key, max)
 	if err != nil {
 		return nil, err
 	}
 	if retry, ok := c.keys.RetryKey(key, status, raw); ok {
-		if status, raw, err = c.post(ctx, target, body, retry); err != nil {
+		if status, raw, err = c.post(ctx, target, body, retry, max); err != nil {
 			return nil, err
 		}
 		c.keys.Resent(retry, status, raw)
@@ -360,15 +370,32 @@ func (c *MeiliClient) search(ctx context.Context, req SearchRequest) ([]int, err
 	if status < 200 || status > 299 {
 		return nil, fmt.Errorf("search: status %d", status)
 	}
-	if len(raw) > maxSearchResponse {
+	if len(raw) > max {
 		return nil, errors.New("search: response too large")
 	}
-	return parseSearchHits(raw)
+	return raw, nil
 }
 
-// post is one call of search's, with apiKey as its bearer key: the status and up to
-// maxSearchResponse+1 bytes of the body.
-func (c *MeiliClient) post(ctx context.Context, target string, body []byte, apiKey string) (int, []byte, error) {
+// MaxRawSearchResponse caps the bytes SearchRaw reads: a resource picker page carries every hit's full
+// document (about 2.4 MB for 50 models, measured 2026-12-03), and the pages served are at most 100 hits
+// (about 5 MB); a larger answer is an error, which the caller hands back.
+const MaxRawSearchResponse = 16 << 20
+
+// SearchRaw POSTs body to index's search endpoint and returns the response body as the backend wrote
+// it (at most MaxRawSearchResponse bytes), for a caller that reads the whole documents: the resource
+// picker's call (withMeiliResourceSelect). That call is not the model search's, so it takes neither
+// this client's circuit nor a SearchConcurrency slot; Node puts it on a limiter of its own
+// (MEILI_RESOURCE_SELECT_CONCURRENCY, 500 by default) with a 10 s timeout and no circuit. Here the
+// caller's serve slot bounds the calls in flight, and the client's timeout (at most MaxSearchTimeout)
+// and the request budget bound each one: a slower search is handed back and Node runs it again.
+func (c *MeiliClient) SearchRaw(ctx context.Context, index string, body []byte) ([]byte, error) {
+	target := c.base.ResolveReference(&url.URL{Path: "indexes/" + index + "/search"}).String()
+	return c.call(ctx, target, body, MaxRawSearchResponse)
+}
+
+// post is one call of search's, with apiKey as its bearer key: the status and up to max+1 bytes of the
+// body.
+func (c *MeiliClient) post(ctx context.Context, target string, body []byte, apiKey string, max int) (int, []byte, error) {
 	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
@@ -382,7 +409,7 @@ func (c *MeiliClient) post(ctx context.Context, target string, body []byte, apiK
 		return 0, nil, err
 	}
 	defer func() { _ = res.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, maxSearchResponse+1))
+	raw, err := io.ReadAll(io.LimitReader(res.Body, int64(max)+1))
 	if err != nil {
 		return 0, nil, err
 	}
