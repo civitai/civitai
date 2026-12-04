@@ -96,7 +96,7 @@ const outcomeCounter = registerInstrumentationMetric(
       help:
         'Page prefetches (getServerSideProps) the SSR prefetch via feed-go applies to, by procedure, ' +
         'outcome (served, fallback, not_found, rejected, timeout, error, flag_off, skipped_credential, ' +
-        'skipped_bot_cache, overload, ' +
+        'skipped_bot_cache, skipped_shape, overload, ' +
         "parity) and, for a fallback, feed-go's hand-back reason (other when unreadable; none otherwise), " +
         'request (document, next_data, api, none) and bot_class (googlebot, bingbot, none). Counted ' +
         'only with FEED_GO_SHADOW_URL set.',

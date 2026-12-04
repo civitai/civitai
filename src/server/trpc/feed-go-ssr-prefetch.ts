@@ -498,7 +498,31 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
     );
   }
 
-  return { prefetchImageInfinite, prefetchQuery, ask, inFlight: () => inFlight };
+  /**
+   * `hiddenPreferences.getHidden` (prefetchHiddenPreferencesForSsr): the compact shape gated on the
+   * request's own `features` (`skipped_shape`), and the page's viewer always sent (`assertViewer`).
+   */
+  function prefetchHiddenPreferences(args: PrefetchHiddenPreferencesArgs): Promise<void> {
+    if (!args.ssg) return Promise.resolve();
+    return prefetchQuery({
+      procedure: 'hiddenPreferences.getHidden',
+      skipShape: !!args.features?.hiddenPrefsCompact,
+      assertViewer: true,
+      queryClient: args.ssg.queryClient,
+      helper: args.ssg.hiddenPreferences.getHidden,
+      req: args.req,
+      session: args.session,
+      input: undefined,
+    });
+  }
+
+  return {
+    prefetchImageInfinite,
+    prefetchQuery,
+    prefetchHiddenPreferences,
+    ask,
+    inFlight: () => inFlight,
+  };
 }
 
 export type FeedGoSsrPrefetch = ReturnType<typeof createFeedGoSsrPrefetch>;
@@ -559,6 +583,15 @@ export type SsrHiddenPreferencesHelpers = {
   hiddenPreferences: { getHidden: SsrQueryHelper };
 };
 
+/** A page's `hiddenPreferences.getHidden` prefetch (prefetchHiddenPreferencesForSsr). */
+export type PrefetchHiddenPreferencesArgs = {
+  ssg: SsrHiddenPreferencesHelpers | undefined | null;
+  req: SsrPrefetchRequest;
+  session?: Pick<Session, 'user'> | null;
+  /** The request's evaluated flags (the object the procedure's context reads). */
+  features: { hiddenPrefsCompact?: boolean } | null | undefined;
+};
+
 /**
  * A page's `hiddenPreferences.getHidden` prefetch: `ssg.hiddenPreferences.getHidden.prefetch()`, or the
  * same query answered by feed-go behind `feed-go-ssr-prefetch-hidden-prefs` (default off: exactly
@@ -568,23 +601,10 @@ export type SsrHiddenPreferencesHelpers = {
  * `hiddenPrefsCompact` on, Node answers the compact shape, which feed-go does not write, so the page
  * runs Node's resolver without asking (`skipped_shape`). feed-go reads no flag of its own for this.
  */
-export function prefetchHiddenPreferencesForSsr(args: {
-  ssg: SsrHiddenPreferencesHelpers | undefined | null;
-  req: SsrPrefetchRequest;
-  session?: Pick<Session, 'user'> | null;
-  features: { hiddenPrefsCompact?: boolean } | null | undefined;
-}): Promise<void> {
-  if (!args.ssg) return Promise.resolve();
-  return getInstance().prefetchQuery({
-    procedure: 'hiddenPreferences.getHidden',
-    skipShape: !!args.features?.hiddenPrefsCompact,
-    assertViewer: true,
-    queryClient: args.ssg.queryClient,
-    helper: args.ssg.hiddenPreferences.getHidden,
-    req: args.req,
-    session: args.session,
-    input: undefined,
-  });
+export function prefetchHiddenPreferencesForSsr(
+  args: PrefetchHiddenPreferencesArgs
+): Promise<void> {
+  return getInstance().prefetchHiddenPreferences(args);
 }
 
 /** The page helpers a `user.getCreator` prefetch uses: the helper and its query client. */
