@@ -88,8 +88,8 @@ const isSigningKey = (k: Jwk, kid: string) =>
 /**
  * Each issuer's key set, cached for the process. Fetches are single-flight per issuer and time out
  * after `JWKS_TIMEOUT_MS`. The refetch budget is per issuer, not per kid: at most one refetch per
- * `UNKNOWN_KID_REFETCH_MS` for unknown kids, and at most one unconfirmed kid per issuer at a time
- * (`waiting`), so a relay writer minting fresh kids can neither force fetches nor fill `firstAsked`.
+ * `UNKNOWN_KID_REFETCH_MS` for unknown kids, so a relay writer minting fresh kids cannot force
+ * fetches, and `firstAsked` is bounded, so it cannot grow memory either.
  */
 export class JwksFetcher implements KeySet {
   private readonly cache = new Map<string, Jwk[]>();
@@ -104,8 +104,6 @@ export class JwksFetcher implements KeySet {
   private readonly firstAsked = new Map<string, number>();
   private readonly okFetch = new Map<string, number>();
   private readonly okAt = new Map<string, number>();
-  /** Per issuer, the one kid waiting on a fetch to confirm it, until one does or a refetch is due. */
-  private readonly waiting = new Map<string, string>();
 
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -166,14 +164,7 @@ export class JwksFetcher implements KeySet {
     const refetchDue = !cached || !last || this.now() - last.at >= UNKNOWN_KID_REFETCH_MS;
     const askedKey = `${iss} ${kid}`;
     if (!this.firstAsked.has(askedKey)) {
-      // One unconfirmed kid per issuer: another waits until a fetch confirms that one, or a refetch
-      // is due anyway. A real rotated-in kid is still accepted from any later set that has it.
-      const held = this.waiting.get(iss);
-      if (cached && held && held !== kid && !this.confirmed(iss, held) && !refetchDue) {
-        throw new KidPendingError('another kid is waiting on the refetch');
-      }
       this.firstAsked.set(askedKey, this.started);
-      this.waiting.set(iss, kid);
       if (this.firstAsked.size > 1_000) {
         this.firstAsked.delete(this.firstAsked.keys().next().value as string);
       }
@@ -209,7 +200,7 @@ export const SEQ_PATTERN = /^\d{1,40}$/;
  * Per URN, the highest `seq` accepted; a lower one is refused, and an equal one only for the same
  * `rev` (two versions never share a seq). Seqs compare as integers, not strings, so `9` < `10` whatever
  * their width. It lives in process memory only, so a restart forgets it: persisting it is a go-live
- * gate before the runner's flag turns on (the recipe runner design's go-live gates).
+ * gate before the runner's flag turns on.
  */
 export class SeqGuard {
   private readonly top = new Map<string, { seq: bigint; rev: string }>();

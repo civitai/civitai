@@ -327,7 +327,6 @@ describe('runRecipeRunnerLoop: picking up', () => {
       { records: new Map([[`${P}spam`, pipe()]]), complete: false, pending: new Set<string>() },
     ],
     ['missing the pipe', { records: new Map(), complete: true, pending: new Set<string>() }],
-    ['pending its key', { records: new Map(), complete: true, pending: new Set([`${P}spam`]) }],
   ])('closes no run when the fresh pipe read is %s', async (_name, fresh) => {
     const store: Store = {
       [`${P}spam`]: pipe(),

@@ -667,8 +667,8 @@ describe('recipeRunsReader().getRecords with the JWKS fetcher', () => {
     expect(x.complete).toBe(true);
     expect([...x.pending]).toEqual([PIPE]);
 
-    // Y, inside the same window: the real pipe, re-signed under a rotated-in kid. X holds the
-    // issuer's one unconfirmed slot, so Y waits without a fetch, and the verdict is not lost.
+    // Y, inside the same window: the real pipe, re-signed under a rotated-in kid. The refetch budget
+    // is spent, so Y waits without a fetch, and the verdict is not lost.
     advance(60_000);
     pipeKid = 'ky';
     jwks = up('k1', 'ky');
