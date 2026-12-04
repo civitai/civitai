@@ -210,6 +210,9 @@ describe('addPostImage — metadata of an upload sent without meta', () => {
       generatedOutput: { workflowId: 'wf-1', blobId: 'blob-1' },
     } as never).catch(() => null);
 
+    expect(dbMock.dbWrite.generatedImageSource.create).toHaveBeenCalledExactlyOnceWith({
+      data: { imageId: 77, workflowId: 'wf-1', blobId: 'blob-1' },
+    });
     expect(dbMock.dbWrite.image.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 77 } })
     );

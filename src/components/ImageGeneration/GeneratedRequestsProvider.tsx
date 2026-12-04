@@ -8,11 +8,11 @@ import {
 } from '~/components/ImageGeneration/utils/generationRequestHooks';
 import { usePostedOutputIds } from '~/components/ImageGeneration/utils/usePostedOutputIds';
 
-type GeneratedRequests = ReturnType<typeof useGetTextToImageRequests> & {
-  postedOutputIds: Set<string>;
-};
+type GeneratedRequests = ReturnType<typeof useGetTextToImageRequests>;
 
 const GeneratedRequestsContext = createContext<GeneratedRequests | null>(null);
+// Its own context so output tiles re-render when the posted set changes, not on every queue poll.
+const PostedOutputIdsContext = createContext<Set<string> | null>(null);
 
 /**
  * Owns the generation workflow query for the Queue/Feed views and passes it down, so
@@ -39,15 +39,17 @@ export function GeneratedRequestsProvider({ children }: { children: ReactNode })
   const postedOutputIds = usePostedOutputIds(data);
 
   return (
-    <GeneratedRequestsContext.Provider value={{ ...result, postedOutputIds }}>
-      {children}
+    <GeneratedRequestsContext.Provider value={result}>
+      <PostedOutputIdsContext.Provider value={postedOutputIds}>
+        {children}
+      </PostedOutputIdsContext.Provider>
     </GeneratedRequestsContext.Provider>
   );
 }
 
 /** False outside the provider, so surfaces that don't mount it show no badge. */
 export function useIsOutputPosted(blobId: string) {
-  return useContext(GeneratedRequestsContext)?.postedOutputIds.has(blobId) ?? false;
+  return useContext(PostedOutputIdsContext)?.has(blobId) ?? false;
 }
 
 export function useGeneratedRequestsContext() {
