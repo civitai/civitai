@@ -22,9 +22,11 @@ import type * as FeatureFlagsService from '~/server/services/feature-flags.servi
 const m = vi.hoisted(() => ({
   features: { appBlocks: true, appAssistant: true } as Record<string, boolean>,
   forkFlag: true,
+  workFlag: true,
   summary: vi.fn(),
   forkable: vi.fn(),
   reconstruct: vi.fn(),
+  readBundle: vi.fn(),
   setProvenance: vi.fn<(...args: unknown[]) => Promise<boolean>>().mockResolvedValue(true),
   createSource: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
 }));
@@ -50,6 +52,7 @@ vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
 }));
 vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksForkEnabled: vi.fn(async () => m.forkFlag),
+  isAppBlocksWorkEnabled: vi.fn(async () => m.workFlag),
   isAppBlocksDevTunnelEnabled: vi.fn(async () => false),
 }));
 vi.mock('~/server/services/blocks/app-listing.service', () => ({
@@ -62,6 +65,7 @@ vi.mock('~/server/services/blocks/app-fork.service', async (importOriginal) => (
 }));
 vi.mock('~/server/services/blocks/publish-request.service', () => ({
   reconstructBundleFromForgejo: m.reconstruct,
+  readRequestBundle: m.readBundle,
 }));
 // The fork's source repo: its own service, pinned in `app-source-repo.service.test.ts`. Here only
 // what the start hands it (and that the start never depends on it).
@@ -86,6 +90,13 @@ import {
   FORK_UNAVAILABLE_HERE_MESSAGE,
 } from '~/shared/constants/app-fork.constants';
 import type { SessionUser } from '~/types/session';
+import {
+  WORK_APP_UNAVAILABLE_MESSAGE,
+  WORK_BLOCK_ID_MISMATCH_MESSAGE,
+  WORK_BUSY_MESSAGE,
+  WORK_SETTING_DISABLED_MESSAGE,
+  WORK_SOURCE_UNREADABLE_MESSAGE,
+} from '~/shared/constants/app-work.constants';
 import { rateLimitMetaOf } from '~/server/utils/rate-limit-error';
 
 const {
@@ -98,6 +109,7 @@ const {
   isValidForkSlug,
   startAppFork,
 } = await import('~/server/services/blocks/app-fork-start.service');
+const { startAppWork } = await import('~/server/services/blocks/app-work-start.service');
 const { checkStorageMigrations } = await import('~/server/services/apps/storage-schema-migrations');
 const { appStorageScopeErrors, parseManifestStorage } = await import(
   '~/shared/constants/block-storage.constants'
@@ -1137,5 +1149,218 @@ describe('the fork seed is byte-identical across the buildSeedZip split', () => 
       'src/lib/util.ts',
     ]);
     expect(zip.sha256).toBe(PINNED_SHA256);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// "Work on this app" — `startAppWork` (app-work-start.service.ts), on the same mocks: the real
+// zip build, the real presigner, the real App Assistant gate and the real `resolveWorkTarget`
+// over the db mock.
+// ---------------------------------------------------------------------------
+
+describe('startAppWork — the team’s own seed', () => {
+  const WORK_LISTING = 'apl_work_5301';
+  const WORK_BLOCK = 'ab_work_5302';
+  const WORK_SLUG = 'tide-journal';
+  const WORK_REQUEST = 'pubreq_work_5303';
+  const WORK_SHA = 'feed'.repeat(10);
+  const WORK_IFRAME_SRC = 'https://stamp-5304.apps-host.test/';
+  const WORK_REPO = 'https://repo-5305.example.test/tide-journal';
+  const WORK_TRACKER = 'https://tracker-5306.example.test/issues';
+  const IMPORTS = [{ from: 'other-app-5307', collections: ['entries'], access: 'read' }];
+  let ownerId = FORKER_ID;
+
+  const workManifest = (over: Record<string, unknown> = {}) => ({
+    blockId: WORK_SLUG,
+    name: 'Tide Journal',
+    version: '2.1.0',
+    scopes: ['apps:storage', 'apps:storage:import'],
+    repository: WORK_REPO,
+    bugs: WORK_TRACKER,
+    iframe: { src: WORK_IFRAME_SRC, minHeight: 412 },
+    storage: { imports: IMPORTS },
+    ...over,
+  });
+  const workBundle = (manifest: Record<string, unknown> = workManifest()) =>
+    parentBundle({
+      'block.manifest.json': JSON.stringify(manifest),
+      'src/main.ts': 'export const tide = 1;',
+      '.env': 'SECRET=team-secret-5308',
+      '.env.local': 'SECRET=team-local-5309',
+      'node_modules/x/index.js': 'module.exports = 1;',
+    });
+
+  const work = (user: SessionUser = forker) =>
+    startAppWork({ user, listing: { listingId: WORK_LISTING } });
+
+  beforeEach(() => {
+    ownerId = FORKER_ID;
+    m.workFlag = true;
+    m.readBundle.mockImplementation(async () => workBundle());
+    dbMock.dbRead.appListing.findUnique.mockImplementation(
+      async (args: { where: { id?: string } }) =>
+        args.where.id === WORK_LISTING
+          ? {
+              id: WORK_LISTING,
+              userId: ownerId,
+              slug: WORK_SLUG,
+              name: 'Tide Journal',
+              kind: 'onsite',
+              appBlockId: WORK_BLOCK,
+              revisionOfId: null,
+              revisionOf: null,
+              appBlock: { app: { userId: ownerId } },
+            }
+          : null
+    );
+    dbMock.dbRead.appCollaborator.findFirst.mockResolvedValue(null);
+    dbMock.dbRead.appBlock.findUnique.mockResolvedValue({ blockId: WORK_SLUG });
+    dbMock.dbRead.appBlockPublishRequest.findFirst.mockImplementation(
+      async (args: { where: { status?: string; appBlockId?: string } }) =>
+        args.where.status === 'approved' && args.where.appBlockId === WORK_BLOCK
+          ? {
+              id: WORK_REQUEST,
+              slug: WORK_SLUG,
+              version: '2.1.0',
+              bundleKey: 'bundles/work-5310.zip',
+              forgejoCommitSha: WORK_SHA,
+              submittedAt: new Date('2026-11-01T00:00:00Z'),
+            }
+          : null
+    );
+    dbMock.dbRead.appBlockPublishRequest.findMany.mockResolvedValue([]);
+    dbMock.dbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+      id: WORK_REQUEST,
+      slug: WORK_SLUG,
+      bundleKey: 'bundles/work-5310.zip',
+      forgejoCommitSha: WORK_SHA,
+    });
+  });
+
+  it('seeds the target version’s own bytes, the manifest kept but for iframe.src', async () => {
+    const result = await work();
+    expect(m.readBundle).toHaveBeenCalledWith({
+      id: WORK_REQUEST,
+      slug: WORK_SLUG,
+      bundleKey: 'bundles/work-5310.zip',
+      forgejoCommitSha: WORK_SHA,
+    });
+    expect(m.reconstruct).not.toHaveBeenCalled();
+    expect(putBodies).toHaveLength(1);
+    const zip = await JSZip.loadAsync(putBodies[0]);
+    const names = Object.keys(zip.files).filter((n) => !zip.files[n].dir);
+    expect(names.sort()).toEqual(['block.manifest.json', 'src/main.ts']);
+    const manifest = JSON.parse(await zip.file('block.manifest.json')!.async('string'));
+    expect(manifest).toEqual({
+      blockId: WORK_SLUG,
+      name: 'Tide Journal',
+      version: '2.1.0',
+      scopes: ['apps:storage', 'apps:storage:import'],
+      repository: WORK_REPO,
+      bugs: WORK_TRACKER,
+      iframe: { minHeight: 412 },
+      storage: { imports: IMPORTS },
+    });
+    expect(result).toMatchObject({
+      slug: WORK_SLUG,
+      version: '2.1.0',
+      state: 'live',
+      notice: null,
+      publishRequestId: WORK_REQUEST,
+      seed: { bytes: putBodies[0].length },
+    });
+    const put = s3Commands.find((c) => c.command === 'PutObjectCommand');
+    expect(put?.key).toBe(`fork-seeds/work-${FORKER_ID}-${WORK_SLUG}/${result.seed.sha256}.zip`);
+    expect(new URL(result.seed.url).hostname).toBe(SEED_HOST);
+  });
+
+  it('a manifest naming another app is refused before anything is uploaded', async () => {
+    m.readBundle.mockImplementation(async () =>
+      workBundle(workManifest({ blockId: 'not-tide-5311' }))
+    );
+    await expect(work()).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: WORK_BLOCK_ID_MISMATCH_MESSAGE,
+    });
+    expect(s3Commands).toEqual([]);
+  });
+
+  it('someone outside the team gets NOT_FOUND, as for a missing app; nothing is read or counted', async () => {
+    ownerId = OTHER_USER_ID;
+    await expect(work()).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: WORK_APP_UNAVAILABLE_MESSAGE,
+    });
+    expect(m.readBundle).not.toHaveBeenCalled();
+    expect(counters.size).toBe(0);
+    expect(s3Commands).toEqual([]);
+  });
+
+  it('flag OFF → FORBIDDEN; nothing is read', async () => {
+    m.workFlag = false;
+    await expect(work()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: WORK_SETTING_DISABLED_MESSAGE,
+    });
+    expect(dbMock.dbRead.appListing.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('🔴 writes nothing: no fork session, no source repo, no database row', async () => {
+    await work();
+    expect(calledHybridNodes(['dbWrite'])).toEqual([]);
+    expect(redisMock.sysRedis.set).not.toHaveBeenCalled();
+    expect(store.size).toBe(0);
+    expect(m.createSource).not.toHaveBeenCalled();
+    expect(m.setProvenance).not.toHaveBeenCalled();
+  });
+
+  it('rate limit: 10 an hour, on its own counters — the 11th load is refused', async () => {
+    for (let i = 0; i < 10; i++) await expect(work()).resolves.toBeTruthy();
+    const refused = await work().catch((err: unknown) => err);
+    expect(refused).toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+      message: 'You can load an app’s code up to 10 times an hour and 40 a day. Try again later.',
+    });
+    expect(rateLimitMetaOf(refused)).toMatchObject({
+      id: 'apps.work-starts-hourly',
+      limit: 10,
+      used: 11,
+      windowSeconds: 3600,
+    });
+    expect(m.readBundle).toHaveBeenCalledTimes(10);
+    expect([...counters.keys()].sort()).toEqual([
+      `system:blocks:work-rate-limit:${FORKER_ID}:3600`,
+      `system:blocks:work-rate-limit:${FORKER_ID}:86400`,
+    ]);
+  });
+
+  it('rate limit FAILS CLOSED when the counter cannot be read', async () => {
+    redisDown = true;
+    await expect(work()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: WORK_BUSY_MESSAGE,
+    });
+    expect(m.readBundle).not.toHaveBeenCalled();
+  });
+
+  it('a start that fails at the upload deletes the object', async () => {
+    sendSpy.mockImplementation(async (command: unknown) => {
+      const name = (command as { constructor: { name: string } }).constructor.name;
+      const key = (command as { input?: { Key?: unknown } }).input?.Key;
+      s3Commands.push({ command: name, key });
+      if (name === 'PutObjectCommand') throw new Error('seed store write failed');
+      return {} as never;
+    });
+    await expect(work()).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: WORK_SOURCE_UNREADABLE_MESSAGE,
+    });
+    const put = s3Commands.find((c) => c.command === 'PutObjectCommand');
+    expect(put?.key).toMatch(
+      new RegExp(`^fork-seeds/work-${FORKER_ID}-${WORK_SLUG}/[0-9a-f]{64}\\.zip$`)
+    );
+    expect(s3Commands.filter((c) => c.command === 'DeleteObjectCommand')).toEqual([
+      { command: 'DeleteObjectCommand', key: put?.key },
+    ]);
   });
 });
