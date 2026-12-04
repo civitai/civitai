@@ -212,7 +212,7 @@ describe('orchestrator.mintPromptProvenance', () => {
     expect((await mint(OWNER, 1, { ...key, tokenScope: TokenScope.Full })).ok).toBe(true);
   });
 
-  // The system account's scoped key is the one key `withModeratorRightsFor` leaves the role on.
+  // Of the scoped keys, only the system account's keeps the role under `withModeratorRightsFor`.
   it("mints for a moderator on another's unpublished image on a session, and not on a scoped key", async () => {
     const systemMod = { id: constants.system.user.id, isModerator: true };
     const scoped = {
@@ -301,7 +301,7 @@ describe("orchestrator.mintRemixProvenance on the owner's unpublished image", ()
     });
   });
 
-  // The system account's scoped key is the one key `withModeratorRightsFor` leaves the role on.
+  // Of the scoped keys, only the system account's keeps the role under `withModeratorRightsFor`.
   it('mints for a moderator on a session, and not on a scoped AI-services key', async () => {
     const systemMod = { id: constants.system.user.id, isModerator: true };
     const scoped = { ...key, tokenScope: TokenScope.AIServicesRead };

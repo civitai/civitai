@@ -43,6 +43,7 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
 
 import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 import { imageRouter } from '~/server/routers/image.router';
+import { generationRouter } from '~/server/routers/generation.router';
 import { childSafetyCaseTablesSql } from '~/server/services/__tests__/child-safety-case-tables';
 import { toggleReactionHandler } from '~/server/controllers/reaction.controller';
 import { commentSurfaces } from '~/server/services/commentv3/surfaces';
@@ -270,15 +271,21 @@ describe('assertImageVisibleToViewer for a moderator', () => {
 });
 
 /** `'not found'` when the image gate refuses the request, else `'past the gate'`. */
+/**
+ * How a read answers: `not found` at the image gate, otherwise what it answered or threw past it.
+ * Pinning the session answer shows the moderator reached the read behind the gate, not some other
+ * failure.
+ */
 const imageGate = (p: Promise<unknown>) =>
   p.then(
-    () => 'past the gate',
-    (e: { code?: string }) => (e?.code === 'NOT_FOUND' ? 'not found' : 'past the gate')
+    (v) => `answered ${JSON.stringify(v)}`,
+    (e: { code?: string; message?: string; cause?: { message?: string } }) =>
+      e?.code === 'NOT_FOUND' ? 'not found' : `threw ${e?.cause?.message ?? e?.message}`
   );
 
 /**
- * The one key on which `withModeratorRightsFor` (createContext) leaves a moderator their role: the
- * system account's read-scoped key. It does not act as moderator.
+ * The one scoped key on which `withModeratorRightsFor` (createContext) leaves a moderator their
+ * role: the system account's. It does not act as moderator.
  */
 const SYSTEM_MOD = { id: constants.system.user.id, isModerator: true };
 const SCOPED_KEY: Credential = {
@@ -291,8 +298,8 @@ const SCOPED_KEY: Credential = {
 const modCtx = (credential: Credential) =>
   ({ user: withModeratorRightsFor(SYSTEM_MOD, credential), features: {}, ...credential } as never);
 
-const modImageCaller = (credential: Credential) =>
-  imageRouter.createCaller({
+const modCallerCtx = (credential: Credential) =>
+  ({
     ...(modCtx(credential) as object),
     acceptableOrigin: true,
     req: { headers: {} },
@@ -300,39 +307,84 @@ const modImageCaller = (credential: Credential) =>
     cache: { edgeTTL: 0 },
     track: { action: vi.fn(() => Promise.resolve(true)) },
   } as never);
+const modImageCaller = (credential: Credential) =>
+  imageRouter.createCaller(modCallerCtx(credential));
 
-describe.each([
+const PAST_RESOURCES = 'threw relation "ImageResourceHelper" does not exist';
+const PAST_COLLECTIONS = 'threw relation "CollectionItem" does not exist';
+
+describe.each<[string, (credential: Credential) => Promise<unknown>, unknown, string]>([
   [
     'the image comment thread',
-    async (credential: Credential) =>
-      commentSurfaces.image.assertVisible?.(IMAGE, modCtx(credential)),
+    async (credential) => commentSurfaces.image.assertVisible?.(IMAGE, modCtx(credential)),
+    'answered undefined',
+    'not found',
   ],
-  ['image.get', (credential: Credential) => modImageCaller(credential).get({ id: IMAGE })],
+  [
+    'image.get',
+    (credential) => modImageCaller(credential).get({ id: IMAGE }),
+    expect.stringContaining(`"url":"${URL}"`),
+    'not found',
+  ],
   [
     'image.getDetail',
-    (credential: Credential) => modImageCaller(credential).getDetail({ id: IMAGE }),
+    (credential) => modImageCaller(credential).getDetail({ id: IMAGE }),
+    'threw relation "ImageResourceNew" does not exist',
+    'not found',
   ],
   [
     'image.getStats',
-    (credential: Credential) => modImageCaller(credential).getStats({ id: IMAGE }),
+    (credential) => modImageCaller(credential).getStats({ id: IMAGE }),
+    expect.stringMatching(/^answered \{"likeCountAllTime":0,/),
+    'not found',
   ],
   [
     'image.getResources',
-    (credential: Credential) => modImageCaller(credential).getResources({ id: IMAGE }),
+    (credential) => modImageCaller(credential).getResources({ id: IMAGE }),
+    PAST_RESOURCES,
+    'not found',
+  ],
+  // An image it may not open answers as one with no contest entries.
+  [
+    'image.getContestCollectionDetails',
+    (credential) => modImageCaller(credential).getContestCollectionDetails({ id: IMAGE }),
+    PAST_COLLECTIONS,
+    'answered {"collectionItems":[],"post":null}',
+  ],
+  [
+    'generation.getGenerationData',
+    (credential) => {
+      // The row read behind the gate; Prisma reads are not on the in-process Postgres.
+      dbMock.dbRead.image.findUnique.mockResolvedValue({
+        id: IMAGE,
+        type: 'image',
+        url: URL,
+        meta: {},
+        hideMeta: true,
+        userId: OWNER,
+      } as never);
+      return generationRouter
+        .createCaller(modCallerCtx(credential))
+        .getGenerationData({ type: 'image', id: IMAGE });
+    },
+    expect.stringContaining(`"remixOfId":${IMAGE}`),
+    'not found',
   ],
   [
     'an image reaction',
-    (credential: Credential) =>
+    (credential) =>
       toggleReactionHandler({
         input: { entityType: 'image', entityId: IMAGE, reaction: 'Like' } as never,
         ctx: modCtx(credential),
       }),
+    PAST_COLLECTIONS,
+    'not found',
   ],
-])('%s on a held image, for a moderator', (_, act) => {
-  it('passes the image gate on a session, and not on a scoped key', async () => {
+])('%s on a held image, for a moderator', (_, act, onSession, onScopedKey) => {
+  it('reads past the image gate on a session, and not on a scoped key', async () => {
     expect(withModeratorRightsFor(SYSTEM_MOD, SCOPED_KEY)?.isModerator).toBe(true);
     await db.exec(`UPDATE "Image" SET "needsReview" = 'minor' WHERE id = ${IMAGE}`);
-    expect(await imageGate(act(SESSION))).toBe('past the gate');
-    expect(await imageGate(act(SCOPED_KEY))).toBe('not found');
+    expect(await imageGate(act(SESSION))).toEqual(onSession);
+    expect(await imageGate(act(SCOPED_KEY))).toBe(onScopedKey);
   });
 });
