@@ -407,6 +407,7 @@ async function getClassicDatasetFile(
       sizeKB: true,
       type: true,
       dataPurged: true,
+      deletedAt: true,
       metadata: true,
       modelVersionId: true,
       modelVersion: { select: { model: { select: { userId: true } } } },
@@ -420,6 +421,7 @@ async function getClassicDatasetFile(
     source.type !== 'Training Data' ||
     source.sizeKB <= 0 ||
     source.dataPurged ||
+    source.deletedAt ||
     source.modelVersion.model.userId !== userId ||
     metadata.trainingResults?.workflowId !== workflowId
   )

@@ -741,6 +741,7 @@ describe('archiveStudioDataset for an in-app trainer run', () => {
     ['another user’s', sourceFile({ modelVersion: { model: { userId: 6 } } })],
     ['another run’s', sourceFile({ metadata: { trainingResults: { workflowId: 'wf-2' } } })],
     ['a purged', sourceFile({ dataPurged: true })],
+    ['an owner-deleted', sourceFile({ deletedAt: new Date() })],
     ['an empty', sourceFile({ sizeKB: 0 })],
     ['a non-dataset', sourceFile({ type: 'Model' })],
   ])('copies nothing from %s file', async (_, source) => {
