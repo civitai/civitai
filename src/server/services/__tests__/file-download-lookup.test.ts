@@ -378,6 +378,13 @@ describe('getFileForModelVersion — orphan model relation + unresolvable URL', 
   describe('a Generation-only version with past download buyers', () => {
     const grantRow = dbMock.dbWrite.entityAccess.findUnique;
     const signedIn = { id: 1234, isModerator: false };
+    const lookup = (user?: typeof signedIn) =>
+      getFileForModelVersion({
+        modelVersionId: 1,
+        user,
+        attribution: { caller: 'other', actor: 'internal' },
+        redCapable: false,
+      });
 
     beforeEach(() => {
       grantRow.mockReset();
@@ -393,7 +400,7 @@ describe('getFileForModelVersion — orphan model relation + unresolvable URL', 
     it('serves a buyer whose grant carries the download bit', async () => {
       grantRow.mockResolvedValue({ permissions: 3 });
 
-      const result = await getFileForModelVersion({ modelVersionId: 1, user: signedIn });
+      const result = await lookup(signedIn);
 
       expect(result.status).toBe('success');
       expect(grantRow).toHaveBeenCalledWith(
@@ -417,13 +424,13 @@ describe('getFileForModelVersion — orphan model relation + unresolvable URL', 
     ])('refuses a signed-in user with %s', async (_label, row) => {
       grantRow.mockResolvedValue(row);
 
-      const result = await getFileForModelVersion({ modelVersionId: 1, user: signedIn });
+      const result = await lookup(signedIn);
 
       expect(result.status).toBe('downloads-disabled');
     });
 
     it('refuses an anonymous visitor without reading any grant', async () => {
-      const result = await getFileForModelVersion({ modelVersionId: 1 });
+      const result = await lookup();
 
       expect(result.status).toBe('downloads-disabled');
       expect(grantRow).not.toHaveBeenCalled();
@@ -433,7 +440,7 @@ describe('getFileForModelVersion — orphan model relation + unresolvable URL', 
       versionRead.mockResolvedValue(publishedModelVersion({ usageControl: 'InternalGeneration' }));
       grantRow.mockResolvedValue({ permissions: 3 });
 
-      const result = await getFileForModelVersion({ modelVersionId: 1, user: signedIn });
+      const result = await lookup(signedIn);
 
       expect(result.status).toBe('downloads-disabled');
     });
