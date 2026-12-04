@@ -44,6 +44,9 @@ import { MediaType } from '~/shared/utils/prisma/enums';
 import { publishModel3D, upsertModel3DFromWorkflow } from '~/server/services/model3d.service';
 import { normalizeModel3DFormat } from '~/shared/orchestrator/model3d-output';
 import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
+import { assertNotDealFileImages } from '~/server/services/deal-file-image';
+import { TRPCError } from '@trpc/server';
+import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 
 const fileSchema = z.object({
   format: z.string().min(1).max(16).transform(normalizeModel3DFormat),
@@ -129,6 +132,20 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(400).json({
       error: 'Missing owner — pass `userId` in body when authenticating with WEBHOOK_TOKEN.',
     });
+  }
+
+  // `upsertModel3DFromWorkflow` trusts its image ids, so the ones named by the caller are checked here.
+  try {
+    await assertNotDealFileImages(
+      [
+        ...('imageId' in body.thumbnail ? [body.thumbnail.imageId] : []),
+        ...(body.sourceImageId ? [body.sourceImageId] : []),
+      ],
+      'used here'
+    );
+  } catch (e) {
+    if (!(e instanceof TRPCError)) throw e;
+    return res.status(getHTTPStatusCodeFromError(e)).json({ error: e.message });
   }
 
   // Resolve / create thumbnail Image. Inline-upload shape goes through the
