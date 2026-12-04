@@ -31,13 +31,10 @@ To open the app to everyone, drop the `accessFor` check in the hook.
 
 ## Game settings (`src/lib/server/settings`)
 
-The core game settings (`KNIGHTS_GAME_SETTINGS` in `@civitai/shared/new-order`, plus the yes/no share) are set only on the
-moderator app's Config page, as the optional `game` (and `yesNoShare`) fields of `system:knights-v2-sources`
-(`KnightsSourcesConfig`); no game setting is read from the environment. Every reader goes through `storedSettings()`
-(`settings/runtime.ts`, one cached read at most every 30 s): a saved value wins, else the built-in default; a failed or slow
-read keeps the last value read, and with none read yet the defaults apply (shop open, conversion and live updates on). Tuning
-not on the page (skill-check grading and retirement, the pool and backlog caps, yes/no stretch, max age and report
-threshold) is a code constant in its reader. Detail: [game settings](../../docs/features/knights-sources.md#game-settings).
+Core game settings (`KNIGHTS_GAME_SETTINGS` in `@civitai/shared/new-order`, and `yesNoShare`) come only from the moderator
+Config page (`system:knights-v2-sources`), never the environment. Readers use `storedSettings()` (`settings/runtime.ts`, cached
+30 s): a saved value wins, else the built-in default; a failed read keeps the last value. Tuning not on the page is a code
+constant in its reader. Detail: [game settings](../../docs/features/knights-sources.md#game-settings).
 
 ## Queue (`src/lib/server/queue`)
 
