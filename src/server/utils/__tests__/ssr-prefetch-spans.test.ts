@@ -7,6 +7,7 @@ import {
   type ReadableSpan,
 } from '@opentelemetry/sdk-trace-node';
 import { createServerSideHelpers } from '@trpc/react-query/server';
+import type * as TrpcServerHelpers from '@trpc/react-query/server';
 import { initTRPC, TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -19,17 +20,20 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
  */
 
 const resolved = vi.hoisted(() => ({ calls: [] as unknown[] }));
+const seam = vi.hoisted(() => ({ router: undefined as unknown }));
 
-// The seam case: the helpers a page's resolver gets come from `getServerProxySSGHelpers`, over this
-// router instead of the app's.
-vi.mock('~/server/routers', async () => {
-  const { publicProcedure, router } = await import('~/server/trpc');
+// The seam case: the helpers a page's resolver gets come from `getServerProxySSGHelpers`. While a
+// test sets `seam.router`, the tRPC helpers it builds run over that router instead of the app's;
+// otherwise this is the real `createServerSideHelpers`.
+vi.mock('@trpc/react-query/server', async (importOriginal) => {
+  const actual = await importOriginal<typeof TrpcServerHelpers>();
   return {
-    appRouter: router({
-      gallery: router({
-        cover: publicProcedure.query(() => 'cover-art'),
-      }),
-    }),
+    ...actual,
+    createServerSideHelpers: ((opts: Record<string, unknown>) =>
+      actual.createServerSideHelpers({
+        ...opts,
+        ...(seam.router ? { router: seam.router } : {}),
+      } as never)) as typeof actual.createServerSideHelpers,
   };
 });
 
@@ -53,6 +57,7 @@ afterAll(async () => {
 beforeEach(() => {
   exporter.reset();
   resolved.calls = [];
+  seam.router = undefined;
 });
 
 const spans = (): ReadableSpan[] => exporter.getFinishedSpans();
@@ -160,6 +165,7 @@ describe('traceSsrHelpers', () => {
 
 describe('getServerProxySSGHelpers', () => {
   it('hands pages helpers whose prefetches are traced', async () => {
+    seam.router = t.router({ gallery: t.router({ cover: t.procedure.query(() => 'cover-art') }) });
     const req = { headers: { host: 'civitai.com' }, url: '/models/1', query: {}, cookies: {} };
     const res = Object.assign(new EventEmitter(), { setHeader: vi.fn(), getHeader: vi.fn() });
     const ssg = (await getServerProxySSGHelpers(
