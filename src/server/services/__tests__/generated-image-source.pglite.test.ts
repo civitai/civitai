@@ -15,7 +15,7 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 const MIGRATION = readFileSync(
   path.resolve(
     __dirname,
-    '../../../../packages/civitai-db-schema/prisma/migrations/20280104130000_generated_image_source/migration.sql'
+    '../../../../packages/civitai-db-schema/prisma/migrations/20280104140000_generated_image_source/migration.sql'
   ),
   'utf8'
 );
@@ -86,7 +86,6 @@ beforeEach(async () => {
 });
 
 describe('getPostedOutputBlobIds', () => {
-  // Scheduled posts count as posted (plan default for hq:azxydhca9qgr, pending product sign-off).
   it("marks only outputs on the viewer's own published or scheduled posts", async () => {
     await postWithImage({ postId: 10, imageId: 100, blobId: 'published' });
     await postWithImage({ postId: 11, imageId: 101, blobId: 'draft', publishedAt: null });
