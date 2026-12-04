@@ -8,16 +8,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const act = (React as unknown as { act: typeof actType }).act;
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-vi.mock('~/components/EdgeMedia/EdgeImage', () => ({
-  EdgeImage: () => React.createElement('div', { 'data-testid': 'art' }),
-}));
-
 import { TreeFarmOrnamentCard } from '../TreeFarmOrnamentCard';
 
 const ornament = (hungToday: boolean) => ({
   cosmeticId: 1,
   name: 'Red Bauble',
-  url: 'a.png',
+  url: null,
   shape: 'bauble',
   color: 'red',
   tier: null,
