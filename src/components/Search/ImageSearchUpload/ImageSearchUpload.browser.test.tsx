@@ -2,19 +2,20 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
-import { makeTrpcProxy } from '../../../../test/trpcProxyStub';
-import type * as Trpc from '~/utils/trpc';
-
-vi.mock('~/utils/trpc', async (orig) => ({
-  ...(await orig<typeof Trpc>()),
-  trpc: makeTrpcProxy({}),
-}));
-
-// eslint-disable-next-line import/first
+import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
 import { ImageSearchUpload } from '~/components/Search/ImageSearchUpload/ImageSearchUpload';
 
 const PRESIGN_PATH = '/api/orchestrator/getConsumerBlobUploadUrl';
 const HINT = 'Enter the item you started from to search with your image.';
+
+/** No tRPC call is answered: each test ends before the upload gets past its presign request. */
+function renderUpload() {
+  renderWithProviders(
+    <ScriptedTrpcNetwork answer={() => undefined}>
+      <ImageSearchUpload />
+    </ScriptedTrpcNetwork>
+  );
+}
 
 function pngFile(name: string) {
   return new File([new Uint8Array([137, 80, 78, 71])], name, { type: 'image/png' });
@@ -55,7 +56,7 @@ describe('ImageSearchUpload — a file dropped before the source is entered', ()
   });
 
   test('is held with a hint and its name, and sends no presign request', async () => {
-    renderWithProviders(<ImageSearchUpload />);
+    renderUpload();
     await dropFile(pngFile('held-cat.png'));
 
     await expect.element(page.getByText(HINT)).toBeVisible();
@@ -64,7 +65,7 @@ describe('ImageSearchUpload — a file dropped before the source is entered', ()
   });
 
   test('is uploaded exactly once after a valid source is entered and Search is clicked', async () => {
-    renderWithProviders(<ImageSearchUpload />);
+    renderUpload();
     await dropFile(pngFile('held-dog.png'));
     await expect.element(page.getByText(HINT)).toBeVisible();
 
@@ -79,7 +80,7 @@ describe('ImageSearchUpload — a file dropped before the source is entered', ()
   });
 
   test('with a source already entered, a drop starts the upload directly', async () => {
-    renderWithProviders(<ImageSearchUpload />);
+    renderUpload();
     await page.getByLabelText('ID').fill('456');
     await dropFile(pngFile('direct.png'));
 
