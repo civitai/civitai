@@ -36,7 +36,7 @@ export function safeProfilePicture(picture: ProfileImage | null | undefined) {
     : null;
 }
 
-// An owner-exempt block (AiNotVerified) is not a removal: the owner fixes it by adding metadata, so they keep the list.
+// An owner-exempt block is not a removal: the owner can clear it, so they keep the list.
 // Creator Studio's `imageAudienceListable` / `ownsListableContent` apply the same rule.
 export function hidesReactors(image: { ingestion: string; blockedFor: string | null }) {
   return image.ingestion === 'Blocked' && !isOwnerExemptBlock(image.blockedFor);
