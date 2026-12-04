@@ -5,7 +5,7 @@ import { clickhouse } from '~/server/clickhouse/client';
 import { Prisma } from '@prisma/client';
 import { chunk } from 'lodash-es';
 
-// Postgres caps a prepared statement at 32,767 bind variables; one id is one variable.
+// Prisma rejects a prepared statement over 32,767 bind variables; one id is one variable.
 const USER_ID_CHUNK_SIZE = 5_000;
 
 export const pushDiscordMetadata = createJob('push-discord-metadata', '14 1 * * *', async () => {
