@@ -11,6 +11,7 @@ import {
   GO_TRANSPORT_PROCEDURES,
   GO_TRANSPORT_URL,
   setFeedGoTransportEnabled,
+  setFeedGoTransportHomeBlockEnabled,
   setFeedGoTransportInfiniteEnabled,
   setFeedGoTransportModelGetAllEnabled,
   setFeedGoTransportRemixCardsEnabled,
@@ -35,6 +36,8 @@ const MODELS = 'model.getAll';
 const MODELS_INPUT = { sort: 'Newest', limit: 20, browsingLevel: 1 };
 const IMAGES = 'image.getInfinite';
 const IMAGES_INPUT = { limit: 50, browsingLevel: 1, period: 'Week' };
+const HOME_BLOCK = 'homeBlock.getHomeBlock';
+const HOME_BLOCK_INPUT = { id: 101 };
 const REMIX_CARDS = 'placement.getRemixGalleryCardSummaries';
 const REMIX_CARDS_INPUT = { imageIds: [1, 2, 3], browsingLevel: 1 };
 const RESOURCE_SELECT = 'model.getResourceSelect';
@@ -49,6 +52,7 @@ const allTransport = (enabled: boolean) => {
   setFeedGoTransportEnabled(enabled);
   setFeedGoTransportModelGetAllEnabled(enabled);
   setFeedGoTransportInfiniteEnabled(enabled);
+  setFeedGoTransportHomeBlockEnabled(enabled);
   setFeedGoTransportRemixCardsEnabled(enabled);
   setFeedGoTransportResourceSelectEnabled(enabled);
 };
@@ -59,6 +63,7 @@ beforeEach(() => {
   setFeedGoTransportEnabled(false);
   setFeedGoTransportModelGetAllEnabled(false);
   setFeedGoTransportInfiniteEnabled(false);
+  setFeedGoTransportHomeBlockEnabled(false);
   setFeedGoTransportRemixCardsEnabled(false);
   setFeedGoTransportResourceSelectEnabled(false);
   delete (globalThis as { window?: unknown }).window;
@@ -79,6 +84,7 @@ afterEach(() => {
   setFeedGoTransportEnabled(false);
   setFeedGoTransportModelGetAllEnabled(false);
   setFeedGoTransportInfiniteEnabled(false);
+  setFeedGoTransportHomeBlockEnabled(false);
   setFeedGoTransportRemixCardsEnabled(false);
   setFeedGoTransportResourceSelectEnabled(false);
   delete (globalThis as { window?: unknown }).window;
@@ -108,8 +114,9 @@ it('GO_TRANSPORT_URL is the edge route prefix /api/trpc-go', () => {
 
 // Literal: each of these has its own flag and its own exact edge route; a procedure added or dropped
 // here without its route (or route without it) must be a visible change.
-it('the Go-transport procedures are exactly these five', () => {
+it('the Go-transport procedures are exactly these six', () => {
   expect([...GO_TRANSPORT_PROCEDURES].sort()).toEqual([
+    'homeBlock.getHomeBlock',
     'image.getImagesAsPostsInfinite',
     'image.getInfinite',
     'model.getAll',
@@ -120,9 +127,10 @@ it('the Go-transport procedures are exactly these five', () => {
 
 // A batched request names several procedures in one path and cannot be routed by path, so no
 // Go-transport procedure is batched while its own flag is on. The feed procedures are never batched
-// at all (NEVER_BATCH_PROCEDURES, for their own reasons); the card summaries and the resource picker
-// batch as their callers ask while their flag is off, so turning a flag on changes nothing for anyone
-// outside its cohort.
+// at all (NEVER_BATCH_PROCEDURES, for their own reasons); homeBlock.getHomeBlock is never batched by
+// being edge-cacheable (CACHEABLE_PROCEDURES, kept disjoint from NEVER_BATCH_PROCEDURES by
+// trpc-batching.test.ts); the card summaries and the resource picker batch as their callers ask while
+// their flag is off, so turning a flag on changes nothing for anyone outside its cohort.
 it('no Go-transport procedure is batched while its flag is on', () => {
   (globalThis as { window?: unknown }).window = { isAuthed: true };
   setTrpcBatchingEnabled(true);
@@ -134,8 +142,10 @@ it('no Go-transport procedure is batched while its flag is on', () => {
   for (const path of GO_TRANSPORT_PROCEDURES) expect(shouldBatch(op(path)), path).toBe(false);
   allTransport(false);
   for (const path of CALLER_BATCHED) expect(shouldBatch(op(path)), path).toBe(true);
+  expect(shouldBatch(op(HOME_BLOCK)), HOME_BLOCK).toBe(false);
   for (const path of GO_TRANSPORT_PROCEDURES)
-    if (!CALLER_BATCHED.has(path)) expect(NEVER_BATCH_PROCEDURES.has(path), path).toBe(true);
+    if (!CALLER_BATCHED.has(path) && path !== HOME_BLOCK)
+      expect(NEVER_BATCH_PROCEDURES.has(path), path).toBe(true);
 });
 
 /**
@@ -519,6 +529,74 @@ describe('feedGoTransportInfinite', () => {
     expect(sent[0].url).toContain('/api/trpc/image.getInfinite?');
     expect(sent[0].url).not.toContain('/api/trpc-go');
     expect(sent[1].url).toContain('/api/trpc-go/model.getAll?'); // positive control
+  });
+});
+
+/**
+ * `feedGoTransportHomeBlock`: the same transport for `homeBlock.getHomeBlock`, behind its OWN flag.
+ * Literal paths.
+ */
+describe('feedGoTransportHomeBlock', () => {
+  it('OFF (the default): homeBlock.getHomeBlock goes to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(HOME_BLOCK, HOME_BLOCK_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/homeBlock.getHomeBlock?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: homeBlock.getHomeBlock goes to /api/trpc-go/homeBlock.getHomeBlock as a GET', async () => {
+    signIn();
+    setFeedGoTransportHomeBlockEnabled(true);
+    await callQuery(HOME_BLOCK, HOME_BLOCK_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/homeBlock.getHomeBlock?');
+    expect(sent[0].url).toContain('input=');
+    expect(sent[0].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed in, in the batch cohort: still unbatched on the Go path', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    setFeedGoTransportHomeBlockEnabled(true);
+    await callQuery(HOME_BLOCK, HOME_BLOCK_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc-go/homeBlock.getHomeBlock?');
+    expect(sent[0].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed out: homeBlock.getHomeBlock stays on /api/trpc (edge-cacheable path)', async () => {
+    setFeedGoTransportHomeBlockEnabled(true);
+    await callQuery(HOME_BLOCK, HOME_BLOCK_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/homeBlock.getHomeBlock?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: the three feed procedures are not moved, and their flags ON do not move it', async () => {
+    signIn();
+    setFeedGoTransportHomeBlockEnabled(true);
+    await callQuery(MODELS, MODELS_INPUT);
+    await callQuery(HOME_BLOCK, HOME_BLOCK_INPUT);
+    setFeedGoTransportHomeBlockEnabled(false);
+    setFeedGoTransportEnabled(true);
+    setFeedGoTransportModelGetAllEnabled(true);
+    setFeedGoTransportInfiniteEnabled(true);
+    await callQuery(HOME_BLOCK, HOME_BLOCK_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
+
+    expect(sent).toHaveLength(4);
+    expect(sent[0].url).toContain('/api/trpc/model.getAll?');
+    expect(sent[1].url).toContain('/api/trpc-go/homeBlock.getHomeBlock?'); // positive control
+    expect(sent[2].url).toContain('/api/trpc/homeBlock.getHomeBlock?');
+    expect(sent[2].url).not.toContain('/api/trpc-go');
+    expect(sent[3].url).toContain('/api/trpc-go/model.getAll?'); // positive control
   });
 });
 
