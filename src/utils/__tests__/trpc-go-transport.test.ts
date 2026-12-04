@@ -17,6 +17,7 @@ import {
   setFeedGoTransportRemixCardsEnabled,
   setFeedGoTransportResourceSelectEnabled,
   setFeedGoTransportCommentSectionEnabled,
+  setFeedGoTransportRemixVisibilityEnabled,
 } from '~/utils/trpc-go-transport';
 
 /**
@@ -45,12 +46,14 @@ const RESOURCE_SELECT = 'model.getResourceSelect';
 const RESOURCE_SELECT_INPUT = { tab: 'all', selectSource: 'generation', limit: 20 };
 const COMMENT_SECTION = 'commentv3.getSection';
 const COMMENT_SECTION_INPUT = { entityType: 'image', entityId: 12, sort: 'Oldest' };
+const REMIX_VISIBILITY = 'placement.getRemixGalleryVisibility';
+const REMIX_VISIBILITY_INPUT = { imageId: 42 };
 /**
  * The Go-transport procedures outside NEVER_BATCH_PROCEDURES: their callers decide batching while the
- * flag is off (the card summaries and the comment section batch in the cohort; the resource picker's
- * callers pass skipBatch).
+ * flag is off (the card summaries, the gallery visibility and the comment section batch in the cohort;
+ * the resource picker's callers pass skipBatch).
  */
-const CALLER_BATCHED = new Set([REMIX_CARDS, RESOURCE_SELECT, COMMENT_SECTION]);
+const CALLER_BATCHED = new Set([REMIX_CARDS, RESOURCE_SELECT, COMMENT_SECTION, REMIX_VISIBILITY]);
 
 const allTransport = (enabled: boolean) => {
   setFeedGoTransportEnabled(enabled);
@@ -60,6 +63,7 @@ const allTransport = (enabled: boolean) => {
   setFeedGoTransportRemixCardsEnabled(enabled);
   setFeedGoTransportResourceSelectEnabled(enabled);
   setFeedGoTransportCommentSectionEnabled(enabled);
+  setFeedGoTransportRemixVisibilityEnabled(enabled);
 };
 
 beforeEach(() => {
@@ -72,6 +76,7 @@ beforeEach(() => {
   setFeedGoTransportRemixCardsEnabled(false);
   setFeedGoTransportResourceSelectEnabled(false);
   setFeedGoTransportCommentSectionEnabled(false);
+  setFeedGoTransportRemixVisibilityEnabled(false);
   delete (globalThis as { window?: unknown }).window;
   vi.stubGlobal(
     'fetch',
@@ -94,6 +99,7 @@ afterEach(() => {
   setFeedGoTransportRemixCardsEnabled(false);
   setFeedGoTransportResourceSelectEnabled(false);
   setFeedGoTransportCommentSectionEnabled(false);
+  setFeedGoTransportRemixVisibilityEnabled(false);
   delete (globalThis as { window?: unknown }).window;
   vi.unstubAllGlobals();
 });
@@ -121,7 +127,7 @@ it('GO_TRANSPORT_URL is the edge route prefix /api/trpc-go', () => {
 
 // Literal: each of these has its own flag and its own exact edge route; a procedure added or dropped
 // here without its route (or route without it) must be a visible change.
-it('the Go-transport procedures are exactly these seven', () => {
+it('the Go-transport procedures are exactly these eight', () => {
   expect([...GO_TRANSPORT_PROCEDURES].sort()).toEqual([
     'commentv3.getSection',
     'homeBlock.getHomeBlock',
@@ -130,6 +136,7 @@ it('the Go-transport procedures are exactly these seven', () => {
     'model.getAll',
     'model.getResourceSelect',
     'placement.getRemixGalleryCardSummaries',
+    'placement.getRemixGalleryVisibility',
   ]);
 });
 
@@ -209,11 +216,23 @@ describe('the /api/trpc-go rewrite', () => {
     expect(
       rewriteFor(rewrites, '/api/trpc-go/placement.getRemixGalleryCardSummaries')?.destination
     ).toBe('/api/trpc/placement.getRemixGalleryCardSummaries');
-    expect(
-      rewriteFor(rewrites, '/api/trpc-go/placement.getRemixGalleryVisibility')
-    ).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/placement.getRemixGallery')).toBeUndefined();
     expect(
       rewriteFor(rewrites, `/api/trpc-go/placement.getRemixGalleryCardSummaries,${ORDINARY}`)
+    ).toBeUndefined();
+  });
+
+  it('sends the remix gallery visibility back to /api/trpc (literal paths), and aliases nothing near it', async () => {
+    const rewrites = await loadRewrites();
+    expect(
+      rewriteFor(rewrites, '/api/trpc-go/placement.getRemixGalleryVisibility')?.destination
+    ).toBe('/api/trpc/placement.getRemixGalleryVisibility');
+    expect(rewriteFor(rewrites, '/api/trpc-go/placement.getRemixGallery')).toBeUndefined();
+    expect(
+      rewriteFor(rewrites, '/api/trpc-go/placement.getRemixGalleryFreeEligibility')
+    ).toBeUndefined();
+    expect(
+      rewriteFor(rewrites, `/api/trpc-go/placement.getRemixGalleryVisibility,${ORDINARY}`)
     ).toBeUndefined();
   });
 
@@ -864,6 +883,79 @@ describe('feedGoTransportCommentSection', () => {
     expect(sent[0].url).toContain('/api/trpc/model.getAll?');
     expect(sent[1].url).toContain('/api/trpc-go/commentv3.getSection?'); // positive control
     expect(sent[2].url).toContain('/api/trpc/commentv3.getSection?');
+    expect(sent[2].url).not.toContain('/api/trpc-go');
+  });
+});
+
+/**
+ * `feedGoTransportRemixVisibility`: the same transport for `placement.getRemixGalleryVisibility`,
+ * behind its OWN flag. Its callers do not skip batching, so in the batch cohort it batches while the
+ * flag is off and goes unbatched on the Go path while it is on. Literal paths.
+ */
+describe('feedGoTransportRemixVisibility', () => {
+  it('OFF (the default): the visibility goes to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(REMIX_VISIBILITY, REMIX_VISIBILITY_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/placement.getRemixGalleryVisibility?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: it goes to /api/trpc-go/placement.getRemixGalleryVisibility as a GET', async () => {
+    signIn();
+    setFeedGoTransportRemixVisibilityEnabled(true);
+    await callQuery(REMIX_VISIBILITY, REMIX_VISIBILITY_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/placement.getRemixGalleryVisibility?');
+    expect(sent[0].url).toContain('input=');
+  });
+
+  it('in the batch cohort: batched while OFF, unbatched on the Go path while ON', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    await callQuery(REMIX_VISIBILITY, REMIX_VISIBILITY_INPUT);
+    setFeedGoTransportRemixVisibilityEnabled(true);
+    await callQuery(REMIX_VISIBILITY, REMIX_VISIBILITY_INPUT);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0].url).toContain('/api/trpc/placement.getRemixGalleryVisibility?');
+    expect(sent[0].url).toContain('batch=1'); // positive control: the cohort does batch it
+    expect(sent[1].url).toContain('/api/trpc-go/placement.getRemixGalleryVisibility?');
+    expect(sent[1].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed out: it stays on /api/trpc', async () => {
+    setFeedGoTransportRemixVisibilityEnabled(true);
+    await callQuery(REMIX_VISIBILITY, REMIX_VISIBILITY_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/placement.getRemixGalleryVisibility?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: other procedures are not moved, and their flags do not move the visibility', async () => {
+    signIn();
+    setFeedGoTransportRemixVisibilityEnabled(true);
+    await callQuery(REMIX_CARDS, REMIX_CARDS_INPUT);
+    await callQuery(REMIX_VISIBILITY, REMIX_VISIBILITY_INPUT);
+    setFeedGoTransportRemixVisibilityEnabled(false);
+    setFeedGoTransportEnabled(true);
+    setFeedGoTransportModelGetAllEnabled(true);
+    setFeedGoTransportInfiniteEnabled(true);
+    setFeedGoTransportRemixCardsEnabled(true);
+    setFeedGoTransportResourceSelectEnabled(true);
+    setFeedGoTransportHomeBlockEnabled(true);
+    setFeedGoTransportCommentSectionEnabled(true);
+    await callQuery(REMIX_VISIBILITY, REMIX_VISIBILITY_INPUT);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/placement.getRemixGalleryCardSummaries?');
+    expect(sent[1].url).toContain('/api/trpc-go/placement.getRemixGalleryVisibility?'); // positive control
+    expect(sent[2].url).toContain('/api/trpc/placement.getRemixGalleryVisibility?');
     expect(sent[2].url).not.toContain('/api/trpc-go');
   });
 });

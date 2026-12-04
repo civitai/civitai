@@ -381,11 +381,8 @@ export function shouldBatch(op: {
 /**
  * Send this operation over the Go transport only when ALL hold:
  *  - it's a `query` for a procedure in `GO_TRANSPORT_PROCEDURES`,
- *  - THAT procedure's own flag is on for this user (`feedGoTransport` for
- *    `image.getImagesAsPostsInfinite`, `feedGoTransportModelGetAll` for `model.getAll`,
- *    `feedGoTransportInfinite` for `image.getInfinite`, `feedGoTransportHomeBlock` for
- *    `homeBlock.getHomeBlock`, `feedGoTransportRemixCards` for
- *    `placement.getRemixGalleryCardSummaries`),
+ *  - THAT procedure's own flag is on for this user (each procedure's flag is its entry in
+ *    `GO_TRANSPORT_FLAGS`, `~/utils/trpc-go-transport`),
  *  - we're in an authenticated browser: a signed-out browser always uses `/api/trpc`,
  *  - it would leave as a GET (`shouldSendQueryAsPost` false): the Go service answers GETs only.
  */

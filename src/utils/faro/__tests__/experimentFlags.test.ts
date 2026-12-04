@@ -55,6 +55,19 @@ describe('buildRumExperimentAttributes', () => {
     expect(off.exp_feed_go_transport_remix_cards).toBe('false');
   });
 
+  it('carries the remix-visibility transport cohort under its exact Loki field name', () => {
+    // A wire string: the remix gallery visibility's Go-vs-Node RUM comparison splits on
+    // `session_attr_exp_feed_go_transport_remix_visibility`. Its own flag, independent of the others.
+    const on = buildRumExperimentAttributes({
+      feedGoTransportRemixVisibility: true,
+      feedGoTransportRemixCards: false,
+    });
+    expect(on.exp_feed_go_transport_remix_visibility).toBe('true');
+    expect(on.exp_feed_go_transport_remix_cards).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransportRemixCards: true });
+    expect(off.exp_feed_go_transport_remix_visibility).toBe('false');
+  });
+
   it('carries the comment-section transport cohort under its exact Loki field name', () => {
     // A wire string: the comment section's Go-vs-Node RUM comparison splits on
     // `session_attr_exp_feed_go_transport_comment_section`. Its own flag, independent of the others.
