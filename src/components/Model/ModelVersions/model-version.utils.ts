@@ -10,6 +10,7 @@ import {
   generationOpenToNonBuyers,
   requiresGenerationPurchase,
 } from '@civitai/buzz';
+import { isVersionDownloadableFor } from '~/shared/utils/model-version-download';
 import { ModelUsageControl, type ModelType } from '~/shared/utils/prisma/enums';
 import { handleTRPCError, trpc } from '~/utils/trpc';
 
@@ -48,8 +49,11 @@ export const modelVersionAccessInput = (modelVersionId: number) => ({
  * The version fields `useModelVersionPermission` and its callers read. `model.getById` computes each one
  * with the same server code as `modelVersion.getById` (`paidAccess` from the same viewer-scoped
  * `getViewerMonetization`, `canGenerate` from `resolveCanGenerateForVersions`), so a page that already
- * holds the model passes this in and the hook skips its own fetch. Whether the viewer BOUGHT access is
- * not in here on either path: it comes from `common.getEntityAccess`, which purchases invalidate.
+ * holds the model passes this in and the hook skips its own fetch. Whether the viewer bought access to a
+ * gated version comes from `common.getEntityAccess`, which purchases invalidate. `viewerHoldsDownload`
+ * is the exception: only `model.getById` sends it, from the viewer's own grant row, because on an
+ * ungated version `getEntityAccess` grants everyone; without it a buyer reads as unable to download a
+ * Generation-only version.
  */
 export type ModelVersionPermissionData = {
   id: number;
@@ -57,6 +61,7 @@ export type ModelVersionPermissionData = {
   usageControl?: ModelUsageControl | null;
   canGenerate?: boolean;
   paidAccess?: ModelVersionPaidAccessDto | null;
+  viewerHoldsDownload?: boolean;
   model: { id: number; type: ModelType; user: { id: number } };
 };
 
@@ -69,6 +74,7 @@ export const toModelVersionPermissionData = (
   usageControl: version.usageControl,
   canGenerate: version.canGenerate,
   paidAccess: version.paidAccess,
+  viewerHoldsDownload: version.viewerHoldsDownload,
   model: { id: model.id, type: model.type, user: { id: model.user.id } },
 });
 
@@ -123,9 +129,12 @@ export const useModelVersionPermission = ({
   const isOwnerOrMod =
     modelVersion?.model?.user?.id === currentUser?.id || currentUser?.isModerator;
   const isDownloadable =
-    !modelVersion?.usageControl ||
-    modelVersion?.usageControl === ModelUsageControl.Download ||
-    isOwnerOrMod;
+    !modelVersion.usageControl ||
+    isVersionDownloadableFor({
+      usageControl: modelVersion.usageControl,
+      isOwnerOrMod: !!isOwnerOrMod,
+      holdsDownload: !!modelVersion.viewerHoldsDownload,
+    });
   const isSelectableInGenerator =
     modelVersion?.usageControl !== ModelUsageControl.InternalGeneration;
 
