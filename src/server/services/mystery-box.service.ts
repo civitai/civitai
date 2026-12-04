@@ -355,10 +355,7 @@ export const BOX_TIER_ORDER = [
   { id: 'asc' },
 ] satisfies Prisma.BoxTierOrderByWithRelationInput[];
 
-/**
- * The box art for a team, from `params.art[team]` ({ closed, open } image urls), else
- * `params.art.default`: the art for an event without teams, a signed-out viewer, or a team with none.
- */
+/** { closed, open } image urls -> BoxArt; null when not an object. */
 function artOf(art: unknown): BoxArt | null {
   if (!art || typeof art !== 'object') return null;
   const { closed, open } = art as Record<string, unknown>;
@@ -368,12 +365,16 @@ function artOf(art: unknown): BoxArt | null {
   };
 }
 
+/**
+ * The box art for a team, from `params.art[team]`, else `params.art.default`: the art for an event
+ * without teams, a signed-out viewer, or a team with none.
+ */
 function boxArtFor(params: BoxParams, team: string | undefined): BoxArt | null {
   const byTeam = params.art as Record<string, unknown> | undefined;
   return artOf((team !== undefined ? byTeam?.[team] : undefined) ?? byTeam?.default);
 }
 
-/** `params.art.pack`: the pile drawn for a pack of the box. Closed only; a pack is never drawn open. */
+/** `params.art.pack`: the pile drawn for a pack of the box. */
 const packArtFor = (params: BoxParams) =>
   artOf((params.art as Record<string, unknown> | undefined)?.pack);
 
