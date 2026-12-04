@@ -289,8 +289,9 @@ jobs:
           feed=$(jq -r "$top | select(.Package|endswith(\"/internal/feed\")) | .Test" integration.json | wc -l)
           models=$(jq -r "$top | select(.Package|endswith(\"/internal/modelfeed\")) | .Test" integration.json | wc -l)
           comments=$(jq -r "$top | select(.Package|endswith(\"/internal/commentv3\")) | .Test" integration.json | wc -l)
+          pools=$(jq -r "$top | select(.Package|endswith(\"/internal/dbpool\")) | .Test" integration.json | wc -l)
           passed=$(jq -r "$top | .Test" integration.json | wc -l)
-          echo "passed integration tests: $passed (hydrate $hydrate, feed $feed, modelfeed $models, commentv3 $comments), failed: $failed"
+          echo "passed integration tests: $passed (hydrate $hydrate, feed $feed, modelfeed $models, commentv3 $comments, dbpool $pools), failed: $failed"
           # Positive control: below these floors (the TestIntegration* functions per package) the tests
           # stopped being discovered — a wrong tag or -run filter runs zero tests and exits 0.
           [ "$failed" -eq 0 ]
@@ -298,6 +299,7 @@ jobs:
           [ "$feed" -ge 23 ]
           [ "$models" -ge 17 ]
           [ "$comments" -ge 2 ]
+          [ "$pools" -ge 1 ]
 
       # Both binaries the image ships (apps/feed-go/Dockerfile), built as it builds them. The help
       # path's exit code is cmd/feed-eval's own unit test; this does not see the image's layout.

@@ -796,6 +796,10 @@ type Config struct {
 	// version-images and model-data lookups then read it as Node's do; DESIGN.md §3.1), or when
 	// RemixGalleryServeVisibility is on (the target, space and subscription reads Node sends there).
 	PrimaryDatabaseURL string
+	// PrimaryMaxConns is FEED_GO_PRIMARY_MAX_CONNS: the primary pool's connection ceiling, per pod.
+	// Unset, zero, negative or junk is DefaultPrimaryMaxConns. A pool_max_conns in DATABASE_URL wins
+	// (internal/dbpool).
+	PrimaryMaxConns int
 
 	// The ClickHouse reader the image metric-hash misses are computed with (DESIGN.md §3.1), from this
 	// service's OWN variables only: FEED_GO_CLICKHOUSE_HOST (the HTTP(S) endpoint),
@@ -1110,6 +1114,10 @@ func Load() (*Config, error) {
 	c.FrameCacheNegative = boolEnv("FEED_GO_FRAME_CACHE_NEGATIVE", false)
 	if c.CacheWriteBack.NeedsPrimary() || c.RemixGalleryServeVisibility {
 		c.PrimaryDatabaseURL = os.Getenv("DATABASE_URL")
+	}
+	c.PrimaryMaxConns = DefaultPrimaryMaxConns
+	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("FEED_GO_PRIMARY_MAX_CONNS"))); err == nil && n > 0 {
+		c.PrimaryMaxConns = n
 	}
 	if c.ComputeMisses && os.Getenv("FEED_GO_CLICKHOUSE_HOST") != "" && os.Getenv("FEED_GO_CLICKHOUSE_USERNAME") != "" {
 		c.ClickHouseURL = os.Getenv("FEED_GO_CLICKHOUSE_HOST")
@@ -1486,6 +1494,10 @@ func envSwitchOn(v string) bool {
 	}
 	return true
 }
+
+// DefaultPrimaryMaxConns is the primary pool's ceiling when FEED_GO_PRIMARY_MAX_CONNS is unset: the
+// value it had as a constant, so leaving the variable unset changes nothing.
+const DefaultPrimaryMaxConns = 4
 
 func intEnv(k string, def int) int {
 	if n, err := strconv.Atoi(os.Getenv(k)); err == nil {
