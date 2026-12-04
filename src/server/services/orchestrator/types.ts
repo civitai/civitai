@@ -7,18 +7,6 @@ import type {
 } from '@civitai/orchestration-client';
 import type { GeneratedImageStepMetadata } from '~/server/schema/orchestrator/textToImage.schema';
 
-export type {
-  WorkflowDefinitionType,
-  WorkflowDefinitionKey,
-  WorkflowDefinition,
-} from './comfy/comfy.types';
-
-export {
-  workflowDefinitionLabel,
-  workflowDefinitionFeatures,
-  workflowDefinitions,
-} from './comfy/comfy.types';
-
 export type GenerationWhatIfResponse = {
   allowMatureContent?: boolean | null;
   transactions?: TransactionInfo[];
