@@ -191,8 +191,7 @@ export async function writeBackTagReviews(
         userId: claimed.resolvedBy,
         settledAtMinimum: settledAtNeeded(answers, claimed.minRank),
       });
-      // A minimum-vote removal that lowers the rating only now, because another removal on the image landed after this
-      // one settled: asked again in a new episode, where the vote guard holds a "no" for a third vote.
+      // Settled while another tag still held the level; it lowers the rating only now that another removal landed.
       const askAgain = answer.outcome === 'ineligible' && answer.reason === LOWERS_LEVEL;
       const endsEpisode =
         answer.outcome === 'applied' || answer.outcome === 'already-ruled' || askAgain;
