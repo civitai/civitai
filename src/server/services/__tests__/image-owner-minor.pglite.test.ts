@@ -1,4 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
+import type { Prisma } from '@prisma/client';
+import type * as Caches from '~/server/redis/caches';
 import { TRPCError } from '@trpc/server';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -17,6 +19,15 @@ const holder = vi.hoisted(() => ({ db: null as unknown as PGlite }));
 vi.mock('~/server/db/kyselyDb', () => {
   const db = pgliteKysely(() => holder.db);
   return { kyselyRead: db, kyselyWrite: db };
+});
+
+const metadataRefresh = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock('~/server/redis/caches', async (importOriginal) => {
+  const actual = await importOriginal<typeof Caches>();
+  return {
+    ...actual,
+    imageMetadataCache: { ...actual.imageMetadataCache, refresh: metadataRefresh },
+  };
 });
 
 const IMAGE = 1;
@@ -496,5 +507,37 @@ describe("a moderator's minor toggle in the main app", () => {
       flagged: true,
       queued: false,
     });
+  });
+});
+
+// Policy: a minor flag on an R+ image restricts it whether or not it is queued, so every owner write
+// busts the shared caches. Moving the busts back inside the queued branch must fail here.
+describe('the cache busts after an owner write', () => {
+  /** The home-block eviction's lookup of the collections holding the image: it ran. */
+  const homeBlockLookups = () =>
+    dbMock.dbRead.$queryRaw.mock.calls.filter(([q]) =>
+      /"Collection"/.test((q as Prisma.Sql | undefined)?.sql ?? '')
+    ).length;
+
+  it('runs on a flag that does not queue (cooldown) as on one that does', async () => {
+    dbMock.dbRead.$queryRaw.mockClear();
+    await seed({ nsfwLevel: 8 });
+    await holder.db.exec(`INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId")
+      VALUES (5, 'image', 'clearMinor', ${IMAGE})`);
+    await expect(ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER })).resolves.toEqual({
+      flagged: true,
+      queued: false,
+    });
+    expect(homeBlockLookups()).toBeGreaterThan(0);
+  });
+
+  it('keeps the flag, and answers, when a bust fails', async () => {
+    metadataRefresh.mockRejectedValueOnce(new Error('redis down'));
+    await seed({ nsfwLevel: 8 });
+    await expect(ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER })).resolves.toEqual({
+      flagged: true,
+      queued: true,
+    });
+    expect(await image()).toEqual({ minor: true, needsReview: 'minor' });
   });
 });

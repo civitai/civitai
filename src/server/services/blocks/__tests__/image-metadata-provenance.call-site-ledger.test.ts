@@ -592,7 +592,9 @@ type UpdateDecision =
   /** `data: { [flag]: <boolean> }`, `flag` being the schema's closed enum of boolean columns. */
   | 'boolean-flag-key'
   /** `data: CSAM_IMAGE_BLOCK`, image.service's flat literal of the block columns, none metadata. */
-  | 'csam-image-block';
+  | 'csam-image-block'
+  /** Raw SET of `ownerMinorWrite(...).set`, whose fragments write only `minor` and `needsReview`. */
+  | 'owner-minor-write';
 
 /** Every update site that can write `metadata`, keyed by enclosing function. */
 const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: number }> = {
@@ -672,9 +674,8 @@ const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: numb
     decision: 'raw-grace-marker-lift',
     sites: 1,
   },
-  // The SET fragment is ownerMinorWrite's, which writes only `minor` and `needsReview`.
   'src/server/services/image-owner-minor.service.ts#applyOwnerMinor': {
-    decision: 'no-metadata',
+    decision: 'owner-minor-write',
     sites: 1,
   },
   // A moderator's block drops a moderation rule's keys: the removal is the moderator's now.
@@ -719,6 +720,10 @@ const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: numb
 
 const IMAGE_SCHEMA = readFileSync(join(ROOT, 'src/server/schema/image.schema.ts'), 'utf8');
 const IMAGE_SERVICE = readFileSync(join(ROOT, 'src/server/services/image.service.ts'), 'utf8');
+const OWNER_MINOR_SERVICE = readFileSync(
+  join(ROOT, 'src/server/services/image-owner-minor.service.ts'),
+  'utf8'
+);
 
 /** Does this update site's shape match its recorded decision? Returns a reason when not. */
 function checkUpdateDecision(decision: UpdateDecision, site: Site): string | null {
@@ -885,6 +890,19 @@ function checkUpdateDecision(decision: UpdateDecision, site: Site): string | nul
       if (!def) return 'CSAM_IMAGE_BLOCK is no longer a flat object literal';
       if (/\bmetadata\b|\.\.\.|\[/.test(def[1]))
         return 'CSAM_IMAGE_BLOCK writes metadata or an unreadable key';
+      return null;
+    }
+    case 'owner-minor-write': {
+      if (!/^UPDATE "Image" SET \$\{write\.set\}, "updatedAt" = now\(\)/.test(region.trim()))
+        return 'no longer sets exactly ownerMinorWrite(...).set';
+      const body = /export function ownerMinorWrite\([\s\S]*?\n\}/.exec(OWNER_MINOR_SERVICE);
+      if (!body) return 'ownerMinorWrite is gone';
+      const sets = [...body[0].matchAll(/set: Prisma\.sql`([^`]*)`/g)].map((m) => m[1]);
+      if (sets.length !== 2) return 'ownerMinorWrite no longer has its two SET fragments';
+      if (
+        sets.some((set) => /\bmetadata\b/.test(set) || !/^\s*(?:minor|"needsReview") = /.test(set))
+      )
+        return 'ownerMinorWrite writes metadata or another column';
       return null;
     }
   }

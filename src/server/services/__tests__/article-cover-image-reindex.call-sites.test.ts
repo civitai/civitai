@@ -162,7 +162,7 @@ describe("a moderator's minor flag write", () => {
 
   it('queues the models and articles of a toggled image', async () => {
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: false } as never);
-    await toggleImageFlag({ csamReview: true, id: IMAGE_ID, flag: 'minor' });
+    await toggleImageFlag({ csamReview: true, id: IMAGE_ID, flag: 'minor', moderatorId: 1 });
     expect(queueDocumentsForImageMinorChanges).toHaveBeenCalledTimes(1);
     expect(queueDocumentsForImageMinorChanges).toHaveBeenCalledWith({ minorImageIds: [IMAGE_ID] });
   });
@@ -170,7 +170,7 @@ describe("a moderator's minor flag write", () => {
   it('queues nothing for a poi flag write (control)', async () => {
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ poi: false } as never);
     await updateImagesFlag({ ids: [IMAGE_ID], flag: 'poi', value: true });
-    await toggleImageFlag({ csamReview: true, id: IMAGE_ID, flag: 'poi' });
+    await toggleImageFlag({ csamReview: true, id: IMAGE_ID, flag: 'poi', moderatorId: 1 });
     expect(queueDocumentsForImageMinorChanges).not.toHaveBeenCalled();
     expect(queueArticlesAndComicsForImages).not.toHaveBeenCalled();
   });

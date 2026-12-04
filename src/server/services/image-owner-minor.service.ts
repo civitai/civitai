@@ -10,6 +10,7 @@ import { notWithheldTargetSql } from '@civitai/shared/retracted-media-tier';
 import { NsfwLevel } from '~/server/common/enums';
 import { hasBlockMarkerSql } from '~/server/common/image-visibility';
 import { dbWrite } from '~/server/db/client';
+import { logToAxiom, safeError } from '~/server/logging/client';
 import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
 import { afterImagesFlagWritten } from '~/server/services/image.service';
 import { bustCachesForPosts } from '~/server/services/post.service';
@@ -109,26 +110,38 @@ async function applyOwnerMinor(action: OwnerMinorAction, imageId: number, userId
       SELECT ${userId}, 'image', ${write.activity}, id,
         jsonb_build_object('by', ${OWNER_ACTOR}::text, 'queued', COALESCE(queued, FALSE))
       FROM written
+      ON CONFLICT DO NOTHING
     )
     SELECT id, "postId", COALESCE(queued, FALSE) AS queued FROM written
   `;
   if (!row) return null;
 
-  if (row.queued) await afterImagesQueuedForReview([row]);
-  else await afterImagesFlagWritten({ ids: [row.id], flag: 'minor' });
+  await afterOwnerMinorWrite([row]);
   return row;
 }
 
-/** A queued image leaves public reads now, not when the caches expire. Includes the flag's own effects. */
-async function afterImagesQueuedForReview(rows: Written[]) {
+/**
+ * Every owner write restricts the image, queued or not (a minor flag on an R+ image hides it from
+ * public reads), so it leaves the shared caches now, not when they expire. The flag is already
+ * written: a failed effect is logged and never undoes it.
+ */
+async function afterOwnerMinorWrite(rows: Written[]) {
   const ids = rows.map((r) => r.id);
   const postIds = [...new Set(rows.map((r) => r.postId).filter(isDefined))];
-  await Promise.all([
+  const results = await Promise.allSettled([
     afterImagesFlagWritten({ ids, flag: 'minor' }),
     postIds.length ? bustCachesForPosts(postIds) : undefined,
     refreshProfilePicturesForImagesLazy(ids),
     evictHomeBlocksForImages({ imageIds: ids }),
   ]);
+  for (const result of results)
+    if (result.status === 'rejected')
+      logToAxiom({
+        type: 'error',
+        name: 'owner-minor-cache-bust',
+        imageIds: ids,
+        error: safeError(result.reason),
+      });
 }
 
 /** Flags the caller's own image as showing a minor. Already flagged is a no-op. */
