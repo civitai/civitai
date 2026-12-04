@@ -376,7 +376,8 @@ describe('the scan clear', () => {
       `UPDATE "FeaturePageCommentMirror" SET "contentAt" = now() - interval '31 minutes' WHERE "commentId" = $1`,
       [id]
     );
-    expect(await mirror.runFpSweep()).toMatchObject({ cleared: 1, clearedLate: 1 });
+    // Fewer candidates than a pass takes: the cursor wraps, which is what ends the backfill.
+    expect(await mirror.runFpSweep()).toMatchObject({ cleared: 1, clearedLate: 1, wrapped: true });
     expect(await cleared(id)).toBe(true);
     expect(await mirror.runFpSweep()).toMatchObject({ cleared: 0, clearedLate: 0 });
   });

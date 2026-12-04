@@ -20,7 +20,7 @@ import { forgetFeaturePageViewerHandle } from '~/server/services/feature-pages.s
  */
 export const FP_ERASE_ISSUER = 'data.civitai.com';
 export const FP_ERASE_KIND = 'fp-author-erase';
-/** The platform's own window on `at`, either side of now. */
+/** Accepted distance of `at` from now, either side (the approved wire's window). */
 export const FP_ERASE_MAX_SKEW_MS = 10 * 60_000;
 
 export type FpEraseRefusalCode =

@@ -891,9 +891,10 @@ export type FpUnhideHeld =
 /**
  * A moderator shows again a Feature Pages comment a moderator hid, bound to the hide and text version
  * they saw (`seenHiddenAt` is `hiddenAt::text`). Made only over a finished scan of the current text
- * (`contentHash`) that is clean and recorded as cleared (`scanClearVersion`, what the data platform
- * reads), or not clean but already lifted for this version by its report's dismissal; grants no version itself, so a later scan of the text still hides it. Never lifts
- * the scan's own hide: its report's Unactioned does (unactionReportLiftingScanHide).
+ * (`contentHash`) that is clean, or not clean but already lifted for this version by its report's
+ * dismissal; grants no version itself, so a later scan of the text still hides it. A clean scan must
+ * also be recorded in `scanClearVersion` (what the data platform reads), unless the author is not in
+ * standing: those rows are never cleared. Never lifts the scan's own hide: its report's Unactioned does (unactionReportLiftingScanHide).
  * `exceptReportId` does not hold the unhide.
  * `held`: nothing was written, and why.
  */

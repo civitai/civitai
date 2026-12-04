@@ -1,8 +1,10 @@
 /**
  * Runbook: after the scanClearVersion column is applied, runs the Feature Pages sweep until its
- * cursor has wrapped twice (the first lap may start where the cron left it), so every live comment
- * whose current text scanned clean is recorded as cleared. The sweep also re-queues missing scans, as it does every five minutes.
- * Run it again until a pass clears nothing.
+ * cursor has wrapped twice (the first lap may start where the cron left it), recording as cleared
+ * each comment whose current text scanned clean (author in standing). A pass takes unsettled rows
+ * first, so while 2,000 or more are unsettled it reaches no settled row and clears nothing: check
+ * that count before trusting a run that cleared 0. Each pass also re-queues missing scans, as the
+ * cron does.
  *
  * Usage:
  *   pnpm run tsscript scripts/feature-pages/backfill-scan-clear.ts

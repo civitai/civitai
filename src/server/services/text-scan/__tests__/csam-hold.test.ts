@@ -10,8 +10,7 @@ import type * as AutoMute from '~/server/services/scam-auto-mute.service';
 import type * as ModeModule from '~/server/services/text-scan/mode';
 import type * as ReportService from '~/server/services/report.service';
 
-// A clean CommentV3 verdict also records the Feature Pages scan clear, which reads kyselyDb; no
-// comment here is on a Feature Page, and that step never throws.
+// A clean CommentV3 verdict also reads kyselyDb for the Feature Pages scan clear.
 vi.mock('~/server/db/kyselyDb', async () =>
   (await import('~/__tests__/mocks/no-ledger-kysely')).noLedgerKyselyDb()
 );
