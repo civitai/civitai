@@ -41,13 +41,11 @@ export function assertVersionAcceptsNewUpload(version: UploadTarget, fileType: s
  * stamp, so on every version a file only becomes training data by being uploaded as it.
  *
  * On a trained version the dataset rules key on a file being training data, so there it never stops
- * being training data either. An uploaded model's training data is an ordinary attachment its owner
- * may relabel as something else. A training status counts as trained too: the owner can rewrite
- * `uploadType`, but cannot clear a status a moderator set (Paused, Denied), which is what the
+ * being training data either. An uploaded model's training data can be relabelled as something else,
+ * but only by a moderator: an owner's delete of training data is soft and kept for moderators, and a
+ * relabel would turn it into a hard delete. A training status counts as trained too: the owner can
+ * rewrite `uploadType`, but cannot clear a status a moderator set (Paused, Denied), which is what the
  * dataset delete lock relies on.
- *
- * Only a moderator relabels an uploaded model's training data: an owner's delete of training data is
- * kept for moderators, and of any other type is not.
  */
 export function assertFileTypeChangeAllowed(
   file: {

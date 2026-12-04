@@ -648,8 +648,8 @@ describe('a file type change to or from training data on a trained version', () 
     expect(dbMock.dbWrite.modelFile.updateMany).not.toHaveBeenCalled();
   });
 
-  // An owner's delete of training data is kept for moderators and of any other type is not, so a
-  // relabel would turn the kept delete into a hard one.
+  // Decision (docs/features/lora-training.md, the owner-delete paragraph): only a moderator changes
+  // training data to another type, since an owner's relabel would turn the kept delete into a hard one.
   it("refuses an uploaded model's owner relabelling training data, writing nothing", async () => {
     withFile({ type: 'Training Data', uploadType: 'Created', trainingStatus: null });
 

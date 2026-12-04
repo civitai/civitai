@@ -377,7 +377,8 @@ describe('mergeVersions file remaps', () => {
     expect(fileUpdateMany.mock.calls[0][0].data).toMatchObject({ pickleScanResult: 'Pending' });
   });
 
-  // A merge is the owner's own: only a moderator relabels training data (assertFileTypeChangeAllowed).
+  // A merge is the owner's own, and only a moderator changes training data to another type
+  // (docs/features/lora-training.md, the owner-delete paragraph).
   it('refuses relabelling training data in a merge, writing nothing', async () => {
     fileFindMany.mockResolvedValue([
       storedFile({ type: 'Training Data', virusScanResult: 'Success' }),
