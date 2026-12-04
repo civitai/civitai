@@ -1673,6 +1673,7 @@ export const getMyTrainingModelsHandler = async ({
         name: true,
         createdAt: true,
         updatedAt: true,
+        flags: true,
 
         model: {
           select: {
@@ -1735,12 +1736,14 @@ export const getMyTrainingModelsHandler = async ({
     return {
       ...results,
       items: results.items.map((item) => {
-        const version = applyTrainingWorkflowOverlay(item, overlay);
+        // `flags` is read only to apply the weights lock and kept out of the response.
+        const { flags, ...version } = applyTrainingWorkflowOverlay(item, overlay);
         const ownerFiles = trainingDataOwnerView(version.files);
         return {
           ...version,
           files:
-            isModelDeletedOrTakenDown(item.model) && !ctx.user.isModerator
+            isVersionWeightsLocked({ flags }) ||
+            (isModelDeletedOrTakenDown(item.model) && !ctx.user.isModerator)
               ? withoutEpochUrls(ownerFiles)
               : ownerFiles,
           model: {

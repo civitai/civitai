@@ -1688,7 +1688,7 @@ export const deleteVersionById = async ({
     `;
     if (run && isWeightsLocked(run.flags))
       throw throwBadRequestError(
-        "This version's weights are locked, so it can't be deleted. Contact a moderator."
+        "This version's weights are locked, so it can't be deleted until a moderator unlocks them."
       );
     if (
       !isModerator &&
@@ -3806,7 +3806,7 @@ export const mergeVersions = async ({
       const weightsLocked = runs.find((r) => isWeightsLocked(r.flags));
       if (weightsLocked)
         throw throwBadRequestError(
-          `Version "${weightsLocked.name}" has its weights locked, so it can't be merged. Contact a moderator.`
+          `Version "${weightsLocked.name}" has its weights locked, so it can't be merged until a moderator unlocks them.`
         );
       const sourceRuns = runs.filter((r) => sourceVersionIds.includes(r.id));
       const lockedSource = sourceRuns.find(

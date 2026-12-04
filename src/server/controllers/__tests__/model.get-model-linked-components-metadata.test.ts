@@ -5,6 +5,7 @@ import type * as CoverageSource from '~/server/services/generation/coverage-sour
 import type * as GenerationService from '~/server/services/generation/generation.service';
 import type * as ModelService from '~/server/services/model.service';
 import type * as SystemCache from '~/server/services/system-cache';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType, ModelStatus } from '~/shared/utils/prisma/enums';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -171,5 +172,47 @@ describe('model.getById linked components', () => {
       fp: 'fp16',
       quantType: 'Q4_K_M',
     });
+  });
+});
+
+describe('model.getById on a weights-locked version', () => {
+  async function servedFiles(flags: number, user: { id: number; isModerator: boolean }) {
+    const stored = await getModel();
+    getModel.mockResolvedValue({
+      ...stored,
+      modelVersions: [
+        {
+          ...stored.modelVersions[0],
+          flags,
+          recommendedResources: [],
+          files: [
+            {
+              id: 1,
+              name: 'training.zip',
+              type: 'Training Data',
+              visibility: 'Public',
+              metadata: {
+                selectedEpochUrl: EPOCH_URL,
+                trainingResults: { epochs: [{ epochNumber: 3, modelUrl: EPOCH_URL }] },
+              },
+              hashes: [],
+            },
+          ],
+        },
+      ],
+    });
+    const model = await getModelHandler({
+      input: { id: 1 },
+      ctx: { user, features: {} },
+    } as never);
+    return JSON.stringify(model.modelVersions[0].files);
+  }
+
+  it.each([
+    ['the owner', { id: 10, isModerator: false }],
+    ['a moderator', { id: 30, isModerator: true }],
+  ])('withholds the epoch urls from %s', async (_, user) => {
+    expect(await servedFiles(0, user)).toContain(EPOCH_URL);
+    expect(await servedFiles(ModelVersionFlag.WeightsLocked, user)).not.toContain(EPOCH_URL);
   });
 });

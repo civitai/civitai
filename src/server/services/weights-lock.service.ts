@@ -11,8 +11,8 @@ import {
 import { parseKey } from '~/utils/s3-utils';
 import { safeDecodeURIComponent } from '~/utils/delivery-worker';
 
-// Only a handful of versions are ever locked, so the whole set is one cached list. A cache read
-// that fails falls through to the database (`fetchThroughCache`); a database failure throws.
+// The whole locked set is one cached list. A cache read that fails falls through to the database
+// (`fetchThroughCache`); a database failure throws.
 async function getLockedStorageKeys(): Promise<string[]> {
   return fetchThroughCache(
     REDIS_KEYS.CACHES.WEIGHTS_LOCKED_KEYS,

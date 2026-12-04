@@ -262,7 +262,7 @@ export const getFileForModelVersion = async ({
   const modelVersion = await readModelVersionForFileViaKysely(kyselyRead, modelVersionId);
 
   if (!modelVersion) return { status: 'not-found' };
-  // Before every exception below (moderator, owner, internal, paid or granted access).
+  // Before every exception below.
   if (isVersionWeightsLocked(modelVersion)) return { status: 'downloads-disabled' };
 
   // disablePoi - Disables downloads for POI resources.
