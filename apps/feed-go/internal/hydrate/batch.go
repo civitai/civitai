@@ -86,6 +86,13 @@ func (r *PackedRead) Entries() map[int]Entry {
 	return out
 }
 
+// EntriesAndWritable is Entries plus the ids Node's fetch would write back once its lookup answers
+// them (read's writable: no key, or an undecodable value; nil when every id is an entry), for a caller
+// that writes a cache back itself.
+func (r *PackedRead) EntriesAndWritable() (map[int]Entry, map[int]bool) {
+	return r.read()
+}
+
 // read is Entries plus writable: the ids it does not answer whose entry Node's fetch would write
 // once its lookup computes it (no key, or an undecodable value); a debounce marker or a failed read
 // is not writable. With no client queued, every id is absent. writable is nil when every id is an
