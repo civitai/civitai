@@ -73,7 +73,6 @@ describe('picking a sticker off the shelf', () => {
     expect(drafts()[0]).toMatchObject({ cosmeticId: COSMETIC_ID, x: 0.2, y: 0.3 });
   });
 
-  // Tree Farm passes the line's ornament size; every other space starts at the sticker default.
   test('a drag starts at the size the space asks for', async () => {
     const button = await tile(0.09);
     press('pointerdown', 'mouse', 150, 400, button);

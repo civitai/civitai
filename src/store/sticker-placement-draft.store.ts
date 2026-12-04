@@ -435,9 +435,7 @@ const createDraftStore = () =>
           cosmeticId,
           x: at?.x ?? 0.5,
           y: at?.y ?? 0.5,
-          // Clamp the start to the space's own ceiling, not just the global one: a
-          // ceiling below the starting size refused the very first gesture with no
-          // hint why.
+          // Clamp to the space's own ceiling: a start above it makes the first gesture be refused.
           scale: Math.min(
             defaultScale ?? STICKER_PLACEMENT_DEFAULT_SCALE,
             maxScale ?? STICKER_PLACEMENT_MAX_SCALE

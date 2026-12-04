@@ -25,7 +25,7 @@ describe('placement reads', () => {
   });
 
   it("caps a tree at the line's ornament ceiling, not the server space's", () => {
-    expect(stickerMaxScale(placementSpaceFor(true, server, 0.15)?.settings)).toBe(0.15);
+    expect(stickerMaxScale(placementSpaceFor(true, server, 0.12)?.settings)).toBe(0.12);
   });
 
   it('still waits for an image id before asking the server', () => {
