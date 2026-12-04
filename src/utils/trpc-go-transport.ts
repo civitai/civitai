@@ -24,6 +24,7 @@ let feedGoTransportRemixCardsEnabled = false;
 let feedGoTransportResourceSelectEnabled = false;
 let feedGoTransportCommentSectionEnabled = false;
 let feedGoTransportRemixVisibilityEnabled = false;
+let feedGoTransportUserCreatorEnabled = false;
 
 /**
  * Procedure → whether its flag is on. Each procedure has its OWN flag, so one can be turned on (or
@@ -103,4 +104,9 @@ export function setFeedGoTransportCommentSectionEnabled(enabled: boolean) {
 /** `feedGoTransportRemixVisibility`: `placement.getRemixGalleryVisibility`. */
 export function setFeedGoTransportRemixVisibilityEnabled(enabled: boolean) {
   feedGoTransportRemixVisibilityEnabled = enabled;
+}
+
+/** `feedGoTransportUserCreator`: `user.getCreator`. */
+export function setFeedGoTransportUserCreatorEnabled(enabled: boolean) {
+  feedGoTransportUserCreatorEnabled = enabled;
 }
