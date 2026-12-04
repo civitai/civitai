@@ -141,6 +141,8 @@ internal/fallback    the fallback error and its reasons
   sized for the shadow workers and their hydration fan-out; see the package comment), none kept open
   when idle, a 30-minute connection lifetime and a 5-minute idle timeout. A `pool_max_conns`,
   `pool_min_conns`, `pool_max_conn_lifetime` or `pool_max_conn_idle_time` in the database URL wins.
+  The pool's acquire and connection stats are exported at scrape time as `feed_go_db_pool_*{pool="replica"}`
+  (and `{pool="primary"}` when the primary pool is open; `internal/dbpool/stats.go`).
 
   *Worst-case fan-out, as of 2026-11-14:* shadow concurrency is `FEED_GO_SHADOW_WORKERS` (4 in the
   deployment) comparisons; each runs its page queries one at a time, each followed by a parallel
@@ -6942,7 +6944,9 @@ Known divergences, each accepted:
   the free tier, as in Node whatever the key; for any other owner the price and free slots are computed
   under every tier and served only when they agree;
 - a failed `placement:config` read is handed back where Node reads it as every default;
-- the primary reads share the primary pool the write-back lookups use (`primaryMaxConns`, 4 per pod, under
-  the login's own connection limit): a wait for a connection counts against the request budget, and a
-  request that runs out of it is handed back;
+- the primary reads share the primary pool the write-back lookups use (`FEED_GO_PRIMARY_MAX_CONNS`,
+  default 4 per pod, under the login's own connection limit): a wait for a connection counts against the
+  request budget, and a request that runs out of it is handed back. Size the pool from
+  `feed_go_db_pool_*{pool="primary"}` (acquires, the empty-acquire count and wait, conns by state, the
+  ceiling) before the switch serves real traffic;
 - the gap every Go-served tRPC route has (§9).

@@ -92,7 +92,7 @@ feed_go_db_pool_acquires_total{pool="replica"} 77
 	if err := testutil.CollectAndCompare(c, strings.NewReader(want), "feed_go_db_pool_acquires_total"); err != nil {
 		t.Fatal(err)
 	}
-	// 5 single-series families + conns' three states, for one pool.
+	// Six single-series families plus conns' three states, for one pool.
 	if n := testutil.CollectAndCount(c); n != 9 {
 		t.Fatalf("one pool: %d series, want 9", n)
 	}
