@@ -415,8 +415,14 @@ const getInitialValues = <TSchema extends z.ZodObject>({
   }
 };
 
-export const getInitialLocalStorageValues = ({ isRed }: { isRed: boolean }) =>
-  Object.entries(localStorageSchemas).reduce<Record<string, unknown>>(
+/**
+ * The published range is a fixed pair of days: stored, it would go stale and come back on every
+ * later visit, and on feeds whose menu can't show it. It lives in the /models URL only.
+ */
+const unstoredModelFilters = { publishedFrom: undefined, publishedTo: undefined };
+
+export const getInitialLocalStorageValues = ({ isRed }: { isRed: boolean }) => {
+  const values = Object.entries(localStorageSchemas).reduce<Record<string, unknown>>(
     (acc, [key, value]) => ({
       ...acc,
       [key]: getInitialValues({
@@ -427,6 +433,9 @@ export const getInitialLocalStorageValues = ({ isRed }: { isRed: boolean }) =>
     }),
     {}
   ) as StorageState;
+  values.models = removeEmpty({ ...values.models, ...unstoredModelFilters });
+  return values;
+};
 
 function handleLocalStorageChange<TKey extends keyof StorageState>({
   key,
@@ -448,7 +457,13 @@ const createFilterStore = ({ isRed }: { isRed: boolean }) =>
     devtools((set) => ({
       ...getInitialLocalStorageValues({ isRed }),
       setModelFilters: (data) =>
-        set((state) => handleLocalStorageChange({ key: 'models', data, state })),
+        set((state) =>
+          handleLocalStorageChange({
+            key: 'models',
+            data: { ...data, ...unstoredModelFilters },
+            state,
+          })
+        ),
       setImageFilters: (data) =>
         set((state) => handleLocalStorageChange({ key: 'images', data, state })),
       setModelImageFilters: (data) =>

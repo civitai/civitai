@@ -255,16 +255,21 @@ export const useModelBrowseUrlSync = () => {
   // Without this, Clear on a bookmark would bring the filters back on the next bare visit.
   useEffect(() => {
     if (!isReady || !hasUrlFilters) return;
-    if (isEqual(compactBrowseFilters(storedRef.current), urlFilters)) return;
-    setStored({ ...unsetBrowseFilters, ...modelSortPeriodDefaults, ...urlFilters });
+    // The store never keeps the published range, so it is left out of the comparison.
+    const { publishedFrom: _from, publishedTo: _to, ...storable } = urlFilters;
+    if (isEqual(compactBrowseFilters(storedRef.current), storable)) return;
+    setStored({ ...unsetBrowseFilters, ...modelSortPeriodDefaults, ...storable });
   }, [isReady, hasUrlFilters, urlFilters, setStored]);
 
-  // So the address bar can be bookmarked as it stands.
+  // So the address bar can be bookmarked as it stands. Not re-run on a store write: `setFilters`
+  // writes the URL itself, and the store never holds the published range, so a write from here
+  // would race it and drop the range.
   useEffect(() => {
     if (!isReady || hasUrlFilters) return;
-    const compact = compactBrowseFilters(stored);
+    const compact = compactBrowseFilters(storedRef.current);
     if (Object.keys(compact).length) params.set(compact);
-  }, [isReady, hasUrlFilters, stored, params]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isReady, hasUrlFilters]);
 };
 
 export const useModelFilters = () => {
