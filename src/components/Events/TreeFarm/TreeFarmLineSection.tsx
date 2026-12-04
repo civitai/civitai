@@ -24,7 +24,7 @@ export function TreeFarmLineSection({ trees }: { trees: TreeFarmTree[] }) {
   // Trees are unpublished drafts, so the placement space only accepts them once the client says so.
   useEffect(() => trees.forEach((t) => mark(t.imageId)), [trees, mark]);
   return (
-    <section id="the-line" className="flex flex-col gap-4" aria-label="The line">
+    <section id="the-line" className="flex scroll-mt-20 flex-col gap-4" aria-label="The line">
       <EventSectionHeading
         icon={IconTree}
         color="green"
