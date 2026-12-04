@@ -6,6 +6,12 @@ import { allowConnection } from '~/__tests__/network-guard';
 import * as searchHttpClient from '~/server/meilisearch/search-http-client';
 import * as metrics from '~/server/prom/meili-client.metrics';
 import { SearchKeyPair } from '~/server/meilisearch/search-key-pair';
+import { logToAxiom } from '~/server/logging/client';
+
+vi.mock('~/server/logging/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('~/server/logging/client')>()),
+  logToAxiom: vi.fn(),
+}));
 
 const { searchClientConfig } = searchHttpClient;
 const { meiliClientBackendCalls } = metrics;
@@ -488,6 +494,34 @@ describe('searchClient while the search keys are rotated (SEARCH_API_KEY_NEXT)',
       ).rejects.toBeInstanceOf(MeiliSearchApiError);
       expect(sentKeys()).toEqual([OLD, NEW]);
       expect(keys.activeSlot).toBe('current');
+    });
+
+    it('a first send the backend accepts re-arms the both-keys-refused log', async () => {
+      const keys = new SearchKeyPair('test', OLD, NEW);
+      const search = rotatingClient(keys, internalHost);
+      const bothRefusedLogs = () =>
+        vi
+          .mocked(logToAxiom)
+          .mock.calls.filter(
+            ([entry]) =>
+              (entry as { message?: string }).message === 'Search backend refused both keys'
+          );
+      vi.mocked(logToAxiom).mockClear();
+
+      backendKnows([]);
+      await expect(search.index('models').search('cat')).rejects.toThrow();
+      await expect(search.index('models').search('cat')).rejects.toThrow();
+      expect(bothRefusedLogs()).toHaveLength(1);
+
+      // The backend takes the active key again: the request succeeds on its first send.
+      backendKnows([OLD]);
+      calls.length = 0;
+      await search.index('models').search('cat');
+      expect(sentKeys()).toEqual([OLD]);
+
+      backendKnows([]);
+      await expect(search.index('models').search('cat')).rejects.toThrow();
+      expect(bothRefusedLogs()).toHaveLength(2);
     });
   });
 
